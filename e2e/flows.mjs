@@ -261,6 +261,7 @@ try {
     await f.locator('select').nth(1).selectOption('php');
     await page.click('button:has-text("Fichiers")');
     await page.check('text=Installer WordPress');
+    if (!(await page.inputValue('#wp-user')).startsWith('gestion-')) throw new Error('no suggested login');
     await page.fill('#wp-user', 'admin'); await page.fill('#wp-email', 'awa@kouadio.ci');
     await page.click('button:has-text("Créer et déployer")');
     await page.waitForSelector('text=premier essayé par les robots');

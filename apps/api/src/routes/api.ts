@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx, Permission } from '../app-context.js';
@@ -19,6 +20,8 @@ const parse = <T extends z.ZodType>(schema: T, data: unknown): z.infer<T> => {
 };
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const auditFor = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip });
+
+const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root', 'test', 'user', 'wordpress', 'wp', 'webmaster', 'demo', 'guest', 'manager', 'support', 'info', 'contact']);
 
 export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -262,7 +265,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       git_repo: z.string().url().optional(), git_branch: z.string().optional(),
       app: z.object({
         kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
-        admin_user: z.string().regex(/^[a-z0-9._-]{3,40}$/i, 'Identifiant : 3 à 40 lettres, chiffres, . _ -').refine((u) => u.toLowerCase() !== 'admin', 'L\'identifiant « admin » est le premier essayé par les robots : choisissez-en un autre'),
+        admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, 'Identifiant : 4 à 40 lettres, chiffres, . _ -').refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), 'Identifiant trop courant (admin, administrator, root, test…) : il est le premier essayé par les robots'),
         locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
       }).optional(),
     }), req.body);
@@ -292,9 +295,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (b.app) {
       // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
       const password = randomPassword(20);
-      await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user,
+      // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
+      const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
+      await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user, table_prefix: tablePrefix,
         admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
-      return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/` } };
+      return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/`, table_prefix: tablePrefix } };
     }
     return { site, environment: env };
   });

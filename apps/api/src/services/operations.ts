@@ -294,14 +294,14 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
  * travels encrypted in the operation payload and is erased from it once the run ends, success or not.
  */
 async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
-  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; password_enc?: string };
+  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string };
   try {
     if (!p.password_enc) throw new Error('mot de passe administrateur absent (opération déjà exécutée)');
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     if (!dbRow) throw new Error('aucune base de données pour cet environnement');
     const host = (env.domains as string[])[0];
     const { version } = await ctx.agent.installApp(env.slug, {
-      app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email,
+      app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email, tablePrefix: p.table_prefix ?? 'wp_',
       adminPassword: decryptSecret(ctx.cfg.appKey, p.password_enc),
       db: { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
     });

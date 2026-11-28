@@ -5,6 +5,9 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
+/** Hard-to-guess administrator login suggested by default (the user can change it). */
+const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+
 export function SitesPage() {
   const me = useMe();
   const [open, setOpen] = useState(false);
@@ -79,6 +82,7 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
     <Modal open={open} onClose={() => goToDeployment(created)} title="WordPress en cours d'installation">
       <p className="mb-3 text-sm text-stone-600">L'installation démarre juste après le premier déploiement. Connectez-vous ensuite sur <span className="font-mono text-xs">{created.app.admin_url}</span> avec l'identifiant <strong>{created.app.admin_user}</strong>.</p>
       <SecretOnce label={`Mot de passe de ${created.app.admin_user}`} value={created.app.admin_password} />
+      <p className="mt-2 text-xs text-stone-500">Tables de la base préfixées <span className="font-mono">{created.app.table_prefix}</span> (pas le préfixe par défaut wp_). Accès SFTP : onglet Fichiers du site.</p>
       <div className="flex justify-end pt-4"><button className="btn-primary" onClick={() => goToDeployment(created)}>J'ai noté le mot de passe — suivre le déploiement</button></div>
     </Modal>
   );
@@ -140,11 +144,11 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
         )}
         {canWp && (
           <div className="rounded-md border border-stone-200 p-3">
-            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => setWp((w) => ({ ...w, on: e.target.checked }))} /> Installer WordPress (dernière version)</label>
+            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => { const on = e.target.checked; setWp((w) => ({ ...w, on, admin_user: on && !w.admin_user ? suggestLogin() : w.admin_user })); }} /> Installer WordPress (dernière version)</label>
             {wp.on && (
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">Titre du site</label><input id="wp-title" className="input" placeholder={f.name || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
-                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{3,40}" title="3 à 40 lettres, chiffres, . _ - (pas « admin »)" /></div>
+                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{4,40}" title="4 à 40 lettres, chiffres, . _ - (pas admin, root, test…)" /></div>
                 <div><label className="label" htmlFor="wp-email">E-mail administrateur</label><input id="wp-email" className="input" type="email" value={wp.admin_email} onChange={(e) => setWp((w) => ({ ...w, admin_email: e.target.value }))} required /></div>
                 <div><label className="label" htmlFor="wp-locale">Langue</label>
                   <select id="wp-locale" className="input" value={wp.locale} onChange={(e) => setWp((w) => ({ ...w, locale: e.target.value }))}>

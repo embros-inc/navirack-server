@@ -60,7 +60,7 @@ export interface Agent {
   /** WP-CLI: `wp user update <login> --user_pass=<password> --skip-email`. */
   wpSetPassword(envSlug: string, login: string, password: string): Promise<void>;
   /** [P-1] One-click install into the empty web root, as the site user, with WP-CLI:
-   *  `wp core download --locale=<locale>` · `wp config create --dbhost --dbname --dbuser --dbpass` ·
+   *  `wp core download --locale=<locale>` · `wp config create --dbhost --dbname --dbuser --dbpass --dbprefix=<random>` ·
    *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
    *  Refuses when the web root already contains a site. */
   installApp(envSlug: string, spec: AppInstallSpec): Promise<{ version: string }>;
@@ -68,7 +68,7 @@ export interface Agent {
 
 export interface AppInstallSpec {
   app: 'wordpress'; url: string; title: string; locale: string;
-  adminUser: string; adminEmail: string; adminPassword: string;
+  adminUser: string; adminEmail: string; adminPassword: string; tablePrefix: string;
   db: { host: string; name: string; user: string; password: string };
 }
 
@@ -177,7 +177,7 @@ export class FakeAgent implements Agent {
     if (this.installs.some((i) => i.envSlug === envSlug)) throw new Error('Un site est déjà installé à la racine');
     const version = this.latest.get('core:wordpress') ?? '6.8.3';
     this.installs.push({ envSlug, spec });
-    this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db.name}');\n$table_prefix = 'wp_';\n`), true);
+    this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db.name}');\n$table_prefix = '${spec.tablePrefix}';\n`), true);
     this.inventory.set(envSlug, [{ type: 'core', slug: 'wordpress', version, active: true }, { type: 'theme', slug: 'twentytwentyfive', version: '1.2', active: true }]);
     this.passwords.set(`${envSlug}:${spec.adminUser}`, spec.adminPassword);
     return { version };
