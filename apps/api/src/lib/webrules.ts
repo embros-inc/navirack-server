@@ -16,6 +16,8 @@ export const webRulesSchema = z.object({
   force_https: z.boolean().default(true),
   hsts: z.boolean().default(false),
   canonical: z.enum(['none', 'www', 'apex']).default('none'),
+  /** Ask search engines not to index (X-Robots-Tag). 'auto': on for every environment except production. */
+  noindex: z.enum(['auto', 'on', 'off']).default('auto'),
   redirects: z.array(z.object({
     from: z.string().trim().regex(/^\/[^\s?#]*$/, 'Chemin source : commence par / , sans espace ni ?'),
     to: z.string().trim().min(1).max(2000).refine((t) => t.startsWith('/') || /^https?:\/\/[^\s]+$/.test(t), 'Destination : chemin (/…) ou adresse https://…'),
@@ -33,7 +35,9 @@ export const defaultWebRules = (): WebRules => webRulesSchema.parse({});
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Traefik labels for the environment's middlewares, plus the ordered middleware chain to attach to its routers. */
-export function traefikMiddlewares(slug: string, domains: string[], r: WebRules): { labels: Record<string, string>; chain: string[] } {
+export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on' || (r.noindex === 'auto' && envName !== 'production');
+
+export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production'): { labels: Record<string, string>; chain: string[] } {
   const labels: Record<string, string> = {};
   const chain: string[] = [];
   const mw = (name: string, kv: Record<string, string>) => {
@@ -47,6 +51,7 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules)
     mw('auth', { 'basicauth.users': r.basic_auth.users.map((u) => `${u.user}:${u.hash}`).join(','), 'basicauth.realm': 'Acces restreint' });
   }
   if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
+  if (noindexActive(r, envName)) mw('noindex', { 'headers.customresponseheaders.X-Robots-Tag': 'noindex, nofollow' });
   if (r.hsts) mw('hsts', { 'headers.stsseconds': '31536000', 'headers.stsincludesubdomains': 'false' });
   if (r.canonical !== 'none' && real.length) {
     const apex = [...new Set(real.map((d) => d.replace(/^www\./, '')))];

@@ -528,3 +528,15 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   last_used_ip  TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v10: service announcements (maintenance, incidents) shown as a banner to every user
+CREATE TABLE IF NOT EXISTS announcements (
+  id          SERIAL PRIMARY KEY,
+  level       TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('info','maintenance','incident')),
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL DEFAULT '',
+  starts_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ends_at     TIMESTAMPTZ,
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

@@ -11,7 +11,7 @@ import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
 import bcrypt from 'bcryptjs';
-import { traefikMiddlewares, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { noindexActive, traefikMiddlewares, webRulesSchema, type WebRules } from '../lib/webrules.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -116,7 +116,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
     const rules = webRulesSchema.parse(env.web_rules ?? {});
-    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules).chain.length };
+    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules, env.name).chain.length, env_name: env.name, noindex_active: noindexActive(rules, env.name) };
   });
 
   app.put('/api/environments/:id/web-rules', async (req) => {

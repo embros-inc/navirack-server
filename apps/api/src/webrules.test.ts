@@ -77,3 +77,13 @@ describe('API des règles web', () => {
     expect((await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { ip_allow: ['10.0.0.300'] } })).status).toBe(422);
   });
 });
+
+describe('protection des environnements hors production', () => {
+  it('noindex automatique hors production, forçable dans les deux sens', () => {
+    const label = 'traefik.http.middlewares.gsm-s-noindex.headers.customresponseheaders.X-Robots-Tag';
+    expect(traefikMiddlewares('s', [], defaultWebRules(), 'staging').labels[label]).toBe('noindex, nofollow');
+    expect(traefikMiddlewares('s', [], defaultWebRules(), 'production').labels[label]).toBeUndefined();
+    expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'on' }), 'production').labels[label]).toBe('noindex, nofollow');
+    expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'off' }), 'staging').chain).not.toContain('gsm-s-noindex');
+  });
+});

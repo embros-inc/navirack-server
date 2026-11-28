@@ -242,6 +242,17 @@ try {
   await page.click('button:has-text("Boîtes (")'); await page.click('[aria-label="Supprimer commandes@boulangerie-kouadio.ci"]');
   await page.fill('#confirm-name', 'commandes@boulangerie-kouadio.ci'); await page.click('button:has-text("Supprimer la boîte et ses messages")'); await toast('Boîte supprimée');
   ok('messagerie : domaine, boîtes (mot de passe contrôlé), liste de diffusion, DNS, suppression confirmée');
+  step = 'announcements';
+  await page.goto(B + '/announcements'); await page.fill('#an-title', 'Mise à jour du serveur'); await page.fill('#an-body', 'Coupure de 10 minutes.');
+  await page.click('button:has-text("Publier")'); await toast('Annonce publiée');
+  await page.goto(B + '/sites'); await page.waitForSelector('[role=status]:has-text("Mise à jour du serveur")'); await shot('announcement-banner');
+  await page.click('button[aria-label="Masquer l\'annonce Mise à jour du serveur"]');
+  if (await page.locator('[role=status]:has-text("Mise à jour du serveur")').count()) throw new Error('banner not dismissed');
+  await page.goto(B + '/announcements'); await page.click('button:has-text("Terminer")'); await toast('Annonce terminée'); await page.waitForSelector('text=terminée');
+  step = 'noindex';
+  await page.goto(B + '/environments/1/domains'); await page.waitForSelector('#noindex');
+  if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
+  ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { const f = page.locator('form').last();

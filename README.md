@@ -20,8 +20,10 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
 | Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration, montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que) |
+| Annonces | Maintenances prévues, incidents et informations publiés par l'équipe : bandeau pour tous les utilisateurs (incidents non masquables), envoi facultatif par e-mail aux propriétaires des comptes, fin et historique |
 | Serveur (équipe) | Charge, mémoire et disque de la machine ; mémoire du panneau, taille et latence de la base, file d'opérations et e-mails en attente ; état du moteur de déploiement, de l'agent, du serveur de messagerie et de l'envoi SMTP ; dernière exécution de chaque tâche automatique |
 | Installation en un clic | WordPress à la création d'un site PHP (titre, langue, identifiant administrateur — « admin » refusé —, e-mail) : installé juste après le premier déploiement avec la base du site, mot de passe fort montré une fois et effacé de la file d'opérations après exécution |
+| Préproduction protégée | En-tête `X-Robots-Tag: noindex, nofollow` automatique sur tout environnement autre que la production (réglable dans les règles web), en plus de la capture des e-mails hors production |
 | WordPress | Onglet par site (détecté automatiquement) : mises à jour disponibles, mise à jour d'un élément ou de tout avec sauvegarde et retour automatique, politique automatique de nuit (correctifs seulement ou tout), mode maintenance (503), extensions activées/désactivées, nouveau mot de passe administrateur montré une fois ; vue d'ensemble de tous les sites WordPress et mise à jour de toute la flotte |
 | Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
@@ -64,7 +66,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 110 tests d'intégration (PGlite en mémoire)
+npm test                        # 113 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 

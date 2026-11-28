@@ -194,6 +194,14 @@ export function WebRulesSection({ envId }: { envId: number }) {
             <option value="apex">Sans www (www.exemple.ci → exemple.ci)</option>
             <option value="www">Avec www (exemple.ci → www.exemple.ci)</option>
           </select></div>
+        <div><label className="label" htmlFor="noindex">Moteurs de recherche</label>
+          <select id="noindex" className="input max-w-md" disabled={ro} value={f.noindex ?? 'auto'} onChange={(e) => setF({ ...f, noindex: e.target.value })}>
+            <option value="auto">{q.data.env_name === 'production' ? 'Automatique : indexation autorisée en production' : `Automatique : non indexé (environnement « ${q.data.env_name} »)`}</option>
+            <option value="on">Ne jamais indexer (en-tête X-Robots-Tag: noindex)</option>
+            <option value="off">Toujours autoriser l'indexation</option>
+          </select>
+          {q.data.env_name !== 'production' && f.noindex === 'off' && <p className="mt-1 text-xs text-amber-700">Une copie indexée de votre site peut concurrencer la production dans les résultats de recherche.</p>}
+        </div>
         <div>
           <div className="label">Redirections de pages</div>
           {f.redirects.length === 0 && <p className="text-xs text-stone-500">Aucune. Utile après une refonte pour conserver le référencement des anciennes adresses.</p>}

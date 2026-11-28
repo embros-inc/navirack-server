@@ -1,7 +1,8 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Blocks, Flag, Gauge, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Blocks, Flag, Gauge, Megaphone, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
+import { AnnouncementBanner } from './components/Announcements';
 import '@fontsource-variable/inter';
 import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
@@ -31,6 +32,7 @@ const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
+const AnnouncementsPage = page(() => import('./pages/Announcements'), 'AnnouncementsPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -80,6 +82,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
           <nav className="space-y-0.5">
             <NavLink to="/server" className={link}><Gauge className={ICON} />Serveur</NavLink>
+            <NavLink to="/announcements" className={link}><Megaphone className={ICON} />Annonces</NavLink>
             <NavLink to="/clients" className={link}><Users className={ICON} />Clients</NavLink>
             <NavLink to="/plans" className={link}><Package className={ICON} />Forfaits</NavLink>
             <NavLink to="/catalog" className={link}><Layers className={ICON} />Catalogue</NavLink>
@@ -126,6 +129,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       )}
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <main className="min-w-0 flex-1">
+        <AnnouncementBanner />
         {me.impersonatorId && (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">
             <span>Vous agissez en tant que <b>{me.name}</b> ({me.client?.name}). Toutes vos actions sont journalisées.</span>
@@ -165,6 +169,7 @@ function App() {
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/security" element={<SecurityPage />} />
