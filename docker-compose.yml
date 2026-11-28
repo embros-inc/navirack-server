@@ -1,0 +1,47 @@
+# Déploiement dans Coolify : « Docker Compose » pointant sur ce dépôt.
+# Les variables marquées « à définir » se règlent dans l'onglet des variables d'environnement de Coolify.
+services:
+  gsm:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://gsm:${POSTGRES_PASSWORD}@postgres:5432/gsm
+      APP_KEY: ${APP_KEY}                     # à définir : 32 caractères aléatoires minimum, ne jamais changer ensuite
+      HOOK_SECRET: ${HOOK_SECRET}             # à définir : partagé avec SFTPGo et ContainerSSH
+      PUBLIC_URL: ${PUBLIC_URL}               # à définir : https://panel.exemple.ci
+      ORCHESTRATOR: ${ORCHESTRATOR:-coolify}
+      COOLIFY_URL: ${COOLIFY_URL}
+      COOLIFY_TOKEN: ${COOLIFY_TOKEN}
+      COOLIFY_SERVER_UUID: ${COOLIFY_SERVER_UUID}
+      COOLIFY_DESTINATION_UUID: ${COOLIFY_DESTINATION_UUID}
+      SMTP_URL: ${SMTP_URL}
+      MAIL_FROM: ${MAIL_FROM}
+      SSH_HOST: ${SSH_HOST}
+      SFTP_HOST: ${SFTP_HOST}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      WORDFENCE_API_KEY: ${WORDFENCE_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "3001"
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gsm
+      POSTGRES_DB: gsm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}  # à définir
+    volumes:
+      - gsm-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gsm -d gsm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  gsm-postgres:

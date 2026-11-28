@@ -22,6 +22,12 @@ export interface Config {
 }
 
 export function loadConfig(env = process.env): Config {
+  if (env.NODE_ENV === 'production') {
+    const missing = ['APP_KEY', 'HOOK_SECRET', 'DATABASE_URL', 'PUBLIC_URL'].filter((k) => !env[k]);
+    if (missing.length) throw new Error(`Missing required settings in production: ${missing.join(', ')}`);
+    if (env.APP_KEY!.length < 32) throw new Error('APP_KEY must be at least 32 characters');
+    if (env.ORCHESTRATOR === 'coolify' && (!env.COOLIFY_URL || !env.COOLIFY_TOKEN)) throw new Error('COOLIFY_URL and COOLIFY_TOKEN are required when ORCHESTRATOR=coolify');
+  }
   const key = env.APP_KEY ?? 'dev-only-insecure-key-change-me!!';
   return {
     databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/gsm',

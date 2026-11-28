@@ -207,6 +207,10 @@ describe('parcours MVP de bout en bout', () => {
     const sftp = await hook('/hooks/sftpgo/auth', { username, password, ip: '203.0.113.9', protocol: 'SSH' });
     expect(sftp.statusCode).toBe(200);
     expect(sftp.json().filters.denied_protocols).toContain('FTP');
+    // Path-secret form, for gateways that cannot send custom headers
+    const viaPath = await app.inject({ method: 'POST', url: '/hooks/k/test-secret/containerssh/password', payload: { username, passwordBase64: Buffer.from(password).toString('base64') } });
+    expect(viaPath.json().success).toBe(true);
+    expect((await app.inject({ method: 'POST', url: '/hooks/k/wrong-secret/sftpgo/auth', payload: { username, password } })).statusCode).toBe(401);
     for (let i = 0; i < 5; i++) await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from('wrong').toString('base64') });
     expect((await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from(password).toString('base64') })).json().success).toBe(false);
     const view = (await owner.call('GET', `/api/environments/${envId}/access`)).body;

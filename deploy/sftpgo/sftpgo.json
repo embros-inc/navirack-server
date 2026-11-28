@@ -1,0 +1,18 @@
+{
+  "_comment": "Extrait à fusionner dans la configuration SFTPGo. Clés vérifiées dans docs.sftpgo.com (config-file) : external_auth_hook, external_auth_scope, http.headers[key,value,url]. Emplacement de external_auth_hook dans data_provider : à confirmer en P-1 sur la version déployée.",
+  "data_provider": {
+    "external_auth_hook": "https://panel.exemple.ci/hooks/sftpgo/auth",
+    "external_auth_scope": 3
+  },
+  "http": {
+    "headers": [
+      { "key": "x-gsm-hook-secret", "value": "REMPLACER_PAR_HOOK_SECRET", "url": "https://panel.exemple.ci/hooks/" }
+    ]
+  },
+  "sftpd": {
+    "bindings": [{ "port": 2022 }]
+  },
+  "ftpd": {
+    "bindings": []
+  }
+}

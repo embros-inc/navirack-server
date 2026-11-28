@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -105,10 +105,14 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   // SFTPGo (external auth hook) and ContainerSSH (auth + config webhooks) ask us on every login.
   // -------------------------------------------------------------------------
   const checkHookSecret = (req: FastifyRequest) => {
-    const got = Buffer.from(String(req.headers['x-gsm-hook-secret'] ?? ''));
+    // Header preferred; path form /hooks/k/<secret>/… for gateways that cannot send custom headers.
+    const got = Buffer.from(String(req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
     const want = Buffer.from(ctx.cfg.hookSecret);
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, 'hook secret invalide');
   };
+
+  type Handler = (req: FastifyRequest, reply: FastifyReply) => unknown;
+  const hook = (path: string, h: Handler) => { app.post(`/hooks${path}`, h); app.post(`/hooks/k/:key${path}`, h); };
 
   /** Shared credential check for both gateways. Returns the account + environment, or null. */
   async function authenticate(username: string, cred: { password?: string; publicKey?: string }, protocol: string, ip: string | null, port: number | null) {
@@ -148,7 +152,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   }
 
   /** SFTPGo external authentication hook: returns an SFTPGo user object, or 401. */
-  app.post('/hooks/sftpgo/auth', async (req, reply) => {
+  hook('/sftpgo/auth', async (req, reply) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string(), ip: z.string().optional(), protocol: z.string().optional(), password: z.string().optional(), public_key: z.string().optional() }).parse(req.body);
     const acc = await authenticate(b.username, { password: b.password || undefined, publicKey: b.public_key || undefined }, 'sftp', b.ip ?? null, null);
@@ -168,7 +172,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   });
 
   /** ContainerSSH authentication webhooks (password / public key). */
-  app.post('/hooks/containerssh/password', async (req) => {
+  hook('/containerssh/password', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string(), remoteAddress: z.string().optional(), passwordBase64: z.string() }).parse(req.body);
     const [ip, port] = splitAddr(b.remoteAddress);
@@ -176,7 +180,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     return { success: !!acc };
   });
 
-  app.post('/hooks/containerssh/pubkey', async (req) => {
+  hook('/containerssh/pubkey', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string(), remoteAddress: z.string().optional(), publicKey: z.string() }).parse(req.body);
     const [ip, port] = splitAddr(b.remoteAddress);
@@ -188,7 +192,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
    * ContainerSSH configuration webhook: describes the tool container to launch for this session —
    * same runtime image as the environment, its volume, its network, its variables, non-root, limited.
    */
-  app.post('/hooks/containerssh/config', async (req) => {
+  hook('/containerssh/config', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string() }).parse(req.body);
     const acc = (await db.query(

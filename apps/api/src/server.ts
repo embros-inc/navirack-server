@@ -43,7 +43,9 @@ export async function buildApp(opts: BuildOptions = {}) {
   };
   ctx.bus.setMaxListeners(1000);
 
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+  const app = Fastify({
+    // Never log the hook secret carried in /hooks/k/<secret>/… paths.
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
   await app.register(cookie);
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message, details: err.details });

@@ -1,0 +1,127 @@
+# GSM — Gestionnaire de sites mutualisé
+
+Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui s'appuie sur **Coolify** comme moteur de déploiement. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
+
+## Fonctionnalités
+
+| Domaine | Ce qui est livré |
+|---|---|
+| Clients et accès | Clients, forfaits (quotas), utilisateurs par client, droits par site, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
+| Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien |
+| Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
+| Réglages | Formulaire généré depuis `schema.json`, bornes issues du forfait, niveaux client/technicien/admin, préréglages (WordPress, WooCommerce, Laravel…), révisions restaurables |
+| Déploiements | File par environnement, étapes, journal en direct (SSE) avec secrets masqués, annulation, retour arrière, webhooks GitHub/Gitea/Forgejo/GitLab |
+| Fichiers et shell | Comptes SFTP/SSH par environnement (dossier racine, lecture seule, IP autorisées, expiration), verrouillage après 5 échecs ; passerelles SFTPGo et ContainerSSH pilotées par le panneau |
+| Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
+| Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
+| Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
+| E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret |
+| IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
+
+## Architecture
+
+```
+apps/api   Fastify 5 + TypeScript — API REST, SSE, worker (opérations, planificateur, e-mails)
+apps/web   React 19 + Vite + Tailwind 4 + TanStack Query — interface servie par l'API
+packs/     Définitions des technologies (pack.yaml, schema.json, modèles Dockerfile)
+deploy/    Point d'entrée du conteneur, exemples SFTPGo et ContainerSSH
+```
+
+Le panneau dialogue avec deux abstractions :
+
+- **Orchestrateur** (`ORCHESTRATOR=coolify|fake`) : crée, déploie, démarre et arrête les applications via l'API Coolify.
+- **Agent** : sauvegardes, bases de données, WP-CLI, analyse antimalware et quarantaine sur le serveur. Seule une implémentation simulée existe pour l'instant (voir « Preuves P-1 »).
+
+Base de données : PostgreSQL en production ; PGlite (Postgres embarqué) en développement et pour les tests (`DATABASE_URL=pglite:./.data/gsm` ou `pglite:memory`).
+
+## Démarrage en développement
+
+Node 22 ou plus récent.
+
+```bash
+npm install
+cp .env.example .env            # puis renseigner ADMIN_PASSWORD (12 caractères min.)
+set -a; . ./.env; set +a
+npm run seed -w apps/api        # plans par défaut + super-administrateur
+npm run dev                     # API :3001, interface :5173
+```
+
+Tout fonctionne sans Coolify grâce à l'orchestrateur et à l'agent simulés (`ORCHESTRATOR=fake`).
+
+Vérifications :
+
+```bash
+npm run typecheck
+npm test                        # 34 tests d'intégration (PGlite en mémoire)
+npm run build
+```
+
+## Mise en production dans Coolify
+
+1. Créer dans Coolify une ressource de type Docker Compose pointant sur ce dépôt (`docker-compose.yml` : panneau + PostgreSQL).
+2. Définir les variables d'environnement ci-dessous (au minimum `APP_KEY`, `HOOK_SECRET`, `PUBLIC_URL`, `POSTGRES_PASSWORD`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `COOLIFY_URL`, `COOLIFY_TOKEN`).
+3. Attribuer un domaine au service `gsm` (port 3001).
+4. Au démarrage, le conteneur applique le schéma, crée le super-administrateur s'il n'existe pas, puis lance l'API et le worker. Au premier accès, le personnel doit activer la double authentification.
+
+En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères min.), `HOOK_SECRET`, `DATABASE_URL` ou `PUBLIC_URL` manque, ou si `ORCHESTRATOR=coolify` sans URL ni jeton.
+
+> `APP_KEY` chiffre les secrets stockés (mots de passe de bases, secrets de webhooks). Ne jamais la changer après la mise en service et la sauvegarder hors du serveur.
+
+### Variables d'environnement
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `DATABASE_URL` | `postgres://…` ou `pglite:<chemin>` | `pglite:./.data/gsm` |
+| `APP_KEY` | Clé de chiffrement des secrets (≥ 32 caractères) | obligatoire en production |
+| `HOOK_SECRET` | Secret partagé avec SFTPGo et ContainerSSH | obligatoire en production |
+| `PUBLIC_URL` | URL publique du panneau (liens dans les e-mails) | `http://localhost:5173` |
+| `ORCHESTRATOR` | `coolify` ou `fake` | `fake` |
+| `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API | — |
+| `COOLIFY_SERVER_UUID`, `COOLIFY_DESTINATION_UUID` | Serveur et réseau cibles des applications | — |
+| `SMTP_URL` | Ex. `smtps://user:pass@smtp.exemple.ci:465` ; sans valeur, les e-mails sont écrits dans le journal | — |
+| `MAIL_FROM` | Expéditeur des e-mails système | `GSM <notif@localhost>` |
+| `SSH_HOST`, `SFTP_HOST` | Noms d'hôte affichés aux clients | `ssh.localhost`, `sftp.localhost` |
+| `REQUIRE_STAFF_2FA` | 2FA obligatoire pour le personnel | `true` en production |
+| `SESSION_TTL_HOURS` | Durée des sessions | `12` |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Premier super-administrateur (créé une seule fois) | — |
+| `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |
+| `WORDFENCE_API_KEY` | Active la synchronisation de la base de vulnérabilités | désactivé |
+| `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
+| `PORT`, `HOST` | Écoute HTTP | `3001`, `0.0.0.0` |
+
+### Passerelles SFTP et SSH
+
+Le panneau est la seule source de vérité : à chaque connexion, la passerelle l'interroge.
+
+- **SFTPGo** : voir `deploy/sftpgo/sftpgo.json`. Hook d'authentification externe vers `/hooks/sftpgo/auth`, secret envoyé dans l'en-tête `x-gsm-hook-secret` (option `http.headers`). Le FTP en clair est refusé.
+- **ContainerSSH** : voir `deploy/containerssh/config.yaml`. Webhooks d'authentification et de configuration. ContainerSSH ne documente pas d'en-tête personnalisé, donc le secret passe dans le chemin `/hooks/k/<HOOK_SECRET>/containerssh` ; il est masqué dans les journaux du panneau. Limiter l'accès réseau à ces URL au seul conteneur de la passerelle.
+
+### Webhooks Git
+
+Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL et le secret du webhook. Fournisseurs reconnus : GitHub (signature HMAC SHA-256), Gitea/Forgejo, GitLab (jeton). Seuls les push sur la branche suivie déclenchent un déploiement.
+
+## Ajouter une technologie
+
+1. Créer `packs/<nom>/pack.yaml` (branches, versions, variantes, préréglages), `schema.json` (réglages exposés, bornes, niveaux) et le ou les modèles `Dockerfile.<variante>.tpl`. S'inspirer de `packs/node`.
+2. Redémarrer le panneau : le pack est validé au chargement (une erreur bloque le démarrage avec un message explicite).
+3. La technologie apparaît dans l'assistant de création de site et dans le catalogue, où l'administrateur publie les nouvelles versions.
+
+## Preuves à faire sur un serveur réel (P-1)
+
+Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
+
+1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
+2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine.
+3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
+4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
+5. **Quotas disque** par environnement.
+6. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
+7. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+
+## Sécurité
+
+- Mots de passe hachés en Argon2id, sessions en cookie `httpOnly` et `SameSite=Strict`, 2FA TOTP avec protection contre le rejeu.
+- Étanchéité entre clients : toute ressource d'un autre client répond 404.
+- Secrets chiffrés en AES-256-GCM, masqués dans les journaux de déploiement et jamais inclus dans les e-mails.
+- Toute action sensible est inscrite au journal d'audit (auteur, IP, connexion « en tant que »).
+- Les contrôles de conformité et leurs bases légales sont un document de travail à faire valider par un juriste.
