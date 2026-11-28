@@ -44,6 +44,10 @@ export interface Agent {
   wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
   /** Live container usage (docker stats) and volume size (du). CPU in % of one core. */
   usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
+  /** `mysqldump --single-transaction | gzip` of the environment database. */
+  dumpDatabase(dbName: string): Promise<Buffer>;
+  /** Imports a SQL file (plain or gzip) into the environment database. */
+  importDatabase(dbName: string, data: Buffer): Promise<void>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -150,6 +154,18 @@ export class FakeAgent implements Agent {
     }
   }
   async wpSearchReplace(envSlug: string, from: string, to: string) { this.replacements.push({ env: envSlug, from, to }); return 42; }
+
+  dumps = new Map<string, Buffer>();
+  failNextImport = false;
+  async dumpDatabase(dbName: string) {
+    const { gzipSync } = await import('node:zlib');
+    return gzipSync(this.dumps.get(dbName) ?? Buffer.from(`-- Dump de ${dbName}\nCREATE TABLE wp_options (option_id int);\n`));
+  }
+  async importDatabase(dbName: string, data: Buffer) {
+    if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
+    const { gunzipSync } = await import('node:zlib');
+    this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);
+  }
 
   diskOverride = new Map<string, number>();
   async usage(envSlug: string) {

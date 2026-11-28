@@ -224,7 +224,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
 }
 
 // ---------- backups ----------
-async function runBackup(ctx: Ctx, env: any, backupId: number) {
+export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   await ctx.db.query(`UPDATE backups SET status='running' WHERE id=$1`, [backupId]);
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'running' } });
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];

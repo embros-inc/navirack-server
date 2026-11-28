@@ -126,7 +126,13 @@ function Overview({ env }: { env: any }) {
             <dt className="text-stone-500">Base</dt><dd className="font-mono text-xs">{env.database.name}</dd>
             <dt className="text-stone-500">Utilisateur</dt><dd className="font-mono text-xs">{env.database.username}</dd>
           </dl>
-          {can('database') && <button className="btn-ghost mt-3" onClick={() => reset.mutate()} disabled={reset.isPending}>Régénérer le mot de passe</button>}
+          {can('database') && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <a className="btn-ghost" href={`/api/environments/${env.id}/database/export`} download>Exporter (.sql.gz)</a>
+              <DbImport env={env} />
+              <button className="btn-ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>Régénérer le mot de passe</button>
+            </div>
+          )}
           {secret && <div className="mt-3"><SecretOnce label="Mot de passe de la base" value={secret.password} /><p className="mt-1 text-xs text-stone-500">Redéployez pour que le site utilise le nouveau mot de passe.</p></div>}
         </div>
       )}
@@ -644,5 +650,32 @@ function UsageCard({ env }: { env: any }) {
         </div>
       )}
     </section>
+  );
+}
+
+function DbImport({ env }: { env: any }) {
+  const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(file: File) {
+    if (file.size > 50 * 1024 * 1024) { toast('Fichier de plus de 50 Mo : importez-le par SSH', 'error'); return; }
+    let confirmName: string | undefined;
+    if (env.name === 'production') {
+      confirmName = prompt(`Importer ${file.name} dans la base de PRODUCTION ? Son contenu actuel sera remplacé (une sauvegarde est faite avant).\nSaisissez « production » pour confirmer :`) ?? '';
+      if (confirmName !== 'production') return;
+    } else if (!confirm(`Importer ${file.name} ? Le contenu actuel de la base sera remplacé (une sauvegarde est faite avant).`)) return;
+    setBusy(true);
+    try {
+      const dataBase64 = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] ?? ''); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
+      await post(`/environments/${env.id}/database/import`, { dataBase64, filename: file.name, confirm: confirmName });
+      toast('Base importée. Une sauvegarde de l\'état précédent est disponible.');
+      invalidateEnv(env.id);
+    } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <button className="btn-ghost" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Import en cours…' : 'Importer…'}</button>
+      <input ref={input} type="file" accept=".sql,.gz,application/sql,application/gzip" hidden aria-label="Fichier SQL à importer" onChange={(e) => { const f = e.target.files?.[0]; if (f) run(f); e.target.value = ''; }} />
+    </>
   );
 }
