@@ -1,0 +1,58 @@
+import nodemailer from 'nodemailer';
+import type { Queryable } from '../db/index.js';
+
+/** Platform (system) mail. Every message goes through the outbox table: retries, proof of sending, no lost alerts. */
+export interface Mailer {
+  send(msg: { to: string; subject: string; text: string }): Promise<void>;
+}
+
+export class LogMailer implements Mailer {
+  sent: { to: string; subject: string; text: string }[] = [];
+  async send(msg: { to: string; subject: string; text: string }) { this.sent.push(msg); }
+}
+
+export function smtpMailer(url: string, from: string): Mailer {
+  const t = nodemailer.createTransport(url);
+  return { send: async (m) => { await t.sendMail({ from, to: m.to, subject: m.subject, text: m.text }); } };
+}
+
+type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; critical?: boolean };
+
+// Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body.
+export const TEMPLATES: Record<string, TemplateFn> = {
+  'account.invitation': (v) => ({ subject: 'Votre accès au gestionnaire de sites', text: `Bonjour ${v.name},\n\nUn compte a été créé pour vous. Définissez votre mot de passe avec ce lien (valable 48 h) :\n${v.link}\n`, critical: true }),
+  'account.new_login': (v) => ({ subject: 'Nouvelle connexion à votre compte', text: `Connexion depuis ${v.ip} le ${v.at}.\nSi ce n'est pas vous, changez votre mot de passe immédiatement.`, critical: true }),
+  'deployment.failed': (v) => ({ subject: `Échec du déploiement #${v.number} — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} a échoué. Le site continue de fonctionner sur la version précédente.\n\nJournal : ${v.link}`, critical: true }),
+  'deployment.succeeded': (v) => ({ subject: `Déploiement #${v.number} réussi — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} est en ligne.\n${v.link}` }),
+  'backup.failed': (v) => ({ subject: `Sauvegarde échouée — ${v.env}`, text: `La sauvegarde de ${v.env} a échoué : ${v.error}`, critical: true }),
+  'site.suspended': (v) => ({ subject: `Site suspendu — ${v.site}`, text: `Le site ${v.site} a été suspendu. Motif : ${v.reason}`, critical: true }),
+  'security.alert': (v) => ({ subject: `Alerte de sécurité — ${v.count} site(s)`, text: `${v.summary}\n\nDétails : ${v.link}`, critical: true }),
+};
+
+export async function queueMail(q: Queryable, to: string, template: string, vars: Record<string, any>) {
+  const t = TEMPLATES[template];
+  if (!t) throw new Error(`unknown mail template ${template}`);
+  const m = t(vars);
+  await q.query(`INSERT INTO mail_outbox (to_address, template, subject, body, critical) VALUES ($1,$2,$3,$4,$5)`,
+    [to, template, m.subject, m.text, !!m.critical]);
+}
+
+/** Sends queued mails; failed ones are retried up to 5 times. */
+export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20): Promise<number> {
+  const { rows } = await q.query(`SELECT * FROM mail_outbox WHERE status='queued' AND attempts < 5 ORDER BY id LIMIT $1`, [limit]);
+  for (const m of rows) {
+    try {
+      await mailer.send({ to: m.to_address, subject: m.subject, text: m.body });
+      await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1 WHERE id=$1`, [m.id]);
+    } catch (e) {
+      await q.query(`UPDATE mail_outbox SET attempts=attempts+1, error=$2, status=CASE WHEN attempts+1>=5 THEN 'failed' ELSE 'queued' END WHERE id=$1`, [m.id, String((e as Error).message).slice(0, 500)]);
+    }
+  }
+  return rows.length;
+}
+
+/** Recipients for an environment's notifications: client owners + staff fallback. */
+export async function envRecipients(q: Queryable, clientId: number): Promise<string[]> {
+  const { rows } = await q.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner' AND NOT disabled`, [clientId]);
+  return rows.map((r) => r.email);
+}

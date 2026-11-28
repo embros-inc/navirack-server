@@ -1,0 +1,600 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor, Ctx, Permission } from '../app-context.js';
+import { assertSitePermission, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
+import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
+import { actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
+import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings } from '../packs.js';
+import { createDeployment, enqueue } from '../services/operations.js';
+import { queueMail } from '../services/mail.js';
+
+declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
+
+const id = z.coerce.number().int().positive();
+const parse = <T extends z.ZodType>(schema: T, data: unknown): z.infer<T> => {
+  const r = schema.safeParse(data);
+  if (!r.success) throw new HttpError(422, 'Données invalides', r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+  return r.data;
+};
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const auditFor = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip });
+
+export function registerApi(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  app.decorateRequest('actor', null);
+  app.addHook('onRequest', async (req) => {
+    req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
+  });
+
+  // ------------------------------------------------------------------ auth
+  app.post('/api/auth/login', async (req, reply) => {
+    const body = parse(z.object({ email: z.string().email(), password: z.string().min(1) }), req.body);
+    const { token, user } = await login(db, body.email, body.password, req.ip, ctx.cfg.sessionTtlHours);
+    setCookie(reply, token, ctx.cfg.sessionTtlHours);
+    return { id: user.id, name: user.name, role: user.role };
+  });
+
+  app.post('/api/auth/logout', async (req, reply) => {
+    const t = req.cookies[SESSION_COOKIE];
+    if (t) await destroySession(db, t);
+    reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    return { ok: true };
+  });
+
+  app.get('/api/me', async (req) => {
+    const a = me(req);
+    const client = a.clientId ? (await db.query(`SELECT id, name, slug, status FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
+    return { ...a, client, permissions: PERMISSIONS };
+  });
+
+  app.post('/api/auth/impersonate/:userId', async (req, reply) => {
+    const a = me(req); requireStaff(a);
+    const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND role='client'`, [parse(id, (req.params as any).userId)])).rows[0];
+    if (!target) throw notFound('Utilisateur');
+    await audit(db, { ...auditFor(a), clientId: target.client_id, action: 'auth.impersonate', details: { userId: target.id, email: target.email } });
+    setCookie(reply, await createSession(db, target.id, req.ip, 1, a.id), 1);
+    return { ok: true };
+  });
+
+  app.post('/api/auth/stop-impersonation', async (req, reply) => {
+    const a = me(req);
+    if (!a.impersonatorId) throw new HttpError(400, 'Aucune impersonation en cours');
+    await destroySession(db, req.cookies[SESSION_COOKIE]!);
+    await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
+    setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ live events (SSE)
+  app.get('/api/events', async (req, reply) => {
+    const a = me(req);
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    reply.raw.write(': connected\n\n');
+    const allowedEnvs = new Set<number>();
+    let loadedAt = 0;
+    const refreshScope = async () => {
+      if (isStaff(a) || a.clientRole === 'owner' || Date.now() - loadedAt < 10_000) return;
+      const { rows } = await db.query(`SELECT e.id FROM environments e JOIN site_permissions sp ON sp.site_id=e.site_id WHERE sp.user_id=$1`, [a.id]);
+      allowedEnvs.clear(); rows.forEach((r) => allowedEnvs.add(r.id)); loadedAt = Date.now();
+    };
+    const onEvent = async (e: any) => {
+      if (!isStaff(a)) {
+        if (e.clientId !== a.clientId) return;
+        if (a.clientRole !== 'owner') { await refreshScope(); if (e.environmentId && !allowedEnvs.has(e.environmentId)) return; }
+      }
+      reply.raw.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+    };
+    ctx.bus.on('event', onEvent);
+    const ping = setInterval(() => reply.raw.write(': ping\n\n'), 25_000);
+    req.raw.on('close', () => { clearInterval(ping); ctx.bus.off('event', onEvent); });
+  });
+
+  // ------------------------------------------------------------------ dashboard
+  app.get('/api/dashboard', async (req) => {
+    const a = me(req);
+    const scope = isStaff(a) ? '' : 'WHERE s.client_id = $1';
+    const params = isStaff(a) ? [] : [a.clientId];
+    const envs = (await db.query(`SELECT e.status, count(*)::int AS n FROM environments e JOIN sites s ON s.id=e.site_id ${scope} GROUP BY e.status`, params)).rows;
+    const deps = (await db.query(
+      `SELECT d.id, d.number, d.status, d.trigger, d.created_at, e.id AS environment_id, e.slug AS environment, s.name AS site
+         FROM deployments d JOIN environments e ON e.id=d.environment_id JOIN sites s ON s.id=e.site_id ${scope}
+        ORDER BY d.id DESC LIMIT 10`, params)).rows;
+    const sites = (await db.query(`SELECT count(*)::int AS n FROM sites s ${scope}`, params)).rows[0].n;
+    const clients = isStaff(a) ? (await db.query(`SELECT count(*)::int AS n FROM clients`)).rows[0].n : null;
+    return { environments: envs, recentDeployments: deps, sites, clients };
+  });
+
+  // ------------------------------------------------------------------ plans & clients (staff)
+  app.get('/api/plans', async (req) => { requireStaff(me(req)); return (await db.query(`SELECT * FROM plans ORDER BY id`)).rows; });
+  app.post('/api/plans', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const b = parse(z.object({ name: z.string().min(2), max_sites: z.number().int().min(1), cpu_limit: z.number().positive(), memory_mb: z.number().int().min(128),
+      disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1), allow_sleep: z.boolean().default(true) }), req.body);
+    const r = (await db.query(`INSERT INTO plans (name,max_sites,cpu_limit,memory_mb,disk_mb,php_memory_max,backup_retention_days,allow_sleep) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [b.name, b.max_sites, b.cpu_limit, b.memory_mb, b.disk_mb, b.php_memory_max, b.backup_retention_days, b.allow_sleep])).rows[0];
+    await audit(db, { ...auditFor(a), action: 'plan.created', details: { name: b.name } });
+    return r;
+  });
+
+  app.get('/api/clients', async (req) => {
+    requireStaff(me(req));
+    return (await db.query(`SELECT c.*, p.name AS plan_name, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites
+                               FROM clients c JOIN plans p ON p.id=c.plan_id ORDER BY c.name`)).rows;
+  });
+
+  app.post('/api/clients', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(), owner: z.object({ name: z.string().min(2), email: z.string().email() }) }), req.body);
+    return db.tx(async (q) => {
+      let slug = slugify(b.name);
+      if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
+      const client = (await q.query(`INSERT INTO clients (name, slug, plan_id) VALUES ($1,$2,$3) RETURNING *`, [b.name, slug, b.plan_id])).rows[0];
+      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' });
+      await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name } });
+      return { client, owner: { id: user.id, email: user.email }, initialPassword: user.initialPassword };
+    });
+  });
+
+  app.get('/api/clients/:id', async (req) => {
+    const a = me(req);
+    const cid = parse(id, (req.params as any).id);
+    if (!isStaff(a) && a.clientId !== cid) throw notFound();
+    const client = (await db.query(`SELECT c.*, p.name AS plan_name, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [cid])).rows[0];
+    if (!client) throw notFound('Client');
+    const users = (await db.query(`SELECT id, name, email, client_role, disabled, created_at FROM users WHERE client_id=$1 ORDER BY id`, [cid])).rows;
+    return { ...client, users };
+  });
+
+  app.post('/api/clients/:id/status', async (req) => {
+    const a = me(req); requireStaff(a);
+    const cid = parse(id, (req.params as any).id);
+    const b = parse(z.object({ status: z.enum(['active', 'suspended']), reason: z.string().min(3) }), req.body);
+    const client = (await db.query(`UPDATE clients SET status=$2 WHERE id=$1 RETURNING *`, [cid, b.status])).rows[0];
+    if (!client) throw notFound('Client');
+    const envs = (await db.query(`SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND e.orchestrator_ref IS NOT NULL`, [cid])).rows;
+    for (const e of envs) await enqueue(db, e.id, b.status === 'suspended' ? 'stop' : 'start', {}, a.id);
+    if (b.status === 'suspended') {
+      await db.query(`UPDATE access_accounts SET status='suspended' WHERE environment_id IN (SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1)`, [cid]);
+      for (const u of (await db.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner'`, [cid])).rows) await queueMail(db, u.email, 'site.suspended', { site: client.name, reason: b.reason });
+    }
+    await audit(db, { ...auditFor(a), clientId: cid, action: `client.${b.status}`, details: { reason: b.reason } });
+    return client;
+  });
+
+  // client users (owner manages collaborators; staff manages everyone)
+  app.post('/api/clients/:id/users', async (req) => {
+    const a = me(req);
+    const cid = parse(id, (req.params as any).id);
+    if (!isStaff(a) && !(a.clientId === cid && a.clientRole === 'owner')) throw forbidden();
+    const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']) }), req.body);
+    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role });
+    await audit(db, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role } });
+    return { id: u.id, email: u.email, initialPassword: u.initialPassword };
+  });
+
+  app.put('/api/sites/:siteId/permissions/:userId', async (req) => {
+    const a = me(req);
+    const siteId = parse(id, (req.params as any).siteId), userId = parse(id, (req.params as any).userId);
+    const site = (await db.query(`SELECT * FROM sites WHERE id=$1`, [siteId])).rows[0];
+    if (!site) throw notFound('Site');
+    if (!isStaff(a) && !(a.clientId === site.client_id && a.clientRole === 'owner')) throw forbidden();
+    const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2 AND client_role='collaborator'`, [userId, site.client_id])).rows[0];
+    if (!target) throw notFound('Collaborateur');
+    const b = parse(z.object({ permissions: z.array(z.enum(PERMISSIONS)) }), req.body);
+    await db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3)
+                    ON CONFLICT (user_id, site_id) DO UPDATE SET permissions=EXCLUDED.permissions`, [userId, siteId, JSON.stringify(b.permissions)]);
+    await audit(db, { ...auditFor(a), clientId: site.client_id, action: 'permissions.updated', details: { siteId, userId, permissions: b.permissions } });
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ catalog
+  app.get('/api/catalog', async (req) => {
+    const a = me(req);
+    return [...ctx.packs.values()].map((p) => ({
+      id: p.id, name: p.name, tier: p.tier, modes: p.modes,
+      variants: Object.entries(p.variants).map(([key, v]) => ({ key, label: v.label, default: !!v.default })),
+      branches: branchViews(p).filter((b) => isStaff(a) || b.status === 'managed' || b.status === 'legacy'),
+      presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
+      extensions: p.extensions ?? null,
+    }));
+  });
+
+  // ------------------------------------------------------------------ sites
+  app.get('/api/sites', async (req) => {
+    const a = me(req);
+    const base = `SELECT s.*, c.name AS client_name,
+        COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.name,'slug',e.slug,'status',e.status,'runtime_branch',e.runtime_branch,'domains',e.domains) ORDER BY e.id)
+                  FROM environments e WHERE e.site_id=s.id), '[]') AS environments
+      FROM sites s JOIN clients c ON c.id=s.client_id`;
+    if (isStaff(a)) return (await db.query(`${base} ORDER BY s.id DESC`)).rows;
+    if (a.clientRole === 'owner') return (await db.query(`${base} WHERE s.client_id=$1 ORDER BY s.id DESC`, [a.clientId])).rows;
+    return (await db.query(`${base} JOIN site_permissions sp ON sp.site_id=s.id AND sp.user_id=$1 ORDER BY s.id DESC`, [a.id])).rows;
+  });
+
+  app.post('/api/sites', async (req) => {
+    const a = me(req);
+    const b = parse(z.object({
+      client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
+      runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
+      domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
+      git_repo: z.string().url().optional(), git_branch: z.string().optional(),
+    }), req.body);
+    if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
+    const pack = ctx.packs.get(b.runtime_pack);
+    if (!pack) throw new HttpError(422, 'Technologie inconnue');
+    if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
+    if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
+    const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
+    if (!client) throw notFound('Client');
+    if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
+    const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
+    if (count >= client.max_sites) throw new HttpError(409, `Limite du forfait atteinte (${client.max_sites} sites)`);
+    const site = await db.tx(async (q) => {
+      const slug = slugify(b.name);
+      if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, 'Un site porte déjà ce nom');
+      const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [b.client_id, b.name, slug, b.runtime_pack, b.mode])).rows[0];
+      await audit(q, { ...auditFor(a), clientId: b.client_id, action: 'site.created', details: { name: b.name, pack: b.runtime_pack } });
+      return s;
+    });
+    const env = await createEnvironment(ctx, a, site, client, {
+      name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
+      domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
+    });
+    return { site, environment: env };
+  });
+
+  app.get('/api/sites/:id', async (req) => {
+    const a = me(req);
+    const site = (await db.query(`SELECT s.*, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!site) throw notFound('Site');
+    await assertSitePermission(db, a, site.id, site.client_id, 'view');
+    site.environments = (await db.query(`SELECT * FROM environments WHERE site_id=$1 ORDER BY id`, [site.id])).rows.map(publicEnv);
+    return site;
+  });
+
+  app.post('/api/sites/:id/environments', async (req) => {
+    const a = me(req);
+    const site = (await db.query(`SELECT * FROM sites WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!site) throw notFound('Site');
+    await assertSitePermission(db, a, site.id, site.client_id, 'settings');
+    const b = parse(z.object({ name: z.string().regex(/^[a-z][a-z0-9-]{1,19}$/), clone_from: z.number().int().optional(), git_branch: z.string().optional() }), req.body);
+    const client = (await db.query(`SELECT * FROM clients WHERE id=$1`, [site.client_id])).rows[0];
+    const src = b.clone_from ? (await db.query(`SELECT * FROM environments WHERE id=$1 AND site_id=$2`, [b.clone_from, site.id])).rows[0] : null;
+    const env = await createEnvironment(ctx, a, site, client, {
+      name: b.name, branch: src?.runtime_branch, variant: src?.runtime_variant, settings: src?.settings,
+      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch,
+    });
+    return env;
+  });
+
+  // ------------------------------------------------------------------ environments
+  app.get('/api/environments/:id', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    const pack = ctx.packs.get(env.runtime_pack)!;
+    const lastDeployment = (await db.query(`SELECT * FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [env.id])).rows[0] ?? null;
+    const database = (await db.query(`SELECT engine, name, username, created_at FROM databases WHERE environment_id=$1`, [env.id])).rows[0] ?? null;
+    const runtime = branchViews(pack).find((b) => b.branch === env.runtime_branch) ?? null;
+    return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, runtime_pack: env.runtime_pack, pack_name: pack.name,
+      mode: env.mode, runtime, lastDeployment, database,
+      connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } } };
+  });
+
+  app.patch('/api/environments/:id', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
+    const b = parse(z.object({
+      domains: z.array(z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i)).max(20).optional(),
+      git_repo: z.string().url().nullable().optional(), git_branch: z.string().min(1).optional(),
+      sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
+      env_vars: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()).optional(),
+    }), req.body);
+    if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, 'La mise en veille n\'est pas incluse dans le forfait');
+    const sets: string[] = []; const vals: unknown[] = [env.id];
+    for (const [k, v] of Object.entries(b)) { vals.push(k === 'domains' || k === 'env_vars' ? JSON.stringify(v) : v); sets.push(`${k}=$${vals.length}`); }
+    if (!sets.length) return publicEnv(env);
+    const r = (await db.query(`UPDATE environments SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0];
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'environment.updated', details: { fields: Object.keys(b) } });
+    ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
+    return publicEnv(r);
+  });
+
+  app.post('/api/environments/:id/actions/:action', async (req) => {
+    const a = me(req);
+    const action = parse(z.enum(['start', 'stop', 'restart']), (req.params as any).action);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'control');
+    if (env.client_status !== 'active' && action !== 'stop') throw new HttpError(409, 'Client suspendu');
+    if (!env.orchestrator_ref) throw new HttpError(409, 'Environnement jamais déployé : lancez d\'abord un déploiement');
+    const op = await enqueue(db, env.id, action, {}, a.id);
+    return { operationId: op.id };
+  });
+
+  // ------------------------------------------------------------------ settings & revisions
+  app.get('/api/environments/:id/settings', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    const pack = ctx.packs.get(env.runtime_pack)!;
+    const plan = planOf(env);
+    const defs = defaults(pack, plan);
+    const role = a.role;
+    return {
+      groups: pack.schema.groups,
+      settings: pack.schema.settings.map((s) => ({
+        ...s, default: defs[s.key],
+        values: typeof s.values === 'string' && s.values.startsWith('@pack.') ? (pack.extensions?.installed ?? []) : s.values,
+        max: typeof s.max === 'string' && s.max.startsWith('@plan.') ? (plan as any)[s.max.slice(6)] : s.max,
+        editable: levelAllows(role, s.level),
+        value: effectiveSettings(pack, plan, env.settings)[s.key],
+        overridden: s.key in (env.settings ?? {}),
+      })),
+      presets: Object.entries(pack.presets ?? {}).map(([key, v]) => ({ key, label: v.label, settings: v.settings })),
+      runtime: { branch: env.runtime_branch, variant: env.runtime_variant, policy: env.version_policy, pinned_patch: env.pinned_patch },
+    };
+  });
+
+  app.patch('/api/environments/:id/settings', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
+    const pack = ctx.packs.get(env.runtime_pack)!;
+    const b = parse(z.object({ changes: z.record(z.string(), z.unknown()).optional(), preset: z.string().optional(), note: z.string().max(200).optional(), apply: z.boolean().default(true) }), req.body);
+    let changes = b.changes ?? {};
+    if (b.preset) {
+      const p = pack.presets?.[b.preset];
+      if (!p) throw new HttpError(422, 'Préréglage inconnu');
+      changes = { ...p.settings, ...changes };
+    }
+    const valid = validateSettings(pack, planOf(env), a.role, changes);
+    const next: Record<string, unknown> = { ...env.settings };
+    for (const [k, v] of Object.entries(valid)) { if (v === null) delete next[k]; else next[k] = v; }
+    const rev = await saveRevision(ctx, a, env, next, env.runtime_branch, env.runtime_variant, b.note ?? (b.preset ? `Préréglage ${b.preset}` : null));
+    let deployment = null;
+    if (b.apply && env.orchestrator_ref) deployment = await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id });
+    return { revision: rev.number, deployment };
+  });
+
+  app.put('/api/environments/:id/runtime', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
+    const pack = ctx.packs.get(env.runtime_pack)!;
+    const b = parse(z.object({ branch: z.string(), variant: z.string(), policy: z.enum(['track', 'pin']), pinned_patch: z.string().nullable().optional() }), req.body);
+    const view = branchViews(pack).find((v) => v.branch === b.branch);
+    if (!view) throw new HttpError(422, 'Version absente du catalogue');
+    if (view.status === 'candidate' && !isStaff(a)) throw new HttpError(422, 'Version pas encore publiée');
+    if (view.status === 'eol' && !isStaff(a)) throw new HttpError(422, 'Version en fin de vie : dérogation administrateur requise');
+    if (!pack.variants[b.variant]) throw new HttpError(422, 'Variante inconnue');
+    // Safety net before a runtime change (conception: sauvegarde automatique avant changement de version).
+    const backup = (await db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+      [env.id, `Avant passage à ${pack.name} ${b.branch}`, a.id])).rows[0];
+    await enqueue(db, env.id, 'backup', { backupId: backup.id }, a.id);
+    await db.query(`UPDATE environments SET runtime_branch=$2, runtime_variant=$3, version_policy=$4, pinned_patch=$5 WHERE id=$1`,
+      [env.id, b.branch, b.variant, b.policy, b.policy === 'pin' ? b.pinned_patch ?? view.latest_patch ?? null : null]);
+    const rev = await saveRevision(ctx, a, env, env.settings, b.branch, b.variant, `Runtime ${b.branch} (${b.variant})`);
+    const deployment = env.orchestrator_ref ? await createDeployment(ctx, env.id, { trigger: 'runtime', authorId: a.id }) : null;
+    return { revision: rev.number, deployment, warning: view.status === 'legacy' ? 'Version en héritage : plus proposée aux nouveaux sites' : null };
+  });
+
+  app.get('/api/environments/:id/revisions', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    return (await db.query(`SELECT r.*, u.name AS author FROM config_revisions r LEFT JOIN users u ON u.id=r.author_id WHERE environment_id=$1 ORDER BY number DESC LIMIT 50`, [env.id])).rows;
+  });
+
+  app.post('/api/environments/:id/revisions/:number/restore', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
+    const r = (await db.query(`SELECT * FROM config_revisions WHERE environment_id=$1 AND number=$2`, [env.id, parse(id, (req.params as any).number)])).rows[0];
+    if (!r) throw notFound('Révision');
+    await db.query(`UPDATE environments SET runtime_branch=$2, runtime_variant=$3 WHERE id=$1`, [env.id, r.runtime_branch, r.runtime_variant]);
+    const rev = await saveRevision(ctx, a, env, r.settings, r.runtime_branch, r.runtime_variant, `Restauration de la révision ${r.number}`);
+    const deployment = env.orchestrator_ref ? await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id }) : null;
+    return { revision: rev.number, deployment };
+  });
+
+  // ------------------------------------------------------------------ deployments
+  app.get('/api/environments/:id/deployments', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    return (await db.query(`SELECT d.*, u.name AS author FROM deployments d LEFT JOIN users u ON u.id=d.author_id WHERE environment_id=$1 ORDER BY number DESC LIMIT 100`, [env.id])).rows;
+  });
+
+  app.post('/api/environments/:id/deployments', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'deploy');
+    if (env.client_status !== 'active') throw new HttpError(409, 'Client suspendu');
+    const b = parse(z.object({ git_ref: z.string().max(100).optional() }), req.body ?? {});
+    const dep = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id, gitRef: b.git_ref ?? null });
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.requested', details: { number: dep.number, ref: b.git_ref } });
+    return dep;
+  });
+
+  app.get('/api/deployments/:id', async (req) => {
+    const a = me(req);
+    const dep = (await db.query(`SELECT d.*, u.name AS author FROM deployments d LEFT JOIN users u ON u.id=d.author_id WHERE d.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!dep) throw notFound('Déploiement');
+    await envFor(db, a, dep.environment_id, 'view');
+    dep.steps = (await db.query(`SELECT * FROM deployment_steps WHERE deployment_id=$1 ORDER BY position`, [dep.id])).rows;
+    return dep;
+  });
+
+  app.get('/api/deployments/:id/logs', async (req) => {
+    const a = me(req);
+    const depId = parse(id, (req.params as any).id);
+    const dep = (await db.query(`SELECT environment_id FROM deployments WHERE id=$1`, [depId])).rows[0];
+    if (!dep) throw notFound('Déploiement');
+    await envFor(db, a, dep.environment_id, 'logs');
+    const after = Number((req.query as any).after ?? 0);
+    return (await db.query(`SELECT id, step, level, line, at FROM deployment_logs WHERE deployment_id=$1 AND id>$2 ORDER BY id LIMIT 2000`, [depId, after])).rows;
+  });
+
+  app.post('/api/deployments/:id/cancel', async (req) => {
+    const a = me(req);
+    const dep = (await db.query(`SELECT * FROM deployments WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!dep) throw notFound('Déploiement');
+    const env = await envFor(db, a, dep.environment_id, 'deploy');
+    if (!['queued', 'running'].includes(dep.status)) throw new HttpError(409, 'Déploiement déjà terminé');
+    await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE id=$1`, [dep.id]);
+    if (dep.status === 'queued') await db.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE kind='deploy' AND status='queued' AND (payload->>'deploymentId')::int=$1`, [dep.id]);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.cancelled', details: { number: dep.number } });
+    ctx.bus.publish({ type: 'deployment.updated', clientId: env.client_id, environmentId: env.id, deploymentId: dep.id, data: { status: 'cancelled' } });
+    return { ok: true };
+  });
+
+  app.post('/api/deployments/:id/rollback', async (req) => {
+    const a = me(req);
+    const target = (await db.query(`SELECT * FROM deployments WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!target) throw notFound('Déploiement');
+    const env = await envFor(db, a, target.environment_id, 'deploy');
+    if (target.status !== 'succeeded' || !target.image_tag) throw new HttpError(409, 'Seul un déploiement réussi peut servir de retour arrière');
+    const kept = (await db.query(`SELECT id FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 10`, [env.id])).rows.map((r) => r.id);
+    if (!kept.includes(target.id)) throw new HttpError(409, 'Image expirée (seules les 10 dernières sont conservées)');
+    const dep = await createDeployment(ctx, env.id, { trigger: 'rollback', authorId: a.id, rollbackOf: target.id, imageTag: target.image_tag, gitRef: target.git_ref });
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.rollback_requested', details: { to: target.number } });
+    return { ...dep, warning: 'La base de données n\'est pas remontée automatiquement. Restaurez une sauvegarde si nécessaire.' };
+  });
+
+  // ------------------------------------------------------------------ journal (unified environment timeline)
+  app.get('/api/environments/:id/journal', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    return (await db.query(`SELECT ev.id, ev.at, ev.action, ev.details, ev.ip, u.name AS actor, imp.name AS impersonator
+                               FROM audit_events ev LEFT JOIN users u ON u.id=ev.actor_id LEFT JOIN users imp ON imp.id=ev.impersonator_id
+                              WHERE ev.environment_id=$1 AND ev.at > now() - interval '12 months' ORDER BY ev.id DESC LIMIT 300`, [env.id])).rows;
+  });
+
+  // ------------------------------------------------------------------ database
+  app.post('/api/environments/:id/database/reset-password', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'database');
+    const d = (await db.query(`SELECT * FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    if (!d) throw notFound('Base de données');
+    const pw = randomPassword(24);
+    await ctx.agent.createDatabase(d.name, d.username, pw);
+    await db.query(`UPDATE databases SET password_enc=$2 WHERE id=$1`, [d.id, encryptSecret(ctx.cfg.appKey, pw)]);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'database.password_reset' });
+    return { username: d.username, password: pw, shownOnce: true };
+  });
+
+  // ------------------------------------------------------------------ backups
+  app.get('/api/environments/:id/backups', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'backups.read');
+    return (await db.query(`SELECT b.*, u.name AS author FROM backups b LEFT JOIN users u ON u.id=b.created_by WHERE environment_id=$1 ORDER BY id DESC LIMIT 100`, [env.id])).rows;
+  });
+
+  app.post('/api/environments/:id/backups', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'backups.read');
+    const b = parse(z.object({ note: z.string().max(200).optional() }), req.body ?? {});
+    const backup = (await db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'manual',$2,$3) RETURNING *`, [env.id, b.note ?? null, a.id])).rows[0];
+    await enqueue(db, env.id, 'backup', { backupId: backup.id }, a.id);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.requested', details: { id: backup.id } });
+    return backup;
+  });
+
+  app.post('/api/backups/:id/restore', async (req) => {
+    const a = me(req);
+    const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!b) throw notFound('Sauvegarde');
+    const env = await envFor(db, a, b.environment_id, 'backups.restore');
+    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
+    const op = await enqueue(db, env.id, 'restore', { backupId: b.id }, a.id);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.restore_requested', details: { id: b.id } });
+    return { operationId: op.id };
+  });
+
+  // ------------------------------------------------------------------ operations (for live status widgets)
+  app.get('/api/environments/:id/operations', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
+    return (await db.query(`SELECT id, kind, status, error, created_at, started_at, finished_at FROM operations WHERE environment_id=$1 ORDER BY id DESC LIMIT 30`, [env.id])).rows;
+  });
+
+  // ------------------------------------------------------------------ audit (staff)
+  app.get('/api/audit', async (req) => {
+    requireStaff(me(req));
+    return (await db.query(`SELECT ev.*, u.email AS actor_email, imp.email AS impersonator_email, c.name AS client_name
+                               FROM audit_events ev LEFT JOIN users u ON u.id=ev.actor_id LEFT JOIN users imp ON imp.id=ev.impersonator_id
+                               LEFT JOIN clients c ON c.id=ev.client_id ORDER BY ev.id DESC LIMIT 500`)).rows;
+  });
+}
+
+// ---------------------------------------------------------------------------
+function setCookie(reply: FastifyReply, token: string, hours: number) {
+  reply.setCookie(SESSION_COOKIE, token, { path: '/', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', maxAge: hours * 3600 });
+}
+
+function publicEnv(e: any) {
+  const { env_vars, ...rest } = e;
+  return { ...rest, env_vars: Object.fromEntries(Object.keys(env_vars ?? {}).map((k) => [k, '••••'])) };
+}
+
+async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
+  if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, 'Adresse déjà utilisée');
+  const initialPassword = randomPassword(16);
+  const row = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [u.email, u.name, await hashPassword(initialPassword), u.role, u.clientId, u.clientRole])).rows[0];
+  await queueMail(q, u.email, 'account.invitation', { name: u.name, link: '(lien de définition du mot de passe — à brancher)' });
+  return { ...row, initialPassword };
+}
+
+async function saveRevision(ctx: Ctx, a: Actor, env: any, settings: Record<string, unknown>, branch: string, variant: string, note: string | null) {
+  return ctx.db.tx(async (q) => {
+    await q.query(`UPDATE environments SET settings=$2 WHERE id=$1`, [env.id, JSON.stringify(settings)]);
+    const n = Number((await q.query(`SELECT COALESCE(MAX(number),0)+1 AS n FROM config_revisions WHERE environment_id=$1`, [env.id])).rows[0].n);
+    const r = (await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [env.id, n, JSON.stringify(settings), branch, variant, a.id, note])).rows[0];
+    await audit(q, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'config.revision', details: { number: n, note } });
+    ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
+    return r;
+  });
+}
+
+async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: {
+  name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
+  domain?: string; git_repo?: string | null; git_branch?: string | null;
+}) {
+  const pack = ctx.packs.get(site.runtime_pack)!;
+  const views = branchViews(pack);
+  const branch = o.branch ?? views.find((v) => v.isDefault)?.branch;
+  const view = views.find((v) => v.branch === branch);
+  if (!view || (view.status !== 'managed' && !isStaff(a))) throw new HttpError(422, 'Version non proposée pour un nouveau site');
+  const variant = o.variant ?? Object.entries(pack.variants).find(([, v]) => v.default)![0];
+  if (!pack.variants[variant]) throw new HttpError(422, 'Variante inconnue');
+  const plan = (await ctx.db.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
+  let settings = o.settings ?? {};
+  if (o.preset) {
+    const p = pack.presets?.[o.preset];
+    if (!p) throw new HttpError(422, 'Préréglage inconnu');
+    settings = validateSettings(pack, planOf(plan), 'superadmin', p.settings);
+  }
+  const slug = `${client.slug}-${site.slug}-${o.name}`.slice(0, 60);
+  const env = await ctx.db.tx(async (q) => {
+    if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, 'Environnement déjà existant');
+    const e = (await q.query(
+      `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9) RETURNING *`,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings)])).rows[0];
+    await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
+      [e.id, JSON.stringify(settings), branch, variant, a.id]);
+    // Primary file account (password shown once, see access routes for reset).
+    await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, is_primary, created_by) VALUES ($1,'sftp',$2,'Compte principal',TRUE,$3)`,
+      [e.id, slug.slice(0, 32), a.id]);
+    await audit(q, { ...auditFor(a), clientId: client.id, environmentId: e.id, action: 'environment.created', details: { name: o.name, runtime: `${pack.id} ${branch} ${variant}` } });
+    return e;
+  });
+  if (pack.id === 'php') {
+    const dbName = `gsm_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
+    const user = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
+    const pw = randomPassword(24);
+    await ctx.agent.createDatabase(dbName, user, pw);
+    await ctx.db.query(`INSERT INTO databases (environment_id, name, username, password_enc) VALUES ($1,$2,$3,$4)`, [env.id, dbName, user, encryptSecret(ctx.cfg.appKey, pw)]);
+    await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`,
+      [env.id, JSON.stringify({ DB_HOST: 'mariadb', DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
+  }
+  const deployment = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id });
+  const fresh = (await ctx.db.query(`SELECT * FROM environments WHERE id=$1`, [env.id])).rows[0];
+  return { ...publicEnv(fresh), firstDeployment: deployment.id };
+}

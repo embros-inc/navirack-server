@@ -1,0 +1,253 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer, flushOutbox } from './services/mail.js';
+import { workOnce } from './services/operations.js';
+import { branchViews, buildArtifacts, validateSettings } from './packs.js';
+import { maskSecrets } from './lib/core.js';
+
+const orch = new FakeOrchestrator();
+const agent = new FakeAgent();
+const mailer = new LogMailer();
+let app: Awaited<ReturnType<typeof buildApp>>['app'];
+let ctx: Awaited<ReturnType<typeof buildApp>>['ctx'];
+
+async function drain() { for (let i = 0; i < 50 && (await workOnce(ctx)) > 0; i++); }
+
+function agentFor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) => {
+    const r = await app.inject({ method: method as any, url, payload: payload as any, headers: { cookie, ...headers } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+
+const admin = agentFor();
+const owner = agentFor();
+const other = agentFor();
+const collab = agentFor();
+let clientA: any, clientB: any, site: any, envId: number, ownerPassword: string;
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret' }, orch, agent, mailer, pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  expect((await admin.login('admin@gsm.test', 'admin-password-123')).status).toBe(200);
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('catalogue des runtimes', () => {
+  it('garde les 3 dernières branches PHP et Node, la 8.5 par défaut, la 8.6 marquée nouvelle', () => {
+    const php = branchViews(ctx.packs.get('php')!, new Date('2026-11-28'));
+    expect(php.filter((b) => b.status === 'managed').map((b) => b.branch)).toEqual(['8.6', '8.5', '8.4']);
+    expect(php.find((b) => b.isDefault)?.branch).toBe('8.5');
+    expect(php.find((b) => b.branch === '8.6')?.isNew).toBe(true);
+    expect(php.find((b) => b.branch === '8.3')?.status).toBe('legacy');
+    expect(branchViews(ctx.packs.get('php')!, new Date('2027-01-02')).find((b) => b.branch === '8.2')?.status).toBe('eol');
+    const node = branchViews(ctx.packs.get('node')!, new Date('2026-11-28'));
+    expect(node.filter((b) => b.status === 'managed').map((b) => b.branch)).toEqual(['26', '24', '22']);
+  });
+
+  it('valide les paramètres selon le schéma, le forfait et le niveau', () => {
+    const php = ctx.packs.get('php')!;
+    const plan = { php_memory_max: '512M', memory_mb: 1024, cpu_limit: 1, disk_mb: 10000 };
+    expect(validateSettings(php, plan, 'client', { 'php.memory_limit': '512m' })).toEqual({ 'php.memory_limit': '512M' });
+    expect(() => validateSettings(php, plan, 'client', { 'php.memory_limit': '1G' })).toThrow();
+    expect(() => validateSettings(php, plan, 'client', { 'php.disable_functions': '' })).toThrow();
+    expect(() => validateSettings(php, plan, 'client', { 'php.extensions': ['ffi'] })).toThrow();
+    expect(() => validateSettings(php, plan, 'client', { 'php.upload_max_filesize': '128M', 'php.post_max_size': '64M' })).toThrow();
+    const art = buildArtifacts(php, plan, { runtime_branch: '8.5', runtime_variant: 'ols', version_policy: 'track', pinned_patch: null, settings: { 'php.memory_limit': '384M' }, env_vars: {} });
+    expect(art.iniFile!.content).toContain('memory_limit = 384M');
+    expect(art.iniFile!.content).toContain('extension=redis');
+    expect(art.dockerfile).toContain('lsphp85');
+    const node = buildArtifacts(ctx.packs.get('node')!, plan, { runtime_branch: '24', runtime_variant: 'slim', version_policy: 'pin', pinned_patch: '24.20.0', settings: { 'node.package_manager': 'pnpm' }, env_vars: {} });
+    expect(node.dockerfile).toContain('FROM node:24.20.0-slim');
+    expect(node.dockerfile).toContain('pnpm install --frozen-lockfile');
+  });
+
+  it('masque les secrets dans les journaux', () => {
+    expect(maskSecrets('DB_PASSWORD=hunter2 ok', [])).toBe('DB_PASSWORD=•••• ok');
+    expect(maskSecrets('clone https://bot:tok123@git.example.com/r.git')).toContain('bot:••••@');
+    expect(maskSecrets('value s3cr3t-value here', ['s3cr3t-value'])).toBe('value •••• here');
+  });
+});
+
+describe('parcours MVP de bout en bout', () => {
+  it("l'administrateur crée deux clients avec leur propriétaire", async () => {
+    const plans = (await admin.call('GET', '/api/plans')).body;
+    const pro = plans.find((p: any) => p.name === 'Pro');
+    const a = await admin.call('POST', '/api/clients', { name: 'Boulangerie Kouadio', plan_id: pro.id, owner: { name: 'Awa', email: 'awa@client-a.test' } });
+    expect(a.status).toBe(200);
+    clientA = a.body.client; ownerPassword = a.body.initialPassword;
+    const b = await admin.call('POST', '/api/clients', { name: 'Garage Bamba', plan_id: pro.id, owner: { name: 'Moussa', email: 'moussa@client-b.test' } });
+    clientB = b.body.client;
+    expect((await owner.login('awa@client-a.test', ownerPassword)).status).toBe(200);
+    expect((await other.login('moussa@client-b.test', b.body.initialPassword)).status).toBe(200);
+    await flushOutbox(ctx.db, mailer);
+    expect(mailer.sent.some((m) => m.to === 'awa@client-a.test' && !m.text.includes(ownerPassword))).toBe(true);
+  });
+
+  it('le propriétaire crée un site WordPress : environnement, base, compte SFTP et premier déploiement', async () => {
+    const r = await owner.call('POST', '/api/sites', { client_id: clientA.id, name: 'Site vitrine', runtime_pack: 'php', mode: 'files', preset: 'wordpress', domain: 'boulangerie-kouadio.ci' });
+    expect(r.status).toBe(200);
+    site = r.body.site; envId = r.body.environment.id;
+    expect(r.body.environment.env_vars.DB_PASSWORD).toBe('••••');
+    await drain();
+    const env = (await owner.call('GET', `/api/environments/${envId}`)).body;
+    expect(env.status).toBe('running');
+    expect(env.runtime_branch).toBe('8.5');
+    expect(env.database.name).toMatch(/^gsm_/);
+    expect(env.lastDeployment.status).toBe('succeeded');
+    const dep = (await owner.call('GET', `/api/deployments/${env.lastDeployment.id}`)).body;
+    expect(dep.steps.map((s: any) => s.status)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    const logs = (await owner.call('GET', `/api/deployments/${dep.id}/logs`)).body;
+    expect(logs.some((l: any) => /Contrôle de santé/.test(l.line))).toBe(true);
+    expect(logs.every((l: any) => !l.line.includes('DB_PASSWORD='))).toBe(true);
+  });
+
+  it("un autre client ne voit rien du site (404) et la liste est cloisonnée", async () => {
+    expect((await other.call('GET', `/api/environments/${envId}`)).status).toBe(404);
+    expect((await other.call('GET', `/api/sites/${site.id}`)).status).toBe(404);
+    expect((await other.call('GET', '/api/sites')).body).toHaveLength(0);
+    expect((await other.call('GET', '/api/clients')).status).toBe(403);
+    expect((await owner.call('GET', '/api/sites')).body).toHaveLength(1);
+  });
+
+  it('les paramètres respectent forfait et niveau, créent une révision et redéploient', async () => {
+    const tooBig = await owner.call('PATCH', `/api/environments/${envId}/settings`, { changes: { 'php.memory_limit': '2G' } });
+    expect(tooBig.status).toBe(422);
+    expect(tooBig.body.details['php.memory_limit']).toMatch(/maximum/);
+    expect((await owner.call('PATCH', `/api/environments/${envId}/settings`, { changes: { 'php.expose_php': true } })).status).toBe(422);
+    const ok = await owner.call('PATCH', `/api/environments/${envId}/settings`, { changes: { 'php.memory_limit': '512M', 'php.extensions': ['gd', 'intl', 'mysqli', 'soap'] } });
+    expect(ok.status).toBe(200);
+    expect(ok.body.deployment.trigger).toBe('config');
+    await drain();
+    const s = (await owner.call('GET', `/api/environments/${envId}/settings`)).body;
+    expect(s.settings.find((x: any) => x.key === 'php.memory_limit').value).toBe('512M');
+    expect(s.settings.find((x: any) => x.key === 'php.expose_php').editable).toBe(false);
+    const revs = (await owner.call('GET', `/api/environments/${envId}/revisions`)).body;
+    expect(revs.map((r: any) => r.number)).toEqual([2, 1]);
+    expect((await owner.call('POST', `/api/environments/${envId}/revisions/1/restore`)).status).toBe(200);
+    expect((await owner.call('GET', `/api/environments/${envId}/revisions`)).body[0].note).toBe('Restauration de la révision 1');
+  });
+
+  it('un déploiement échoué laisse le site en ligne ; retour arrière vers une version réussie', async () => {
+    await drain();
+    orch.failNext = true;
+    const d = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
+    await drain();
+    expect((await owner.call('GET', `/api/deployments/${d.body.id}`)).body.status).toBe('failed');
+    expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('running');
+    await flushOutbox(ctx.db, mailer);
+    expect(mailer.sent.some((m) => /Échec du déploiement/.test(m.subject))).toBe(true);
+    const list = (await owner.call('GET', `/api/environments/${envId}/deployments`)).body;
+    const good = list.find((x: any) => x.status === 'succeeded');
+    const rb = await owner.call('POST', `/api/deployments/${good.id}/rollback`);
+    expect(rb.status).toBe(200);
+    expect(rb.body.warning).toMatch(/base de données/);
+    await drain();
+    expect((await owner.call('GET', `/api/deployments/${rb.body.id}`)).body.status).toBe('succeeded');
+    expect((await owner.call('POST', `/api/deployments/${d.body.id}/rollback`)).status).toBe(409);
+  });
+
+  it("un seul déploiement à la fois : le plus récent annule ceux en attente", async () => {
+    const d1 = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
+    const d2 = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
+    expect((await owner.call('GET', `/api/deployments/${d1.body.id}`)).body.status).toBe('cancelled');
+    await drain();
+    expect((await owner.call('GET', `/api/deployments/${d2.body.id}`)).body.status).toBe('succeeded');
+  });
+
+  it('démarrer / arrêter un environnement', async () => {
+    await owner.call('POST', `/api/environments/${envId}/actions/stop`);
+    await drain();
+    expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('stopped');
+    await owner.call('POST', `/api/environments/${envId}/actions/start`);
+    await drain();
+    expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('running');
+  });
+
+  it('changement de version PHP : sauvegarde préalable puis redéploiement', async () => {
+    const r = await owner.call('PUT', `/api/environments/${envId}/runtime`, { branch: '8.4', variant: 'fpm', policy: 'track' });
+    expect(r.status).toBe(200);
+    await drain();
+    const backups = (await owner.call('GET', `/api/environments/${envId}/backups`)).body;
+    expect(backups[0].kind).toBe('pre-change');
+    expect(backups[0].status).toBe('succeeded');
+    const env = (await owner.call('GET', `/api/environments/${envId}`)).body;
+    expect([env.runtime_branch, env.runtime_variant, env.status]).toEqual(['8.4', 'fpm', 'running']);
+  });
+
+  it('collaborateur : ne voit que les sites autorisés, selon ses droits', async () => {
+    const u = await owner.call('POST', `/api/clients/${clientA.id}/users`, { name: 'Prestataire', email: 'dev@agence.test', client_role: 'collaborator' });
+    expect(u.status).toBe(200);
+    await collab.login('dev@agence.test', u.body.initialPassword);
+    expect((await collab.call('GET', `/api/environments/${envId}`)).status).toBe(404);
+    await owner.call('PUT', `/api/sites/${site.id}/permissions/${u.body.id}`, { permissions: ['view', 'logs'] });
+    expect((await collab.call('GET', `/api/environments/${envId}`)).status).toBe(200);
+    expect((await collab.call('POST', `/api/environments/${envId}/deployments`, {})).status).toBe(403);
+  });
+
+  it('comptes SFTP/SSH : création, passerelles, verrouillage après échecs, configuration du conteneur', async () => {
+    const c = await owner.call('POST', `/api/environments/${envId}/access`, { kind: 'ssh', label: 'Prestataire', root_path: '/', permission: 'rw' });
+    expect(c.status).toBe(200);
+    const { username } = c.body.account; const password = c.body.password;
+    expect(c.body.connection.command).toBe(`ssh ${username}@ssh.localhost`);
+    const hook = (url: string, payload: unknown, secret = 'test-secret') => app.inject({ method: 'POST', url, payload: payload as any, headers: { 'x-gsm-hook-secret': secret } });
+    expect((await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from(password).toString('base64') }, 'bad')).statusCode).toBe(401);
+    const ok = await hook('/hooks/containerssh/password', { username, remoteAddress: '203.0.113.9:51234', passwordBase64: Buffer.from(password).toString('base64') });
+    expect(ok.json().success).toBe(true);
+    const cfg = (await hook('/hooks/containerssh/config', { username })).json();
+    expect(cfg.config.docker.execution.container.image).toBe('gsm/tools-php:8.4');
+    expect(cfg.config.docker.execution.host.capdrop).toEqual(['ALL']);
+    const sftp = await hook('/hooks/sftpgo/auth', { username, password, ip: '203.0.113.9', protocol: 'SSH' });
+    expect(sftp.statusCode).toBe(200);
+    expect(sftp.json().filters.denied_protocols).toContain('FTP');
+    for (let i = 0; i < 5; i++) await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from('wrong').toString('base64') });
+    expect((await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from(password).toString('base64') })).json().success).toBe(false);
+    const view = (await owner.call('GET', `/api/environments/${envId}/access`)).body;
+    expect(view.sessions.some((s: any) => s.reason.includes('verrouillé'))).toBe(true);
+    expect(view.accounts.every((a: any) => a.password_hash === undefined)).toBe(true);
+    const sftpOnly = (await owner.call('GET', `/api/environments/${envId}/access`)).body.accounts.find((a: any) => a.is_primary);
+    expect((await hook('/hooks/containerssh/password', { username: sftpOnly.username, passwordBase64: 'eA==' })).json().success).toBe(false);
+  });
+
+  it('sauvegarde manuelle puis restauration avec instantané de sécurité', async () => {
+    const b = await owner.call('POST', `/api/environments/${envId}/backups`, { note: 'avant refonte' });
+    await drain();
+    const r = await owner.call('POST', `/api/backups/${b.body.id}/restore`);
+    expect(r.status).toBe(200);
+    await drain();
+    const list = (await owner.call('GET', `/api/environments/${envId}/backups`)).body;
+    expect(list[0].note).toMatch(/Avant restauration/);
+    const journal = (await owner.call('GET', `/api/environments/${envId}/journal`)).body;
+    expect(journal.some((e: any) => e.action === 'backup.restored')).toBe(true);
+  });
+
+  it('suspension du client : sites arrêtés, accès coupés, journal et mail', async () => {
+    const s = await admin.call('POST', `/api/clients/${clientA.id}/status`, { status: 'suspended', reason: 'Impayé' });
+    expect(s.status).toBe(200);
+    await drain();
+    expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('stopped');
+    expect((await owner.call('POST', `/api/environments/${envId}/deployments`, {})).status).toBe(409);
+    const audit = (await admin.call('GET', '/api/audit')).body;
+    expect(audit.some((e: any) => e.action === 'client.suspended')).toBe(true);
+  });
+
+  it("impersonation journalisée et limitée au personnel", async () => {
+    const users = (await admin.call('GET', `/api/clients/${clientB.id}`)).body.users;
+    const imp = agentFor();
+    await imp.login('admin@gsm.test', 'admin-password-123');
+    expect((await imp.call('POST', `/api/auth/impersonate/${users[0].id}`)).status).toBe(200);
+    const meImp = (await imp.call('GET', '/api/me')).body;
+    expect(meImp.email).toBe('moussa@client-b.test');
+    expect(meImp.impersonatorId).toBeTruthy();
+    expect((await imp.call('POST', '/api/auth/stop-impersonation')).status).toBe(200);
+    expect((await imp.call('GET', '/api/me')).body.role).toBe('superadmin');
+    expect((await other.call('POST', `/api/auth/impersonate/${users[0].id}`)).status).toBe(403);
+  });
+});

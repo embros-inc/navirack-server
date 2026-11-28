@@ -1,0 +1,57 @@
+id: php
+name: PHP
+tier: managed
+upstream:
+  eol_product: php
+  image: php
+policy:
+  keep_branches: 3
+  only_lts: false
+# Snapshot of upstream state on 2026-11-28 (null = unknown, filled by the daily catalog sync from endoflife.date).
+# Release dates of 8.5 and older and EOL of 8.3+ are taken from the PHP support policy (2 + 2 years, end of calendar year).
+branches:
+  - { branch: "8.6", latest_patch: "8.6.0", released_at: "2026-11-19", eol_at: "2030-12-31" }
+  - { branch: "8.5", latest_patch: "8.5.12", released_at: "2025-11-20", eol_at: "2029-12-31", default: true }
+  - { branch: "8.4", latest_patch: null, released_at: "2024-11-21", eol_at: "2028-12-31" }
+  - { branch: "8.3", latest_patch: null, released_at: "2023-11-23", eol_at: "2027-12-31" }
+  - { branch: "8.2", latest_patch: null, released_at: "2022-12-08", eol_at: "2026-12-31" }
+variants:
+  ols:
+    label: OpenLiteSpeed + LSPHP
+    dockerfile: images/Dockerfile.ols.tpl
+    default: true
+    ini_path: /usr/local/lsws/lsphp{{branch_nodot}}/etc/php/{{branch}}/mods-available/99-gsm.ini
+  fpm:
+    label: Nginx + PHP-FPM
+    dockerfile: images/Dockerfile.fpm.tpl
+    ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
+modes: [files, git]
+contract:
+  port_env: PORT
+  default_port: 8080
+  user: www-data
+  persistent_paths: [/var/www/html]
+  stop_signal: SIGTERM
+  healthcheck: { path: /, expect: [200, 301, 302] }
+detect:
+  files: [composer.json, wp-config.php, index.php]
+  version_from: ["composer.json#require.php"]
+ecosystem: packagist
+# Extensions installed in every image of this pack (superset); each environment enables its own subset.
+extensions:
+  installed: [bcmath, bz2, calendar, exif, gd, gmp, imagick, intl, ldap, mbstring, memcached, mysqli, opcache, pdo_mysql, pdo_pgsql, pgsql, redis, soap, sodium, xsl, zip]
+  default_enabled: [bcmath, exif, gd, imagick, intl, mbstring, mysqli, opcache, pdo_mysql, redis, sodium, zip]
+  admin_only: [ldap]
+presets:
+  wordpress:
+    label: WordPress standard
+    settings: { php.memory_limit: 256M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 120 }
+  woocommerce:
+    label: WooCommerce
+    settings: { php.memory_limit: 512M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 180, php.max_input_vars: 5000 }
+  elementor:
+    label: Elementor lourd
+    settings: { php.memory_limit: 512M, php.max_execution_time: 300, php.max_input_vars: 10000 }
+  laravel:
+    label: Laravel
+    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false }

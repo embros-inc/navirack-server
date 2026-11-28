@@ -1,0 +1,260 @@
+import type { Queryable } from '../db/index.js';
+import type { Ctx } from '../app-context.js';
+import { planOf } from '../app-context.js';
+import { audit, HttpError, maskSecrets } from '../lib/core.js';
+import { buildArtifacts } from '../packs.js';
+import { envRecipients, queueMail } from './mail.js';
+
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore';
+
+export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
+  const { rows } = await q.query(
+    `INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES ($1,$2,$3,$4) RETURNING *`,
+    [envId, kind, JSON.stringify(payload), by]);
+  return rows[0];
+}
+
+export const DEPLOY_STEPS = ['Préparation', 'Construction et déploiement', 'Contrôle de santé', 'Finalisation'];
+
+/** Creates a deployment record (+ its steps) and queues it. A newer deployment cancels queued older ones. */
+export async function createDeployment(ctx: Ctx, envId: number, opts: {
+  trigger: string; authorId: number | null; gitRef?: string | null; rollbackOf?: number | null; imageTag?: string | null;
+}) {
+  return ctx.db.tx(async (q) => {
+    const env = (await q.query(`SELECT * FROM environments WHERE id=$1 FOR UPDATE`, [envId])).rows[0];
+    if (env.deploy_frozen) throw new HttpError(409, 'Déploiements gelés pendant un incident de sécurité ou un nettoyage');
+    const cancelled = await q.query(
+      `UPDATE deployments SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued' RETURNING id`, [envId]);
+    if (cancelled.rows.length) {
+      await q.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND kind='deploy' AND status='queued'`, [envId]);
+    }
+    const num = Number((await q.query(`SELECT COALESCE(MAX(number),0)+1 AS n FROM deployments WHERE environment_id=$1`, [envId])).rows[0].n);
+    const dep = (await q.query(
+      `INSERT INTO deployments (environment_id, number, trigger, author_id, git_ref, rollback_of, image_tag)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [envId, num, opts.trigger, opts.authorId, opts.gitRef ?? env.git_branch ?? null, opts.rollbackOf ?? null, opts.imageTag ?? null])).rows[0];
+    for (const [i, name] of DEPLOY_STEPS.entries()) {
+      await q.query(`INSERT INTO deployment_steps (deployment_id, position, name) VALUES ($1,$2,$3)`, [dep.id, i + 1, name]);
+    }
+    await enqueue(q, envId, 'deploy', { deploymentId: dep.id }, opts.authorId);
+    return dep;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Worker
+// ---------------------------------------------------------------------------
+/** Claims and runs at most one queued operation per environment that has nothing running. Returns the count run. */
+export async function workOnce(ctx: Ctx): Promise<number> {
+  const { rows } = await ctx.db.query(
+    `SELECT o.* FROM operations o
+      WHERE o.status='queued'
+        AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.environment_id=o.environment_id AND r.status='running')
+        AND o.id = (SELECT MIN(id) FROM operations x WHERE x.environment_id=o.environment_id AND x.status='queued')
+      ORDER BY o.id LIMIT 5`);
+  let ran = 0;
+  for (const op of rows) {
+    try {
+      const claimed = await ctx.db.query(
+        `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`, [op.id]);
+      if (!claimed.rows.length) continue;
+    } catch {
+      continue; // unique index: another operation of this environment just started
+    }
+    ran++;
+    try {
+      await runOperation(ctx, op);
+      await ctx.db.query(`UPDATE operations SET status='succeeded', finished_at=now() WHERE id=$1`, [op.id]);
+    } catch (e) {
+      await ctx.db.query(`UPDATE operations SET status='failed', finished_at=now(), error=$2 WHERE id=$1`, [op.id, String((e as Error).message).slice(0, 1000)]);
+    }
+  }
+  return ran;
+}
+
+async function envRow(ctx: Ctx, envId: number) {
+  return (await ctx.db.query(
+    `SELECT e.*, s.client_id, s.runtime_pack, s.slug AS site_slug, s.name AS site_name, c.slug AS client_slug, c.orchestrator_ref AS project_ref,
+            p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days
+       FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
+      WHERE e.id=$1`, [envId])).rows[0];
+}
+
+async function setEnvStatus(ctx: Ctx, env: any, status: string) {
+  await ctx.db.query(`UPDATE environments SET status=$2 WHERE id=$1`, [env.id, status]);
+  ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id, data: { status } });
+}
+
+async function runOperation(ctx: Ctx, op: any) {
+  const env = await envRow(ctx, op.environment_id);
+  switch (op.kind as OpKind) {
+    case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
+    case 'start':
+    case 'stop':
+    case 'restart': {
+      if (!env.orchestrator_ref) throw new Error('environnement jamais déployé');
+      await ctx.orch[op.kind as 'start' | 'stop' | 'restart'](env.orchestrator_ref);
+      await setEnvStatus(ctx, env, op.kind === 'stop' ? 'stopped' : 'running');
+      await audit(ctx.db, { actorId: op.requested_by, clientId: env.client_id, environmentId: env.id, action: `environment.${op.kind}` });
+      return;
+    }
+    case 'backup': return runBackup(ctx, env, op.payload.backupId);
+    case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
+  }
+}
+
+// ---------- deployment ----------
+async function log(ctx: Ctx, env: any, depId: number, step: number, line: string, level = 'info', secrets: string[] = []) {
+  const masked = maskSecrets(line, secrets);
+  const { rows } = await ctx.db.query(
+    `INSERT INTO deployment_logs (deployment_id, step, level, line) VALUES ($1,$2,$3,$4) RETURNING id, at`, [depId, step, level, masked]);
+  ctx.bus.publish({ type: 'deployment.log', clientId: env.client_id, environmentId: env.id, deploymentId: depId,
+    data: { id: rows[0].id, at: rows[0].at, step, level, line: masked } });
+}
+
+async function setStep(ctx: Ctx, env: any, depId: number, pos: number, status: string) {
+  const ts = status === 'running' ? 'started_at' : 'finished_at';
+  await ctx.db.query(`UPDATE deployment_steps SET status=$3, ${ts}=now() WHERE deployment_id=$1 AND position=$2`, [depId, pos, status]);
+  ctx.bus.publish({ type: 'deployment.updated', clientId: env.client_id, environmentId: env.id, deploymentId: depId, data: { step: pos, status } });
+}
+
+async function setDeployment(ctx: Ctx, env: any, depId: number, fields: Record<string, unknown>) {
+  const keys = Object.keys(fields);
+  await ctx.db.query(`UPDATE deployments SET ${keys.map((k, i) => `${k}=$${i + 2}`).join(', ')} WHERE id=$1`, [depId, ...keys.map((k) => fields[k])]);
+  ctx.bus.publish({ type: 'deployment.updated', clientId: env.client_id, environmentId: env.id, deploymentId: depId, data: fields });
+}
+
+export async function runDeployment(ctx: Ctx, env: any, depId: number) {
+  const dep = (await ctx.db.query(`SELECT * FROM deployments WHERE id=$1`, [depId])).rows[0];
+  if (!dep || dep.status !== 'queued') return;
+  const secrets = Object.values(env.env_vars ?? {}).map(String);
+  const previousStatus = env.status;
+  await setDeployment(ctx, env, depId, { status: 'running', started_at: new Date().toISOString() });
+  await setEnvStatus(ctx, env, 'deploying');
+  let step = 1;
+  const fail = async (msg: string) => {
+    await log(ctx, env, depId, step, msg, 'error', secrets);
+    await setStep(ctx, env, depId, step, 'failed');
+    for (let s = step + 1; s <= DEPLOY_STEPS.length; s++) await setStep(ctx, env, depId, s, 'skipped');
+    await setDeployment(ctx, env, depId, { status: 'failed', finished_at: new Date().toISOString() });
+    // The previous container keeps serving traffic: restore the previous visible status.
+    await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
+    await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
+    for (const to of await envRecipients(ctx.db, env.client_id)) {
+      await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
+    }
+  };
+  try {
+    // 1. Preparation: generate the image definition and runtime configuration from the pack.
+    await setStep(ctx, env, depId, 1, 'running');
+    const pack = ctx.packs.get(env.runtime_pack);
+    if (!pack) return fail(`Pack de runtime « ${env.runtime_pack} » introuvable`);
+    const art = buildArtifacts(pack, planOf(env), env);
+    const imageTag = dep.image_tag ?? art.imageTag;
+    await log(ctx, env, depId, 1, `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
+    if (art.iniFile) await log(ctx, env, depId, 1, `Configuration PHP générée (${art.iniFile.content.split('\n').length - 2} directives)`);
+    if (env.git_repo) await log(ctx, env, depId, 1, `Source : ${env.git_repo} @ ${dep.git_ref ?? env.git_branch ?? 'main'}`);
+    const projectRef = await ctx.orch.ensureProject(env.client_slug, env.project_ref);
+    if (projectRef !== env.project_ref) await ctx.db.query(`UPDATE clients SET orchestrator_ref=$2 WHERE id=$1`, [env.client_id, projectRef]);
+    await setStep(ctx, env, depId, 1, 'succeeded');
+
+    // 2. Build & deploy on the engine, streaming its log.
+    step = 2;
+    await setStep(ctx, env, depId, 2, 'running');
+    const handle = dep.rollback_of && env.orchestrator_ref
+      ? await ctx.orch.rollback(env.orchestrator_ref, imageTag)
+      : await ctx.orch.deploy({
+          environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, imageTag,
+          env: art.env, files: art.iniFile ? [art.iniFile] : [], domains: env.domains ?? [],
+          git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
+          limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
+        });
+    await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
+    await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: imageTag });
+    let seen = 0;
+    const deadline = Date.now() + 30 * 60_000;
+    for (;;) {
+      const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
+      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, 'Déploiement annulé par un utilisateur', 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
+      const d = await ctx.orch.getDeployment(handle.deploymentRef);
+      for (const line of d.logs.slice(seen)) await log(ctx, env, depId, 2, line, /erreur|error/i.test(line) ? 'error' : 'info', secrets);
+      seen = d.logs.length;
+      if (d.status === 'succeeded') { if (d.commitSha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
+      if (d.status === 'failed' || d.status === 'cancelled') return fail('Le moteur a signalé un échec ; la version précédente reste en ligne.');
+      if (Date.now() > deadline) return fail('Délai dépassé (30 min)');
+      if (ctx.pollMs) await new Promise((r) => setTimeout(r, ctx.pollMs));
+    }
+    await setStep(ctx, env, depId, 2, 'succeeded');
+
+    // 3. Health check.
+    step = 3;
+    await setStep(ctx, env, depId, 3, 'running');
+    const st = await ctx.orch.status(handle.resourceRef);
+    if (st !== 'running') return fail(`Contrôle de santé : le conteneur est « ${st} »`);
+    await log(ctx, env, depId, 3, 'Contrôle de santé réussi');
+    await setStep(ctx, env, depId, 3, 'succeeded');
+
+    // 4. Finalize.
+    step = 4;
+    await setStep(ctx, env, depId, 4, 'running');
+    await setDeployment(ctx, env, depId, { status: 'succeeded', finished_at: new Date().toISOString() });
+    await setEnvStatus(ctx, env, 'running');
+    await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: dep.rollback_of ? 'deployment.rollback' : 'deployment.succeeded', details: { number: dep.number, imageTag } });
+    await log(ctx, env, depId, 4, `Déploiement #${dep.number} en ligne`);
+    await setStep(ctx, env, depId, 4, 'succeeded');
+  } catch (e) {
+    await fail(`Erreur interne : ${(e as Error).message}`);
+  }
+}
+
+// ---------- backups ----------
+async function runBackup(ctx: Ctx, env: any, backupId: number) {
+  await ctx.db.query(`UPDATE backups SET status='running' WHERE id=$1`, [backupId]);
+  ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'running' } });
+  const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+  try {
+    const r = await ctx.agent.backup(env.slug, db?.name ?? null);
+    await ctx.db.query(
+      `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(),
+              retain_until = COALESCE(retain_until, now() + ($4 || ' days')::interval) WHERE id=$1`,
+      [backupId, r.snapshotRef, r.sizeBytes, String(env.backup_retention_days)]);
+    ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'succeeded' } });
+  } catch (e) {
+    await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$2 WHERE id=$1`, [backupId, (e as Error).message]);
+    ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'failed' } });
+    for (const to of await envRecipients(ctx.db, env.client_id)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: (e as Error).message });
+    throw e;
+  }
+}
+
+async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null) {
+  const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
+  if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
+  // Safety net: snapshot the current state first (rule: no destructive action without a fresh backup).
+  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+    [env.id, `Avant restauration de la sauvegarde #${backupId}`, by])).rows[0];
+  await runBackup(ctx, env, pre.id);
+  const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null);
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id } });
+}
+
+/** Background loop used by the server process. */
+export function startWorker(ctx: Ctx, intervalMs = 1000) {
+  let stopped = false;
+  const loop = async () => {
+    while (!stopped) {
+      try {
+        const n = await workOnce(ctx);
+        const { flushOutbox } = await import('./mail.js');
+        await flushOutbox(ctx.db, ctx.mailer);
+        if (!n) await new Promise((r) => setTimeout(r, intervalMs));
+      } catch (e) {
+        console.error('worker error', e);
+        await new Promise((r) => setTimeout(r, intervalMs));
+      }
+    }
+  };
+  void loop();
+  return () => { stopped = true; };
+}

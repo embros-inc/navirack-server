@@ -1,0 +1,268 @@
+-- GSM schema v1 (MVP). Idempotent: every statement uses IF NOT EXISTS.
+
+CREATE TABLE IF NOT EXISTS plans (
+  id               SERIAL PRIMARY KEY,
+  name             TEXT NOT NULL UNIQUE,
+  max_sites        INTEGER NOT NULL DEFAULT 5,
+  cpu_limit        NUMERIC NOT NULL DEFAULT 1,
+  memory_mb        INTEGER NOT NULL DEFAULT 512,
+  disk_mb          INTEGER NOT NULL DEFAULT 5120,
+  php_memory_max   TEXT NOT NULL DEFAULT '512M',
+  backup_retention_days INTEGER NOT NULL DEFAULT 14,
+  allow_sleep      BOOLEAN NOT NULL DEFAULT TRUE,
+  mail_per_hour    INTEGER NOT NULL DEFAULT 200,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS clients (
+  id          SERIAL PRIMARY KEY,
+  name        TEXT NOT NULL,
+  slug        TEXT NOT NULL UNIQUE,
+  plan_id     INTEGER NOT NULL REFERENCES plans(id),
+  status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','terminated')),
+  terms_accepted_at TIMESTAMPTZ,
+  terms_version TEXT,
+  orchestrator_ref TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id            SERIAL PRIMARY KEY,
+  email         TEXT NOT NULL UNIQUE,
+  name          TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role          TEXT NOT NULL CHECK (role IN ('superadmin','technician','client')),
+  client_id     INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  client_role   TEXT CHECK (client_role IN ('owner','collaborator')),
+  totp_secret   TEXT,
+  disabled      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((role = 'client') = (client_id IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash      TEXT PRIMARY KEY,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  impersonator_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  ip              TEXT,
+  expires_at      TIMESTAMPTZ NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sites (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  slug         TEXT NOT NULL,
+  runtime_pack TEXT NOT NULL,
+  mode         TEXT NOT NULL CHECK (mode IN ('git','files')),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (client_id, slug)
+);
+
+-- Per-site permissions for client collaborators (owners have all rights on their sites).
+CREATE TABLE IF NOT EXISTS site_permissions (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  site_id     INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  permissions JSONB NOT NULL DEFAULT '[]',
+  PRIMARY KEY (user_id, site_id)
+);
+
+CREATE TABLE IF NOT EXISTS environments (
+  id               SERIAL PRIMARY KEY,
+  site_id          INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
+  slug             TEXT NOT NULL UNIQUE,
+  runtime_branch   TEXT NOT NULL,
+  runtime_variant  TEXT NOT NULL,
+  version_policy   TEXT NOT NULL DEFAULT 'track' CHECK (version_policy IN ('track','pin')),
+  pinned_patch     TEXT,
+  domains          JSONB NOT NULL DEFAULT '[]',
+  status           TEXT NOT NULL DEFAULT 'stopped'
+                   CHECK (status IN ('provisioning','running','stopped','sleeping','deploying','suspended','error')),
+  sleep_after_min  INTEGER,
+  git_repo         TEXT,
+  git_branch       TEXT,
+  settings         JSONB NOT NULL DEFAULT '{}',
+  env_vars         JSONB NOT NULL DEFAULT '{}',
+  orchestrator_ref TEXT,
+  deploy_frozen    BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (site_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS config_revisions (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  number         INTEGER NOT NULL,
+  settings       JSONB NOT NULL,
+  runtime_branch TEXT NOT NULL,
+  runtime_variant TEXT NOT NULL,
+  author_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  note           TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS deployments (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  number         INTEGER NOT NULL,
+  trigger        TEXT NOT NULL CHECK (trigger IN ('push','manual','api','schedule','rollback','config','runtime','security')),
+  author_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  git_ref        TEXT,
+  commit_sha     TEXT,
+  commit_message TEXT,
+  status         TEXT NOT NULL DEFAULT 'queued'
+                 CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
+  image_tag      TEXT,
+  rollback_of    INTEGER REFERENCES deployments(id) ON DELETE SET NULL,
+  orchestrator_ref TEXT,
+  started_at     TIMESTAMPTZ,
+  finished_at    TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS deployment_steps (
+  id            SERIAL PRIMARY KEY,
+  deployment_id INTEGER NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+  position      INTEGER NOT NULL,
+  name          TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','running','succeeded','failed','skipped')),
+  started_at    TIMESTAMPTZ,
+  finished_at   TIMESTAMPTZ,
+  UNIQUE (deployment_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS deployment_logs (
+  id            BIGSERIAL PRIMARY KEY,
+  deployment_id INTEGER NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+  step          INTEGER,
+  level         TEXT NOT NULL DEFAULT 'info',
+  line          TEXT NOT NULL,
+  at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS deployment_logs_dep ON deployment_logs (deployment_id, id);
+
+-- Operation queue. At most one running operation per environment (enforced by the worker + partial unique index).
+CREATE TABLE IF NOT EXISTS operations (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL,
+  payload        JSONB NOT NULL DEFAULT '{}',
+  status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
+  attempts       INTEGER NOT NULL DEFAULT 0,
+  error          TEXT,
+  requested_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at     TIMESTAMPTZ,
+  finished_at    TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS operations_one_running_per_env
+  ON operations (environment_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS operations_queue ON operations (status, id);
+
+CREATE TABLE IF NOT EXISTS access_accounts (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL CHECK (kind IN ('sftp','ssh')),
+  username       TEXT NOT NULL UNIQUE,
+  label          TEXT,
+  password_hash  TEXT,
+  public_keys    JSONB NOT NULL DEFAULT '[]',
+  root_path      TEXT NOT NULL DEFAULT '/',
+  permission     TEXT NOT NULL DEFAULT 'rw' CHECK (permission IN ('ro','rw','rw-nodelete')),
+  expires_at     TIMESTAMPTZ,
+  allowed_ips    JSONB NOT NULL DEFAULT '[]',
+  status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+  is_primary     BOOLEAN NOT NULL DEFAULT FALSE,
+  failed_logins  INTEGER NOT NULL DEFAULT 0,
+  locked_until   TIMESTAMPTZ,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS access_sessions (
+  id             BIGSERIAL PRIMARY KEY,
+  account_id     INTEGER REFERENCES access_accounts(id) ON DELETE SET NULL,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  protocol       TEXT NOT NULL,
+  ip             TEXT,
+  port           INTEGER,
+  success        BOOLEAN NOT NULL,
+  reason         TEXT,
+  at             TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS databases (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL UNIQUE REFERENCES environments(id) ON DELETE CASCADE,
+  engine         TEXT NOT NULL DEFAULT 'mariadb',
+  name           TEXT NOT NULL UNIQUE,
+  username       TEXT NOT NULL UNIQUE,
+  password_enc   TEXT NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS backups (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL CHECK (kind IN ('manual','scheduled','pre-change','evidence')),
+  status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','expired')),
+  snapshot_ref   TEXT,
+  size_bytes     BIGINT,
+  note           TEXT,
+  retain_until   TIMESTAMPTZ,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at    TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id              BIGSERIAL PRIMARY KEY,
+  at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+  actor_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  impersonator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  client_id       INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  environment_id  INTEGER REFERENCES environments(id) ON DELETE SET NULL,
+  action          TEXT NOT NULL,
+  details         JSONB NOT NULL DEFAULT '{}',
+  ip              TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_env ON audit_events (environment_id, id);
+CREATE INDEX IF NOT EXISTS audit_client ON audit_events (client_id, id);
+
+CREATE TABLE IF NOT EXISTS mail_outbox (
+  id          BIGSERIAL PRIMARY KEY,
+  to_address  TEXT NOT NULL,
+  template    TEXT NOT NULL,
+  subject     TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  critical    BOOLEAN NOT NULL DEFAULT FALSE,
+  status      TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed')),
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  error       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at     TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS runtime_branches (
+  pack        TEXT NOT NULL,
+  branch      TEXT NOT NULL,
+  latest_patch TEXT,
+  released_at DATE,
+  eol_at      DATE,
+  lts         BOOLEAN NOT NULL DEFAULT FALSE,
+  status      TEXT NOT NULL CHECK (status IN ('candidate','managed','legacy','eol','retired')),
+  published   BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (pack, branch)
+);
+
+CREATE TABLE IF NOT EXISTS compliance_checks (
+  control_id  TEXT PRIMARY KEY,
+  status      TEXT NOT NULL CHECK (status IN ('pass','fail','na','unknown')),
+  evidence    JSONB NOT NULL DEFAULT '{}',
+  checked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

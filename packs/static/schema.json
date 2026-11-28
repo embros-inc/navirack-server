@@ -1,0 +1,9 @@
+{
+  "groups": ["Publication", "Cache"],
+  "settings": [
+    { "key": "static.root", "label": "Dossier racine", "type": "text", "default": "/", "group": "Publication", "level": "client", "apply": "restart", "target": "server" },
+    { "key": "static.spa", "label": "Application monopage (renvoi vers index.html)", "type": "boolean", "default": false, "group": "Publication", "level": "client", "apply": "restart", "target": "server" },
+    { "key": "static.build_command", "label": "Commande de construction (générateur)", "type": "text", "default": "", "group": "Publication", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "static.cache_assets_days", "label": "Cache des fichiers CSS/JS/images (jours)", "type": "number", "default": 30, "min": 0, "max": 365, "group": "Cache", "level": "client", "apply": "restart", "target": "server" }
+  ]
+}

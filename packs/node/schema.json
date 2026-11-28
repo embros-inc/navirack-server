@@ -1,0 +1,13 @@
+{
+  "groups": ["Construction", "Exécution", "Commun"],
+  "settings": [
+    { "key": "node.package_manager", "label": "Gestionnaire de paquets", "help": "pnpm et Yarn sont installés dans l'image (Corepack n'est plus livré depuis Node 25).", "type": "enum", "default": "npm", "values": ["npm", "pnpm", "yarn"], "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "node.install_command", "label": "Commande d'installation", "type": "text", "default": "", "help": "Vide = choisie selon le gestionnaire (npm ci, pnpm install --frozen-lockfile…).", "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "node.build_command", "label": "Commande de construction", "type": "text", "default": "npm run build", "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "node.start_command", "label": "Commande de démarrage", "type": "text", "default": "npm start", "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "node.env", "label": "NODE_ENV", "type": "enum", "default": "production", "values": ["production", "development"], "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "node.max_old_space_mb", "label": "Mémoire V8 maximale (Mo)", "type": "number", "default": 384, "min": 128, "max": "@plan.memory_mb", "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "node.port", "label": "Port interne", "type": "number", "default": 3000, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" },
+    { "key": "runtime.workers", "label": "Instances", "type": "number", "default": 1, "min": 1, "max": 8, "group": "Commun", "level": "technician", "apply": "restart", "target": "env" }
+  ]
+}

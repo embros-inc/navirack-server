@@ -1,0 +1,66 @@
+import type { Db, Queryable } from './db/index.js';
+import type { Config, EventBus } from './lib/core.js';
+import { forbidden, notFound } from './lib/core.js';
+import type { Pack, PlanLimits } from './packs.js';
+import type { Orchestrator } from './orchestrator.js';
+import type { Mailer } from './services/mail.js';
+import type { Agent } from './agent.js';
+
+export interface Ctx {
+  db: Db;
+  cfg: Config;
+  bus: EventBus;
+  packs: Map<string, Pack>;
+  orch: Orchestrator;
+  mailer: Mailer;
+  agent: Agent;
+  /** Delay between engine polls while a deployment runs (ms). */
+  pollMs: number;
+}
+
+export type Role = 'superadmin' | 'technician' | 'client';
+export interface Actor {
+  id: number; email: string; name: string; role: Role;
+  clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
+  impersonatorId: number | null; ip: string | null;
+}
+
+export const PERMISSIONS = [
+  'view', 'control', 'deploy', 'settings', 'files', 'ssh', 'logs',
+  'backups.read', 'backups.restore', 'database', 'access.manage',
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+export const isStaff = (a: Actor) => a.role === 'superadmin' || a.role === 'technician';
+
+export function requireStaff(a: Actor) { if (!isStaff(a)) throw forbidden(); }
+export function requireSuperadmin(a: Actor) { if (a.role !== 'superadmin') throw forbidden(); }
+
+/** Loads an environment the actor may act on with the given permission, or throws 404/403. */
+export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permission) {
+  const { rows } = await q.query(
+    `SELECT e.*, s.client_id, s.runtime_pack, s.mode, s.name AS site_name, s.slug AS site_slug,
+            c.slug AS client_slug, c.status AS client_status, c.orchestrator_ref AS project_ref,
+            p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days, p.allow_sleep
+       FROM environments e JOIN sites s ON s.id = e.site_id
+       JOIN clients c ON c.id = s.client_id JOIN plans p ON p.id = c.plan_id
+      WHERE e.id = $1`, [envId]);
+  const env = rows[0];
+  if (!env) throw notFound('Environnement');
+  await assertSitePermission(q, a, env.site_id, env.client_id, perm);
+  return env;
+}
+
+export async function assertSitePermission(q: Queryable, a: Actor, siteId: number, clientId: number, perm: Permission) {
+  if (isStaff(a)) return;
+  // A client never learns that another client's resource exists.
+  if (a.clientId !== clientId) throw notFound();
+  if (a.clientRole === 'owner') return;
+  const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
+  const perms: string[] = rows[0]?.permissions ?? [];
+  if (!perms.includes(perm) && !(perm === 'view' && perms.length)) throw rows[0] ? forbidden() : notFound();
+}
+
+export function planOf(env: { php_memory_max: string; memory_mb: number; cpu_limit: number | string; disk_mb: number }): PlanLimits {
+  return { php_memory_max: env.php_memory_max, memory_mb: env.memory_mb, cpu_limit: Number(env.cpu_limit), disk_mb: env.disk_mb };
+}

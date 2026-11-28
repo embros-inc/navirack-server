@@ -1,0 +1,26 @@
+{
+  "groups": ["Ressources PHP", "Envois", "Erreurs", "Régional", "Sessions", "OPcache", "Sécurité", "Commun"],
+  "settings": [
+    { "key": "php.memory_limit", "label": "Mémoire maximale par script", "help": "Augmenter si WordPress affiche « Allowed memory size exhausted ».", "type": "size", "default": "256M", "min": "64M", "max": "@plan.php_memory_max", "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.max_execution_time", "label": "Durée maximale d'un script (s)", "help": "Augmenter pour les imports ou exports longs.", "type": "number", "default": 60, "min": 10, "max": 600, "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.max_input_time", "label": "Durée maximale de réception (s)", "type": "number", "default": 60, "min": 10, "max": 600, "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.max_input_vars", "label": "Nombre maximal de champs de formulaire", "help": "Augmenter si un menu ou une page Elementor ne s'enregistre pas en entier.", "type": "number", "default": 3000, "min": 1000, "max": 20000, "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.upload_max_filesize", "label": "Taille maximale d'un fichier envoyé", "type": "size", "default": "64M", "min": "2M", "max": "512M", "group": "Envois", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.post_max_size", "label": "Taille maximale d'un envoi de formulaire", "help": "Doit être supérieure ou égale à la taille maximale d'un fichier.", "type": "size", "default": "64M", "min": "2M", "max": "512M", "group": "Envois", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.max_file_uploads", "label": "Nombre de fichiers par envoi", "type": "number", "default": 20, "min": 1, "max": 200, "group": "Envois", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.display_errors", "label": "Afficher les erreurs à l'écran", "help": "À désactiver en production.", "type": "boolean", "default": false, "group": "Erreurs", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.error_reporting", "label": "Niveau des erreurs", "type": "enum", "default": "E_ALL & ~E_DEPRECATED & ~E_STRICT", "values": ["E_ALL", "E_ALL & ~E_DEPRECATED & ~E_STRICT", "E_ALL & ~E_NOTICE & ~E_DEPRECATED"], "group": "Erreurs", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.log_errors", "label": "Journaliser les erreurs", "type": "boolean", "default": true, "group": "Erreurs", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.date.timezone", "label": "Fuseau horaire", "type": "enum", "default": "Africa/Abidjan", "values": ["UTC", "Africa/Abidjan", "Africa/Dakar", "Africa/Lagos", "Europe/Paris", "Europe/London", "America/New_York"], "group": "Régional", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.session.gc_maxlifetime", "label": "Durée de vie des sessions (s)", "type": "number", "default": 1440, "min": 300, "max": 86400, "group": "Sessions", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.session.cookie_secure", "label": "Cookies de session sécurisés (HTTPS)", "type": "boolean", "default": true, "group": "Sessions", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "php.opcache.enable", "label": "Activer OPcache", "type": "boolean", "default": true, "group": "OPcache", "level": "technician", "apply": "reload", "target": "ini" },
+    { "key": "php.opcache.memory_consumption", "label": "Mémoire OPcache (Mo)", "type": "number", "default": 128, "min": 32, "max": 512, "group": "OPcache", "level": "technician", "apply": "reload", "target": "ini" },
+    { "key": "php.opcache.validate_timestamps", "label": "Vérifier les fichiers modifiés", "help": "Désactiver en mode Git pour de meilleures performances.", "type": "boolean", "default": true, "group": "OPcache", "level": "technician", "apply": "reload", "target": "ini" },
+    { "key": "php.allow_url_fopen", "label": "Ouvrir des URL comme des fichiers", "type": "boolean", "default": true, "group": "Sécurité", "level": "admin", "apply": "reload", "target": "ini" },
+    { "key": "php.expose_php", "label": "Annoncer la version de PHP", "type": "boolean", "default": false, "group": "Sécurité", "level": "admin", "apply": "reload", "target": "ini" },
+    { "key": "php.disable_functions", "label": "Fonctions désactivées", "type": "text", "default": "exec,passthru,shell_exec,system,proc_open,popen", "group": "Sécurité", "level": "admin", "apply": "reload", "target": "ini" },
+    { "key": "php.extensions", "label": "Extensions activées", "type": "multi", "default": "@pack.extensions.default_enabled", "values": "@pack.extensions.installed", "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    { "key": "runtime.workers", "label": "Processus PHP", "type": "number", "default": 8, "min": 2, "max": 64, "group": "Commun", "level": "technician", "apply": "restart", "target": "env" }
+  ]
+}

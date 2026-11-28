@@ -1,0 +1,28 @@
+id: static
+name: Site statique
+tier: standard
+upstream:
+  eol_product: nginx
+  image: nginx
+policy:
+  keep_branches: 1
+  only_lts: false
+branches:
+  - { branch: "1.28", latest_patch: "1.28.0", released_at: "2025-04-23", default: true }
+variants:
+  nginx:
+    label: Nginx
+    dockerfile: images/Dockerfile.nginx.tpl
+    default: true
+modes: [files, git]
+contract:
+  port_env: PORT
+  default_port: 8080
+  user: nginx
+  persistent_paths: [/usr/share/nginx/html]
+  stop_signal: SIGQUIT
+  healthcheck: { path: /, expect: [200] }
+detect:
+  files: [index.html]
+ecosystem: none
+presets: {}

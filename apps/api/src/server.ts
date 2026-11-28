@@ -1,0 +1,79 @@
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import fstatic from '@fastify/static';
+import { existsSync, mkdirSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ZodError } from 'zod';
+import { migrate, openDb } from './db/index.js';
+import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
+import { loadPacks } from './packs.js';
+import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
+import { FakeAgent, type Agent } from './agent.js';
+import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
+import { registerApi } from './routes/api.js';
+import { registerAccess } from './routes/access.js';
+import { startWorker } from './services/operations.js';
+import type { Ctx } from './app-context.js';
+
+export interface BuildOptions {
+  cfg?: Partial<Config>;
+  orch?: Orchestrator;
+  agent?: Agent;
+  mailer?: Mailer;
+  pollMs?: number;
+  logger?: boolean;
+}
+
+export async function buildApp(opts: BuildOptions = {}) {
+  const cfg = { ...loadConfig(), ...opts.cfg };
+  if (cfg.databaseUrl.startsWith('pglite:./')) mkdirSync(dirname(resolve(cfg.databaseUrl.slice(7))), { recursive: true });
+  const db = await openDb(cfg.databaseUrl);
+  await migrate(db);
+  const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
+    ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
+    : new FakeOrchestrator());
+  const ctx: Ctx = {
+    db, cfg, bus: new EventBus(), packs: loadPacks(), orch,
+    mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
+    agent: opts.agent ?? new FakeAgent(),
+    pollMs: opts.pollMs ?? 1500,
+  };
+  ctx.bus.setMaxListeners(1000);
+
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+  await app.register(cookie);
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message, details: err.details });
+    if (err instanceof ZodError) return reply.code(422).send({ error: 'Données invalides', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
+    const status = (err as any).statusCode;
+    if (status && status < 500) return reply.code(status).send({ error: (err as Error).message });
+    app.log.error(err);
+    return reply.code(500).send({ error: 'Erreur interne' });
+  });
+  app.get('/healthz', async () => ({ ok: true, orchestrator: orch.name, agent: ctx.agent.name }));
+  registerApi(app, ctx);
+  registerAccess(app, ctx);
+
+  // Serve the built web UI (single-page app) when present.
+  const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  if (existsSync(web)) {
+    await app.register(fstatic, { root: web, wildcard: false });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/hooks/')) return reply.code(404).send({ error: 'Introuvable' });
+      return reply.sendFile('index.html');
+    });
+  }
+  return { app, ctx };
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const { app, ctx } = await buildApp({ logger: true });
+  const stopWorker = startWorker(ctx);
+  const port = Number(process.env.PORT ?? 3001);
+  await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
+  const shutdown = async () => { stopWorker(); await app.close(); await ctx.db.close(); process.exit(0); };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}

@@ -1,0 +1,31 @@
+/**
+ * Creates the first super-administrator and default plans.
+ * Usage: ADMIN_EMAIL=… ADMIN_PASSWORD=… npm run seed -w apps/api
+ */
+import { migrate, openDb, type Queryable } from './db/index.js';
+import { loadConfig } from './lib/core.js';
+import { assertStrongPassword, hashPassword } from './services/auth.js';
+
+export async function seed(q: Queryable, admin: { email: string; password: string; name?: string }) {
+  await q.query(`INSERT INTO plans (name, max_sites, cpu_limit, memory_mb, disk_mb, php_memory_max, backup_retention_days, allow_sleep)
+                 VALUES ('Essentiel', 3, 0.5, 512, 5120, '256M', 7, TRUE), ('Pro', 10, 1, 1024, 20480, '512M', 14, TRUE),
+                        ('Business', 30, 2, 2048, 51200, '1G', 30, FALSE)
+                 ON CONFLICT (name) DO NOTHING`);
+  const exists = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [admin.email])).rows[0];
+  if (exists) return exists.id as number;
+  assertStrongPassword(admin.password);
+  const r = await q.query(`INSERT INTO users (email, name, password_hash, role) VALUES ($1,$2,$3,'superadmin') RETURNING id`,
+    [admin.email, admin.name ?? 'Administrateur', await hashPassword(admin.password)]);
+  return r.rows[0].id as number;
+}
+
+if (process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js')) {
+  const cfg = loadConfig();
+  const db = await openDb(cfg.databaseUrl);
+  await migrate(db);
+  const email = process.env.ADMIN_EMAIL, password = process.env.ADMIN_PASSWORD;
+  if (!email || !password) { console.error('ADMIN_EMAIL and ADMIN_PASSWORD are required'); process.exit(1); }
+  const id = await seed(db, { email, password });
+  console.log(`Super-administrateur prêt (id ${id}) : ${email}`);
+  await db.close();
+}

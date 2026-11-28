@@ -1,0 +1,14 @@
+{
+  "name": "gsm",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Gestionnaire de sites mutualisé — shared-hosting control plane on top of Coolify",
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w apps/api & npm run dev -w apps/web",
+    "build": "npm run build -w apps/web && npm run build -w apps/api",
+    "test": "npm test -w apps/api",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web"
+  },
+  "engines": { "node": ">=22" }
+}

@@ -1,0 +1,115 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import type { Queryable } from '../db/index.js';
+
+// ---------- configuration ----------
+export interface Config {
+  databaseUrl: string;
+  appKey: Buffer;            // 32 bytes, encrypts secrets at rest
+  orchestrator: 'fake' | 'coolify';
+  coolifyUrl?: string;
+  coolifyToken?: string;
+  hookSecret: string;        // shared secret for SFTPGo / ContainerSSH webhooks
+  publicUrl: string;
+  mailFrom: string;
+  smtpUrl?: string;          // e.g. smtp://user:pass@relay:587 ; absent => log transport
+  sshHost: string;
+  sftpHost: string;
+  sessionTtlHours: number;
+}
+
+export function loadConfig(env = process.env): Config {
+  const key = env.APP_KEY ?? 'dev-only-insecure-key-change-me!!';
+  return {
+    databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/gsm',
+    appKey: createHash('sha256').update(key).digest(),
+    orchestrator: (env.ORCHESTRATOR as Config['orchestrator']) ?? 'fake',
+    coolifyUrl: env.COOLIFY_URL,
+    coolifyToken: env.COOLIFY_TOKEN,
+    hookSecret: env.HOOK_SECRET ?? 'dev-hook-secret',
+    publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
+    mailFrom: env.MAIL_FROM ?? 'GSM <notif@localhost>',
+    smtpUrl: env.SMTP_URL,
+    sshHost: env.SSH_HOST ?? 'ssh.localhost',
+    sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
+    sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
+  };
+}
+
+// ---------- secrets ----------
+export function encryptSecret(key: Buffer, plain: string): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), enc.toString('base64')].join(':');
+}
+
+export function decryptSecret(key: Buffer, blob: string): string {
+  const [v, iv, tag, enc] = blob.split(':');
+  if (v !== 'v1') throw new Error('unknown secret format');
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
+  d.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8');
+}
+
+export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export function randomPassword(len = 20): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = randomBytes(len);
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
+export function slugify(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'site';
+}
+
+/** Mask anything that looks like a secret before it reaches a log or an AI model. */
+export function maskSecrets(line: string, secrets: string[] = []): string {
+  let out = line;
+  for (const s of secrets) if (s && s.length >= 4) out = out.split(s).join('••••');
+  return out
+    .replace(/(password|passwd|secret|token|api[_-]?key)(["'\s:=]+)([^\s"',]+)/gi, '$1$2••••')
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/g, '$1$2:••••@');
+}
+
+// ---------- live events (server-sent events fan-out) ----------
+export interface LiveEvent {
+  type: string;              // e.g. environment.updated, deployment.log
+  clientId: number | null;   // null => staff only
+  environmentId?: number;
+  deploymentId?: number;
+  data?: unknown;
+}
+
+export class EventBus extends EventEmitter {
+  publish(e: LiveEvent) { this.emit('event', e); }
+}
+
+// ---------- errors ----------
+export class HttpError extends Error {
+  constructor(public status: number, message: string, public details?: unknown) { super(message); }
+}
+export const notFound = (what = 'Ressource') => new HttpError(404, `${what} introuvable`);
+export const forbidden = () => new HttpError(403, 'Accès refusé');
+
+// ---------- audit ----------
+export interface AuditInput {
+  actorId?: number | null;
+  impersonatorId?: number | null;
+  clientId?: number | null;
+  environmentId?: number | null;
+  action: string;
+  details?: Record<string, unknown>;
+  ip?: string | null;
+}
+
+export async function audit(q: Queryable, a: AuditInput): Promise<void> {
+  await q.query(
+    `INSERT INTO audit_events (actor_id, impersonator_id, client_id, environment_id, action, details, ip)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [a.actorId ?? null, a.impersonatorId ?? null, a.clientId ?? null, a.environmentId ?? null, a.action,
+      JSON.stringify(a.details ?? {}), a.ip ?? null],
+  );
+}
