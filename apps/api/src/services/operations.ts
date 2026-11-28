@@ -6,7 +6,7 @@ import { audit, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -105,6 +105,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
     case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
+    case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -256,6 +257,35 @@ async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | nul
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id } });
+}
+
+/**
+ * WordPress updates (all available, or the listed items): safety backup, updates, health check;
+ * on failure everything is restored from the backup. Inventory and vulnerability matches are refreshed.
+ */
+async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug: string }[]; scope?: 'all' | 'minor'; trigger?: string }, by: number | null) {
+  const available = await ctx.agent.wpAvailableUpdates(env.slug);
+  const minorOnly = (c: string, l: string) => c.split('.').slice(0, 2).join('.') === l.split('.').slice(0, 2).join('.');
+  const todo = available.filter((u) => (p.items ? p.items.some((i) => i.type === u.type && i.slug === u.slug) : true) && (p.scope !== 'minor' || minorOnly(u.current, u.latest)));
+  if (!todo.length) return;
+  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+    [env.id, `Avant mise à jour WordPress (${todo.length} élément(s))`, by])).rows[0];
+  await runBackup(ctx, env, pre.id);
+  const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name ?? null;
+  try {
+    for (const u of todo) await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest);
+    if (!(await ctx.agent.healthCheck(env.slug))) throw new Error('le site ne répond plus après la mise à jour');
+  } catch (e) {
+    const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
+    if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbName);
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.update_rolled_back', details: { items: todo.map((u) => `${u.type}:${u.slug}`), error: (e as Error).message } });
+    throw new Error(`Mise à jour annulée, état précédent restauré : ${(e as Error).message}`);
+  }
+  const { refreshInventory, matchFindings } = await import('./security.js');
+  await refreshInventory(ctx, env);
+  await matchFindings(ctx, [env.id]);
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.updated',
+    details: { items: todo.map((u) => `${u.type}:${u.slug} ${u.current} → ${u.latest}`), trigger: p.trigger ?? 'manual' } });
 }
 
 /**

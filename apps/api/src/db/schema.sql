@@ -511,3 +511,6 @@ CREATE TABLE IF NOT EXISTS uptime_checks (
   PRIMARY KEY (environment_id, at)
 );
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_state TEXT NOT NULL DEFAULT 'unknown';
+
+-- v8: WordPress automatic update policy per environment
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS wp_auto_update TEXT NOT NULL DEFAULT 'none';

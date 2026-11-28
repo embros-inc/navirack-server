@@ -50,6 +50,15 @@ export interface Agent {
   importDatabase(dbName: string, data: Buffer): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
+  /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
+  wpAvailableUpdates(envSlug: string): Promise<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>;
+  /** WP-CLI: `wp maintenance-mode activate|deactivate|is-active` (WordPress answers 503 while active). */
+  wpMaintenance(envSlug: string, on?: boolean): Promise<boolean>;
+  wpSetPluginActive(envSlug: string, slug: string, active: boolean): Promise<void>;
+  /** WP-CLI: `wp user list --role=administrator`. */
+  wpAdmins(envSlug: string): Promise<{ login: string; email: string }[]>;
+  /** WP-CLI: `wp user update <login> --user_pass=<password> --skip-email`. */
+  wpSetPassword(envSlug: string, login: string, password: string): Promise<void>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -92,6 +101,19 @@ class MemoryVolume {
 
 export class FakeAgent implements Agent {
   readonly name = 'fake';
+  /** Demo mode (dev server without a real agent): environments whose files contain wp-config.php get a WordPress. */
+  constructor(private opts: { demo?: boolean } = {}) {}
+  private demoWp(envSlug: string) {
+    if (!this.opts.demo || this.inventory.has(envSlug) || !this.vol(envSlug).get('/wp-config.php')) return;
+    this.inventory.set(envSlug, [
+      { type: 'core', slug: 'wordpress', version: '6.8.1', active: true },
+      { type: 'plugin', slug: 'woocommerce', version: '9.8.2', active: true },
+      { type: 'plugin', slug: 'contact-form-7', version: '6.0.5', active: true },
+      { type: 'plugin', slug: 'wordfence', version: '8.0.3', active: false },
+      { type: 'theme', slug: 'astra', version: '4.8.0', active: true },
+    ] as WpComponent[]);
+    for (const [k, v] of [['core:wordpress', '6.8.3'], ['plugin:woocommerce', '9.8.5'], ['plugin:contact-form-7', '6.0.6']]) this.latest.set(k, v);
+  }
   databases = new Set<string>();
   snapshots = new Map<string, string>();
   failNextBackup = false;
@@ -112,7 +134,7 @@ export class FakeAgent implements Agent {
   async restore(envSlug: string, snapshotRef: string) {
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error('instantané introuvable pour cet environnement');
   }
-  async wpInventory(envSlug: string) { return this.inventory.get(envSlug) ?? []; }
+  async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
   async wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) {
     this.updates.push({ env: envSlug, slug, version });
     if (this.failHealth) return;
@@ -121,6 +143,24 @@ export class FakeAgent implements Agent {
     if (c) c.version = version;
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !d.path.includes(`/${slug}/`)));
   }
+  latest = new Map<string, string>(); // "plugin:slug" -> latest version (tests set it)
+  maintenance = new Map<string, boolean>();
+  passwords = new Map<string, string>();
+  async wpAvailableUpdates(envSlug: string) {
+    this.demoWp(envSlug);
+    return (this.inventory.get(envSlug) ?? []).flatMap((c) => {
+      const l = this.latest.get(`${c.type}:${c.slug}`);
+      return l && l !== c.version ? [{ type: c.type, slug: c.slug, current: c.version, latest: l }] : [];
+    });
+  }
+  async wpMaintenance(envSlug: string, on?: boolean) { if (on !== undefined) this.maintenance.set(envSlug, on); return this.maintenance.get(envSlug) ?? false; }
+  async wpSetPluginActive(envSlug: string, slug: string, active: boolean) {
+    const c = (this.inventory.get(envSlug) ?? []).find((x) => x.type === 'plugin' && x.slug === slug);
+    if (!c) throw new Error(`extension introuvable : ${slug}`);
+    c.active = active;
+  }
+  async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
+  async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
   async wpRepairCore(envSlug: string) {
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !/^(wp-admin|wp-includes)\//.test(d.path)));
   }
@@ -190,7 +230,7 @@ export class FakeAgent implements Agent {
   }
 
   volumes = new Map<string, MemoryVolume>();
-  private vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }
+  vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }
   private entry(p: string, n: { type: 'file' | 'dir'; data: Buffer; mtime: Date }): FileEntry {
     return { name: baseOf(p) || '/', type: n.type, size: n.data.length, mtime: n.mtime.toISOString() };
   }

@@ -312,7 +312,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       mode: env.mode, runtime, lastDeployment, database,
       connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } },
       can: await effectivePermissions(db, a, env.site_id, env.client_id),
-      canDelete: isStaff(a) || (a.clientId === env.client_id && a.clientRole === 'owner') };
+      canDelete: isStaff(a) || (a.clientId === env.client_id && a.clientRole === 'owner'),
+      wordpress: (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0 };
   });
 
   app.patch('/api/environments/:id', async (req) => {

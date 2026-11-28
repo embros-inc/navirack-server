@@ -30,6 +30,18 @@ try {
   nextPrompt = 'production';
   await page.setInputFiles('input[aria-label="Fichier SQL à importer"]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
   await toast('Base importée'); ok('base : export .sql.gz, import avec confirmation et sauvegarde préalable');
+  step = 'wordpress';
+  await page.goto(B + '/environments/1/security'); await page.click('button:has-text("Analyser maintenant")'); await page.waitForTimeout(2500);
+  await page.goto(B + '/environments/1/wordpress'); await page.waitForSelector('text=Cœur, extensions et thèmes');
+  await page.locator('tr:has-text("contact-form-7") >> button:has-text("Mettre à jour")').click(); await toast('Mise à jour lancée');
+  await page.waitForSelector('tr:has-text("contact-form-7") >> text=6.0.6', { timeout: 30000 });
+  await page.selectOption('#wp-auto', 'minor'); await toast('Politique de mise à jour enregistrée');
+  await page.click('button:has-text("Activer le mode maintenance")'); await toast('Mode maintenance activé'); await page.waitForSelector('text=Mode maintenance actif');
+  await page.click('button:has-text("Rouvrir le site")'); await toast('Site de nouveau ouvert');
+  await page.click('li:has-text("admin") >> button:has-text("Nouveau mot de passe")'); await page.waitForSelector('text=Mot de passe de admin');
+  await shot('wordpress');
+  await page.goto(B + '/wordpress'); await page.waitForSelector('text=site(s) WordPress'); await shot('wordpress-fleet');
+  ok('WordPress : mise à jour d\'une extension avec sauvegarde, politique automatique, maintenance, mot de passe admin, vue d\'ensemble');
   step = 'logs';
   await page.goto(B + '/environments/1/journal'); await page.waitForSelector('[aria-label="Lignes de log"]');
   await page.click('[role=tab]:has-text("Accès")'); await page.fill('[aria-label="Filtrer les logs"]', 'wp-login'); await page.keyboard.press('Enter');

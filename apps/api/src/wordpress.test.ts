@@ -1,0 +1,110 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer } from './services/mail.js';
+import { workOnce } from './services/operations.js';
+import { refreshInventory } from './services/security.js';
+import { autoUpdateWordpress } from './routes/wordpress.js';
+
+const agent = new FakeAgent();
+let app: any, ctx: any;
+function actor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown) => {
+    const r = await app.inject({ method, url, payload, headers: { cookie } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+const admin = actor(), owner = actor(), collab = actor();
+let env: any;
+const drain = async () => { for (let i = 0; i < 40 && (await workOnce(ctx)) > 0; i++); };
+const inv = () => agent.inventory.get(env.slug)!;
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await admin.login('admin@gsm.test', 'admin-password-123');
+  const plan = (await admin.call('GET', '/api/plans')).body[0];
+  const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
+  await owner.login('ama@atelier.test', c.body.initialPassword);
+  const s = await owner.call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Blog', runtime_pack: 'php', mode: 'files', preset: 'wordpress' });
+  env = s.body.environment;
+  const col = await owner.call('POST', `/api/clients/${c.body.client.id}/users`, { name: 'Yao', email: 'yao@atelier.test', client_role: 'collaborator' });
+  await owner.call('PUT', `/api/sites/${s.body.site.id}/permissions/${col.body.id}`, { permissions: ['view'] });
+  await collab.login('yao@atelier.test', col.body.initialPassword);
+  await drain();
+  agent.inventory.set(env.slug, [
+    { type: 'core', slug: 'wordpress', version: '6.8.1', active: true },
+    { type: 'plugin', slug: 'woocommerce', version: '9.1.0', active: true },
+    { type: 'plugin', slug: 'contact-form-7', version: '5.9', active: true },
+    { type: 'theme', slug: 'astra', version: '4.6.0', active: true },
+  ] as any);
+  agent.latest.set('core:wordpress', '6.8.3'); agent.latest.set('plugin:woocommerce', '10.0.0'); agent.latest.set('plugin:contact-form-7', '5.9.2');
+  await refreshInventory(ctx, env);
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('boîte à outils WordPress', () => {
+  it('inventaire et mises à jour disponibles', async () => {
+    const w = (await owner.call('GET', `/api/environments/${env.id}/wordpress`)).body;
+    expect(w.installed).toBe(true);
+    expect(w.updates.map((u: any) => u.slug).sort()).toEqual(['contact-form-7', 'woocommerce', 'wordpress']);
+    expect(w.admins).toEqual([{ login: 'admin', email: `admin@${env.slug}.test` }]);
+  });
+
+  it('met à jour un élément après une sauvegarde ; un collaborateur sans droit ne peut pas', async () => {
+    expect((await collab.call('POST', `/api/environments/${env.id}/wordpress/update`, {})).status).toBe(403);
+    await owner.call('POST', `/api/environments/${env.id}/wordpress/update`, { items: [{ type: 'plugin', slug: 'contact-form-7' }] });
+    await drain();
+    expect(inv().find((c) => c.slug === 'contact-form-7')!.version).toBe('5.9.2');
+    expect(inv().find((c) => c.slug === 'woocommerce')!.version).toBe('9.1.0');
+    const b = (await owner.call('GET', `/api/environments/${env.id}/backups`)).body[0];
+    expect(b.note).toContain('Avant mise à jour WordPress (1');
+  });
+
+  it('restaure tout si le site ne répond plus après la mise à jour', async () => {
+    agent.failHealth = true;
+    await owner.call('POST', `/api/environments/${env.id}/wordpress/update`, {});
+    await drain();
+    agent.failHealth = false;
+    const op = (await owner.call('GET', `/api/environments/${env.id}/operations`)).body[0];
+    expect(op).toMatchObject({ kind: 'wp-update', status: 'failed' });
+    expect(op.error).toContain('état précédent restauré');
+  });
+
+  it('mise à jour automatique « mineures seulement » : 6.8.1 → 6.8.3 oui, WooCommerce 9 → 10 non', async () => {
+    expect((await owner.call('PUT', `/api/environments/${env.id}/wordpress/auto-update`, { policy: 'minor' })).status).toBe(200);
+    expect(await autoUpdateWordpress(ctx)).toBe(1);
+    expect(await autoUpdateWordpress(ctx)).toBe(0); // already queued: not twice
+    await drain();
+    expect(inv().find((c) => c.slug === 'wordpress')!.version).toBe('6.8.3');
+    expect(inv().find((c) => c.slug === 'woocommerce')!.version).toBe('9.1.0');
+  });
+
+  it('maintenance, extension désactivée, mot de passe administrateur (montré une fois, jamais stocké)', async () => {
+    expect((await owner.call('POST', `/api/environments/${env.id}/wordpress/maintenance`, { on: true })).body.maintenance).toBe(true);
+    await owner.call('POST', `/api/environments/${env.id}/wordpress/plugins/woocommerce`, { active: false });
+    expect(inv().find((c) => c.slug === 'woocommerce')!.active).toBe(false);
+    expect((await owner.call('POST', `/api/environments/${env.id}/wordpress/plugins/inexistant`, { active: false })).status).toBe(404);
+    const r = await owner.call('POST', `/api/environments/${env.id}/wordpress/admin-password`, { login: 'admin' });
+    expect(r.body.password).toHaveLength(20);
+    expect(agent.passwords.get(`${env.slug}:admin`)).toBe(r.body.password);
+    expect((await owner.call('POST', `/api/environments/${env.id}/wordpress/admin-password`, { login: 'pirate' })).status).toBe(404);
+    const audit = JSON.stringify((await admin.call('GET', '/api/audit')).body);
+    expect(audit).not.toContain(r.body.password);
+  });
+
+  it('vue d\'ensemble des sites WordPress et mise à jour de toute la flotte (équipe)', async () => {
+    const fleet = (await admin.call('GET', '/api/wordpress')).body;
+    expect(fleet[0]).toMatchObject({ site: 'Blog', core: '6.8.3', updates: 1 });
+    expect((await owner.call('POST', '/api/wordpress/update-all')).status).toBe(403);
+    expect((await admin.call('POST', '/api/wordpress/update-all')).body.queued).toBe(1);
+    await drain();
+    expect(inv().find((c) => c.slug === 'woocommerce')!.version).toBe('10.0.0');
+  });
+});

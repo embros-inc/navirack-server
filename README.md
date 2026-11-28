@@ -19,6 +19,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Bases de données | Export .sql.gz en un clic ; import .sql ou .sql.gz (50 Mo) contrôlé, précédé d'une sauvegarde, base remise en l'état si l'import échoue, confirmation écrite en production ; droit « base de données » requis |
 | Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
+| WordPress | Onglet par site (détecté automatiquement) : mises à jour disponibles, mise à jour d'un élément ou de tout avec sauvegarde et retour automatique, politique automatique de nuit (correctifs seulement ou tout), mode maintenance (503), extensions activées/désactivées, nouveau mot de passe administrateur montré une fois ; vue d'ensemble de tous les sites WordPress et mise à jour de toute la flotte |
 | Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
 | Boîtes mail | Domaines de messagerie (clé DKIM générée, enregistrements DNS à copier et vérifiés : MX, SPF fusionné, DKIM, DMARC, autoconfiguration), boîtes (mot de passe, taille, suspension, espace utilisé), alias et listes de diffusion, adresse attrape-tout, suppression confirmée par l'adresse ; limites par forfait. Serveur Stalwart (option `--with-mail`) lisant les comptes dans des vues SQL via un rôle en lecture seule |
@@ -60,7 +61,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 97 tests d'intégration (PGlite en mémoire)
+npm test                        # 103 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -173,7 +174,7 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site.
+2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site, commandes WP-CLI de la boîte à outils WordPress.
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
 5. **Quotas disque** par environnement.

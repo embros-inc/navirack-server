@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Flag, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Blocks, Flag, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import '@fontsource-variable/inter';
@@ -29,6 +29,7 @@ const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage'
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
+const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -68,6 +69,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
+        {(isStaff(me) || me.clientRole === 'owner') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
@@ -164,6 +166,7 @@ function App() {
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
+              <Route path="/wordpress" element={<WordPressFleetPage />} />
               <Route path="/mail/:id" element={<MailDomainPage />} />
               <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
               <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />

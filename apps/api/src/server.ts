@@ -25,6 +25,7 @@ import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
 import { registerObservability } from './routes/observability.js';
+import { registerWordpress } from './routes/wordpress.js';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
@@ -56,7 +57,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   const ctx: Ctx = {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch,
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
-    agent: opts.agent ?? new FakeAgent(),
+    agent: opts.agent ?? new FakeAgent({ demo: true }),
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,
@@ -91,6 +92,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerDatabase(app, ctx);
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });
   registerObservability(app, ctx);
+  registerWordpress(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

@@ -217,6 +217,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
+  // WordPress automatic updates: nightly at 04:00 UTC (after the 03:00 security scan).
+  if (now.getUTCHours() === 4 && await due(ctx.db, 'wp-auto-update', 20 * 3600_000, now)) {
+    ran.push('wp-auto-update');
+    const { autoUpdateWordpress } = await import('../routes/wordpress.js');
+    await autoUpdateWordpress(ctx);
+  }
   // Uptime: every 5 minutes.
   if (await due(ctx.db, 'uptime', 5 * 60_000, now)) {
     ran.push('uptime');

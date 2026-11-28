@@ -9,6 +9,7 @@ import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
 import { SiteLogs, UptimeCard } from './Observability';
+import { WordPressTab } from './WordPress';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
@@ -35,7 +36,7 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
   const GROUP: Record<string, string> = { variables: 'settings', access: 'files' };
@@ -73,6 +74,7 @@ export function EnvironmentPage() {
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'variables' && <VariablesTab envId={id} env={e} />}
+      {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
       {(sub[0] === 'files' || sub[0] === 'access') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true]])}
