@@ -18,6 +18,10 @@ async function login(email, pw) { await page.goto(B + '/login'); await page.fill
 try {
   step = 'admin login'; await login('admin@gsm.local', 'admin-password-123');
   // env 1 = Site vitrine production (from ui.mjs)
+  step = 'usage';
+  await page.goto(B + '/environments/1'); await page.waitForSelector('[role=progressbar][aria-label="Mémoire (Mo)"]', { timeout: 20000 });
+  await shot('usage');
+  await page.goto(B + '/'); await page.waitForSelector('text=Plus gros consommateurs', { timeout: 20000 }); ok('ressources : jauges par environnement, plus gros consommateurs');
   step = 'palette';
   await page.keyboard.press('Control+k'); await page.waitForSelector('[aria-label="Recherche rapide"]');
   await page.keyboard.type('vitrine prod'); await page.waitForSelector('[role=option]:has-text("Site vitrine › production")');

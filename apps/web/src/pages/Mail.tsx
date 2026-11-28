@@ -15,7 +15,7 @@ const ACTION: Record<string, [string, string]> = {
   accept: ['Envoyé', 'text-emerald-700'], capture: ['Capturé', 'text-sky-700'], defer: ['Différé', 'text-amber-700'], reject: ['Refusé', 'text-red-700'],
 };
 
-function Gauge({ label, used, max }: { label: string; used: number; max: number }) {
+export function Gauge({ label, used, max }: { label: string; used: number; max: number }) {
   const pct = Math.min(100, Math.round((used / max) * 100));
   return (
     <div>

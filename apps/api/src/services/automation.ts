@@ -217,6 +217,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
+  // Resource usage: every 5 minutes (also raises disk quota alerts).
+  if (await due(ctx.db, 'usage', 5 * 60_000, now)) {
+    ran.push('usage');
+    const { sampleUsage } = await import('./usage.js');
+    await sampleUsage(ctx, now);
+  }
   // Catalog sync: daily.
   if (await due(ctx.db, 'catalog', 24 * 3600_000, now)) {
     ran.push('catalog');

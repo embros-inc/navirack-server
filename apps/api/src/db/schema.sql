@@ -434,3 +434,13 @@ CREATE TABLE IF NOT EXISTS notification_prefs (
   email    BOOLEAN NOT NULL,
   PRIMARY KEY (user_id, family)
 );
+
+-- v3: resource usage samples (every 5 min, kept 7 days)
+CREATE TABLE IF NOT EXISTS usage_samples (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  cpu_pct        REAL NOT NULL,
+  mem_mb         INTEGER NOT NULL,
+  disk_mb        INTEGER NOT NULL,
+  PRIMARY KEY (environment_id, at)
+);

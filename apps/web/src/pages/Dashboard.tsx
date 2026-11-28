@@ -31,6 +31,7 @@ export function DashboardPage() {
           </Link>
         ))}
       </div>
+      {isStaff(me) && <TopConsumers />}
       <h2 className="mb-2 text-sm font-semibold">Derniers déploiements</h2>
       {q.data.recentDeployments.length === 0 ? <Empty>Aucun déploiement pour l'instant.</Empty> : (
         <div className="card overflow-x-auto">
@@ -51,5 +52,28 @@ export function DashboardPage() {
         </div>
       )}
     </>
+  );
+}
+
+function TopConsumers() {
+  const q = useQuery({ queryKey: ['usage-top'], queryFn: () => get('/usage/top'), refetchInterval: 60_000 });
+  if (!q.data?.length) return null;
+  const pct = (a: number, b: number) => Math.round((a / b) * 100);
+  return (
+    <section className="mb-8">
+      <h2 className="mb-2 text-sm font-semibold">Plus gros consommateurs <span className="font-normal text-stone-500">(dernière heure)</span></h2>
+      <div className="card overflow-x-auto"><table className="w-full">
+        <thead className="bg-stone-50"><tr><th className="th">Site</th><th className="th">Client</th><th className="th text-right">Processeur</th><th className="th text-right">Mémoire</th><th className="th text-right">Disque</th></tr></thead>
+        <tbody>{q.data.map((u: any) => (
+          <tr key={u.environment_id} className="hover:bg-stone-50">
+            <td className="td"><Link className="text-brand-700 hover:underline" to={`/environments/${u.environment_id}`}>{u.site} › {u.environment}</Link></td>
+            <td className="td text-stone-600">{u.client}</td>
+            <td className="td text-right tabular-nums">{Math.round(u.cpu_pct)} %</td>
+            <td className="td text-right tabular-nums">{u.mem_mb} Mo <span className="text-xs text-stone-400">({pct(u.mem_mb, u.memory_mb)} %)</span></td>
+            <td className={`td text-right tabular-nums ${pct(u.disk_mb, u.disk_limit) >= 90 ? 'font-medium text-red-700' : ''}`}>{u.disk_mb} Mo <span className="text-xs text-stone-400">({pct(u.disk_mb, u.disk_limit)} %)</span></td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </section>
   );
 }

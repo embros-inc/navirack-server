@@ -7,7 +7,7 @@ import { EnvironmentSecurity } from './Security';
 import { FileManager } from './Files';
 import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
-import { MailTab } from './Mail';
+import { Gauge, MailTab } from './Mail';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
@@ -139,6 +139,7 @@ function Overview({ env }: { env: any }) {
         </dl>
         <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
       </div>
+      <div className="md:col-span-2"><UsageCard env={env} /></div>
       {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
       {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text="L'application, ses fichiers et sa base sont supprimés après une sauvegarde finale." action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
       <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer l'environnement" name={env.name} action="Supprimer définitivement"
@@ -608,6 +609,40 @@ function SyncCard({ env, others }: { env: any; others: any[] }) {
             <button className="btn-primary" disabled={m.isPending || (!f.files && !f.database) || (isProd && f.confirm !== 'production')}>Lancer la copie</button></div>
         </form>
       </Modal>
+    </section>
+  );
+}
+
+function Sparkline({ values, max }: { values: number[]; max: number }) {
+  if (values.length < 2) return <div className="h-12 text-xs text-stone-400">Historique disponible après quelques minutes.</div>;
+  const w = 300, h = 48, m = Math.max(max, ...values, 1);
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / m) * (h - 4) - 2}`).join(' ');
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-12 w-full" preserveAspectRatio="none" role="img" aria-label="Processeur sur 24 heures">
+      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-brand-50" />
+      <polyline points={pts} fill="none" className="stroke-brand-500" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function UsageCard({ env }: { env: any }) {
+  const q = useQuery({ queryKey: ['env', env.id, 'usage'], queryFn: () => get(`/environments/${env.id}/usage`), refetchInterval: 60_000 });
+  if (!q.data) return null;
+  const { current: c, limits: l, history } = q.data;
+  return (
+    <section className="card p-4">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">Ressources</h3>
+        {env.status !== 'running' && <span className="text-xs text-stone-500">Site arrêté : aucune consommation de processeur ni de mémoire.</span>}
+      </div>
+      {!c ? <p className="text-sm text-stone-500">Premières mesures dans quelques minutes.</p> : (
+        <div className="grid gap-4 md:grid-cols-[1fr_1fr_1fr_1.4fr]">
+          <Gauge label="Processeur" used={Math.round(c.cpu_pct)} max={l.cpu_pct} />
+          <Gauge label="Mémoire (Mo)" used={c.mem_mb} max={l.mem_mb} />
+          <Gauge label="Disque (Mo)" used={c.disk_mb} max={l.disk_mb} />
+          <div><div className="mb-1 text-xs text-stone-600">Processeur, 24 h</div><Sparkline values={history.map((x: any) => x.cpu_pct)} max={l.cpu_pct} /></div>
+        </div>
+      )}
     </section>
   );
 }

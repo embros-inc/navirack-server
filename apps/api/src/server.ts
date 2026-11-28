@@ -21,6 +21,7 @@ import { registerDomains, type Resolver } from './routes/domains.js';
 import { registerCron } from './routes/cron.js';
 import { registerMail } from './routes/mail.js';
 import { registerNotifications } from './routes/notifications.js';
+import { registerUsage } from './routes/usage.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -75,6 +76,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCron(app, ctx);
   registerMail(app, ctx, { txtResolver: opts.txtResolver });
   registerNotifications(app, ctx);
+  registerUsage(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

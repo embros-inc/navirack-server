@@ -42,6 +42,8 @@ export interface Agent {
   syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }): Promise<void>;
   /** `wp search-replace <from> <to> --all-tables --precise` on the target (serialized-data safe). Returns the number of replacements. */
   wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
+  /** Live container usage (docker stats) and volume size (du). CPU in % of one core. */
+  usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -148,6 +150,14 @@ export class FakeAgent implements Agent {
     }
   }
   async wpSearchReplace(envSlug: string, from: string, to: string) { this.replacements.push({ env: envSlug, from, to }); return 42; }
+
+  diskOverride = new Map<string, number>();
+  async usage(envSlug: string) {
+    // Deterministic per environment so screens and tests are stable.
+    let h = 0; for (const c of envSlug) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    const minute = Math.floor(Date.now() / 60_000);
+    return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
+  }
 
   volumes = new Map<string, MemoryVolume>();
   private vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }
