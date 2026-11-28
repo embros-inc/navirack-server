@@ -114,7 +114,7 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">Opérations récentes</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration', scan: 'Analyse de sécurité', 'security-fix': 'Correctif de sécurité' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration', scan: 'Analyse de sécurité', 'security-fix': 'Correctif de sécurité', sync: 'Copie d\'environnement' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
           ))}
         </ul>
       </div>
@@ -139,6 +139,7 @@ function Overview({ env }: { env: any }) {
         </dl>
         <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
       </div>
+      {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
       {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text="L'application, ses fichiers et sa base sont supprimés après une sauvegarde finale." action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
       <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer l'environnement" name={env.name} action="Supprimer définitivement"
         description={<>L'environnement <b>{env.name}</b> de {env.site_name} sera arrêté puis supprimé. Une sauvegarde finale est faite juste avant.</>}
@@ -570,4 +571,43 @@ function coerce(v: string): unknown {
   if (v === 'true' || v === 'false') return v === 'true';
   if (/^\d+$/.test(v)) return Number(v);
   return v.replace(/^["']|["']$/g, '');
+}
+
+function SyncCard({ env, others }: { env: any; others: any[] }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ from: others[0]?.id as number, files: true, database: true, confirm: '' });
+  const isProd = env.name === 'production';
+  const src = others.find((o) => o.id === f.from);
+  const m = useMutation({
+    mutationFn: () => post(`/environments/${env.id}/sync`, { from: f.from, files: f.files, database: f.database, confirm: isProd ? f.confirm : undefined }),
+    onSuccess: () => { toast('Copie lancée : sauvegarde de sécurité puis copie'); setOpen(false); setF({ ...f, confirm: '' }); invalidateEnv(env.id); },
+  });
+  return (
+    <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
+      <div className="min-w-0"><h3 className="text-sm font-semibold">Copier un autre environnement ici</h3>
+        <p className="text-sm text-stone-600">Par exemple publier la préproduction, ou rafraîchir une préproduction avec les données de production.</p></div>
+      <button className="btn-ghost" onClick={() => setOpen(true)}>Copier depuis…</button>
+      <Modal open={open} onClose={() => setOpen(false)} title={`Copier vers « ${env.name} »`}>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+          <div><label className="label" htmlFor="sync-from">Source</label>
+            <select id="sync-from" className="input" value={f.from} onChange={(e) => setF({ ...f, from: Number(e.target.value) })}>
+              {others.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </select></div>
+          <fieldset className="space-y-1.5"><legend className="label">À copier</legend>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.files} onChange={(e) => setF({ ...f, files: e.target.checked })} />Fichiers</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.database} onChange={(e) => setF({ ...f, database: e.target.checked })} />Base de données <span className="text-xs text-stone-500">(les adresses WordPress sont adaptées automatiquement)</span></label>
+          </fieldset>
+          <p className={`rounded-lg p-3 text-sm ${isProd ? 'bg-amber-50 text-amber-900' : 'bg-stone-100 text-stone-700'}`}>
+            {f.files || f.database ? <>Le contenu actuel de <b>{env.name}</b> ({[f.files && 'fichiers', f.database && 'base'].filter(Boolean).join(' et ')}) sera remplacé par celui de <b>{src?.name}</b>. </> : null}
+            Une sauvegarde est faite juste avant ; si le site ne répond plus ensuite, elle est restaurée automatiquement.
+          </p>
+          {isProd && <div><label className="label" htmlFor="sync-confirm">Pour confirmer, saisissez <b className="font-mono text-stone-800">production</b></label><input id="sync-confirm" className="input" autoComplete="off" value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></div>}
+          <ErrorBox error={m.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Annuler</button>
+            <button className="btn-primary" disabled={m.isPending || (!f.files && !f.database) || (isProd && f.confirm !== 'production')}>Lancer la copie</button></div>
+        </form>
+      </Modal>
+    </section>
+  );
 }

@@ -7,7 +7,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Domaine | Ce qui est livré |
 |---|---|
 | Clients et accès | Clients, forfaits (quotas, changement de forfait), utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
-| Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale |
+| Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale ; copie d'un environnement vers un autre (fichiers et/ou base, adresses WordPress réécrites, sauvegarde de sécurité et retour automatique si le site ne répond plus, confirmation écrite pour la production) |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
 | Domaines et variables | Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
 | Réglages | Formulaire généré depuis `schema.json`, bornes issues du forfait, niveaux client/technicien/admin, préréglages (WordPress, WooCommerce, Laravel…), révisions restaurables |
@@ -55,7 +55,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 66 tests d'intégration (PGlite en mémoire)
+npm test                        # 68 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -117,7 +117,7 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée).
+2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`).
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
 5. **Quotas disque** par environnement.

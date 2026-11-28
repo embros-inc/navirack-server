@@ -123,6 +123,46 @@ describe('noms uniques', () => {
   });
 });
 
+describe('copie entre environnements', () => {
+  it('copie la préproduction vers la production : sauvegarde de sécurité, remplacement des URL, confirmation exigée', async () => {
+    const pre = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'recette', clone_from: prodId })).body;
+    await drain();
+    await owner.call('PUT', `/api/environments/${prodId}/domains`, { domains: ['catalogue.exemple.ci'], redeploy: false });
+    await owner.call('PUT', `/api/environments/${pre.id}/domains`, { domains: ['recette.catalogue.exemple.ci'], redeploy: false });
+    expect((await owner.call('POST', `/api/environments/${prodId}/sync`, { from: pre.id, files: true, database: true })).status).toBe(422);
+    expect((await owner.call('POST', `/api/environments/${prodId}/sync`, { from: pre.id, files: false, database: false, confirm: 'production' })).status).toBe(422);
+    expect((await stranger.call('POST', `/api/environments/${prodId}/sync`, { from: pre.id, files: true, database: true, confirm: 'production' })).status).toBe(404);
+    await agent.fsWrite(pre.slug, '/nouveau.html', Buffer.from('<h1>v2</h1>'));
+    const r = await owner.call('POST', `/api/environments/${prodId}/sync`, { from: pre.id, files: true, database: true, confirm: 'production' });
+    expect(r.status).toBe(200);
+    await drain();
+    const prodSlug = (await owner.call('GET', `/api/environments/${prodId}`)).body.slug;
+    expect((await agent.fsRead(prodSlug, '/nouveau.html')).toString()).toContain('v2');
+    expect(agent.replacements.at(-1)).toEqual({ env: prodSlug, from: 'https://recette.catalogue.exemple.ci', to: 'https://catalogue.exemple.ci' });
+    const backups = (await owner.call('GET', `/api/environments/${prodId}/backups`)).body;
+    expect(backups[0].note).toMatch(/Avant copie depuis « recette »/);
+    // production → recette needs no typed confirmation
+    expect((await owner.call('POST', `/api/environments/${pre.id}/sync`, { from: prodId, files: true, database: false })).status).toBe(200);
+    await drain();
+    await owner.call('DELETE', `/api/environments/${pre.id}`, { confirm: 'recette' });
+  });
+
+  it('restaure la destination si le site ne répond plus après la copie', async () => {
+    const pre = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'essai', clone_from: prodId })).body;
+    await drain();
+    agent.failHealth = true;
+    await owner.call('POST', `/api/environments/${prodId}/sync`, { from: pre.id, files: true, database: true, confirm: 'production' });
+    await drain();
+    agent.failHealth = false;
+    const ops = (await owner.call('GET', `/api/environments/${prodId}/operations`)).body;
+    expect(ops[0]).toMatchObject({ kind: 'sync', status: 'failed' });
+    expect(ops[0].error).toMatch(/état précédent restauré/);
+    const audit = (await admin.call('GET', '/api/audit')).body.map((e: any) => e.action);
+    expect(audit).toContain('environment.sync_rolled_back');
+    await owner.call('DELETE', `/api/environments/${pre.id}`, { confirm: 'essai' });
+  });
+});
+
 describe('suppression', () => {
   it('supprime un environnement après une sauvegarde finale, avec confirmation par le nom', async () => {
     const staging = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'preprod', clone_from: prodId })).body;

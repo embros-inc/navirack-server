@@ -5,7 +5,7 @@ import { audit, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -102,6 +102,7 @@ async function runOperation(ctx: Ctx, op: any) {
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
     case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
+    case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -252,6 +253,39 @@ async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | nul
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id } });
+}
+
+/**
+ * Copies another environment of the same site into this one: safety backup of the target, copy,
+ * WordPress URL replacement, health check; on failure the target is restored from the safety backup.
+ */
+async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolean; database: boolean }, by: number | null) {
+  const source = await envRow(ctx, p.fromId);
+  if (!source || source.site_id !== target.site_id) throw new Error('source invalide');
+  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+    [target.id, `Avant copie depuis « ${source.name} »`, by])).rows[0];
+  await runBackup(ctx, target, pre.id);
+  const dbOf = async (id: number) => (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [id])).rows[0]?.name ?? null;
+  const [srcDb, dstDb] = [await dbOf(source.id), await dbOf(target.id)];
+  const database = p.database && !!srcDb && !!dstDb;
+  try {
+    await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database });
+    let replaced = 0;
+    if (database && target.runtime_pack === 'php') {
+      // The copied database still contains the source URLs: rewrite them to the target's main domain.
+      const main = (d: string[]) => d.find((x) => !x.endsWith('.localhost')) ?? d[0];
+      const [from, to] = [main(source.domains), main(target.domains)];
+      if (from && to && from !== to) replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
+    }
+    if (!(await ctx.agent.healthCheck(target.slug))) throw new Error('le site ne répond plus après la copie');
+    await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.synced',
+      details: { from: source.name, files: p.files, database, urlReplacements: replaced, safetyBackupId: pre.id } });
+  } catch (e) {
+    const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
+    if (snap?.snapshot_ref) await ctx.agent.restore(target.slug, snap.snapshot_ref, dstDb);
+    await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.sync_rolled_back', details: { from: source.name, error: (e as Error).message } });
+    throw new Error(`Copie annulée, état précédent restauré : ${(e as Error).message}`);
+  }
 }
 
 /** Background loop used by the server process. */

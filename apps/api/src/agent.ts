@@ -38,6 +38,10 @@ export interface Agent {
   fsStat(envSlug: string, path: string): Promise<FileEntry | null>;
   /** Runs a command in a tool container (same image, volume and variables as the site), non-root, time-limited. */
   exec(envSlug: string, command: string, timeoutS: number): Promise<{ exitCode: number; output: string }>;
+  /** Copies files (rsync, excluding the target's own config) and/or the database (dump → import) from one environment to another. */
+  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }): Promise<void>;
+  /** `wp search-replace <from> <to> --all-tables --precise` on the target (serialized-data safe). Returns the number of replacements. */
+  wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -132,6 +136,18 @@ export class FakeAgent implements Agent {
     if (/\bfail\b|exit 1/.test(command)) return { exitCode: 1, output: `Erreur simulée pour : ${command}` };
     return { exitCode: 0, output: `$ ${command}\nTerminé.` };
   }
+
+  syncs: { from: string; to: string; files: boolean; database: boolean }[] = [];
+  replacements: { env: string; from: string; to: string }[] = [];
+  async syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }) {
+    this.syncs.push({ from: from.slug, to: to.slug, ...what });
+    if (what.files) {
+      const src = this.vol(from.slug), dst = new MemoryVolume();
+      dst.nodes = new Map([...src.nodes].map(([k, v]) => [k, { ...v, data: Buffer.from(v.data) }]));
+      this.volumes.set(to.slug, dst);
+    }
+  }
+  async wpSearchReplace(envSlug: string, from: string, to: string) { this.replacements.push({ env: envSlug, from, to }); return 42; }
 
   volumes = new Map<string, MemoryVolume>();
   private vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }

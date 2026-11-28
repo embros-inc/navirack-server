@@ -135,6 +135,20 @@ try {
   await page.click('label:has-text("Capturer")'); await toast('Mode d\'envoi enregistré');
   await page.click('button:has-text("Nouveau mot de passe")'); await page.waitForSelector('text=Mot de passe SMTP');
   await shot('mail'); ok('e-mails : paramètres SMTP, mode capture, quotas, DNS');
+  step = 'sync';
+  await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
+  await page.fill('#new-env-name', 'recette'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
+  await page.goto(B + '/environments/1'); await page.click('button:has-text("Copier depuis…")');
+  await page.selectOption('#sync-from', { label: 'recette' });
+  if (await page.locator('button:has-text("Lancer la copie")').isEnabled()) throw new Error('production copy allowed without confirmation');
+  await page.fill('#sync-confirm', 'production'); await shot('sync');
+  for (let i = 0; i < 15; i++) {
+    await page.click('button:has-text("Lancer la copie")');
+    const r = await Promise.race([page.waitForSelector('text=Copie lancée', { timeout: 4000 }).then(() => 'ok'), page.waitForSelector('.fixed [role=alert]', { timeout: 4000 }).then(() => 'busy')]).catch(() => 'busy');
+    if (r === 'ok') break; await page.waitForTimeout(1500);
+  }
+  await page.waitForSelector('li:has-text("Copie d\'environnement") >> text=Réussi', { timeout: 30000 });
+  ok('copie recette → production avec confirmation, sauvegarde de sécurité');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

@@ -9,6 +9,7 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
 import { assertStrongPassword, hashPassword, SESSION_COOKIE, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
+import { enqueue } from '../services/operations.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -132,6 +133,23 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND status='running'`, [env.id])).rows.length) throw new HttpError(409, 'Une opération est en cours sur cet environnement');
     const snapshot = await destroyEnvironment(a, env, req.ip);
     return { ok: true, finalSnapshot: snapshot, siteId: env.site_id };
+  });
+
+  // ---------------------------------------------------------------- copy between environments
+  app.post('/api/environments/:id/sync', async (req) => {
+    const a = me(req);
+    const target = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const b = z.object({ from: z.number().int(), files: z.boolean(), database: z.boolean(), confirm: z.string().optional() }).parse(req.body);
+    if (!b.files && !b.database) throw new HttpError(422, 'Choisissez les fichiers, la base de données, ou les deux');
+    if (b.from === target.id) throw new HttpError(422, 'La source et la destination sont identiques');
+    const source = await envFor(db, a, b.from, 'view');
+    if (source.site_id !== target.site_id) throw new HttpError(422, 'Copie possible uniquement entre environnements du même site');
+    // Overwriting production is the riskiest action of the panel: it must be confirmed by typing its name.
+    if (target.name === 'production' && b.confirm !== target.name) throw new HttpError(422, `Saisissez « ${target.name} » pour confirmer`, { confirm: 'requis' });
+    if (source.runtime_pack !== target.runtime_pack) throw new HttpError(422, 'Technologies différentes');
+    const op = await enqueue(db, target.id, 'sync', { fromId: source.id, files: b.files, database: b.database }, a.id);
+    await audit(db, { ...auditFor(a, req.ip), clientId: target.client_id, environmentId: target.id, action: 'environment.sync_requested', details: { from: source.name, files: b.files, database: b.database } });
+    return { operationId: op.id };
   });
 
   app.delete('/api/sites/:id', async (req) => {
