@@ -20,6 +20,7 @@ type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; c
 
 // Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body.
 export const TEMPLATES: Record<string, TemplateFn> = {
+  'account.password_reset': (v) => ({ subject: 'Votre mot de passe a été réinitialisé', text: `Bonjour ${v.name},\n\nVotre mot de passe a été réinitialisé par un administrateur de votre compte. Il vous communiquera le nouveau mot de passe par un autre canal.\nSi vous n'êtes pas à l'origine de cette demande, contactez-le.\n`, critical: true }),
   'account.invitation': (v) => ({ subject: 'Votre accès au gestionnaire de sites', text: `Bonjour ${v.name},\n\nUn compte a été créé pour vous. Définissez votre mot de passe avec ce lien (valable 48 h) :\n${v.link}\n`, critical: true }),
   'account.new_login': (v) => ({ subject: 'Nouvelle connexion à votre compte', text: `Connexion depuis ${v.ip} le ${v.at}.\nSi ce n'est pas vous, changez votre mot de passe immédiatement.`, critical: true }),
   'deployment.failed': (v) => ({ subject: `Échec du déploiement #${v.number} — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} a échoué. Le site continue de fonctionner sur la version précédente.\n\nJournal : ${v.link}`, critical: true }),

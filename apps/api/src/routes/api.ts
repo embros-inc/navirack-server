@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx, Permission } from '../app-context.js';
-import { assertSitePermission, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
+import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings } from '../packs.js';
@@ -286,7 +286,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const runtime = branchViews(pack).find((b) => b.branch === env.runtime_branch) ?? null;
     return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, runtime_pack: env.runtime_pack, pack_name: pack.name,
       mode: env.mode, runtime, lastDeployment, database,
-      connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } } };
+      connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } },
+      can: await effectivePermissions(db, a, env.site_id, env.client_id),
+      canDelete: isStaff(a) || (a.clientId === env.client_id && a.clientRole === 'owner') };
   });
 
   app.patch('/api/environments/:id', async (req) => {
@@ -537,6 +539,12 @@ function publicEnv(e: any) {
   return { ...rest, env_vars: Object.fromEntries(Object.keys(env_vars ?? {}).map((k) => [k, '••••'])) };
 }
 
+/** SFTP/SSH login: readable prefix + environment id, so it is unique and short (≤ 32). */
+export function accountUsername(envSlug: string, envId: number, suffix = '') {
+  const tail = `-e${envId}${suffix ? `-${suffix}` : ''}`;
+  return `${envSlug.slice(0, 32 - tail.length).replace(/-+$/, '')}${tail}`;
+}
+
 async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
   if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, 'Adresse déjà utilisée');
   const initialPassword = randomPassword(16);
@@ -576,9 +584,12 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     if (!p) throw new HttpError(422, 'Préréglage inconnu');
     settings = validateSettings(pack, planOf(plan), 'superadmin', p.settings);
   }
-  const slug = `${client.slug}-${site.slug}-${o.name}`.slice(0, 60);
   const env = await ctx.db.tx(async (q) => {
     if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, 'Environnement déjà existant');
+    // Truncation can make two slugs identical: keep the environment name at the end and de-duplicate.
+    const stem = `${client.slug}-${site.slug}`.slice(0, 59 - o.name.length).replace(/-+$/, '');
+    let slug = `${stem}-${o.name}`;
+    for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings)
        VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9) RETURNING *`,
@@ -587,7 +598,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
       [e.id, JSON.stringify(settings), branch, variant, a.id]);
     // Primary file account (password shown once, see access routes for reset).
     await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, is_primary, created_by) VALUES ($1,'sftp',$2,'Compte principal',TRUE,$3)`,
-      [e.id, slug.slice(0, 32), a.id]);
+      [e.id, accountUsername(slug, e.id), a.id]);
     await audit(q, { ...auditFor(a), clientId: client.id, environmentId: e.id, action: 'environment.created', details: { name: o.name, runtime: `${pack.id} ${branch} ${variant}` } });
     return e;
   });

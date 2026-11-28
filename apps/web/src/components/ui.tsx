@@ -139,3 +139,33 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
 export function Tabs({ children }: { children: ReactNode }) {
   return <nav className="-mx-4 mb-6 flex gap-5 overflow-x-auto border-b border-stone-200 px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">{children}</nav>;
 }
+
+/** Destructive action confirmed by typing a name (GitHub-style). */
+export function ConfirmByName({ open, onClose, title, name, description, action, pending, error, onConfirm }: {
+  open: boolean; onClose: () => void; title: string; name: string; description: ReactNode; action: string; pending?: boolean; error?: unknown; onConfirm: () => void;
+}) {
+  const [typed, setTyped] = useState('');
+  return (
+    <Modal open={open} onClose={() => { setTyped(''); onClose(); }} title={title}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (typed === name) onConfirm(); }}>
+        <div className="text-sm text-stone-600">{description}</div>
+        <div><label className="label" htmlFor="confirm-name">Pour confirmer, saisissez <b className="font-mono text-stone-800">{name}</b></label>
+          <input id="confirm-name" className="input" autoComplete="off" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></div>
+        <ErrorBox error={error} />
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
+          <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={typed !== name || pending}>{pending ? 'Suppression…' : action}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+export function DangerZone({ title, text, action, onClick }: { title: string; text: ReactNode; action: string; onClick: () => void }) {
+  return (
+    <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0"><h3 className="text-sm font-semibold text-red-800">{title}</h3><p className="text-sm text-stone-600">{text}</p></div>
+        <button className="btn-danger" onClick={onClick}>{action}</button>
+      </div>
+    </section>
+  );
+}

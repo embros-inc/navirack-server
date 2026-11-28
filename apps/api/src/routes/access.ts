@@ -5,6 +5,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError, notFound, randomPassword } from '../lib/core.js';
 import { hashPassword, verifyPassword } from '../services/auth.js';
+import { accountUsername } from './api.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -44,8 +45,9 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const b = accountBody.parse(req.body);
     if (b.kind === 'ssh') await envFor(db, a, env.id, 'ssh');
     if (b.auth !== 'password' && !b.public_keys.length) throw new HttpError(422, 'Ajoutez au moins une clé publique');
-    const n = Number((await db.query(`SELECT count(*)::int AS n FROM access_accounts WHERE environment_id=$1`, [env.id])).rows[0].n);
-    const username = `${env.slug}-${b.kind}${n + 1}`.slice(0, 48);
+    let n = Number((await db.query(`SELECT count(*)::int AS n FROM access_accounts WHERE environment_id=$1`, [env.id])).rows[0].n) + 1;
+    let username = accountUsername(env.slug, env.id, `${b.kind}${n}`);
+    while ((await db.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [username])).rows.length) username = accountUsername(env.slug, env.id, `${b.kind}${++n}`);
     const password = b.auth === 'key' ? null : randomPassword(20);
     const row = (await db.query(
       `INSERT INTO access_accounts (environment_id, kind, username, label, password_hash, public_keys, root_path, permission, expires_at, allowed_ips, created_by)

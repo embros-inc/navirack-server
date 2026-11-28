@@ -61,6 +61,16 @@ export async function assertSitePermission(q: Queryable, a: Actor, siteId: numbe
   if (!perms.includes(perm) && !(perm === 'view' && perms.length)) throw rows[0] ? forbidden() : notFound();
 }
 
+/** Permissions the actor actually has on a site (all of them for staff and owners). */
+export async function effectivePermissions(q: Queryable, a: Actor, siteId: number, clientId: number): Promise<Permission[]> {
+  if (isStaff(a) || (a.clientId === clientId && a.clientRole === 'owner')) return [...PERMISSIONS];
+  if (a.clientId !== clientId) return [];
+  const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
+  const perms = new Set<Permission>(rows[0]?.permissions ?? []);
+  if (perms.size) perms.add('view');
+  return [...perms];
+}
+
 export function planOf(env: { php_memory_max: string; memory_mb: number; cpu_limit: number | string; disk_mb: number }): PlanLimits {
   return { php_memory_max: env.php_memory_max, memory_mb: env.memory_mb, cpu_limit: Number(env.cpu_limit), disk_mb: env.disk_mb };
 }

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { get, post, queryClient } from '../api';
-import { Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
+import { api, get, post, queryClient } from '../api';
+import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
 export function SitesPage() {
@@ -147,7 +147,15 @@ export function SitePage() {
     mutationFn: () => post(`/sites/${id}/environments`, { name, clone_from: q.data?.environments[0]?.id }),
     onSuccess: () => { toast('Environnement créé'); queryClient.invalidateQueries({ queryKey: ['site', Number(id)] }); },
   });
+  const nav = useNavigate();
+  const me = useMe();
+  const [deleting, setDeleting] = useState(false);
+  const del = useMutation({
+    mutationFn: () => api('DELETE', `/sites/${id}`, { confirm: q.data.name }),
+    onSuccess: () => { toast('Site supprimé. Une sauvegarde finale a été conservée.'); queryClient.invalidateQueries({ queryKey: ['sites'] }); nav('/sites'); },
+  });
   if (!q.data) return <Loading error={q.error} />;
+  const canDelete = isStaff(me) || me.clientRole === 'owner';
   return (
     <>
       <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
@@ -165,6 +173,10 @@ export function SitePage() {
         </form>
       </div>
       <div className="mt-3"><ErrorBox error={addEnv.error} /></div>
+      {canDelete && <DangerZone title="Supprimer le site" text="Tous ses environnements, fichiers et bases sont supprimés. Une sauvegarde finale de chacun est conservée." action="Supprimer le site" onClick={() => setDeleting(true)} />}
+      <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer le site" name={q.data.name} action="Supprimer définitivement"
+        description={<>Les {q.data.environments.length} environnement(s) de <b>{q.data.name}</b> seront arrêtés et supprimés après une sauvegarde finale.</>}
+        pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
     </>
   );
 }

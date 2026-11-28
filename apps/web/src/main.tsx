@@ -3,7 +3,7 @@ import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, 
 import '@fontsource-variable/inter';
 import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
@@ -21,13 +21,12 @@ import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './page
 
 const ICON = 'h-4 w-4 shrink-0';
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
-  const nav = useNavigate();
   const loc = useLocation();
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [loc.pathname]);
   useLiveInvalidation();
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
-  const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSuccess: () => { queryClient.clear(); nav('/login'); } });
+  const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
   const stopImp = useMutation({ mutationFn: () => post('/auth/stop-impersonation'), onSuccess: () => { queryClient.clear(); window.location.href = '/clients'; } });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;

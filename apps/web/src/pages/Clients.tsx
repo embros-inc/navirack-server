@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
@@ -68,12 +68,24 @@ export function ClientPage() {
     onError: (e: any) => toast(e.message, 'error'),
   });
   const impersonate = useMutation({ mutationFn: (userId: number) => post(`/auth/impersonate/${userId}`), onSuccess: () => { queryClient.clear(); window.location.href = '/'; } });
+  const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans'), enabled: isStaff(me) });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['client', id] });
+  const removeUser = useMutation({ mutationFn: (uid: number) => api('DELETE', `/clients/${id}/users/${uid}`), onSuccess: () => { toast('Accès retiré'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const resetPw = useMutation({ mutationFn: (uid: number) => post(`/clients/${id}/users/${uid}/reset-password`), onSuccess: (r: any) => setCreated(r), onError: (e: any) => toast(e.message, 'error') });
+  const changePlan = useMutation({ mutationFn: (plan_id: number) => api('PATCH', `/clients/${id}`, { plan_id }), onSuccess: () => { toast('Forfait modifié'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   if (!q.data) return <Loading error={q.error} />;
   const c = q.data;
   const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
   return (
     <>
-      <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} /></span>} subtitle={`Forfait ${c.plan_name} · ${clientSites.length}/${c.max_sites} sites`}
+      <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} /></span>}
+        subtitle={isStaff(me) && plans.data ? (
+          <span className="flex flex-wrap items-center gap-2">Forfait
+            <select aria-label="Forfait" className="rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-sm" value={c.plan_id} disabled={changePlan.isPending}
+              onChange={(e) => { const p = plans.data.find((x: any) => x.id === Number(e.target.value)); if (confirm(`Passer ${c.name} au forfait ${p.name} ?`)) changePlan.mutate(p.id); }}>
+              {plans.data.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo</option>)}
+            </select> · {clientSites.length}/{c.max_sites} sites</span>
+        ) : `Forfait ${c.plan_name} · ${clientSites.length}/${c.max_sites} sites`}
         actions={isStaff(me) && (c.status === 'active'
           ? <button className="btn-danger" onClick={() => { if (confirm('Suspendre ce client ? Ses sites seront arrêtés et ses accès coupés.')) status.mutate('suspended'); }}>Suspendre</button>
           : <button className="btn-primary" onClick={() => status.mutate('active')}>Réactiver</button>)} />
@@ -83,14 +95,16 @@ export function ClientPage() {
         <tbody>{c.users.map((x: any) => (
           <tr key={x.id}>
             <td className="td">{x.name}</td><td className="td">{x.email}</td><td className="td">{x.client_role === 'owner' ? 'Propriétaire' : 'Collaborateur'}</td>
-            <td className="td text-right">
-              {x.client_role === 'collaborator' && <button className="mr-3 text-xs text-brand-700 hover:underline" onClick={() => setPermFor(x)}>Droits par site</button>}
-              {isStaff(me) && <button className="text-xs text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>Se connecter en tant que</button>}
+            <td className="td whitespace-nowrap text-right text-xs">
+              {x.client_role === 'collaborator' && <button className="mr-3 text-brand-700 hover:underline" onClick={() => setPermFor(x)}>Droits par site</button>}
+              {x.id !== me.id && <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (confirm(`Générer un nouveau mot de passe pour ${x.name} ? Ses sessions ouvertes seront fermées.`)) resetPw.mutate(x.id); }}>Nouveau mot de passe</button>}
+              {isStaff(me) && <button className="mr-3 text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>Se connecter en tant que</button>}
+              {x.id !== me.id && <button className="text-red-700 hover:underline" onClick={() => { if (confirm(`Retirer l'accès de ${x.name} ?`)) removeUser.mutate(x.id); }}>Retirer</button>}
             </td>
           </tr>
         ))}</tbody>
       </table></div>
-      {created && <div className="mb-4"><SecretOnce label={`Mot de passe initial de ${created.email}`} value={created.initialPassword} /></div>}
+      {created && <div className="mb-4"><SecretOnce label={`Mot de passe de ${created.email} — à transmettre par un canal sûr`} value={created.initialPassword} /></div>}
       <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
         <div><label className="label">Nom</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
         <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
@@ -98,7 +112,7 @@ export function ClientPage() {
         <button className="btn-primary" disabled={addUser.isPending}>Inviter</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>
-      <PermissionsModal user={permFor} sites={clientSites} onClose={() => setPermFor(null)} />
+      <PermissionsModal user={permFor} sites={clientSites} clientId={id} onClose={() => setPermFor(null)} />
     </>
   );
 }
@@ -107,12 +121,19 @@ const PERM_LABELS: Record<string, string> = {
   view: 'Voir', control: 'Démarrer / arrêter', deploy: 'Déployer', settings: 'Configuration', files: 'Fichiers', ssh: 'SSH', logs: 'Journaux',
   'backups.read': 'Sauvegardes : voir et créer', 'backups.restore': 'Sauvegardes : restaurer', database: 'Base de données', 'access.manage': 'Gérer les comptes SFTP/SSH',
 };
-function PermissionsModal({ user, sites, onClose }: { user: any; sites: any[]; onClose: () => void }) {
+function PermissionsModal({ user, sites, clientId, onClose }: { user: any; sites: any[]; clientId: number; onClose: () => void }) {
   const toast = useToast();
   const [sel, setSel] = useState<Record<number, string[]>>({});
+  const [dirty, setDirty] = useState(false);
+  const current = useQuery({ queryKey: ['client', clientId, 'permissions'], queryFn: () => get(`/clients/${clientId}/permissions`), enabled: !!user });
+  useEffect(() => {
+    if (!user || !current.data) return;
+    setSel(Object.fromEntries(current.data.filter((p: any) => p.user_id === user.id).map((p: any) => [p.site_id, p.permissions])));
+    setDirty(false);
+  }, [user, current.data]);
   const save = useMutation({
     mutationFn: async () => { for (const [siteId, permissions] of Object.entries(sel)) await api('PUT', `/sites/${siteId}/permissions/${user.id}`, { permissions }); },
-    onSuccess: () => { toast('Droits enregistrés'); onClose(); setSel({}); },
+    onSuccess: () => { toast('Droits enregistrés'); queryClient.invalidateQueries({ queryKey: ['client', clientId, 'permissions'] }); onClose(); },
   });
   if (!user) return null;
   return (
@@ -125,16 +146,16 @@ function PermissionsModal({ user, sites, onClose }: { user: any; sites: any[]; o
             <div className="flex flex-wrap gap-1.5">
               {Object.entries(PERM_LABELS).map(([k, label]) => {
                 const on = (sel[s.id] ?? []).includes(k);
-                return <button key={k} type="button" onClick={() => setSel((x) => ({ ...x, [s.id]: on ? (x[s.id] ?? []).filter((p) => p !== k) : [...(x[s.id] ?? []), k] }))}
+                return <button key={k} type="button" onClick={() => { setDirty(true); setSel((x) => ({ ...x, [s.id]: on ? (x[s.id] ?? []).filter((p) => p !== k) : [...(x[s.id] ?? []), k] })); }}
                   className={`rounded-full border px-2 py-0.5 text-xs ${on ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-stone-200 text-stone-500'}`}>{label}</button>;
               })}
             </div>
           </div>
         ))}
       </div>
-      <p className="mt-3 text-xs text-stone-500">Les droits choisis remplacent les droits existants pour chaque site modifié.</p>
+      <p className="mt-3 text-xs text-stone-500">Sans aucun droit sur un site, le collaborateur ne le voit pas.</p>
       <ErrorBox error={save.error} />
-      <div className="mt-3 flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Annuler</button><button className="btn-primary" disabled={save.isPending || !Object.keys(sel).length} onClick={() => save.mutate()}>Enregistrer</button></div>
+      <div className="mt-3 flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Annuler</button><button className="btn-primary" disabled={save.isPending || !dirty} onClick={() => save.mutate()}>Enregistrer</button></div>
     </Modal>
   );
 }

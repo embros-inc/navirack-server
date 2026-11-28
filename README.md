@@ -6,8 +6,8 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 
 | Domaine | Ce qui est livré |
 |---|---|
-| Clients et accès | Clients, forfaits (quotas), utilisateurs par client, droits par site, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
-| Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien |
+| Clients et accès | Clients, forfaits (quotas, changement de forfait), utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
+| Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
 | Réglages | Formulaire généré depuis `schema.json`, bornes issues du forfait, niveaux client/technicien/admin, préréglages (WordPress, WooCommerce, Laravel…), révisions restaurables |
 | Déploiements | File par environnement, étapes, journal en direct (SSE) avec secrets masqués, annulation, retour arrière, webhooks GitHub/Gitea/Forgejo/GitLab |
@@ -48,11 +48,11 @@ npm run dev                     # API :3001, interface :5173
 
 Tout fonctionne sans Coolify grâce à l'orchestrateur et à l'agent simulés (`ORCHESTRATOR=fake`).
 
-Vérifications :
+Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 39 tests d'intégration (PGlite en mémoire)
+npm test                        # 48 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 

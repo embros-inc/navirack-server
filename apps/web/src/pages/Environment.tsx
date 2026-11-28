@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
 import { EnvironmentSecurity } from './Security';
 import { FileManager } from './Files';
-import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast } from '../components/ui';
+import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { isStaff, useMe } from '../me';
 
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
 
@@ -28,7 +30,9 @@ export function EnvironmentPage() {
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
-  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['files', 'Fichiers'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['security', 'Sécurité'], ['journal', 'Journal']];
+  const can = (perm: string) => !e.can || e.can.includes(perm);
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['files', 'Fichiers', 'files'], ['access', 'Accès SFTP / SSH', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
+  const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
@@ -39,30 +43,43 @@ export function EnvironmentPage() {
         title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
         subtitle={<span className="flex flex-wrap items-center gap-x-2">{e.pack_name} {e.runtime_branch} · {e.runtime_variant} {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="break-all text-brand-700 hover:underline">{d}</a>)}</span>}
         actions={<>
-          {e.status === 'stopped' || e.status === 'sleeping'
+          {can('control') && (e.status === 'stopped' || e.status === 'sleeping'
             ? <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}>Démarrer</button>
-            : <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('stop')}>Arrêter</button>}
-          <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('restart')}>Redémarrer</button>
-          <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>Déployer</button>
+            : <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('stop')}>Arrêter</button>)}
+          {can('control') && <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('restart')}>Redémarrer</button>}
+          {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>Déployer</button>}
         </>}
       />
       <Tabs>
         {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
       </Tabs>
+      <CanCtx.Provider value={can}>
+      {!TABS.some(([k]) => k === sub[0]) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
       {sub[0] === 'settings' && <Settings envId={id} />}
-      {sub[0] === 'files' && <FileManager envId={id} />}
-      {sub[0] === 'access' && <Access envId={id} />}
-      {sub[0] === 'backups' && <Backups envId={id} />}
+      {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
+      {sub[0] === 'access' && can('files') && <Access envId={id} />}
+      {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
       {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
       {sub[0] === 'journal' && <Journal envId={id} />}
+      </CanCtx.Provider>
     </>
   );
 }
 
 function Overview({ env }: { env: any }) {
+  const can = useCan();
   const toast = useToast();
+  const me = useMe();
+  const nav = useNavigate();
+  const site = useQuery({ queryKey: ['site', env.site_id], queryFn: () => get(`/sites/${env.site_id}`) });
+  const [deleting, setDeleting] = useState(false);
+  const del = useMutation({
+    mutationFn: () => api('DELETE', `/environments/${env.id}`, { confirm: env.name }),
+    onSuccess: () => { toast('Environnement supprimé. Une sauvegarde finale a été conservée.'); queryClient.invalidateQueries({ queryKey: ['site', env.site_id] }); nav(`/sites/${env.site_id}`); },
+  });
+  const canDelete = (isStaff(me) || me.clientRole === 'owner') && (site.data?.environments.length ?? 1) > 1;
   const [secret, setSecret] = useState<any>(null);
   const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   const ops = useQuery({ queryKey: ['env', env.id, 'operations'], queryFn: () => get(`/environments/${env.id}/operations`) });
@@ -102,7 +119,7 @@ function Overview({ env }: { env: any }) {
             <dt className="text-stone-500">Base</dt><dd className="font-mono text-xs">{env.database.name}</dd>
             <dt className="text-stone-500">Utilisateur</dt><dd className="font-mono text-xs">{env.database.username}</dd>
           </dl>
-          <button className="btn-ghost mt-3" onClick={() => reset.mutate()} disabled={reset.isPending}>Régénérer le mot de passe</button>
+          {can('database') && <button className="btn-ghost mt-3" onClick={() => reset.mutate()} disabled={reset.isPending}>Régénérer le mot de passe</button>}
           {secret && <div className="mt-3"><SecretOnce label="Mot de passe de la base" value={secret.password} /><p className="mt-1 text-xs text-stone-500">Redéployez pour que le site utilise le nouveau mot de passe.</p></div>}
         </div>
       )}
@@ -115,11 +132,16 @@ function Overview({ env }: { env: any }) {
         </dl>
         <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
       </div>
+      {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text="L'application, ses fichiers et sa base sont supprimés après une sauvegarde finale." action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
+      <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer l'environnement" name={env.name} action="Supprimer définitivement"
+        description={<>L'environnement <b>{env.name}</b> de {env.site_name} sera arrêté puis supprimé. Une sauvegarde finale est faite juste avant.</>}
+        pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
     </div>
   );
 }
 
 function Deployments({ envId }: { envId: number }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'deployments'], queryFn: () => get(`/environments/${envId}/deployments`) });
   const toast = useToast();
   const nav = useNavigate();
@@ -146,7 +168,7 @@ function Deployments({ envId }: { envId: number }) {
               <td className="td tabular-nums">{duration(d.started_at, d.finished_at)}</td>
               <td className="td text-stone-500">{fmtDate(d.created_at)}</td>
               <td className="td text-right">
-                {d.status === 'succeeded' && d.id !== lastOk && <button className="btn-ghost" disabled={rollback.isPending} onClick={() => { if (confirm(`Revenir à la version du déploiement #${d.number} ? La base de données ne sera pas modifiée.`)) rollback.mutate(d.id); }}>Revenir à cette version</button>}
+                {can('deploy') && d.status === 'succeeded' && d.id !== lastOk && <button className="btn-ghost" disabled={rollback.isPending} onClick={() => { if (confirm(`Revenir à la version du déploiement #${d.number} ? La base de données ne sera pas modifiée.`)) rollback.mutate(d.id); }}>Revenir à cette version</button>}
               </td>
             </tr>
           ))}
@@ -158,6 +180,7 @@ function Deployments({ envId }: { envId: number }) {
 const TRIGGERS: Record<string, string> = { push: 'Push Git', manual: 'Manuel', api: 'API', schedule: 'Planifié', rollback: 'Retour arrière', config: 'Configuration', runtime: 'Changement de version', security: 'Correctif de sécurité' };
 
 function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
+  const can = useCan();
   const toast = useToast();
   const dep = useQuery({ queryKey: ['deployment', depId], queryFn: () => get(`/deployments/${depId}`) });
   const [lines, setLines] = useState<any[]>([]);
@@ -190,8 +213,8 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
           <h2 className="font-semibold">Déploiement #{d.number}</h2><Status task value={d.status} />
           <span className="text-sm text-stone-500">{TRIGGERS[d.trigger]} · {d.author ?? 'système'} · {duration(d.started_at, d.finished_at)}</span>
         </div>
-        {['queued', 'running'].includes(d.status) && <button className="btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>Annuler</button>}
-        {d.status === 'failed' && <button className="btn-ghost" onClick={() => explain.mutate()} disabled={explain.isPending}>{explain.isPending ? 'Analyse…' : 'Expliquer cette erreur'}</button>}
+        {can('deploy') && ['queued', 'running'].includes(d.status) && <button className="btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>Annuler</button>}
+        {can('logs') && d.status === 'failed' && <button className="btn-ghost" onClick={() => explain.mutate()} disabled={explain.isPending}>{explain.isPending ? 'Analyse…' : 'Expliquer cette erreur'}</button>}
       </div>
       {explain.data && (
         <div className="card border-sky-200 bg-sky-50/50 p-4 text-sm">
@@ -238,6 +261,7 @@ function mergeLines(a: any[], b: any[]) {
 }
 
 function Settings({ envId }: { envId: number }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'settings'], queryFn: () => get(`/environments/${envId}/settings`) });
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog') });
   const revs = useQuery({ queryKey: ['env', envId, 'revisions'], queryFn: () => get(`/environments/${envId}/revisions`) });
@@ -265,9 +289,10 @@ function Settings({ envId }: { envId: number }) {
       <div className="space-y-4">
         <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="text-sm"><span className="text-stone-500">Version :</span> <b>{s.runtime.branch}</b> · {s.runtime.variant} · {s.runtime.policy === 'track' ? 'correctifs suivis' : `épinglée ${s.runtime.pinned_patch}`}</div>
-          <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>Changer de version</button>
+          {can('settings') && <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>Changer de version</button>}
         </div>
-        {s.presets.length > 0 && (
+        {!can('settings') && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Lecture seule : vous n'avez pas le droit de modifier la configuration.</p>}
+        {can('settings') && s.presets.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-stone-500">Préréglages :</span>
             {s.presets.map((p: any) => <button key={p.key} className="btn-ghost" onClick={() => save.mutate({ preset: p.key })}>{p.label}</button>)}
@@ -280,19 +305,19 @@ function Settings({ envId }: { envId: number }) {
             <section key={g.name} className="card p-4">
               <h3 className="mb-3 text-sm font-semibold">{g.name}</h3>
               <div className="grid gap-4 md:grid-cols-2">
-                {visible.map((st: any) => <Field key={st.key} st={st} value={value(st)} onChange={(v) => set(st.key, v)} error={(save.error as any)?.details?.[st.key]} />)}
+                {visible.map((st: any) => <Field key={st.key} st={st} value={value(st)} readOnly={!can('settings')} onChange={(v) => set(st.key, v)} error={(save.error as any)?.details?.[st.key]} />)}
               </div>
             </section>
           );
         })}
         <label className="flex items-center gap-2 text-sm text-stone-600"><input type="checkbox" checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)} /> Afficher les paramètres avancés</label>
-        <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-stone-200 bg-stone-50/95 py-3 backdrop-blur">
+        {can('settings') && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-stone-200 bg-stone-50/95 py-3 backdrop-blur">
           <div className="text-sm text-stone-600">{changed ? `${Object.keys(draft).length} modification(s) non enregistrée(s)` : 'Aucune modification'}</div>
           <div className="flex gap-2">
             <button className="btn-ghost" disabled={!changed} onClick={() => setDraft({})}>Annuler</button>
             <button className="btn-primary" disabled={!changed || save.isPending} onClick={() => save.mutate({ changes: draft })}>{save.isPending ? 'Enregistrement…' : 'Enregistrer et appliquer'}</button>
           </div>
-        </div>
+        </div>}
         {save.error && !(save.error as any).details && <ErrorBox error={save.error} />}
       </div>
       <aside>
@@ -300,7 +325,7 @@ function Settings({ envId }: { envId: number }) {
         <ul className="space-y-2">
           {revs.data?.map((r: any, i: number) => (
             <li key={r.id} className="card p-3 text-sm">
-              <div className="flex items-center justify-between"><b>Révision {r.number}</b>{i > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => { if (confirm(`Restaurer la révision ${r.number} ?`)) restore.mutate(r.number); }}>Restaurer</button>}</div>
+              <div className="flex items-center justify-between"><b>Révision {r.number}</b>{can('settings') && i > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => { if (confirm(`Restaurer la révision ${r.number} ?`)) restore.mutate(r.number); }}>Restaurer</button>}</div>
               <div className="text-xs text-stone-500">{fmtDate(r.created_at)} · {r.author ?? 'système'}</div>
               {r.note && <div className="mt-1 text-xs">{r.note}</div>}
             </li>
@@ -312,8 +337,8 @@ function Settings({ envId }: { envId: number }) {
   );
 }
 
-function Field({ st, value, onChange, error }: { st: any; value: any; onChange: (v: any) => void; error?: string }) {
-  const dis = !st.editable;
+function Field({ st, value, onChange, error, readOnly }: { st: any; value: any; onChange: (v: any) => void; error?: string; readOnly?: boolean }) {
+  const dis = !st.editable || !!readOnly;
   let input;
   if (st.type === 'boolean') input = <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={dis} checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {value ? 'Activé' : 'Désactivé'}</label>;
   else if (st.type === 'enum') input = <select className="input" disabled={dis} value={value} onChange={(e) => onChange(e.target.value)}>{st.values.map((v: string) => <option key={v}>{v}</option>)}</select>;
@@ -331,7 +356,7 @@ function Field({ st, value, onChange, error }: { st: any; value: any; onChange: 
     <div className={st.type === 'multi' ? 'md:col-span-2' : ''}>
       <label className="label flex items-center gap-2">{st.label}
         {st.overridden && <span className="rounded bg-brand-50 px-1 text-[10px] font-normal text-brand-700">modifié</span>}
-        {!st.editable && <span className="rounded bg-stone-100 px-1 text-[10px] font-normal text-stone-500">{st.level === 'admin' ? 'administrateur' : 'technicien'}</span>}
+        {!st.editable && !readOnly && <span className="rounded bg-stone-100 px-1 text-[10px] font-normal text-stone-500">{st.level === 'admin' ? 'administrateur' : 'technicien'}</span>}
       </label>
       {input}
       {st.help && <p className="mt-1 text-xs text-stone-500">{st.help}</p>}
@@ -378,6 +403,7 @@ function RuntimeModal({ open, onClose, envId, current, pack }: { open: boolean; 
 }
 
 function Access({ envId }: { envId: number }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'access'], queryFn: () => get(`/environments/${envId}/access`) });
   useLive((e) => { if (e.type === 'access.session' && e.environmentId === envId) queryClient.invalidateQueries({ queryKey: ['env', envId, 'access'] }); }, [envId]);
   const toast = useToast();
@@ -399,7 +425,7 @@ function Access({ envId }: { envId: number }) {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <p className="text-sm text-stone-600">Chaque compte donne accès à cet environnement uniquement. FTP non chiffré interdit. Le SSH ouvre un conteneur d'outils avec la même version que le site.</p>
-        <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau compte</button>
+        {(can('access.manage') || can('ssh')) && <button className="btn-primary shrink-0" onClick={() => setOpen(true)}>Nouveau compte</button>}
       </div>
       {created && (
         <div className="card space-y-2 p-4">
@@ -461,6 +487,7 @@ function Access({ envId }: { envId: number }) {
 }
 
 function Backups({ envId }: { envId: number }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'backups'], queryFn: () => get(`/environments/${envId}/backups`) });
   const toast = useToast();
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
@@ -470,7 +497,7 @@ function Backups({ envId }: { envId: number }) {
   const KIND: Record<string, string> = { manual: 'Manuelle', scheduled: 'Programmée', 'pre-change': 'Avant changement', evidence: 'Preuve (incident)' };
   return (
     <div className="space-y-4">
-      <div className="flex justify-end"><button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button></div>
+      <div className="flex justify-end">{can('backups.read') && <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button>}</div>
       {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Type</th><th className="th">Statut</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
@@ -479,7 +506,7 @@ function Backups({ envId }: { envId: number }) {
               <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind]}</td><td className="td"><Status task value={b.status} /></td>
               <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td text-right">{b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel sera sauvegardé avant.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
+              <td className="td text-right">{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel sera sauvegardé avant.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>

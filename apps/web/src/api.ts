@@ -14,6 +14,10 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
+  // Session expired or revoked (password change, removal): back to the login page.
+  if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/signaler')) {
+    location.assign('/login');
+  }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);
   return data as T;
 }

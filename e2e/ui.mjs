@@ -1,0 +1,118 @@
+import { chromium } from 'playwright';
+const B = 'http://localhost:3001';
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+const shot = (n) => page.screenshot({ path: `/home/claude/e2e/${n}.png`, fullPage: false });
+
+await page.goto(B + '/');
+await page.fill('#email', 'admin@gsm.local'); await page.fill('#pw', 'admin-password-123');
+await page.click('button:has-text("Se connecter")');
+await page.waitForSelector('text=Bonjour');
+await shot('01-dashboard');
+
+// create client
+await page.click('nav >> text=Clients');
+await page.click('button:has-text("Nouveau client")');
+const modal = page.locator('form').last();
+await modal.locator('input').nth(0).fill('Boulangerie Kouadio');
+await modal.locator('select').selectOption({ label: /Pro/ }).catch(async () => { const opts = await modal.locator('select option').allTextContents(); await modal.locator('select').selectOption({ index: 2 }); });
+await modal.locator('input').nth(1).fill('Awa Kouadio');
+await modal.locator('input').nth(2).fill('awa@kouadio.ci');
+await modal.locator('button:has-text("Créer")').click();
+await page.waitForSelector('text=affiché une seule fois');
+await shot('02-client-created');
+
+// create site
+await page.click('nav >> text=Sites');
+await page.click('button:has-text("Nouveau site")');
+const f = page.locator('form').last();
+await f.locator('select').first().selectOption({ label: 'Boulangerie Kouadio' });
+await f.locator('input').first().fill('Site vitrine');
+await f.locator('select').nth(1).selectOption('php');
+await page.waitForTimeout(200);
+await shot('03-new-site');
+await f.locator('button:has-text("Créer et déployer")').click();
+await page.waitForSelector('text=Journal de déploiement');
+await page.waitForTimeout(1500);
+await shot('04-deploying-live');
+await page.waitForSelector('text=Déploiement #1 en ligne', { timeout: 30000 });
+await shot('05-deployed');
+
+// settings
+await page.click('nav >> text=Configuration');
+await page.waitForSelector('text=Mémoire maximale par script');
+await shot('06-settings');
+const mem = page.locator('label:has-text("Mémoire maximale par script")').locator('xpath=..').locator('input');
+await mem.fill('2G');
+await page.click('button:has-text("Enregistrer et appliquer")');
+await page.waitForSelector('text=maximum');
+await shot('07-settings-error');
+await mem.fill('512M');
+await page.click('button:has-text("Enregistrer et appliquer")');
+await page.waitForSelector('text=Révision 2');
+await shot('08-settings-saved');
+
+// access
+await page.click('nav >> text=Accès SFTP / SSH');
+await page.click('button:has-text("Nouveau compte")');
+const af = page.locator('form').last();
+await af.locator('select').first().selectOption('ssh');
+await af.locator('button:has-text("Créer")').click();
+await page.waitForSelector('text=affiché une seule fois');
+await shot('09-access');
+
+// overview + journal
+await page.click('main nav a:text-is("Journal")');
+await page.waitForSelector('text=Configuration modifiée');
+await shot('10-journal');
+await page.click('nav >> text=Catalogue');
+await page.waitForSelector('text=Catalogue des runtimes');
+await shot('11-catalog');
+await page.click('main nav a:text-is("Sécurité")').catch(()=>{});
+await page.goto(B + '/sites'); await page.click('text=Site vitrine'); await page.click('text=production');
+await page.click('main nav a:text-is("Sécurité")');
+await page.click('button:has-text("Analyser maintenant")');
+await page.waitForTimeout(1500);
+await shot('12-env-security');
+await page.click('aside >> text=Conformité');
+await page.waitForSelector('text=Double authentification du personnel');
+await shot('13-compliance');
+await page.click('aside >> text=Sécurité');
+await page.waitForSelector('text=Aucune alerte ouverte');
+await shot('14-security');
+// --- file manager
+await page.goto(B + '/sites'); await page.click('text=Site vitrine'); await page.click('text=production');
+await page.click('main nav a:text-is("Fichiers")');
+await page.waitForSelector('text=wp-config.php');
+await page.click('button:has-text("wp-content")');
+await page.click('button:has-text("themes")'); await page.click('button:has-text("vitrine")');
+await page.click('button:has-text("style.css")');
+await page.waitForSelector('textarea');
+await page.click('textarea'); await page.keyboard.press('Control+End'); await page.keyboard.type('h1 { color: teal; }');
+await page.waitForSelector('text=● modifié');
+await shot('16-editor');
+await page.keyboard.press('Control+s');
+await page.waitForSelector('text=Fichier enregistré');
+await page.click('button:has-text("Fermer")');
+await page.click('nav >> button:has-text("racine")');
+await page.waitForSelector('text=wp-config.php');
+await page.click('button:has-text("Nouveau dossier")'); await page.fill('.fixed input.input', 'docs'); await page.click('button:has-text("Valider")');
+await page.click('button:has-text("📁 docs")');
+await page.setInputFiles('input[type=file]', { name: 'tarifs.txt', mimeType: 'text/plain', buffer: Buffer.from('Tarifs 2027') });
+await page.waitForSelector('text=tarifs.txt');
+const [dl] = await Promise.all([page.waitForEvent('download'), page.click('a:has-text("Télécharger")')]);
+console.log('download', dl.suggestedFilename());
+await shot('17-files');
+await page.goto(B + '/signaler');
+await page.waitForSelector('text=Signaler un contenu illicite');
+await page.fill('input[type=url]', 'https://exemple.ci/page');
+await page.fill('textarea', 'Cette page imite le site de ma banque et demande mes identifiants.');
+await page.click('button:has-text("Envoyer")');
+await page.waitForSelector('text=SIG-');
+await shot('15-abuse-public');
+console.log('URL', page.url());
+console.log('ERRORS', JSON.stringify(errors));
+await browser.close();

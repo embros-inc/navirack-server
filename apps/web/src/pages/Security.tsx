@@ -4,6 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
+import { useCan } from '../can';
 
 const PRIO: Record<string, string> = {
   P0: 'bg-red-600 text-white', P1: 'bg-orange-100 text-orange-800 ring-1 ring-orange-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
@@ -61,6 +62,7 @@ export function SecurityPage() {
 
 const CLASS: Record<string, string> = { intruder: 'Fichier intrus', core: 'Cœur WordPress', official: 'Extension officielle', premium: 'Extension premium', custom: 'Fichier du client', sensitive: 'Fichier sensible', media: 'Média' };
 export function EnvironmentSecurity({ envId }: { envId: number }) {
+  const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'security'], queryFn: () => get(`/environments/${envId}/security`) });
   const toast = useToast();
   const [ignoring, setIgnoring] = useState<any>(null);
@@ -93,8 +95,8 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  {f.kind === 'vulnerability' && f.fixed_version && <button className="btn-primary" disabled={fix.isPending || f.status === 'fixing'} onClick={() => fix.mutate(f.id)}>{f.status === 'fixing' ? 'Correction…' : 'Corriger'}</button>}
-                  <button className="btn-ghost" onClick={() => setIgnoring(f)}>{f.kind === 'malware' ? 'Faux positif' : 'Ignorer'}</button>
+                  {can('deploy') && f.kind === 'vulnerability' && f.fixed_version && <button className="btn-primary" disabled={fix.isPending || f.status === 'fixing'} onClick={() => fix.mutate(f.id)}>{f.status === 'fixing' ? 'Correction…' : 'Corriger'}</button>}
+                  {can('deploy') && <button className="btn-ghost" onClick={() => setIgnoring(f)}>{f.kind === 'malware' ? 'Faux positif' : 'Ignorer'}</button>}
                 </div>
               </div>
             ))}
@@ -115,7 +117,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
             <thead className="bg-stone-50"><tr><th className="th">Fichier</th><th className="th">Signature</th><th className="th">Date</th><th className="th">État</th><th className="th" /></tr></thead>
             <tbody>{q.data.quarantine.map((x: any) => (
               <tr key={x.id}><td className="td font-mono text-xs">{x.original_path}</td><td className="td text-xs">{x.signature}</td><td className="td text-stone-500">{fmtDate(x.created_at)}</td><td className="td text-xs">{({ held: 'En quarantaine', restored: 'Restauré', deleted: 'Supprimé' } as any)[x.status]}</td>
-                <td className="td text-right">{x.status === 'held' && <button className="text-xs text-brand-700 hover:underline" onClick={() => { if (confirm('Restaurer ce fichier ? Il sera marqué comme faux positif.')) restore.mutate(x.id); }}>Restaurer</button>}</td></tr>
+                <td className="td text-right">{can('deploy') && x.status === 'held' && <button className="text-xs text-brand-700 hover:underline" onClick={() => { if (confirm('Restaurer ce fichier ? Il sera marqué comme faux positif.')) restore.mutate(x.id); }}>Restaurer</button>}</td></tr>
             ))}</tbody>
           </table></div>
         )}
