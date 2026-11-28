@@ -64,6 +64,10 @@ describe('catalogue des runtimes', () => {
     expect(art.iniFile!.content).toContain('memory_limit = 384M');
     expect(art.iniFile!.content).toContain('extension=redis');
     expect(art.dockerfile).toContain('lsphp85');
+    const apache = buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'pin', pinned_patch: '8.4.15', settings: {}, env_vars: {} });
+    expect(apache.dockerfile).toContain('FROM php:8.4.15-apache-bookworm');
+    expect(apache.dockerfile).toContain('AllowOverride All');
+    expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-gsm.ini');
     const node = buildArtifacts(ctx.packs.get('node')!, plan, { runtime_branch: '24', runtime_variant: 'slim', version_policy: 'pin', pinned_patch: '24.20.0', settings: { 'node.package_manager': 'pnpm' }, env_vars: {} });
     expect(node.dockerfile).toContain('FROM node:24.20.0-slim');
     expect(node.dockerfile).toContain('pnpm install --frozen-lockfile');

@@ -24,6 +24,10 @@ variants:
     label: Nginx + PHP-FPM
     dockerfile: images/Dockerfile.fpm.tpl
     ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
+  apache:
+    label: Apache + mod_php
+    dockerfile: images/Dockerfile.apache.tpl
+    ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
 modes: [files, git]
 contract:
   port_env: PORT
