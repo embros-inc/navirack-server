@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Blocks, Flag, Gauge, Megaphone, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Blocks, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -33,6 +33,7 @@ const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage')
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
 const AnnouncementsPage = page(() => import('./pages/Announcements'), 'AnnouncementsPage');
+const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -74,6 +75,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
+        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
       </nav>
@@ -169,6 +171,7 @@ function App() {
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/integrations" element={<WebhooksPage />} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />

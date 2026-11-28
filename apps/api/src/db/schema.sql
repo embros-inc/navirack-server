@@ -543,3 +543,31 @@ CREATE TABLE IF NOT EXISTS announcements (
 
 -- v11: features switched off per plan (empty = everything included, so existing plans keep all features)
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS disabled_features TEXT[] NOT NULL DEFAULT '{}';
+
+-- v12: outgoing webhooks (signed JSON events, delivered from an outbox with retries)
+CREATE TABLE IF NOT EXISTS webhooks (
+  id               SERIAL PRIMARY KEY,
+  client_id        INTEGER REFERENCES clients(id) ON DELETE CASCADE,   -- NULL: platform-wide (staff)
+  url              TEXT NOT NULL,
+  secret_enc       TEXT NOT NULL,
+  events           TEXT[] NOT NULL DEFAULT '{*}',
+  active           BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_status      INTEGER,
+  last_delivery_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id              BIGSERIAL PRIMARY KEY,
+  webhook_id      INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+  event           TEXT NOT NULL,
+  payload         JSONB NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed')),
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  next_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  response_status INTEGER,
+  error           TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at         TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_queue ON webhook_deliveries (status, next_at);

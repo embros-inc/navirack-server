@@ -13,6 +13,7 @@ export const FEATURES = {
   sync: 'Copie entre environnements',
   web_rules: 'Règles web (redirections, protection)',
   api_tokens: "Jetons d'API",
+  webhooks: 'Webhooks sortants',
 } as const;
 export type Feature = keyof typeof FEATURES;
 export const FEATURE_KEYS = Object.keys(FEATURES) as Feature[];

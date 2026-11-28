@@ -118,10 +118,19 @@ export interface AuditInput {
 }
 
 export async function audit(q: Queryable, a: AuditInput): Promise<void> {
-  await q.query(
+  const { rows } = await q.query(
     `INSERT INTO audit_events (actor_id, impersonator_id, client_id, environment_id, action, details, ip)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, at`,
     [a.actorId ?? null, a.impersonatorId ?? null, a.clientId ?? null, a.environmentId ?? null, a.action,
       JSON.stringify(a.details ?? {}), a.ip ?? null],
   );
+  // Outgoing webhooks: queued in the same transaction (outbox), delivered by the worker. Client webhooks only
+  // receive their own client's events; the actor's IP address is never sent.
+  const payload = { id: Number(rows[0].id), event: a.action, at: rows[0].at, client_id: a.clientId ?? null, environment_id: a.environmentId ?? null, actor_id: a.actorId ?? null, details: a.details ?? {} };
+  await q.query(
+    `INSERT INTO webhook_deliveries (webhook_id, event, payload)
+     SELECT w.id, $1, $3::jsonb FROM webhooks w
+      WHERE w.active AND (w.client_id IS NULL OR w.client_id = $2::int)
+        AND EXISTS (SELECT 1 FROM unnest(w.events) e WHERE e = '*' OR e = $1 OR $1 LIKE e || '.%')`,
+    [a.action, a.clientId ?? null, JSON.stringify(payload)]);
 }

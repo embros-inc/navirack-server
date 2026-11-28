@@ -259,6 +259,12 @@ try {
   await page.goto(B + '/environments/1/domains'); await page.waitForSelector('#noindex');
   if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
   ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
+  step = 'webhooks';
+  await page.goto(B + '/integrations'); await page.fill('#wh-url', 'https://hooks.exemple.ci/gsm'); await page.click('button:has-text("Déploiements")');
+  await page.click('button:has-text("Ajouter")'); await page.waitForSelector('text=Secret de signature');
+  await page.waitForSelector('text=hooks.exemple.ci/gsm'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
+  await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
+  ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { const f = page.locator('form').last();
