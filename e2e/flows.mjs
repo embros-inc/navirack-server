@@ -180,6 +180,12 @@ try {
   await page.keyboard.press('Escape'); await page.mouse.click(5, 5);
   await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients');
   ok('alerte visible dans la cloche du propriétaire, marquée comme lue');
+  step = 'plans';
+  await page.goto(B + '/plans'); await page.click('[aria-label="Modifier Essentiel"]');
+  await page.fill('#plan-mail_per_day', '10'); await page.click('.fixed button:has-text("Enregistrer")');
+  await page.waitForSelector('text=au moins égal au quota horaire');
+  await page.fill('#plan-mail_per_day', '400'); await page.click('.fixed button:has-text("Enregistrer")'); await toast('Forfait enregistré');
+  await page.waitForSelector('text=50/h · 400/j'); await shot('plans'); ok('forfaits : modification contrôlée');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

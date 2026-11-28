@@ -1,5 +1,5 @@
 import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import '@fontsource-variable/inter';
@@ -19,6 +19,7 @@ import { CatalogPage } from './pages/Catalog';
 import { AuditPage } from './pages/Audit';
 import { ProfilePage } from './pages/Profile';
 import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './pages/Security';
+import { PlansPage } from './pages/Plans';
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -66,6 +67,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
           <nav className="space-y-0.5">
             <NavLink to="/clients" className={link}><Users className={ICON} />Clients</NavLink>
+            <NavLink to="/plans" className={link}><Package className={ICON} />Forfaits</NavLink>
             <NavLink to="/catalog" className={link}><Layers className={ICON} />Catalogue</NavLink>
             <NavLink to="/compliance" className={link}><Scale className={ICON} />Conformité</NavLink>
             <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>
@@ -147,6 +149,7 @@ function App() {
               <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
               <Route path="/clients/:id" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
+              <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/security" element={<SecurityPage />} />

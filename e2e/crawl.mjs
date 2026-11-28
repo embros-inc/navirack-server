@@ -14,11 +14,11 @@ await page.goto(B + '/login');
 await page.fill('#email', email); await page.fill('#pw', pw);
 await page.click('button:has-text("Se connecter")');
 await page.waitForTimeout(1500);
-const routes = ['/', '/sites', '/security', '/clients', '/catalog', '/compliance', '/abuse', '/audit', '/profile'];
+const routes = ['/', '/sites', '/security', '/clients', '/plans', '/catalog', '/compliance', '/abuse', '/audit', '/profile'];
 const envs = await page.evaluate(async () => { const s = await (await fetch('/api/sites')).json(); const out = []; for (const x of (Array.isArray(s) ? s : [])) { const d = await (await fetch('/api/sites/' + x.id)).json(); for (const e of d.environments ?? []) out.push(e.id); out.push('site:' + x.id); } return out; });
 for (const e of envs) {
   if (String(e).startsWith('site:')) { routes.push('/sites/' + String(e).slice(5)); continue; }
-  for (const t of ['', '/deployments', '/settings', '/files', '/access', '/backups', '/security', '/journal']) routes.push(`/environments/${e}${t}`);
+  for (const t of ['', '/deployments', '/settings', '/domains', '/variables', '/cron', '/mail', '/files', '/access', '/backups', '/security', '/journal']) routes.push(`/environments/${e}${t}`);
 }
 const clients = await page.evaluate(async () => { const r = await fetch('/api/clients'); return r.ok ? (await r.json()).map((c) => c.id) : []; });
 for (const c of clients) routes.push('/clients/' + c);

@@ -150,7 +150,8 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
         </div>
         <ErrorBox error={save.error} />
         {sys.length > 0 && (
-          <p className="mt-3 text-xs text-stone-500">Gérées par la plateforme (non modifiables) : {sys.map((x: any) => <code key={x.key} className="mr-1.5 font-mono">{x.key}</code>)}</p>
+          <div className="mt-3 text-xs text-stone-500">Gérées par la plateforme (non modifiables) :
+            <div className="mt-1 flex flex-wrap gap-1.5">{sys.map((x: any) => <code key={x.key} className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-600">{x.key}</code>)}</div></div>
         )}
       </section>
     </div>

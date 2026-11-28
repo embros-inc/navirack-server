@@ -114,14 +114,36 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ plans & clients (staff)
-  app.get('/api/plans', async (req) => { requireStaff(me(req)); return (await db.query(`SELECT * FROM plans ORDER BY id`)).rows; });
+  app.get('/api/plans', async (req) => {
+    requireStaff(me(req));
+    return (await db.query(`SELECT p.*, (SELECT count(*)::int FROM clients c WHERE c.plan_id=p.id) AS clients,
+                                   (SELECT COALESCE(max(n),0)::int FROM (SELECT count(*) AS n FROM sites s JOIN clients c ON c.id=s.client_id WHERE c.plan_id=p.id GROUP BY c.id) x) AS max_sites_used
+                              FROM plans p ORDER BY p.id`)).rows;
+  });
+  const planBody = z.object({ name: z.string().trim().min(2).max(40), max_sites: z.number().int().min(1).max(1000), cpu_limit: z.number().positive().max(64), memory_mb: z.number().int().min(128).max(262144),
+    disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1).max(365), allow_sleep: z.boolean().default(true),
+    mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500) })
+    .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: 'Le quota journalier doit être au moins égal au quota horaire', path: ['mail_per_day'] });
+  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day'] as const;
   app.post('/api/plans', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    const b = parse(z.object({ name: z.string().min(2), max_sites: z.number().int().min(1), cpu_limit: z.number().positive(), memory_mb: z.number().int().min(128),
-      disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1), allow_sleep: z.boolean().default(true) }), req.body);
-    const r = (await db.query(`INSERT INTO plans (name,max_sites,cpu_limit,memory_mb,disk_mb,php_memory_max,backup_retention_days,allow_sleep) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [b.name, b.max_sites, b.cpu_limit, b.memory_mb, b.disk_mb, b.php_memory_max, b.backup_retention_days, b.allow_sleep])).rows[0];
+    const b = parse(planBody, req.body);
+    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1)`, [b.name])).rows.length) throw new HttpError(409, 'Un forfait porte déjà ce nom');
+    const r = (await db.query(`INSERT INTO plans (${PLAN_COLS.join(',')}) VALUES (${PLAN_COLS.map((_, i) => `$${i + 1}`).join(',')}) RETURNING *`, PLAN_COLS.map((k) => b[k]))).rows[0];
     await audit(db, { ...auditFor(a), action: 'plan.created', details: { name: b.name } });
+    return r;
+  });
+  app.put('/api/plans/:id', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const pid = parse(id, (req.params as any).id);
+    const b = parse(planBody, req.body);
+    const used = Number((await db.query(`SELECT COALESCE(max(n),0)::int AS n FROM (SELECT count(*) AS n FROM sites s JOIN clients c ON c.id=s.client_id WHERE c.plan_id=$1 GROUP BY c.id) x`, [pid])).rows[0].n);
+    if (b.max_sites < used) throw new HttpError(422, `Un client de ce forfait a déjà ${used} sites`, { max_sites: `au moins ${used}` });
+    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1) AND id<>$2`, [b.name, pid])).rows.length) throw new HttpError(409, 'Un forfait porte déjà ce nom');
+    const r = (await db.query(`UPDATE plans SET ${PLAN_COLS.map((k, i) => `${k}=$${i + 2}`).join(', ')} WHERE id=$1 RETURNING *`, [pid, ...PLAN_COLS.map((k) => b[k])])).rows[0];
+    if (!r) throw notFound('Forfait');
+    // Limits are applied by the engine at the next deployment of each environment.
+    await audit(db, { ...auditFor(a), action: 'plan.updated', details: b });
     return r;
   });
 

@@ -6,7 +6,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 
 | Domaine | Ce qui est livré |
 |---|---|
-| Clients et accès | Clients, forfaits (quotas, changement de forfait), utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
+| Clients et accès | Clients, forfaits modifiables depuis l'interface (sites, processeur, mémoire, disque, PHP, sauvegardes, e-mails, mise en veille ; jamais sous l'usage réel), changement de forfait d'un client, utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
 | Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale ; copie d'un environnement vers un autre (fichiers et/ou base, adresses WordPress réécrites, sauvegarde de sécurité et retour automatique si le site ne répond plus, confirmation écrite pour la production) |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
 | Domaines et variables | Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
@@ -58,7 +58,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 78 tests d'intégration (PGlite en mémoire)
+npm test                        # 79 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 

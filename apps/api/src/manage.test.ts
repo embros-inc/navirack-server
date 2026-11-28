@@ -98,6 +98,21 @@ describe('équipe et comptes', () => {
   });
 });
 
+describe('forfaits', () => {
+  it('modifie un forfait sans passer sous l\'usage réel ; réservé au super-administrateur', async () => {
+    const pro = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Business');
+    expect(pro.clients).toBeGreaterThanOrEqual(1);
+    const body = { name: 'Business', max_sites: 1, cpu_limit: 2, memory_mb: 2048, disk_mb: 51200, php_memory_max: '1G', backup_retention_days: 30, allow_sleep: false, mail_per_hour: 1000, mail_per_day: 5000 };
+    expect((await admin.call('PUT', `/api/plans/${pro.id}`, body)).status).toBe(422);
+    expect((await admin.call('PUT', `/api/plans/${pro.id}`, { ...body, max_sites: 40, mail_per_day: 10 })).status).toBe(422);
+    const ok = await admin.call('PUT', `/api/plans/${pro.id}`, { ...body, max_sites: 40, mail_per_hour: 2000, mail_per_day: 8000 });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ max_sites: 40, mail_per_hour: 2000 });
+    expect((await admin.call('POST', '/api/plans', { ...body, max_sites: 40 })).status).toBe(409);
+    expect((await owner.call('PUT', `/api/plans/${pro.id}`, body)).status).toBe(403);
+  });
+});
+
 describe('noms uniques', () => {
   it('deux environnements aux noms longs proches ne se télescopent pas (slug, compte SFTP)', async () => {
     const c = await admin.call('POST', '/api/clients', { name: 'Boulangerie Pâtisserie Kouadio et Fils', plan_id: plans.find((p) => p.name === 'Pro').id, owner: { name: 'Awa', email: 'awa@bpk.test' } });
