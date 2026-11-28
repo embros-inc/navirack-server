@@ -13,7 +13,7 @@ export function CatalogPage() {
     onError: (e: any) => toast(e.message, 'error'),
   });
   const publish = useMutation({ mutationFn: ({ pack, branch }: any) => post(`/catalog/${pack}/${branch}/publish`), onSuccess: () => { toast('Version publiée'); queryClient.invalidateQueries({ queryKey: ['catalog'] }); } });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   return (
     <>
       <PageHeader title="Catalogue des runtimes" subtitle="Règle N, N-1, N-2 : les trois dernières branches sont gérées ; les autres passent en héritage puis en fin de vie, sans coupure."
@@ -25,6 +25,7 @@ export function CatalogPage() {
               <h2 className="font-semibold">{p.name} <span className="ml-2 text-xs font-normal text-stone-500">niveau {p.tier === 'managed' ? 'géré' : 'standard'} · modes {p.modes.join(', ')}</span></h2>
               <div className="text-xs text-stone-500">Variantes : {p.variants.map((v: any) => v.label).join(' · ')}</div>
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full">
               <thead><tr><th className="th">Branche</th><th className="th">Statut</th><th className="th">Dernier correctif</th><th className="th">Sortie</th><th className="th">Fin de support</th><th className="th" /></tr></thead>
               <tbody>{p.branches.map((b: any) => (
@@ -35,7 +36,7 @@ export function CatalogPage() {
                     {b.status === 'candidate' && me.role === 'superadmin' && <button className="btn-primary ml-2" onClick={() => { if (confirm(`Publier ${p.name} ${b.branch} ? Elle sera proposée aux sites.`)) publish.mutate({ pack: p.id, branch: b.branch }); }}>Publier</button>}</td>
                 </tr>
               ))}</tbody>
-            </table>
+            </table></div>
             {p.extensions && <p className="mt-3 text-xs text-stone-500">Extensions installées dans l'image ({p.extensions.installed.length}) : {p.extensions.installed.join(', ')}. Chaque environnement active les siennes sans reconstruction.</p>}
           </section>
         ))}

@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
 import { EnvironmentSecurity } from './Security';
 import { FileManager } from './Files';
-import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
+import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast } from '../components/ui';
 
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
 
@@ -26,10 +26,10 @@ export function EnvironmentPage() {
   const loc = useLocation();
   const base = `/environments/${id}`;
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['files', 'Fichiers'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['security', 'Sécurité'], ['journal', 'Journal']];
-  const tabCls = (k: string) => `border-b-2 px-1 pb-2 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
+  const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
@@ -37,7 +37,7 @@ export function EnvironmentPage() {
       <div className="mb-1 text-xs text-stone-500"><Link to={`/sites/${e.site_id}`} className="hover:underline">{e.site_name}</Link> /</div>
       <PageHeader
         title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
-        subtitle={<>{e.pack_name} {e.runtime_branch} · {e.runtime_variant} · {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="ml-1 text-brand-700 hover:underline">{d}</a>)}</>}
+        subtitle={<span className="flex flex-wrap items-center gap-x-2">{e.pack_name} {e.runtime_branch} · {e.runtime_variant} {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="break-all text-brand-700 hover:underline">{d}</a>)}</span>}
         actions={<>
           {e.status === 'stopped' || e.status === 'sleeping'
             ? <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}>Démarrer</button>
@@ -46,9 +46,9 @@ export function EnvironmentPage() {
           <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>Déployer</button>
         </>}
       />
-      <nav className="mb-6 flex gap-5 border-b border-stone-200">
+      <Tabs>
         {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
-      </nav>
+      </Tabs>
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
       {sub[0] === 'settings' && <Settings envId={id} />}
@@ -90,7 +90,7 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">Opérations récentes</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration', scan: 'Analyse de sécurité', 'security-fix': 'Correctif de sécurité' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
           ))}
         </ul>
       </div>
@@ -109,7 +109,7 @@ function Overview({ env }: { env: any }) {
       {env.mode === 'git' && <WebhookCard envId={env.id} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">Connexion</h3>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 [&_dd]:break-words [&_dd]:min-w-0 gap-y-2 text-sm">
           <dt className="text-stone-500">SFTP</dt><dd className="font-mono text-xs">{env.connection.sftp.host}:{env.connection.sftp.port}</dd>
           <dt className="text-stone-500">SSH</dt><dd className="font-mono text-xs">{env.connection.ssh.host}:{env.connection.ssh.port}</dd>
         </dl>
@@ -128,11 +128,11 @@ function Deployments({ envId }: { envId: number }) {
     onSuccess: (d: any) => { toast(d.warning); nav(`/environments/${envId}/deployments/${d.id}`); },
     onError: (e: any) => toast(e.message, 'error'),
   });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   if (!q.data.length) return <Empty>Aucun déploiement.</Empty>;
   const lastOk = q.data.find((d: any) => d.status === 'succeeded')?.id;
   return (
-    <div className="card overflow-hidden">
+    <div className="card overflow-x-auto">
       <table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">#</th><th className="th">Statut</th><th className="th">Déclencheur</th><th className="th">Source</th><th className="th">Auteur</th><th className="th">Durée</th><th className="th">Date</th><th className="th" /></tr></thead>
         <tbody>
@@ -394,7 +394,7 @@ function Access({ envId }: { envId: number }) {
   const patch = useMutation({ mutationFn: ({ id, body }: any) => api('PATCH', `/access/${id}`, body), onSuccess: () => invalidateEnv(envId), onError: (e: any) => toast(e.message, 'error') });
   const reset = useMutation({ mutationFn: (id: number) => post(`/access/${id}/reset-password`), onSuccess: (r: any) => setCreated({ account: { username: r.username }, password: r.password }) });
   const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/access/${id}`), onSuccess: () => { toast('Compte supprimé'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -408,7 +408,7 @@ function Access({ envId }: { envId: number }) {
           <button className="text-xs text-stone-500 underline" onClick={() => setCreated(null)}>Masquer</button>
         </div>
       )}
-      <div className="card overflow-hidden">
+      <div className="card overflow-x-auto">
         <table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Identifiant</th><th className="th">Type</th><th className="th">Dossier</th><th className="th">Droits</th><th className="th">Expiration</th><th className="th">État</th><th className="th" /></tr></thead>
           <tbody>
@@ -433,7 +433,7 @@ function Access({ envId }: { envId: number }) {
       <div>
         <h3 className="mb-2 text-sm font-semibold">Connexions récentes <span className="font-normal text-stone-500">(en direct)</span></h3>
         {q.data.sessions.length === 0 ? <Empty>Aucune connexion.</Empty> : (
-          <div className="card overflow-hidden"><table className="w-full">
+          <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Compte</th><th className="th">Protocole</th><th className="th">Adresse</th><th className="th">Résultat</th></tr></thead>
             <tbody>{q.data.sessions.map((s: any) => (
               <tr key={s.id}><td className="td text-stone-500">{fmtDate(s.at)}</td><td className="td font-mono text-xs">{s.username ?? '—'}</td><td className="td uppercase">{s.protocol}</td><td className="td font-mono text-xs">{s.ip ?? '—'}{s.port ? `:${s.port}` : ''}</td><td className="td">{s.success ? <Status value="succeeded" /> : <span className="text-xs text-red-700">{s.reason}</span>}</td></tr>
@@ -466,13 +466,13 @@ function Backups({ envId }: { envId: number }) {
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
   const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast('Restauration lancée (une sauvegarde de sécurité est faite avant)'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
   useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) invalidateEnv(envId); }, [envId]);
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const KIND: Record<string, string> = { manual: 'Manuelle', scheduled: 'Programmée', 'pre-change': 'Avant changement', evidence: 'Preuve (incident)' };
   return (
     <div className="space-y-4">
       <div className="flex justify-end"><button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button></div>
       {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
-        <div className="card overflow-hidden"><table className="w-full">
+        <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Type</th><th className="th">Statut</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
           <tbody>{q.data.map((b: any) => (
             <tr key={b.id}>
@@ -498,7 +498,7 @@ const ACTIONS: Record<string, string> = {
 };
 function Journal({ envId }: { envId: number }) {
   const q = useQuery({ queryKey: ['env', envId, 'journal'], queryFn: () => get(`/environments/${envId}/journal`) });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   if (!q.data.length) return <Empty>Aucun événement.</Empty>;
   return (
     <ol className="relative space-y-3 border-l border-stone-200 pl-5">

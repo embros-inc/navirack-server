@@ -90,7 +90,7 @@ export function FileManager({ envId }: { envId: number }) {
       {uploads.length > 0 && <p className="text-xs text-stone-500">Envoi en cours : {uploads.join(', ')}…</p>}
       <ErrorBox error={q.error} />
       {!q.data ? (q.isLoading ? <Loading /> : null) : entries.length === 0 ? <Empty>Dossier vide. Glissez des fichiers ici pour les téléverser.</Empty> : (
-        <div className="card overflow-hidden"><table className="w-full">
+        <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th w-8" /><th className="th">Nom</th><th className="th text-right">Taille</th><th className="th">Modifié</th><th className="th" /></tr></thead>
           <tbody>
             {dir !== '/' && <tr><td className="td" /><td className="td" colSpan={4}><button className="text-sm text-brand-700 hover:underline" onClick={() => go(dir.slice(0, dir.lastIndexOf('/')) || '/')}>.. (dossier parent)</button></td></tr>}
@@ -153,7 +153,7 @@ function Editor({ envId, path, onClose }: { envId: number; path: string; onClose
         </div>
       </div>
       {save.error && <div className="px-4 pt-2"><ErrorBox error={save.error} /></div>}
-      {!q.data ? <Loading /> : !q.data.editable ? <div className="p-6 text-sm text-stone-600">{q.data.reason}</div> : (
+      {!q.data ? <Loading error={q.error} /> : !q.data.editable ? <div className="p-6 text-sm text-stone-600">{q.data.reason}</div> : (
         <textarea className="flex-1 resize-none p-4 font-mono text-[13px] leading-5 outline-none" spellCheck={false} value={text ?? ''} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Tab') { e.preventDefault(); const t = e.currentTarget, s = t.selectionStart; setText(t.value.slice(0, s) + '  ' + t.value.slice(t.selectionEnd)); requestAnimationFrame(() => { t.selectionStart = t.selectionEnd = s + 2; }); } }} aria-label={`Contenu de ${path}`} />
       )}

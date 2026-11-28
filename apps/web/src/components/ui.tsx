@@ -38,28 +38,37 @@ export function Status({ value, task }: { value: string; task?: boolean }) {
 export function PageHeader({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+      <div className="min-w-0">
+        <h1 className="text-xl font-semibold tracking-tight md:text-2xl">{title}</h1>
         {subtitle && <p className="mt-0.5 text-sm text-stone-500">{subtitle}</p>}
       </div>
-      {actions && <div className="flex gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>
   );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-stone-300 p-8 text-center text-sm text-stone-500">{children}</div>;
+  return <div className="rounded-xl border border-dashed border-stone-300 bg-white/50 p-8 text-center text-sm text-stone-500">{children}</div>;
 }
 
-export function Loading() { return <div className="p-6 text-sm text-stone-400">Chargement…</div>; }
+export function Loading({ error }: { error?: unknown } = {}) {
+  if (error) return <ErrorBox error={error} />;
+  return (
+    <div className="space-y-3 py-2" aria-busy="true" aria-label="Chargement">
+      <div className="h-5 w-1/3 animate-pulse rounded bg-stone-200/70" />
+      <div className="h-24 animate-pulse rounded-xl bg-stone-200/50" />
+      <div className="h-24 animate-pulse rounded-xl bg-stone-200/40" />
+    </div>
+  );
+}
 
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
   const e = error as ApiError;
   const details = e.details && typeof e.details === 'object' && !Array.isArray(e.details) ? Object.entries(e.details) : null;
   return (
-    <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-      {e.message}
+    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+      {e.status === 403 ? "Vous n'avez pas les droits pour cette action ou cette page." : e.status === 404 && !e.message ? 'Élément introuvable.' : e.message}
       {details && <ul className="mt-1 list-disc pl-5">{details.map(([k, v]) => <li key={k}><code>{k}</code> : {String(v)}</li>)}</ul>}
     </div>
   );
@@ -87,9 +96,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastCtx.Provider value={push}>
       {children}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+      <div className="fixed bottom-4 left-4 right-4 z-50 flex flex-col items-end gap-2 sm:left-auto" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`rounded-md px-4 py-2 text-sm shadow-lg ${t.tone === 'ok' ? 'bg-stone-900 text-white' : 'bg-red-600 text-white'}`}>{t.text}</div>
+          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-lg ${t.tone === 'ok' ? 'bg-stone-900 text-white' : 'bg-red-600 text-white'}`}>{t.text}</div>
         ))}
       </div>
     </ToastCtx.Provider>
@@ -100,8 +109,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 flex items-start justify-center bg-stone-900/30 p-4 pt-24" onClick={onClose}>
-      <div className="card w-full max-w-lg p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-stone-900/40 backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-b-none p-5 shadow-xl sm:rounded-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="font-semibold">{title}</h2>
           <button className="text-stone-400 hover:text-stone-700" onClick={onClose} aria-label="Fermer">✕</button>
@@ -124,4 +133,9 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
       </div>
     </div>
   );
+}
+
+/** Underlined tab bar that scrolls horizontally on small screens. */
+export function Tabs({ children }: { children: ReactNode }) {
+  return <nav className="-mx-4 mb-6 flex gap-5 overflow-x-auto border-b border-stone-200 px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">{children}</nav>;
 }

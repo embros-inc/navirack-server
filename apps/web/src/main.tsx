@@ -1,7 +1,9 @@
-import { StrictMode, useEffect, type ReactNode } from 'react';
+import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import '@fontsource-variable/inter';
 import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
@@ -17,49 +19,96 @@ import { ProfilePage } from './pages/Profile';
 import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './pages/Security';
 
 
+const ICON = 'h-4 w-4 shrink-0';
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const nav = useNavigate();
+  const loc = useLocation();
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [loc.pathname]);
   useLiveInvalidation();
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSuccess: () => { queryClient.clear(); nav('/login'); } });
   const stopImp = useMutation({ mutationFn: () => post('/auth/stop-impersonation'), onSuccess: () => { queryClient.clear(); window.location.href = '/clients'; } });
+  const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
+  const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
-    `block rounded-md px-3 py-1.5 text-sm ${isActive ? 'bg-brand-50 font-medium text-brand-700' : 'text-stone-600 hover:bg-stone-100'}`;
-  return (
-    <div className="flex min-h-screen">
-      <aside className="w-56 shrink-0 border-r border-stone-200 bg-white p-4">
-        <div className="mb-6 px-3">
+    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-white/10 font-medium text-white' : 'text-stone-300 hover:bg-white/5 hover:text-white'}`;
+  const initials = me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const sidebar = (
+    <div className="flex h-full flex-col bg-stone-900 px-3 py-4 text-stone-100">
+      <div className="mb-6 flex items-center gap-2.5 px-2">
+        <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-500 text-white"><Server className="h-4 w-4" /></div>
+        <div className="min-w-0">
           <div className="text-sm font-semibold tracking-tight">GSM</div>
-          <div className="text-xs text-stone-500">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
-        <nav className="space-y-0.5">
-          <NavLink to="/" end className={link}>Tableau de bord</NavLink>
-          <NavLink to="/sites" className={link}>Sites</NavLink>
-          <NavLink to="/security" className={link}>Sécurité</NavLink>
-          {isStaff(me) && <NavLink to="/clients" className={link}>Clients</NavLink>}
-          {isStaff(me) && <NavLink to="/catalog" className={link}>Catalogue</NavLink>}
-          {isStaff(me) && <NavLink to="/compliance" className={link}>Conformité</NavLink>}
-          {isStaff(me) && <NavLink to="/abuse" className={link}>Signalements</NavLink>}
-          {isStaff(me) && <NavLink to="/audit" className={link}>Journal d'audit</NavLink>}
-          {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}>Mon compte</NavLink>}
-        </nav>
-        <div className="mt-8 border-t border-stone-100 px-3 pt-4 text-xs text-stone-500">
-          <div className="truncate font-medium text-stone-700">{me.name}</div>
-          <div className="truncate">{me.email}</div>
-          <div className="mt-2 flex gap-3"><NavLink to="/profile" className="text-stone-600 underline hover:text-stone-900">Sécurité</NavLink><button className="text-stone-600 underline hover:text-stone-900" onClick={() => logout.mutate()}>Se déconnecter</button></div>
+      </div>
+      <nav className="space-y-0.5">
+        <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
+        <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
+        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
+        {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
+      </nav>
+      {isStaff(me) && (
+        <>
+          <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
+          <nav className="space-y-0.5">
+            <NavLink to="/clients" className={link}><Users className={ICON} />Clients</NavLink>
+            <NavLink to="/catalog" className={link}><Layers className={ICON} />Catalogue</NavLink>
+            <NavLink to="/compliance" className={link}><Scale className={ICON} />Conformité</NavLink>
+            <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>
+            <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
+          </nav>
+        </>
+      )}
+      <div className="mt-auto rounded-lg bg-white/5 p-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-stone-700 text-xs font-semibold">{initials}</div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium">{me.name}</div>
+            <div className="truncate text-xs text-stone-400">{me.email}</div>
+          </div>
         </div>
-      </aside>
+        <div className="mt-2 flex gap-1">
+          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
+          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />Déconnexion</button>
+        </div>
+      </div>
+    </div>
+  );
+  return (
+    <div className="min-h-screen lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
+        <div className="flex items-center gap-2"><div className="grid h-7 w-7 place-items-center rounded-md bg-brand-500 text-white"><Server className="h-3.5 w-3.5" /></div><span className="text-sm font-semibold">GSM</span></div>
+        <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
+      </header>
+      {open && (
+        <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setOpen(false)}>
+          <div className="absolute inset-0 bg-stone-900/40" />
+          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <button className="absolute right-3 top-4 z-10 rounded-md p-1 text-stone-300 hover:bg-white/10" aria-label="Fermer le menu" onClick={() => setOpen(false)}><X className="h-5 w-5" /></button>
+            {sidebar}
+          </div>
+        </div>
+      )}
       <main className="min-w-0 flex-1">
         {me.impersonatorId && (
-          <div className="flex items-center justify-between bg-amber-100 px-6 py-2 text-sm text-amber-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">
             <span>Vous agissez en tant que <b>{me.name}</b> ({me.client?.name}). Toutes vos actions sont journalisées.</span>
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>Revenir à mon compte</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl p-6">{me.require2fa ? <ProfilePage forced /> : children}</div>
+        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8">{me.require2fa ? <ProfilePage forced /> : children}</div>
       </main>
     </div>
   );
+}
+
+function StaffOnly({ children }: { children: ReactNode }) {
+  const me = useContext(MeCtx)!;
+  if (!isStaff(me)) return <div className="card p-8 text-center text-sm text-stone-600">Cette page est réservée à l'équipe d'hébergement.</div>;
+  return <>{children}</>;
 }
 
 function App() {
@@ -78,15 +127,15 @@ function App() {
               <Route path="/sites" element={<SitesPage />} />
               <Route path="/sites/:id" element={<SitePage />} />
               <Route path="/environments/:id/*" element={<EnvironmentPage />} />
-              <Route path="/clients" element={<ClientsPage />} />
+              <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
               <Route path="/clients/:id" element={<ClientPage />} />
-              <Route path="/catalog" element={<CatalogPage />} />
-              <Route path="/audit" element={<AuditPage />} />
+              <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
+              <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/security" element={<SecurityPage />} />
-              <Route path="/compliance" element={<CompliancePage />} />
-              <Route path="/abuse" element={<AbusePage />} />
-              <Route path="*" element={<div className="text-sm text-stone-500">Page introuvable.</div>} />
+              <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
+              <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />
+              <Route path="*" element={<div className="card p-8 text-center text-sm text-stone-600">Page introuvable. <a className="text-brand-700 underline" href="/">Retour au tableau de bord</a></div>} />
             </Routes>
           </Shell>
         </MeCtx.Provider>

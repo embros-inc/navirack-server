@@ -19,8 +19,8 @@ export function ClientsPage() {
     <>
       <PageHeader title="Clients" subtitle="Chaque client ne voit que ses propres sites." actions={<button className="btn-primary" onClick={() => setOpen(true)}>Nouveau client</button>} />
       {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">Client <b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div><SecretOnce label="Mot de passe initial" value={created.initialPassword} /></div>}
-      {!q.data ? <Loading /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
-        <div className="card overflow-hidden"><table className="w-full">
+      {!q.data ? <Loading error={q.error} /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
+        <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Client</th><th className="th">Forfait</th><th className="th">Sites</th><th className="th">État</th><th className="th">Créé le</th></tr></thead>
           <tbody>{q.data.map((c: any) => (
             <tr key={c.id} className="hover:bg-stone-50">
@@ -68,7 +68,7 @@ export function ClientPage() {
     onError: (e: any) => toast(e.message, 'error'),
   });
   const impersonate = useMutation({ mutationFn: (userId: number) => post(`/auth/impersonate/${userId}`), onSuccess: () => { queryClient.clear(); window.location.href = '/'; } });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const c = q.data;
   const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
   return (
@@ -78,7 +78,7 @@ export function ClientPage() {
           ? <button className="btn-danger" onClick={() => { if (confirm('Suspendre ce client ? Ses sites seront arrêtés et ses accès coupés.')) status.mutate('suspended'); }}>Suspendre</button>
           : <button className="btn-primary" onClick={() => status.mutate('active')}>Réactiver</button>)} />
       <h2 className="mb-2 text-sm font-semibold">Utilisateurs</h2>
-      <div className="card mb-4 overflow-hidden"><table className="w-full">
+      <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">Nom</th><th className="th">E-mail</th><th className="th">Rôle</th><th className="th" /></tr></thead>
         <tbody>{c.users.map((x: any) => (
           <tr key={x.id}>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { post, queryClient } from '../api';
 import { ErrorBox } from '../components/ui';
+import { Server } from 'lucide-react';
 
 export function LoginPage() {
   const [email, setEmail] = useState('');
@@ -14,9 +15,10 @@ export function LoginPage() {
     onError: (e: any) => { if (e.details?.totp) setNeedCode(true); },
   });
   return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <form className="card w-full max-w-sm space-y-4 p-6" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-stone-100 via-stone-50 to-brand-50 p-4">
+      <form className="card w-full max-w-sm space-y-4 p-7 shadow-lg" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
         <div>
+          <div className="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-brand-600 text-white"><Server className="h-5 w-5" /></div>
           <h1 className="text-lg font-semibold">Gestionnaire de sites</h1>
           <p className="text-sm text-stone-500">Connectez-vous pour gérer vos sites.</p>
         </div>

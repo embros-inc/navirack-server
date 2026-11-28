@@ -19,7 +19,7 @@ export function SecurityPage() {
     onSuccess: (r: any) => { toast(`Correctif programmé sur ${r.queued} site(s) : sauvegarde, mise à jour, contrôle`); queryClient.invalidateQueries({ queryKey: ['security'] }); },
   });
   const feed = useMutation({ mutationFn: () => post('/security/feed/sync'), onSuccess: (r: any) => toast(`${r.vulnerabilities} vulnérabilités chargées, ${r.opened} nouvelle(s) alerte(s)`), onError: (e: any) => toast(e.message, 'error') });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const groups = new Map<string, any[]>();
   for (const f of q.data.findings) groups.set(f.ref, [...(groups.get(f.ref) ?? []), f]);
   return (
@@ -70,7 +70,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   const fix = useMutation({ mutationFn: (id: number) => post(`/findings/${id}/fix`), onSuccess: () => { toast('Correctif programmé'); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const ignore = useMutation({ mutationFn: () => post(`/findings/${ignoring.id}/ignore`, { reason, falsePositive: ignoring.kind === 'malware' }), onSuccess: () => { setIgnoring(null); setReason(''); inv(); } });
   const restore = useMutation({ mutationFn: (id: number) => post(`/quarantine/${id}/restore`), onSuccess: () => { toast('Fichier restauré'); inv(); }, onError: (e: any) => toast(e.message, 'error') });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const open = q.data.findings.filter((f: any) => ['open', 'fixing'].includes(f.status));
   const closed = q.data.findings.filter((f: any) => !['open', 'fixing'].includes(f.status));
   return (
@@ -111,7 +111,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
       <section>
         <h3 className="mb-2 text-sm font-semibold">Quarantaine <span className="font-normal text-stone-500">(restaurable 30 jours)</span></h3>
         {q.data.quarantine.length === 0 ? <Empty>Aucun fichier en quarantaine.</Empty> : (
-          <div className="card overflow-hidden"><table className="w-full">
+          <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Fichier</th><th className="th">Signature</th><th className="th">Date</th><th className="th">État</th><th className="th" /></tr></thead>
             <tbody>{q.data.quarantine.map((x: any) => (
               <tr key={x.id}><td className="td font-mono text-xs">{x.original_path}</td><td className="td text-xs">{x.signature}</td><td className="td text-stone-500">{fmtDate(x.created_at)}</td><td className="td text-xs">{({ held: 'En quarantaine', restored: 'Restauré', deleted: 'Supprimé' } as any)[x.status]}</td>
@@ -123,7 +123,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
       {q.data.components.length > 0 && (
         <section>
           <h3 className="mb-2 text-sm font-semibold">Inventaire WordPress</h3>
-          <div className="card overflow-hidden"><table className="w-full">
+          <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Type</th><th className="th">Composant</th><th className="th">Version</th><th className="th">État</th></tr></thead>
             <tbody>{q.data.components.map((c: any) => <tr key={`${c.type}-${c.slug}`}><td className="td text-xs">{c.type}</td><td className="td">{c.slug}{c.premium && <span className="ml-2 rounded bg-violet-50 px-1 text-[10px] text-violet-700">premium</span>}</td><td className="td font-mono text-xs">{c.version}</td><td className="td text-xs">{c.active ? 'actif' : 'inactif'}</td></tr>)}</tbody>
           </table></div>
@@ -136,7 +136,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
 
 export function CompliancePage() {
   const q = useQuery({ queryKey: ['compliance'], queryFn: () => get('/compliance') });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   const icon = { pass: '✓', fail: '✕', unknown: '?', na: '–' } as Record<string, string>;
   const color = { pass: 'text-emerald-600', fail: 'text-red-600', unknown: 'text-amber-600', na: 'text-stone-400' } as Record<string, string>;
   return (
@@ -171,12 +171,12 @@ export function AbusePage() {
     mutationFn: ({ id, status, suspend }: any) => post(`/abuse/${id}/decide`, { status, decision: prompt('Décision motivée (envoyée au client) :') || '', suspendEnvironment: suspend }),
     onSuccess: () => { toast('Décision enregistrée'); queryClient.invalidateQueries({ queryKey: ['abuse'] }); }, onError: (e: any) => toast(e.message, 'error'),
   });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   return (
     <>
       <PageHeader title="Signalements" subtitle="Contenus illicites signalés via le formulaire public (/signaler). Chaque décision est motivée et journalisée." />
       {q.data.length === 0 ? <Empty>Aucun signalement.</Empty> : (
-        <div className="card overflow-hidden"><table className="w-full">
+        <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Réf.</th><th className="th">URL</th><th className="th">Catégorie</th><th className="th">Environnement</th><th className="th">Reçu</th><th className="th">État</th><th className="th" /></tr></thead>
           <tbody>{q.data.map((r: any) => (
             <tr key={r.id}>

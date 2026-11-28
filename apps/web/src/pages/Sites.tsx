@@ -16,8 +16,8 @@ export function SitesPage() {
     <>
       <PageHeader title="Sites" subtitle={`${q.data?.length ?? 0} site(s)`} actions={canCreate && <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau site</button>} />
       <input className="input mb-4 max-w-xs" placeholder="Rechercher un site, un domaine…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      {!q.data ? <Loading /> : rows.length === 0 ? <Empty>Aucun site.</Empty> : (
-        <div className="card overflow-hidden">
+      {!q.data ? <Loading error={q.error} /> : rows.length === 0 ? <Empty>Aucun site.</Empty> : (
+        <div className="card overflow-x-auto">
           <table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Site</th>{isStaff(me) && <th className="th">Client</th>}<th className="th">Technologie</th><th className="th">Environnements</th></tr></thead>
             <tbody>
@@ -147,20 +147,20 @@ export function SitePage() {
     mutationFn: () => post(`/sites/${id}/environments`, { name, clone_from: q.data?.environments[0]?.id }),
     onSuccess: () => { toast('Environnement créé'); queryClient.invalidateQueries({ queryKey: ['site', Number(id)] }); },
   });
-  if (!q.data) return <Loading />;
+  if (!q.data) return <Loading error={q.error} />;
   return (
     <>
       <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
       <div className="grid gap-3 md:grid-cols-2">
         {q.data.environments.map((e: any) => (
-          <Link key={e.id} to={`/environments/${e.id}`} className="card block p-4 hover:border-brand-500">
+          <Link key={e.id} to={`/environments/${e.id}`} className="card block min-w-0 p-4 transition hover:border-brand-500 hover:shadow-sm">
             <div className="flex items-center justify-between"><span className="font-medium">{e.name}</span><Status value={e.status} /></div>
             <div className="mt-1 text-sm text-stone-500">{e.runtime_branch} · {e.runtime_variant}</div>
             <div className="mt-2 truncate text-xs text-stone-500">{e.domains.join(', ')}</div>
           </Link>
         ))}
-        <form className="card flex items-end gap-2 border-dashed p-4" onSubmit={(ev) => { ev.preventDefault(); addEnv.mutate(); }}>
-          <div className="flex-1"><label className="label">Nouvel environnement (copie de la configuration de « {q.data.environments[0]?.name} »)</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z][a-z0-9-]{1,19}" /></div>
+        <form className="card flex min-w-0 flex-wrap items-end gap-2 border-dashed p-4" onSubmit={(ev) => { ev.preventDefault(); addEnv.mutate(); }}>
+          <div className="min-w-0 flex-1 basis-48"><label className="label">Nouvel environnement (copie de la configuration de « {q.data.environments[0]?.name} »)</label><input className="input" value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z][a-z0-9-]{1,19}" /></div>
           <button className="btn-ghost" disabled={addEnv.isPending}>Ajouter</button>
         </form>
       </div>

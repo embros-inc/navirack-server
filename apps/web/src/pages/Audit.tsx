@@ -11,8 +11,8 @@ export function AuditPage() {
     <>
       <PageHeader title="Journal d'audit" subtitle="Qui a fait quoi, quand et d'où (500 derniers événements)." />
       <input className="input mb-4 max-w-xs" placeholder="Filtrer (action, utilisateur, client, IP)…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      {!q.data ? <Loading /> : (
-        <div className="card overflow-hidden"><table className="w-full">
+      {!q.data ? <Loading error={q.error} /> : (
+        <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Action</th><th className="th">Utilisateur</th><th className="th">Client</th><th className="th">IP</th><th className="th">Détails</th></tr></thead>
           <tbody>{rows.map((e: any) => (
             <tr key={e.id}>

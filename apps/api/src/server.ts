@@ -67,10 +67,17 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Serve the built web UI (single-page app) when present.
   const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
   if (existsSync(web)) {
-    await app.register(fstatic, { root: web, wildcard: false });
+    // wildcard: files are looked up on each request, so a rebuilt UI is served without restart.
+    await app.register(fstatic, {
+      root: web, wildcard: true,
+      setHeaders: (res: any, path: string) => (typeof res.header === 'function' ? res.header.bind(res) : res.setHeader.bind(res))('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    });
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/hooks/')) return reply.code(404).send({ error: 'Introuvable' });
-      return reply.sendFile('index.html');
+      const path = req.url.split('?')[0];
+      if (path.startsWith('/api/') || path.startsWith('/hooks/')) return reply.code(404).send({ error: 'Introuvable' });
+      // A missing asset must be a 404, never the HTML page (avoids MIME errors after a deploy).
+      if (path.startsWith('/assets/') || /\.[a-z0-9]{2,5}$/i.test(path)) return reply.code(404).send('Not found');
+      return reply.header('cache-control', 'no-cache').sendFile('index.html');
     });
   }
   return { app, ctx };
