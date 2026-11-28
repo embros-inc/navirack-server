@@ -331,7 +331,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
         overridden: s.key in (env.settings ?? {}),
       })),
       presets: Object.entries(pack.presets ?? {}).map(([key, v]) => ({ key, label: v.label, settings: v.settings })),
-      runtime: { branch: env.runtime_branch, variant: env.runtime_variant, policy: env.version_policy, pinned_patch: env.pinned_patch },
+      runtime: { pack: env.runtime_pack, branch: env.runtime_branch, variant: env.runtime_variant, policy: env.version_policy, pinned_patch: env.pinned_patch },
     };
   });
 

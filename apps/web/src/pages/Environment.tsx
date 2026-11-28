@@ -1,0 +1,491 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { api, get, post, queryClient, useLive } from '../api';
+import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
+
+const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
+
+export function EnvironmentPage() {
+  const id = Number(useParams().id);
+  const q = useQuery({ queryKey: ['env', id, 'detail'], queryFn: () => get(`/environments/${id}`) });
+  const toast = useToast();
+  const action = useMutation({
+    mutationFn: (a: string) => post(`/environments/${id}/actions/${a}`),
+    onSuccess: (_r, a) => toast({ start: 'Démarrage demandé', stop: 'Arrêt demandé', restart: 'Redémarrage demandé' }[a]!),
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const deploy = useMutation({
+    mutationFn: () => post(`/environments/${id}/deployments`, {}),
+    onSuccess: (d: any) => { toast(`Déploiement #${d.number} lancé`); invalidateEnv(id); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const nav = useNavigate();
+  const loc = useLocation();
+  const base = `/environments/${id}`;
+  const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
+  if (!q.data) return <Loading />;
+  const e = q.data;
+  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['journal', 'Journal']];
+  const tabCls = (k: string) => `border-b-2 px-1 pb-2 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
+  const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
+  const busy = e.status === 'deploying' || e.status === 'provisioning';
+  return (
+    <>
+      <div className="mb-1 text-xs text-stone-500"><Link to={`/sites/${e.site_id}`} className="hover:underline">{e.site_name}</Link> /</div>
+      <PageHeader
+        title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
+        subtitle={<>{e.pack_name} {e.runtime_branch} · {e.runtime_variant} · {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="ml-1 text-brand-700 hover:underline">{d}</a>)}</>}
+        actions={<>
+          {e.status === 'stopped' || e.status === 'sleeping'
+            ? <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}>Démarrer</button>
+            : <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('stop')}>Arrêter</button>}
+          <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('restart')}>Redémarrer</button>
+          <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>Déployer</button>
+        </>}
+      />
+      <nav className="mb-6 flex gap-5 border-b border-stone-200">
+        {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
+      </nav>
+      {sub[0] === '' && <Overview env={e} />}
+      {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
+      {sub[0] === 'settings' && <Settings envId={id} />}
+      {sub[0] === 'access' && <Access envId={id} />}
+      {sub[0] === 'backups' && <Backups envId={id} />}
+      {sub[0] === 'journal' && <Journal envId={id} />}
+    </>
+  );
+}
+
+function Overview({ env }: { env: any }) {
+  const toast = useToast();
+  const [secret, setSecret] = useState<any>(null);
+  const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
+  const ops = useQuery({ queryKey: ['env', env.id, 'operations'], queryFn: () => get(`/environments/${env.id}/operations`) });
+  const rt = env.runtime;
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <div className="card p-4">
+        <h3 className="mb-3 text-sm font-semibold">Runtime</h3>
+        <dl className="grid grid-cols-2 gap-y-2 text-sm">
+          <dt className="text-stone-500">Technologie</dt><dd>{env.pack_name} {env.runtime_branch}</dd>
+          <dt className="text-stone-500">Statut de la version</dt><dd>{rt && <Status value={rt.status} />}{rt?.isNew && <span className="ml-2 text-xs text-sky-700">nouvelle</span>}</dd>
+          <dt className="text-stone-500">Correctifs</dt><dd>{env.version_policy === 'track' ? `Suivi automatique (${rt?.latest_patch ?? 'dernier'})` : `Épinglé sur ${env.pinned_patch}`}</dd>
+          <dt className="text-stone-500">Fin de support</dt><dd>{rt?.eol_at ?? '—'}</dd>
+          <dt className="text-stone-500">Mode</dt><dd>{env.mode === 'git' ? `Git — ${env.git_repo ?? ''} (${env.git_branch ?? 'main'})` : 'Fichiers'}</dd>
+        </dl>
+        {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis l'onglet Configuration.</p>}
+      </div>
+      <div className="card p-4">
+        <h3 className="mb-3 text-sm font-semibold">Dernier déploiement</h3>
+        {env.lastDeployment ? (
+          <Link to={`/environments/${env.id}/deployments/${env.lastDeployment.id}`} className="flex items-center justify-between text-sm hover:underline">
+            <span>#{env.lastDeployment.number} · {fmtDate(env.lastDeployment.created_at)}</span><Status task value={env.lastDeployment.status} />
+          </Link>
+        ) : <p className="text-sm text-stone-500">Aucun.</p>}
+        <h3 className="mb-2 mt-5 text-sm font-semibold">Opérations récentes</h3>
+        <ul className="space-y-1 text-sm">
+          {(ops.data ?? []).slice(0, 5).map((o: any) => (
+            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+          ))}
+        </ul>
+      </div>
+      {env.database && (
+        <div className="card p-4">
+          <h3 className="mb-3 text-sm font-semibold">Base de données</h3>
+          <dl className="grid grid-cols-2 gap-y-2 text-sm">
+            <dt className="text-stone-500">Moteur</dt><dd>{env.database.engine}</dd>
+            <dt className="text-stone-500">Base</dt><dd className="font-mono text-xs">{env.database.name}</dd>
+            <dt className="text-stone-500">Utilisateur</dt><dd className="font-mono text-xs">{env.database.username}</dd>
+          </dl>
+          <button className="btn-ghost mt-3" onClick={() => reset.mutate()} disabled={reset.isPending}>Régénérer le mot de passe</button>
+          {secret && <div className="mt-3"><SecretOnce label="Mot de passe de la base" value={secret.password} /><p className="mt-1 text-xs text-stone-500">Redéployez pour que le site utilise le nouveau mot de passe.</p></div>}
+        </div>
+      )}
+      <div className="card p-4">
+        <h3 className="mb-3 text-sm font-semibold">Connexion</h3>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt className="text-stone-500">SFTP</dt><dd className="font-mono text-xs">{env.connection.sftp.host}:{env.connection.sftp.port}</dd>
+          <dt className="text-stone-500">SSH</dt><dd className="font-mono text-xs">{env.connection.ssh.host}:{env.connection.ssh.port}</dd>
+        </dl>
+        <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
+      </div>
+    </div>
+  );
+}
+
+function Deployments({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'deployments'], queryFn: () => get(`/environments/${envId}/deployments`) });
+  const toast = useToast();
+  const nav = useNavigate();
+  const rollback = useMutation({
+    mutationFn: (depId: number) => post(`/deployments/${depId}/rollback`),
+    onSuccess: (d: any) => { toast(d.warning); nav(`/environments/${envId}/deployments/${d.id}`); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!q.data) return <Loading />;
+  if (!q.data.length) return <Empty>Aucun déploiement.</Empty>;
+  const lastOk = q.data.find((d: any) => d.status === 'succeeded')?.id;
+  return (
+    <div className="card overflow-hidden">
+      <table className="w-full">
+        <thead className="bg-stone-50"><tr><th className="th">#</th><th className="th">Statut</th><th className="th">Déclencheur</th><th className="th">Source</th><th className="th">Auteur</th><th className="th">Durée</th><th className="th">Date</th><th className="th" /></tr></thead>
+        <tbody>
+          {q.data.map((d: any) => (
+            <tr key={d.id} className="hover:bg-stone-50">
+              <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/environments/${envId}/deployments/${d.id}`}>#{d.number}</Link></td>
+              <td className="td"><Status task value={d.status} /></td>
+              <td className="td text-stone-600">{TRIGGERS[d.trigger] ?? d.trigger}</td>
+              <td className="td font-mono text-xs">{d.commit_sha ? d.commit_sha.slice(0, 7) : d.git_ref ?? '—'}</td>
+              <td className="td">{d.author ?? 'système'}</td>
+              <td className="td tabular-nums">{duration(d.started_at, d.finished_at)}</td>
+              <td className="td text-stone-500">{fmtDate(d.created_at)}</td>
+              <td className="td text-right">
+                {d.status === 'succeeded' && d.id !== lastOk && <button className="btn-ghost" disabled={rollback.isPending} onClick={() => { if (confirm(`Revenir à la version du déploiement #${d.number} ? La base de données ne sera pas modifiée.`)) rollback.mutate(d.id); }}>Revenir à cette version</button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+const TRIGGERS: Record<string, string> = { push: 'Push Git', manual: 'Manuel', api: 'API', schedule: 'Planifié', rollback: 'Retour arrière', config: 'Configuration', runtime: 'Changement de version', security: 'Correctif de sécurité' };
+
+function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
+  const toast = useToast();
+  const dep = useQuery({ queryKey: ['deployment', depId], queryFn: () => get(`/deployments/${depId}`) });
+  const [lines, setLines] = useState<any[]>([]);
+  const [follow, setFollow] = useState(true);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setLines([]);
+    get(`/deployments/${depId}/logs`).then((l: any[]) => { if (!cancelled) setLines((cur) => mergeLines(l, cur)); });
+    return () => { cancelled = true; };
+  }, [depId]);
+  useLive((e) => {
+    if (e.type === 'deployment.log' && e.deploymentId === depId) setLines((cur) => mergeLines(cur, [e.data]));
+    if (e.type === 'deployment.updated' && e.deploymentId === depId) queryClient.invalidateQueries({ queryKey: ['deployment', depId] });
+  }, [depId]);
+  useEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines, follow]);
+  const cancel = useMutation({ mutationFn: () => post(`/deployments/${depId}/cancel`), onSuccess: () => toast('Déploiement annulé'), onError: (e: any) => toast(e.message, 'error') });
+  const d = dep.data;
+  if (!d) return <Loading />;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Link to={`/environments/${envId}/deployments`} className="text-sm text-stone-500 hover:underline">← Déploiements</Link>
+          <h2 className="font-semibold">Déploiement #{d.number}</h2><Status task value={d.status} />
+          <span className="text-sm text-stone-500">{TRIGGERS[d.trigger]} · {d.author ?? 'système'} · {duration(d.started_at, d.finished_at)}</span>
+        </div>
+        {['queued', 'running'].includes(d.status) && <button className="btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>Annuler</button>}
+      </div>
+      <ol className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        {d.steps.map((s: any) => (
+          <li key={s.id} className={`card p-3 ${s.status === 'running' ? 'border-amber-300' : ''}`}>
+            <div className="text-xs text-stone-500">Étape {s.position}</div>
+            <div className="text-sm font-medium">{s.name}</div>
+            <div className="mt-1 flex items-center justify-between"><Status task value={s.status} /><span className="text-xs tabular-nums text-stone-500">{s.started_at ? duration(s.started_at, s.finished_at) : ''}</span></div>
+          </li>
+        ))}
+      </ol>
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Journal de déploiement</h3>
+        <label className="flex items-center gap-2 text-xs text-stone-600"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Suivre</label>
+      </div>
+      <div ref={box} className="h-96 overflow-auto rounded-lg bg-stone-950 p-4 font-mono text-xs leading-relaxed text-stone-200">
+        {lines.length === 0 && <div className="text-stone-500">En attente des premières lignes…</div>}
+        {lines.map((l) => (
+          <div key={l.id} className={l.level === 'error' ? 'text-red-400' : l.level === 'warn' ? 'text-amber-300' : ''}>
+            <span className="select-none text-stone-500">{new Date(l.at).toLocaleTimeString('fr-FR')} [{l.step}] </span>{l.line}
+          </div>
+        ))}
+      </div>
+      {d.image_tag && <p className="text-xs text-stone-500">Image : <code>{d.image_tag}</code>{d.commit_sha && <> · commit <code>{d.commit_sha.slice(0, 7)}</code> {d.commit_message}</>}</p>}
+    </div>
+  );
+}
+function mergeLines(a: any[], b: any[]) {
+  const map = new Map<number, any>();
+  [...a, ...b].forEach((l) => map.set(l.id, l));
+  return [...map.values()].sort((x, y) => x.id - y.id);
+}
+
+function Settings({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'settings'], queryFn: () => get(`/environments/${envId}/settings`) });
+  const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog') });
+  const revs = useQuery({ queryKey: ['env', envId, 'revisions'], queryFn: () => get(`/environments/${envId}/revisions`) });
+  const toast = useToast();
+  const [draft, setDraft] = useState<Record<string, any>>({});
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const save = useMutation({
+    mutationFn: (body: any) => api('PATCH', `/environments/${envId}/settings`, body),
+    onSuccess: (r: any) => { toast(`Révision ${r.revision} enregistrée${r.deployment ? ' — application en cours' : ''}`); setDraft({}); invalidateEnv(envId); },
+  });
+  const restore = useMutation({ mutationFn: (n: number) => post(`/environments/${envId}/revisions/${n}/restore`), onSuccess: () => { toast('Configuration restaurée'); invalidateEnv(envId); } });
+  const s = q.data;
+  const groups = useMemo(() => {
+    if (!s) return [];
+    return s.groups.map((g: string) => ({ name: g, items: s.settings.filter((x: any) => x.group === g) })).filter((g: any) => g.items.length);
+  }, [s]);
+  if (!s) return <Loading />;
+  const changed = Object.keys(draft).length > 0;
+  const value = (st: any) => (st.key in draft ? draft[st.key] : st.value);
+  const set = (k: string, v: any) => setDraft((d) => ({ ...d, [k]: v }));
+  const pack = catalog.data?.find((p: any) => p.id === s.runtime.pack);
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
+      <div className="space-y-4">
+        <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="text-sm"><span className="text-stone-500">Version :</span> <b>{s.runtime.branch}</b> · {s.runtime.variant} · {s.runtime.policy === 'track' ? 'correctifs suivis' : `épinglée ${s.runtime.pinned_patch}`}</div>
+          <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>Changer de version</button>
+        </div>
+        {s.presets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-stone-500">Préréglages :</span>
+            {s.presets.map((p: any) => <button key={p.key} className="btn-ghost" onClick={() => save.mutate({ preset: p.key })}>{p.label}</button>)}
+          </div>
+        )}
+        {groups.map((g: any) => {
+          const visible = g.items.filter((x: any) => showAdvanced || x.level === 'client');
+          if (!visible.length) return null;
+          return (
+            <section key={g.name} className="card p-4">
+              <h3 className="mb-3 text-sm font-semibold">{g.name}</h3>
+              <div className="grid gap-4 md:grid-cols-2">
+                {visible.map((st: any) => <Field key={st.key} st={st} value={value(st)} onChange={(v) => set(st.key, v)} error={(save.error as any)?.details?.[st.key]} />)}
+              </div>
+            </section>
+          );
+        })}
+        <label className="flex items-center gap-2 text-sm text-stone-600"><input type="checkbox" checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)} /> Afficher les paramètres avancés</label>
+        <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-stone-200 bg-stone-50/95 py-3 backdrop-blur">
+          <div className="text-sm text-stone-600">{changed ? `${Object.keys(draft).length} modification(s) non enregistrée(s)` : 'Aucune modification'}</div>
+          <div className="flex gap-2">
+            <button className="btn-ghost" disabled={!changed} onClick={() => setDraft({})}>Annuler</button>
+            <button className="btn-primary" disabled={!changed || save.isPending} onClick={() => save.mutate({ changes: draft })}>{save.isPending ? 'Enregistrement…' : 'Enregistrer et appliquer'}</button>
+          </div>
+        </div>
+        {save.error && !(save.error as any).details && <ErrorBox error={save.error} />}
+      </div>
+      <aside>
+        <h3 className="mb-2 text-sm font-semibold">Historique de configuration</h3>
+        <ul className="space-y-2">
+          {revs.data?.map((r: any, i: number) => (
+            <li key={r.id} className="card p-3 text-sm">
+              <div className="flex items-center justify-between"><b>Révision {r.number}</b>{i > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => { if (confirm(`Restaurer la révision ${r.number} ?`)) restore.mutate(r.number); }}>Restaurer</button>}</div>
+              <div className="text-xs text-stone-500">{fmtDate(r.created_at)} · {r.author ?? 'système'}</div>
+              {r.note && <div className="mt-1 text-xs">{r.note}</div>}
+            </li>
+          ))}
+        </ul>
+      </aside>
+      <RuntimeModal open={runtimeOpen} onClose={() => setRuntimeOpen(false)} envId={envId} current={s.runtime} pack={pack} />
+    </div>
+  );
+}
+
+function Field({ st, value, onChange, error }: { st: any; value: any; onChange: (v: any) => void; error?: string }) {
+  const dis = !st.editable;
+  let input;
+  if (st.type === 'boolean') input = <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={dis} checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {value ? 'Activé' : 'Désactivé'}</label>;
+  else if (st.type === 'enum') input = <select className="input" disabled={dis} value={value} onChange={(e) => onChange(e.target.value)}>{st.values.map((v: string) => <option key={v}>{v}</option>)}</select>;
+  else if (st.type === 'multi') input = (
+    <div className="flex flex-wrap gap-1.5">
+      {st.values.map((v: string) => {
+        const on = (value ?? []).includes(v);
+        return <button type="button" key={v} disabled={dis} onClick={() => onChange(on ? value.filter((x: string) => x !== v) : [...(value ?? []), v].sort())}
+          className={`rounded-full border px-2 py-0.5 text-xs ${on ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-stone-200 text-stone-500'}`}>{v}</button>;
+      })}
+    </div>
+  );
+  else input = <input className="input" disabled={dis} type={st.type === 'number' ? 'number' : 'text'} value={value ?? ''} onChange={(e) => onChange(st.type === 'number' ? Number(e.target.value) : e.target.value)} />;
+  return (
+    <div className={st.type === 'multi' ? 'md:col-span-2' : ''}>
+      <label className="label flex items-center gap-2">{st.label}
+        {st.overridden && <span className="rounded bg-brand-50 px-1 text-[10px] font-normal text-brand-700">modifié</span>}
+        {!st.editable && <span className="rounded bg-stone-100 px-1 text-[10px] font-normal text-stone-500">{st.level === 'admin' ? 'administrateur' : 'technicien'}</span>}
+      </label>
+      {input}
+      {st.help && <p className="mt-1 text-xs text-stone-500">{st.help}</p>}
+      {(st.min != null || st.max != null) && st.type !== 'multi' && <p className="mt-0.5 text-[11px] text-stone-400">{st.min != null && `min ${st.min}`} {st.max != null && `· max ${st.max}`}</p>}
+      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+function RuntimeModal({ open, onClose, envId, current, pack }: { open: boolean; onClose: () => void; envId: number; current: any; pack: any }) {
+  const toast = useToast();
+  const [f, setF] = useState({ branch: current.branch, variant: current.variant, policy: current.policy, pinned_patch: current.pinned_patch ?? '' });
+  const m = useMutation({
+    mutationFn: () => api('PUT', `/environments/${envId}/runtime`, { ...f, pinned_patch: f.policy === 'pin' ? f.pinned_patch || null : null }),
+    onSuccess: (r: any) => { toast(`Sauvegarde puis redéploiement lancés${r.warning ? ` — ${r.warning}` : ''}`); invalidateEnv(envId); onClose(); },
+  });
+  return (
+    <Modal open={open} onClose={onClose} title="Changer de version">
+      <div className="space-y-3">
+        <p className="text-sm text-stone-600">Une sauvegarde complète est faite avant le changement, puis l'environnement est redéployé. En cas d'échec, l'ancienne version reste en ligne.</p>
+        <div className="grid grid-cols-2 gap-3">
+          <div><label className="label">Version</label>
+            <select className="input" value={f.branch} onChange={(e) => setF({ ...f, branch: e.target.value })}>
+              {pack?.branches.map((b: any) => <option key={b.branch} value={b.branch}>{b.branch} — {({ managed: 'gérée', legacy: 'héritage', eol: 'fin de vie', candidate: 'candidate' } as any)[b.status]}</option>)}
+            </select>
+          </div>
+          <div><label className="label">Variante</label>
+            <select className="input" value={f.variant} onChange={(e) => setF({ ...f, variant: e.target.value })}>
+              {pack?.variants.map((v: any) => <option key={v.key} value={v.key}>{v.label}</option>)}
+            </select>
+          </div>
+          <div><label className="label">Correctifs</label>
+            <select className="input" value={f.policy} onChange={(e) => setF({ ...f, policy: e.target.value })}>
+              <option value="track">Suivre automatiquement</option><option value="pin">Épingler un correctif</option>
+            </select>
+          </div>
+          {f.policy === 'pin' && <div><label className="label">Correctif</label><input className="input" placeholder="ex. 8.5.12" value={f.pinned_patch} onChange={(e) => setF({ ...f, pinned_patch: e.target.value })} /></div>}
+        </div>
+        <ErrorBox error={m.error} />
+        <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Annuler</button><button className="btn-primary" disabled={m.isPending} onClick={() => m.mutate()}>Appliquer</button></div>
+      </div>
+    </Modal>
+  );
+}
+
+function Access({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'access'], queryFn: () => get(`/environments/${envId}/access`) });
+  useLive((e) => { if (e.type === 'access.session' && e.environmentId === envId) queryClient.invalidateQueries({ queryKey: ['env', envId, 'access'] }); }, [envId]);
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [created, setCreated] = useState<any>(null);
+  const [f, setF] = useState<any>({ kind: 'sftp', label: '', root_path: '/', permission: 'rw', auth: 'password', key: '', expires: '' });
+  const create = useMutation({
+    mutationFn: () => post(`/environments/${envId}/access`, {
+      kind: f.kind, label: f.label || undefined, root_path: f.root_path, permission: f.permission, auth: f.auth,
+      public_keys: f.key ? [f.key.trim()] : [], expires_at: f.expires ? new Date(f.expires).toISOString() : null,
+    }),
+    onSuccess: (r) => { setCreated(r); setOpen(false); invalidateEnv(envId); },
+  });
+  const patch = useMutation({ mutationFn: ({ id, body }: any) => api('PATCH', `/access/${id}`, body), onSuccess: () => invalidateEnv(envId), onError: (e: any) => toast(e.message, 'error') });
+  const reset = useMutation({ mutationFn: (id: number) => post(`/access/${id}/reset-password`), onSuccess: (r: any) => setCreated({ account: { username: r.username }, password: r.password }) });
+  const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/access/${id}`), onSuccess: () => { toast('Compte supprimé'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
+  if (!q.data) return <Loading />;
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-stone-600">Chaque compte donne accès à cet environnement uniquement. FTP non chiffré interdit. Le SSH ouvre un conteneur d'outils avec la même version que le site.</p>
+        <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau compte</button>
+      </div>
+      {created && (
+        <div className="card space-y-2 p-4">
+          <div className="text-sm">Compte <b className="font-mono">{created.account.username}</b> {created.connection && <>— <code className="text-xs">{created.connection.command}</code></>}</div>
+          {created.password && <SecretOnce label="Mot de passe" value={created.password} />}
+          <button className="text-xs text-stone-500 underline" onClick={() => setCreated(null)}>Masquer</button>
+        </div>
+      )}
+      <div className="card overflow-hidden">
+        <table className="w-full">
+          <thead className="bg-stone-50"><tr><th className="th">Identifiant</th><th className="th">Type</th><th className="th">Dossier</th><th className="th">Droits</th><th className="th">Expiration</th><th className="th">État</th><th className="th" /></tr></thead>
+          <tbody>
+            {q.data.accounts.map((a: any) => (
+              <tr key={a.id}>
+                <td className="td"><div className="font-mono text-xs">{a.username}</div><div className="text-xs text-stone-500">{a.label}</div></td>
+                <td className="td uppercase">{a.kind}</td>
+                <td className="td font-mono text-xs">{a.root_path}</td>
+                <td className="td">{({ ro: 'Lecture seule', rw: 'Lecture et écriture', 'rw-nodelete': 'Sans suppression' } as any)[a.permission]}</td>
+                <td className="td text-stone-500">{a.expires_at ? fmtDate(a.expires_at) : 'Jamais'}</td>
+                <td className="td">{a.locked_until && new Date(a.locked_until) > new Date() ? <Status value="error" /> : <Status value={a.status === 'active' ? 'active' : 'suspended'} />}</td>
+                <td className="td whitespace-nowrap text-right">
+                  <button className="mr-2 text-xs text-brand-700 hover:underline" onClick={() => reset.mutate(a.id)}>Nouveau mot de passe</button>
+                  <button className="mr-2 text-xs text-stone-600 hover:underline" onClick={() => patch.mutate({ id: a.id, body: { status: a.status === 'active' ? 'suspended' : 'active' } })}>{a.status === 'active' ? 'Suspendre' : 'Réactiver'}</button>
+                  {!a.is_primary && <button className="text-xs text-red-700 hover:underline" onClick={() => { if (confirm(`Supprimer ${a.username} ?`)) del.mutate(a.id); }}>Supprimer</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <h3 className="mb-2 text-sm font-semibold">Connexions récentes <span className="font-normal text-stone-500">(en direct)</span></h3>
+        {q.data.sessions.length === 0 ? <Empty>Aucune connexion.</Empty> : (
+          <div className="card overflow-hidden"><table className="w-full">
+            <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Compte</th><th className="th">Protocole</th><th className="th">Adresse</th><th className="th">Résultat</th></tr></thead>
+            <tbody>{q.data.sessions.map((s: any) => (
+              <tr key={s.id}><td className="td text-stone-500">{fmtDate(s.at)}</td><td className="td font-mono text-xs">{s.username ?? '—'}</td><td className="td uppercase">{s.protocol}</td><td className="td font-mono text-xs">{s.ip ?? '—'}{s.port ? `:${s.port}` : ''}</td><td className="td">{s.success ? <Status value="succeeded" /> : <span className="text-xs text-red-700">{s.reason}</span>}</td></tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </div>
+      <Modal open={open} onClose={() => setOpen(false)} title="Nouveau compte d'accès">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="label">Type</label><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="sftp">SFTP (fichiers)</option><option value="ssh">SSH (terminal + fichiers)</option></select></div>
+            <div><label className="label">Libellé</label><input className="input" placeholder="ex. Agence web" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></div>
+            <div><label className="label">Dossier racine</label><input className="input font-mono" value={f.root_path} onChange={(e) => setF({ ...f, root_path: e.target.value })} /></div>
+            <div><label className="label">Droits</label><select className="input" value={f.permission} onChange={(e) => setF({ ...f, permission: e.target.value })}><option value="rw">Lecture et écriture</option><option value="rw-nodelete">Sans suppression</option><option value="ro">Lecture seule</option></select></div>
+            <div><label className="label">Authentification</label><select className="input" value={f.auth} onChange={(e) => setF({ ...f, auth: e.target.value })}><option value="password">Mot de passe</option><option value="key">Clé SSH</option><option value="both">Les deux</option></select></div>
+            <div><label className="label">Expire le (facultatif)</label><input className="input" type="datetime-local" value={f.expires} onChange={(e) => setF({ ...f, expires: e.target.value })} /></div>
+          </div>
+          {f.auth !== 'password' && <div><label className="label">Clé publique</label><textarea className="input font-mono text-xs" rows={3} placeholder="ssh-ed25519 AAAA… utilisateur@poste" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} /></div>}
+          <ErrorBox error={create.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Annuler</button><button className="btn-primary" disabled={create.isPending}>Créer</button></div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
+
+function Backups({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'backups'], queryFn: () => get(`/environments/${envId}/backups`) });
+  const toast = useToast();
+  const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
+  const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast('Restauration lancée (une sauvegarde de sécurité est faite avant)'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
+  useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) invalidateEnv(envId); }, [envId]);
+  if (!q.data) return <Loading />;
+  const KIND: Record<string, string> = { manual: 'Manuelle', scheduled: 'Programmée', 'pre-change': 'Avant changement', evidence: 'Preuve (incident)' };
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end"><button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button></div>
+      {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
+        <div className="card overflow-hidden"><table className="w-full">
+          <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Type</th><th className="th">Statut</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
+          <tbody>{q.data.map((b: any) => (
+            <tr key={b.id}>
+              <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind]}</td><td className="td"><Status task value={b.status} /></td>
+              <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
+              <td className="td text-xs text-stone-600">{b.note}</td>
+              <td className="td text-right">{b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel sera sauvegardé avant.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+    </div>
+  );
+}
+
+const ACTIONS: Record<string, string> = {
+  'environment.created': 'Environnement créé', 'environment.updated': 'Environnement modifié', 'environment.start': 'Démarré', 'environment.stop': 'Arrêté', 'environment.restart': 'Redémarré',
+  'config.revision': 'Configuration modifiée', 'deployment.requested': 'Déploiement demandé', 'deployment.succeeded': 'Déploiement réussi', 'deployment.failed': 'Déploiement échoué',
+  'deployment.rollback': 'Retour arrière effectué', 'deployment.rollback_requested': 'Retour arrière demandé', 'deployment.cancelled': 'Déploiement annulé',
+  'backup.requested': 'Sauvegarde demandée', 'backup.restored': 'Sauvegarde restaurée', 'backup.restore_requested': 'Restauration demandée',
+  'access.created': 'Compte d\'accès créé', 'access.updated': 'Compte d\'accès modifié', 'access.deleted': 'Compte d\'accès supprimé', 'access.password_reset': 'Mot de passe d\'accès régénéré',
+  'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': 'Mot de passe de la base régénéré',
+};
+function Journal({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'journal'], queryFn: () => get(`/environments/${envId}/journal`) });
+  if (!q.data) return <Loading />;
+  if (!q.data.length) return <Empty>Aucun événement.</Empty>;
+  return (
+    <ol className="relative space-y-3 border-l border-stone-200 pl-5">
+      {q.data.map((e: any) => (
+        <li key={e.id} className="text-sm">
+          <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-white bg-brand-500" />
+          <div className="font-medium">{ACTIONS[e.action] ?? e.action}</div>
+          <div className="text-xs text-stone-500">{fmtDate(e.at)} · {e.actor ?? 'système'}{e.impersonator && ` (via ${e.impersonator})`}{e.ip && ` · ${e.ip}`}</div>
+          {Object.keys(e.details ?? {}).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{Object.entries(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
+        </li>
+      ))}
+    </ol>
+  );
+}

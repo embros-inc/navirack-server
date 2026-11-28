@@ -1,0 +1,140 @@
+import { useState } from 'react';
+import { Link, useParams } from 'react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { api, get, post, queryClient } from '../api';
+import { Empty, ErrorBox, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
+import { isStaff, useMe } from '../me';
+
+export function ClientsPage() {
+  const q = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients') });
+  const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
+  const [open, setOpen] = useState(false);
+  const [created, setCreated] = useState<any>(null);
+  const [f, setF] = useState({ name: '', plan_id: '', owner_name: '', owner_email: '' });
+  const m = useMutation({
+    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), owner: { name: f.owner_name, email: f.owner_email } }),
+    onSuccess: (r) => { setCreated(r); setOpen(false); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
+  });
+  return (
+    <>
+      <PageHeader title="Clients" subtitle="Chaque client ne voit que ses propres sites." actions={<button className="btn-primary" onClick={() => setOpen(true)}>Nouveau client</button>} />
+      {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">Client <b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div><SecretOnce label="Mot de passe initial" value={created.initialPassword} /></div>}
+      {!q.data ? <Loading /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
+        <div className="card overflow-hidden"><table className="w-full">
+          <thead className="bg-stone-50"><tr><th className="th">Client</th><th className="th">Forfait</th><th className="th">Sites</th><th className="th">État</th><th className="th">Créé le</th></tr></thead>
+          <tbody>{q.data.map((c: any) => (
+            <tr key={c.id} className="hover:bg-stone-50">
+              <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/clients/${c.id}`}>{c.name}</Link></td>
+              <td className="td">{c.plan_name}</td><td className="td tabular-nums">{c.sites}</td>
+              <td className="td"><Status value={c.status} /></td><td className="td text-stone-500">{fmtDate(c.created_at)}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+      <Modal open={open} onClose={() => setOpen(false)} title="Nouveau client">
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+          <div><label className="label">Nom du client</label><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></div>
+          <div><label className="label">Forfait</label>
+            <select className="input" value={f.plan_id} onChange={(e) => setF({ ...f, plan_id: e.target.value })} required>
+              <option value="">Choisir…</option>
+              {plans.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo, PHP ≤ {p.php_memory_max}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className="label">Propriétaire — nom</label><input className="input" value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required /></div>
+            <div><label className="label">Propriétaire — e-mail</label><input className="input" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required /></div>
+          </div>
+          <ErrorBox error={m.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Annuler</button><button className="btn-primary" disabled={m.isPending}>Créer</button></div>
+        </form>
+      </Modal>
+    </>
+  );
+}
+
+export function ClientPage() {
+  const id = Number(useParams().id);
+  const me = useMe();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['client', id], queryFn: () => get(`/clients/${id}`) });
+  const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const [created, setCreated] = useState<any>(null);
+  const [u, setU] = useState({ name: '', email: '', client_role: 'collaborator' });
+  const [permFor, setPermFor] = useState<any>(null);
+  const addUser = useMutation({ mutationFn: () => post(`/clients/${id}/users`, u), onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: 'collaborator' }); queryClient.invalidateQueries({ queryKey: ['client', id] }); } });
+  const status = useMutation({
+    mutationFn: (s: 'active' | 'suspended') => post(`/clients/${id}/status`, { status: s, reason: prompt('Motif (envoyé au client) :') || 'Non précisé' }),
+    onSuccess: () => { toast('État du client mis à jour'); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const impersonate = useMutation({ mutationFn: (userId: number) => post(`/auth/impersonate/${userId}`), onSuccess: () => { queryClient.clear(); window.location.href = '/'; } });
+  if (!q.data) return <Loading />;
+  const c = q.data;
+  const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
+  return (
+    <>
+      <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} /></span>} subtitle={`Forfait ${c.plan_name} · ${clientSites.length}/${c.max_sites} sites`}
+        actions={isStaff(me) && (c.status === 'active'
+          ? <button className="btn-danger" onClick={() => { if (confirm('Suspendre ce client ? Ses sites seront arrêtés et ses accès coupés.')) status.mutate('suspended'); }}>Suspendre</button>
+          : <button className="btn-primary" onClick={() => status.mutate('active')}>Réactiver</button>)} />
+      <h2 className="mb-2 text-sm font-semibold">Utilisateurs</h2>
+      <div className="card mb-4 overflow-hidden"><table className="w-full">
+        <thead className="bg-stone-50"><tr><th className="th">Nom</th><th className="th">E-mail</th><th className="th">Rôle</th><th className="th" /></tr></thead>
+        <tbody>{c.users.map((x: any) => (
+          <tr key={x.id}>
+            <td className="td">{x.name}</td><td className="td">{x.email}</td><td className="td">{x.client_role === 'owner' ? 'Propriétaire' : 'Collaborateur'}</td>
+            <td className="td text-right">
+              {x.client_role === 'collaborator' && <button className="mr-3 text-xs text-brand-700 hover:underline" onClick={() => setPermFor(x)}>Droits par site</button>}
+              {isStaff(me) && <button className="text-xs text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>Se connecter en tant que</button>}
+            </td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+      {created && <div className="mb-4"><SecretOnce label={`Mot de passe initial de ${created.email}`} value={created.initialPassword} /></div>}
+      <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
+        <div><label className="label">Nom</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
+        <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
+        <div><label className="label">Rôle</label><select className="input" value={u.client_role} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">Propriétaire</option></select></div>
+        <button className="btn-primary" disabled={addUser.isPending}>Inviter</button>
+        <div className="w-full"><ErrorBox error={addUser.error} /></div>
+      </form>
+      <PermissionsModal user={permFor} sites={clientSites} onClose={() => setPermFor(null)} />
+    </>
+  );
+}
+
+const PERM_LABELS: Record<string, string> = {
+  view: 'Voir', control: 'Démarrer / arrêter', deploy: 'Déployer', settings: 'Configuration', files: 'Fichiers', ssh: 'SSH', logs: 'Journaux',
+  'backups.read': 'Sauvegardes : voir et créer', 'backups.restore': 'Sauvegardes : restaurer', database: 'Base de données', 'access.manage': 'Gérer les comptes SFTP/SSH',
+};
+function PermissionsModal({ user, sites, onClose }: { user: any; sites: any[]; onClose: () => void }) {
+  const toast = useToast();
+  const [sel, setSel] = useState<Record<number, string[]>>({});
+  const save = useMutation({
+    mutationFn: async () => { for (const [siteId, permissions] of Object.entries(sel)) await api('PUT', `/sites/${siteId}/permissions/${user.id}`, { permissions }); },
+    onSuccess: () => { toast('Droits enregistrés'); onClose(); setSel({}); },
+  });
+  if (!user) return null;
+  return (
+    <Modal open onClose={onClose} title={`Droits de ${user.name}`}>
+      <div className="max-h-[60vh] space-y-4 overflow-auto">
+        {sites.length === 0 && <Empty>Aucun site.</Empty>}
+        {sites.map((s) => (
+          <div key={s.id}>
+            <div className="mb-1 text-sm font-medium">{s.name}</div>
+            <div className="flex flex-wrap gap-1.5">
+              {Object.entries(PERM_LABELS).map(([k, label]) => {
+                const on = (sel[s.id] ?? []).includes(k);
+                return <button key={k} type="button" onClick={() => setSel((x) => ({ ...x, [s.id]: on ? (x[s.id] ?? []).filter((p) => p !== k) : [...(x[s.id] ?? []), k] }))}
+                  className={`rounded-full border px-2 py-0.5 text-xs ${on ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-stone-200 text-stone-500'}`}>{label}</button>;
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 text-xs text-stone-500">Les droits choisis remplacent les droits existants pour chaque site modifié.</p>
+      <ErrorBox error={save.error} />
+      <div className="mt-3 flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Annuler</button><button className="btn-primary" disabled={save.isPending || !Object.keys(sel).length} onClick={() => save.mutate()}>Enregistrer</button></div>
+    </Modal>
+  );
+}

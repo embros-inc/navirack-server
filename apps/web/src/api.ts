@@ -1,0 +1,56 @@
+import { useEffect } from 'react';
+import { QueryClient, useQueryClient } from '@tanstack/react-query';
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public details?: any) { super(message); }
+}
+
+export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method,
+    credentials: 'same-origin',
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);
+  return data as T;
+}
+
+export const get = <T = any>(path: string) => api<T>('GET', path);
+export const post = <T = any>(path: string, body: unknown = {}) => api<T>('POST', path, body);
+
+export const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2, staleTime: 5_000, refetchOnWindowFocus: true } },
+});
+
+type Listener = (e: { type: string; environmentId?: number; deploymentId?: number; data?: any }) => void;
+const listeners = new Set<Listener>();
+let source: EventSource | null = null;
+
+/** One shared server-sent events connection; pages subscribe to what they display. */
+export function connectLive() {
+  if (source) return;
+  source = new EventSource('/api/events');
+  const dispatch = (ev: MessageEvent) => { const e = JSON.parse(ev.data); listeners.forEach((l) => l(e)); };
+  for (const t of ['environment.updated', 'deployment.updated', 'deployment.log', 'backup.updated', 'access.session']) source.addEventListener(t, dispatch);
+  source.onerror = () => { /* the browser reconnects automatically */ };
+}
+export function disconnectLive() { source?.close(); source = null; }
+
+export function useLive(fn: Listener, deps: unknown[] = []) {
+  useEffect(() => { listeners.add(fn); return () => { listeners.delete(fn); }; }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Keeps the cached server state fresh: any live event invalidates the queries that depend on it. */
+export function useLiveInvalidation() {
+  const qc = useQueryClient();
+  useLive((e) => {
+    if (e.type === 'deployment.log') return; // handled by the log viewer itself
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+    qc.invalidateQueries({ queryKey: ['sites'] });
+    if (e.environmentId) qc.invalidateQueries({ queryKey: ['env', e.environmentId] });
+    if (e.deploymentId) qc.invalidateQueries({ queryKey: ['deployment', e.deploymentId] });
+  }, [qc]);
+}

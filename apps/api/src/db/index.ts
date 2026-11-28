@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
 import { PGlite } from '@electric-sql/pglite';
 
@@ -27,6 +27,7 @@ export function schemaSql(): string {
 export async function openDb(url: string): Promise<Db> {
   if (url.startsWith('pglite:')) {
     const path = url.slice('pglite:'.length);
+    if (path !== 'memory') mkdirSync(resolve(path), { recursive: true });
     const lite = new PGlite(path === 'memory' ? undefined : path);
     await lite.waitReady;
     let chain: Promise<unknown> = Promise.resolve();

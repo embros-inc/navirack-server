@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import fstatic from '@fastify/static';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
@@ -27,7 +27,6 @@ export interface BuildOptions {
 
 export async function buildApp(opts: BuildOptions = {}) {
   const cfg = { ...loadConfig(), ...opts.cfg };
-  if (cfg.databaseUrl.startsWith('pglite:./')) mkdirSync(dirname(resolve(cfg.databaseUrl.slice(7))), { recursive: true });
   const db = await openDb(cfg.databaseUrl);
   await migrate(db);
   const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
