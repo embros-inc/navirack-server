@@ -15,6 +15,7 @@ import { registerApi } from './routes/api.js';
 import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
+import { registerFiles } from './routes/files.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -60,6 +61,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerAccess(app, ctx);
   registerAutomation(app, ctx);
   registerSecurity(app, ctx);
+  registerFiles(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

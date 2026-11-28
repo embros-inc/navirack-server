@@ -6,6 +6,7 @@
  */
 export interface WpComponent { type: 'core' | 'plugin' | 'theme'; slug: string; version: string; active: boolean; premium?: boolean }
 export interface Detection { path: string; signature: string; sha256: string }
+export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 
 export interface Agent {
   readonly name: string;
@@ -25,6 +26,54 @@ export interface Agent {
   quarantine(envSlug: string, path: string): Promise<string>;
   restoreQuarantined(envSlug: string, storageRef: string, path: string): Promise<void>;
   healthCheck(envSlug: string): Promise<boolean>;
+  // File manager. Paths are absolute inside the environment volume and already normalized by the panel;
+  // the real agent must still resolve them under the volume root and refuse symlinks that escape it.
+  fsList(envSlug: string, path: string): Promise<FileEntry[]>;
+  fsRead(envSlug: string, path: string): Promise<Buffer>;
+  fsWrite(envSlug: string, path: string, data: Buffer): Promise<void>;
+  fsMkdir(envSlug: string, path: string): Promise<void>;
+  fsRename(envSlug: string, from: string, to: string): Promise<void>;
+  /** Recursive for directories. */
+  fsDelete(envSlug: string, path: string): Promise<void>;
+  fsStat(envSlug: string, path: string): Promise<FileEntry | null>;
+}
+
+const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
+const parentOf = (p: string) => p.slice(0, p.lastIndexOf('/')) || '/';
+const baseOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+
+/** In-memory volume used by the fake agent (dev, tests, demo). */
+class MemoryVolume {
+  nodes = new Map<string, { type: 'file' | 'dir'; data: Buffer; mtime: Date }>();
+  constructor() {
+    this.nodes.set('/', { type: 'dir', data: Buffer.alloc(0), mtime: new Date() });
+    const seed: Record<string, string> = {
+      '/index.php': "<?php\ndefine('WP_USE_THEMES', true);\nrequire __DIR__ . '/wp-blog-header.php';\n",
+      '/.htaccess': '# BEGIN WordPress\nRewriteEngine On\nRewriteRule ^index\\.php$ - [L]\n# END WordPress\n',
+      '/wp-config.php': "<?php\ndefine('DB_NAME', getenv('DB_NAME'));\ndefine('DB_USER', getenv('DB_USER'));\ndefine('DB_PASSWORD', getenv('DB_PASSWORD'));\n$table_prefix = 'wp_';\nrequire_once ABSPATH . 'wp-settings.php';\n",
+      '/wp-content/themes/vitrine/style.css': '/*\nTheme Name: Vitrine\n*/\nbody { font-family: system-ui; }\n',
+      '/wp-content/uploads/2026/11/.keep': '',
+    };
+    for (const [p, c] of Object.entries(seed)) this.write(p, Buffer.from(c), true);
+  }
+  get(p: string) { return this.nodes.get(p); }
+  mkdirp(p: string) {
+    if (this.nodes.has(p)) return;
+    this.mkdirp(parentOf(p));
+    this.nodes.set(p, { type: 'dir', data: Buffer.alloc(0), mtime: new Date() });
+  }
+  write(p: string, data: Buffer, createParents = false) {
+    const parent = this.nodes.get(parentOf(p));
+    if (!parent) { if (!createParents) throw enoent(parentOf(p)); this.mkdirp(parentOf(p)); }
+    else if (parent.type !== 'dir') throw new Error(`${parentOf(p)} n'est pas un dossier`);
+    if (this.nodes.get(p)?.type === 'dir') throw new Error(`${p} est un dossier`);
+    this.nodes.set(p, { type: 'file', data, mtime: new Date() });
+  }
+  children(p: string) {
+    const prefix = p === '/' ? '/' : `${p}/`;
+    return [...this.nodes.keys()].filter((k) => k !== p && k.startsWith(prefix) && !k.slice(prefix.length).includes('/'));
+  }
+  subtree(p: string) { return [...this.nodes.keys()].filter((k) => k === p || k.startsWith(`${p}/`)); }
 }
 
 export class FakeAgent implements Agent {
@@ -74,4 +123,43 @@ export class FakeAgent implements Agent {
     this.quarantined.delete(storageRef);
   }
   async healthCheck() { return !this.failHealth; }
+
+  volumes = new Map<string, MemoryVolume>();
+  private vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }
+  private entry(p: string, n: { type: 'file' | 'dir'; data: Buffer; mtime: Date }): FileEntry {
+    return { name: baseOf(p) || '/', type: n.type, size: n.data.length, mtime: n.mtime.toISOString() };
+  }
+  async fsStat(env: string, p: string) { const n = this.vol(env).get(p); return n ? this.entry(p, n) : null; }
+  async fsList(env: string, p: string) {
+    const v = this.vol(env); const n = v.get(p);
+    if (!n) throw enoent(p);
+    if (n.type !== 'dir') throw new Error(`${p} n'est pas un dossier`);
+    return v.children(p).map((c) => this.entry(c, v.get(c)!));
+  }
+  async fsRead(env: string, p: string) {
+    const n = this.vol(env).get(p);
+    if (!n) throw enoent(p);
+    if (n.type !== 'file') throw new Error(`${p} est un dossier`);
+    return n.data;
+  }
+  async fsWrite(env: string, p: string, data: Buffer) { this.vol(env).write(p, data); }
+  async fsMkdir(env: string, p: string) {
+    const v = this.vol(env);
+    if (v.get(p)) throw new Error(`${p} existe déjà`);
+    if (v.get(parentOf(p))?.type !== 'dir') throw enoent(parentOf(p));
+    v.mkdirp(p);
+  }
+  async fsRename(env: string, from: string, to: string) {
+    const v = this.vol(env);
+    if (!v.get(from)) throw enoent(from);
+    if (v.get(to)) throw new Error(`${to} existe déjà`);
+    if (v.get(parentOf(to))?.type !== 'dir') throw enoent(parentOf(to));
+    if (to.startsWith(`${from}/`)) throw new Error('impossible de déplacer un dossier dans lui-même');
+    for (const k of v.subtree(from)) { const n = v.nodes.get(k)!; v.nodes.delete(k); v.nodes.set(to + k.slice(from.length), n); }
+  }
+  async fsDelete(env: string, p: string) {
+    const v = this.vol(env);
+    if (!v.get(p)) throw enoent(p);
+    for (const k of v.subtree(p)) v.nodes.delete(k);
+  }
 }

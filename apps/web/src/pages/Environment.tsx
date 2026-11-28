@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
 import { EnvironmentSecurity } from './Security';
+import { FileManager } from './Files';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
@@ -27,7 +28,7 @@ export function EnvironmentPage() {
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading />;
   const e = q.data;
-  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['security', 'Sécurité'], ['journal', 'Journal']];
+  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['files', 'Fichiers'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['security', 'Sécurité'], ['journal', 'Journal']];
   const tabCls = (k: string) => `border-b-2 px-1 pb-2 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
@@ -51,6 +52,7 @@ export function EnvironmentPage() {
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
       {sub[0] === 'settings' && <Settings envId={id} />}
+      {sub[0] === 'files' && <FileManager envId={id} />}
       {sub[0] === 'access' && <Access envId={id} />}
       {sub[0] === 'backups' && <Backups envId={id} />}
       {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
