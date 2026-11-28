@@ -58,7 +58,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 79 tests d'intégration (PGlite en mémoire)
+npm test                        # 80 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 

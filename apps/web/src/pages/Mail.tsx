@@ -98,7 +98,7 @@ export function MailTab({ envId }: { envId: number }) {
               {(['spf', 'dkim', 'dmarc'] as const).map((k) => (
                 <li key={k} className="flex gap-2">
                   {dns[k].ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> : <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />}
-                  <div className="min-w-0"><span className="font-medium uppercase">{k}</span> {dns[k].ok ? <span className="text-stone-500">correct</span> : <span className="text-stone-600">à créer : <code className="break-all font-mono text-xs">{dns[k].expected}</code></span>}</div>
+                  <div className="min-w-0"><span className="font-medium uppercase">{k}</span> {dns[k].ok ? <span className="text-stone-500">correct</span> : <span className="text-stone-600">{dns[k].found ? 'à corriger' : 'à créer'} : <code className="break-all font-mono text-xs">{dns[k].expected}</code></span>}</div>
                 </li>
               ))}
             </ul>

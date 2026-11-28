@@ -24,7 +24,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const input = useRef<HTMLInputElement>(null);
   const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites'), enabled: open });
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
-  useEffect(() => { if (open) { setQ(''); setSel(0); setTimeout(() => input.current?.focus(), 0); } }, [open]);
+  // Reset when closing (not when opening), so keys typed right after Ctrl+K are never wiped.
+  useEffect(() => { if (!open) { setQ(''); setSel(0); } }, [open]);
 
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = [
@@ -51,7 +52,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       <div role="dialog" aria-modal="true" aria-label="Recherche rapide" className="w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl ring-1 ring-stone-200" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-stone-100 px-4">
           <Search className="h-4 w-4 text-stone-400" />
-          <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site, domaine, client, page…" aria-label="Rechercher"
+          <input ref={input} autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site, domaine, client, page…" aria-label="Rechercher"
             className="w-full py-3.5 text-sm outline-none"
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(results.length - 1, s + 1)); }

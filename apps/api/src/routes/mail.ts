@@ -43,16 +43,31 @@ async function setMailVars(q: Queryable, env: { id: number; domains: string[] },
 }
 
 type TxtResolver = { resolveTxt(h: string): Promise<string[][]> };
+/** Inserts our include into an existing SPF record, before its final "all" (a domain must have one SPF record only). */
+export function mergeSpf(existing: string | undefined, include: string): string {
+  if (!existing) return `v=spf1 ${include} ~all`;
+  if (existing.includes(include)) return existing;
+  const parts = existing.trim().split(/\s+/);
+  const allIdx = parts.findIndex((p) => /^[-~+?]?all$/i.test(p));
+  if (allIdx === -1) return `${parts.join(' ')} ${include} ~all`;
+  parts.splice(allIdx, 0, include);
+  return parts.join(' ');
+}
+
 export async function checkMailDns(domain: string, resolver: TxtResolver = dnsp) {
   const txt = async (h: string) => { try { return (await resolver.resolveTxt(h)).map((r) => r.join('')); } catch { return []; } };
   const spfInclude = process.env.MAIL_SPF_INCLUDE; // e.g. include:spf.provider.example
   const selector = process.env.MAIL_DKIM_SELECTOR;
-  const spf = (await txt(domain)).find((r) => r.toLowerCase().startsWith('v=spf1'));
+  const spfs = (await txt(domain)).filter((r) => r.toLowerCase().startsWith('v=spf1'));
+  const spf = spfs[0];
   const dkim = selector ? (await txt(`${selector}._domainkey.${domain}`)).find((r) => /p=/.test(r)) : undefined;
   const dmarc = (await txt(`_dmarc.${domain}`)).find((r) => r.toLowerCase().startsWith('v=dmarc1'));
+  const include = spfInclude ?? "include:<fournisseur d'envoi>";
   return {
     domain,
-    spf: { ok: !!spf && (!spfInclude || spf.includes(spfInclude)), found: spf ?? null, expected: `v=spf1 ${spfInclude ?? 'include:<fournisseur d\'envoi>'} ~all` },
+    spf: spfs.length > 1
+      ? { ok: false, found: spfs.join(' | '), expected: `un seul enregistrement SPF : fusionnez-les en ${mergeSpf(spfs[0], include)}`, duplicate: true }
+      : { ok: !!spf && (!spfInclude || spf.includes(spfInclude)), found: spf ?? null, expected: spf ? `remplacez l'enregistrement SPF existant par : ${mergeSpf(spf, include)}` : mergeSpf(undefined, include) },
     dkim: { ok: !!dkim, found: dkim ? 'présent' : null, expected: selector ? `${selector}._domainkey : clé publique fournie par le fournisseur d'envoi` : 'sélecteur DKIM non configuré (MAIL_DKIM_SELECTOR)' },
     dmarc: { ok: !!dmarc, found: dmarc ?? null, expected: `_dmarc : v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}` },
   };

@@ -5,6 +5,7 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer, flushOutbox } from './services/mail.js';
 import { workOnce } from './services/operations.js';
+import { checkMailDns, mergeSpf } from './routes/mail.js';
 
 const txt: Record<string, string[][]> = {
   'boutique.exemple.ci': [['v=spf1 include:spf.relais.test ~all']],
@@ -94,6 +95,18 @@ describe('envoi des e-mails des sites', () => {
     expect((await hook('/hooks/mail/policy', { username: acc.username, sender: `test@${stagingDomain}`, recipients: ['vrai.client@gmail.test'] })).body.action).toBe('capture');
     await owner.call('PUT', `/api/environments/${staging.id}/mail`, { mode: 'disabled' });
     expect((await hook('/hooks/mail/policy', { username: acc.username, sender: `test@${stagingDomain}`, recipients: ['a@b.test'] })).body.action).toBe('reject');
+  });
+
+  it("n'invite jamais à créer un second SPF : fusionne avec l'existant, signale les doublons", async () => {
+    expect(mergeSpf('v=spf1 include:_spf.google.com ~all', 'include:spf.relais.test')).toBe('v=spf1 include:_spf.google.com include:spf.relais.test ~all');
+    expect(mergeSpf('v=spf1 mx -all', 'include:spf.relais.test')).toBe('v=spf1 mx include:spf.relais.test -all');
+    expect(mergeSpf(undefined, 'include:spf.relais.test')).toBe('v=spf1 include:spf.relais.test ~all');
+    expect(mergeSpf('v=spf1 include:spf.relais.test ~all', 'include:spf.relais.test')).toBe('v=spf1 include:spf.relais.test ~all');
+    const r1 = await checkMailDns('a.test', { resolveTxt: async () => [['v=spf1 include:_spf.google.com ~all']] });
+    expect(r1.spf.ok).toBe(false);
+    expect(r1.spf.expected).toContain('v=spf1 include:_spf.google.com include:spf.relais.test ~all');
+    const r2 = await checkMailDns('b.test', { resolveTxt: async (h: string) => h === 'b.test' ? [['v=spf1 mx ~all'], ['v=spf1 include:x ~all']] : Promise.reject(new Error('x')) });
+    expect(r2.spf).toMatchObject({ ok: false, duplicate: true });
   });
 
   it('vérifie SPF, DKIM et DMARC du domaine d\'envoi', async () => {
