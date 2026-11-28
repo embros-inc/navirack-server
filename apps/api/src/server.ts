@@ -17,6 +17,7 @@ import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
 import { registerFiles } from './routes/files.js';
 import { registerManage } from './routes/manage.js';
+import { registerDomains, type Resolver } from './routes/domains.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -28,6 +29,8 @@ export interface BuildOptions {
   mailer?: Mailer;
   pollMs?: number;
   logger?: boolean;
+  /** DNS resolver for domain checks (tests inject a fake). */
+  resolver?: Resolver;
 }
 
 export async function buildApp(opts: BuildOptions = {}) {
@@ -64,6 +67,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerSecurity(app, ctx);
   registerFiles(app, ctx);
   registerManage(app, ctx);
+  registerDomains(app, ctx, { resolver: opts.resolver });
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

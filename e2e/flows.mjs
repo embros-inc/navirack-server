@@ -48,7 +48,12 @@ try {
   await page.click('button:has-text("Supprimer l\'environnement")');
   await page.fill('#confirm-name', 'prepro'); if (await page.locator('button:has-text("Supprimer définitivement")').isEnabled()) throw new Error('confirm enabled with wrong name');
   await page.fill('#confirm-name', 'preprod'); await shot('delete-env');
-  await page.click('button:has-text("Supprimer définitivement")'); await toast('Environnement supprimé'); ok('création puis suppression d\'un environnement (confirmation par le nom)');
+  for (let i = 0; i < 15; i++) { // refused while the first deployment is still running: retry
+    await page.click('button:has-text("Supprimer définitivement")');
+    const r = await Promise.race([page.waitForSelector('text=Environnement supprimé', { timeout: 4000 }).then(() => 'ok'), page.waitForSelector('text=opération est en cours', { timeout: 4000 }).then(() => 'busy')]).catch(() => 'busy');
+    if (r === 'ok') break; await page.waitForTimeout(1500);
+  }
+  await page.waitForURL('**/sites/1'); ok('création puis suppression d\'un environnement (confirmation par le nom)');
   step = 'team';
   await page.goto(B + '/clients/1');
   await page.fill('form >> input >> nth=0', 'Yao Collab'); await page.fill('input[type=email]', 'yao@kouadio.ci'); await page.click('button:has-text("Inviter")');
@@ -80,7 +85,7 @@ try {
   await page.goto(B + '/profile'); await page.click('button:has-text("Configurer")');
   const secret = (await page.locator('code.font-mono').first().innerText()).trim();
   await page.fill('#totp', totp(secret)); await page.click('button:has-text("Activer")'); await toast('Double authentification activée');
-  await page.click('button:has-text("Déconnexion")'); await page.waitForURL('**/login');
+  await page.click('button:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
   await page.fill('#email', 'admin@gsm.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('#code'); await page.fill('#code', totp(secret, Date.now() + 30000)); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('text=Bonjour'); ok('2FA : activation puis connexion avec code');
@@ -88,6 +93,21 @@ try {
   await page.goto(B + '/profile');
   await page.fill('#pw-cur', 'admin-password-123'); await page.fill('#pw-new', 'nouveau-mot-de-passe-42'); await page.fill('#pw-conf', 'nouveau-mot-de-passe-42');
   await page.click('button:has-text("Changer le mot de passe")'); await toast('Mot de passe modifié'); await shot('profile'); ok('changement de mot de passe');
+  step = 'domains';
+  await page.goto(B + '/environments/1/domains'); await page.waitForSelector('text=Faire pointer un domaine');
+  await page.fill('#new-domain', 'HTTPS://Boulangerie-Kouadio.ci/'); await page.click('form button:has-text("Ajouter")');
+  await toast('Domaines enregistrés'); await page.waitForSelector('text=boulangerie-kouadio.ci');
+  await page.waitForSelector('text=Aucun enregistrement DNS', { timeout: 20000 }); await shot('domains'); ok('ajout d\'un domaine (normalisé), état DNS, redéploiement');
+  step = 'variables';
+  await page.goto(B + '/environments/1/variables'); await page.waitForSelector('text=Variables d\'environnement');
+  await page.fill('#var-key', 'stripe key'); await page.fill('#var-val', 'sk_live_123');
+  await page.click('form button:has-text("Ajouter")'); await toast('Variable enregistrée');
+  await page.waitForSelector('code:has-text("STRIPE_KEY")');
+  if ((await page.locator('body').innerText()).includes('sk_live_123')) throw new Error('secret value displayed');
+  await page.click('button:has-text("Redéployer pour appliquer")'); await toast('Redéploiement lancé');
+  await page.waitForSelector('text=Non incluse dans le forfait'); // client moved to Business (no sleep) earlier in this run
+  await page.goto(B + '/environments/2/variables'); await page.selectOption('#sleep', '30'); await page.locator('section:has-text("Mise en veille") >> button:has-text("Enregistrer")').click(); await toast('Mise en veille après 30 min');
+  await shot('variables'); ok('variable ajoutée (valeur jamais réaffichée), redéploiement, mise en veille');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

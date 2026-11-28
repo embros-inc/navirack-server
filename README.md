@@ -9,6 +9,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Clients et accès | Clients, forfaits (quotas, changement de forfait), utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
 | Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
+| Domaines et variables | Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
 | Réglages | Formulaire généré depuis `schema.json`, bornes issues du forfait, niveaux client/technicien/admin, préréglages (WordPress, WooCommerce, Laravel…), révisions restaurables |
 | Déploiements | File par environnement, étapes, journal en direct (SSE) avec secrets masqués, annulation, retour arrière, webhooks GitHub/Gitea/Forgejo/GitLab |
 | Fichiers et shell | Gestionnaire de fichiers web (navigation, éditeur avec verrou anti-écrasement, téléversement par glisser-déposer jusqu'à 20 Mo, téléchargement, renommage, suppression, tout journalisé), comptes SFTP/SSH par environnement (dossier racine, lecture seule, IP autorisées, expiration), verrouillage après 5 échecs ; passerelles SFTPGo et ContainerSSH pilotées par le panneau |
@@ -52,7 +53,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 48 tests d'intégration (PGlite en mémoire)
+npm test                        # 53 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -86,6 +87,7 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Premier super-administrateur (créé une seule fois) | — |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |
 | `WORDFENCE_API_KEY` | Active la synchronisation de la base de vulnérabilités | désactivé |
+| `DNS_TARGET` | IP (ou nom) vers laquelle les clients font pointer leurs domaines ; sert à la vérification DNS | — |
 | `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
 | `PORT`, `HOST` | Écoute HTTP | `3001`, `0.0.0.0` |
 

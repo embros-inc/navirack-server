@@ -1,5 +1,5 @@
 pkill -f "tsx src/server.ts" ; sleep 1
 cd "$(dirname "$0")/../apps/api" && rm -rf .data
 DATABASE_URL=pglite:./.data/gsm ADMIN_EMAIL=admin@gsm.local ADMIN_PASSWORD=admin-password-123 npx tsx src/seed.ts >/dev/null
-(DATABASE_URL=pglite:./.data/gsm PORT=3001 nohup npx tsx src/server.ts > /tmp/api.log 2>&1 &)
+(DNS_TARGET=203.0.113.10 DATABASE_URL=pglite:./.data/gsm PORT=3001 nohup npx tsx src/server.ts > /tmp/api.log 2>&1 &)
 for i in $(seq 1 30); do curl -sf localhost:3001/healthz >/dev/null && break; sleep 0.5; done

@@ -295,14 +295,12 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
     const b = parse(z.object({
-      domains: z.array(z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i)).max(20).optional(),
       git_repo: z.string().url().nullable().optional(), git_branch: z.string().min(1).optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
-      env_vars: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string()).optional(),
-    }), req.body);
+    }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, 'La mise en veille n\'est pas incluse dans le forfait');
     const sets: string[] = []; const vals: unknown[] = [env.id];
-    for (const [k, v] of Object.entries(b)) { vals.push(k === 'domains' || k === 'env_vars' ? JSON.stringify(v) : v); sets.push(`${k}=$${vals.length}`); }
+    for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
     const r = (await db.query(`UPDATE environments SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0];
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'environment.updated', details: { fields: Object.keys(b) } });

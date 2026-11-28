@@ -131,7 +131,8 @@ describe('nettoyage sans perte', () => {
 
 describe('conformité et signalements', () => {
   it('le formulaire public de signalement accuse réception et rattache le site', async () => {
-    await call('PATCH', `/api/environments/${envs[0].id}`, { domains: ['boutique-agence.ci'] });
+    expect((await call('PATCH', `/api/environments/${envs[0].id}`, { domains: ['boutique-agence.ci'] })).status).toBe(422);
+    expect((await call('PUT', `/api/environments/${envs[0].id}/domains`, { domains: ['boutique-agence.ci'], redeploy: false })).status).toBe(200);
     const r = await app.inject({ method: 'POST', url: '/api/public/abuse', payload: { url: 'https://boutique-agence.ci/login', category: 'phishing', description: 'Page imitant une banque, demande les identifiants.' } });
     expect(r.statusCode).toBe(200);
     expect(r.json().reference).toMatch(/^SIG-\d{6}$/);
