@@ -1,5 +1,6 @@
 import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { CommandPalette } from './components/CommandPalette';
 import '@fontsource-variable/inter';
 import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
@@ -23,7 +24,14 @@ const ICON = 'h-4 w-4 shrink-0';
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const loc = useLocation();
   const [open, setOpen] = useState(false);
+  const [palette, setPalette] = useState(false);
   useEffect(() => setOpen(false), [loc.pathname]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   useLiveInvalidation();
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
@@ -42,6 +50,9 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
       </div>
+      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/5 px-3 py-2 text-sm text-stone-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-stone-200">
+        <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[10px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
+      </button>
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
@@ -80,7 +91,10 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
         <div className="flex items-center gap-2"><div className="grid h-7 w-7 place-items-center rounded-md bg-brand-500 text-white"><Server className="h-3.5 w-3.5" /></div><span className="text-sm font-semibold">GSM</span></div>
-        <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
+        <div className="flex items-center gap-1">
+          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
+          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
+        </div>
       </header>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setOpen(false)}>
@@ -91,6 +105,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           </div>
         </div>
       )}
+      <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <main className="min-w-0 flex-1">
         {me.impersonatorId && (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">

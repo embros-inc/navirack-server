@@ -18,6 +18,12 @@ async function login(email, pw) { await page.goto(B + '/login'); await page.fill
 try {
   step = 'admin login'; await login('admin@gsm.local', 'admin-password-123');
   // env 1 = Site vitrine production (from ui.mjs)
+  step = 'palette';
+  await page.keyboard.press('Control+k'); await page.waitForSelector('[aria-label="Recherche rapide"]');
+  await page.keyboard.type('vitrine prod'); await page.waitForSelector('[role=option]:has-text("Site vitrine › production")');
+  await shot('palette'); await page.keyboard.press('Enter'); await page.waitForURL('**/environments/1'); 
+  await page.keyboard.press('Control+k'); await page.keyboard.type('kouadio'); await page.waitForSelector('[role=option]:has-text("Boulangerie Kouadio")'); await page.keyboard.press('Escape');
+  ok('recherche rapide Ctrl+K (sans accents, plusieurs mots, clavier)');
   step = 'stop/start';
   await page.goto(B + '/environments/1');
   await page.click('main button:has-text("Arrêter")'); await toast('Arrêt demandé');
