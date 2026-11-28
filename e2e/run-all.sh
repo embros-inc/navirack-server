@@ -2,7 +2,7 @@
 # Full browser regression: fresh server, main journey, second client, crawls (desktop + mobile), interactive flows.
 cd "$(dirname "$0")"
 ./reset.sh
-timeout 220 node ui.mjs 2>&1 | tail -1
+timeout 220 node ui.mjs > /tmp/ui-run.log 2>&1; tail -1 /tmp/ui-run.log
 J='-H content-type:application/json'; C=$(mktemp)
 curl -s -c $C $J -X POST localhost:3001/api/auth/login -d '{"email":"admin@gsm.local","password":"admin-password-123"}' >/dev/null
 R=$(curl -s -b $C $J -X POST localhost:3001/api/clients -d '{"name":"Garage Bamba","plan_id":1,"owner":{"name":"Moussa Bamba","email":"moussa@bamba.ci"}}')

@@ -414,3 +414,23 @@ CREATE TABLE IF NOT EXISTS mail_log (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS mail_log_env_time ON mail_log (environment_id, created_at DESC);
+
+-- v3: in-app notifications (critical alerts never rely on e-mail alone) and e-mail preferences
+CREATE TABLE IF NOT EXISTS notifications (
+  id         BIGSERIAL PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  family     TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT,
+  critical   BOOLEAN NOT NULL DEFAULT FALSE,
+  read_at    TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS notification_prefs (
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  family   TEXT NOT NULL,
+  email    BOOLEAN NOT NULL,
+  PRIMARY KEY (user_id, family)
+);

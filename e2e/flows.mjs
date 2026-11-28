@@ -155,6 +155,19 @@ try {
   }
   await page.waitForSelector('li:has-text("Copie d\'environnement") >> text=Réussi', { timeout: 30000 });
   ok('copie recette → production avec confirmation, sauvegarde de sécurité');
+  step = 'notifications';
+  await page.evaluate(async () => {
+    const j = await (await fetch('/api/environments/2/cron', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Export comptable', schedule: '0 2 * * *', command: 'php export.php || exit 1' }) })).json();
+    await fetch(`/api/cron/${j.id}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  });
+  await page.goto(B + '/clients/2'); await page.click('tr:has-text("Moussa") >> button:has-text("Se connecter en tant que")');
+  await page.waitForSelector('text=Vous agissez en tant que');
+  await page.click('aside [aria-label^="Notifications (1 non lue"]'); await page.waitForSelector('text=Tâche planifiée en échec : Export comptable');
+  await shot('notifications'); await page.click('text=Tout marquer comme lu');
+  await page.waitForSelector('aside [aria-label="Notifications"]');
+  await page.keyboard.press('Escape'); await page.mouse.click(5, 5);
+  await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients');
+  ok('alerte visible dans la cloche du propriétaire, marquée comme lue');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

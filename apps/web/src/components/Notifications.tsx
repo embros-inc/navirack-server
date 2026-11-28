@@ -1,0 +1,53 @@
+import { useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Bell, ShieldAlert } from 'lucide-react';
+import { get, post, queryClient } from '../api';
+import { fmtDate } from './ui';
+
+const FAMILY: Record<string, string> = { account: 'Compte', security: 'Sécurité', operations: 'Exploitation', sites: 'Sites' };
+
+export function useNotifications() {
+  return useQuery({ queryKey: ['notifications'], queryFn: () => get('/notifications'), refetchInterval: 30_000 });
+}
+
+export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' }) {
+  const q = useNotifications();
+  const [open, setOpen] = useState(false);
+  const read = useMutation({ mutationFn: () => post('/notifications/read', {}), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }) });
+  const unread = q.data?.unread ?? 0;
+  const btn = tone === 'dark' ? 'text-stone-300 hover:bg-white/10 hover:text-white' : 'text-stone-600 hover:bg-stone-100';
+  return (
+    <div className="relative">
+      <button className={`relative rounded-md p-1.5 ${btn}`} aria-label={`Notifications${unread ? ` (${unread} non lues)` : ''}`} onClick={() => setOpen((o) => !o)}>
+        <Bell className="h-5 w-5" />
+        {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">{unread > 9 ? '9+' : unread}</span>}
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-white text-stone-900 shadow-2xl ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
+            <div className="flex items-center justify-between border-b border-stone-100 px-4 py-2.5">
+              <span className="text-sm font-semibold">Notifications</span>
+              {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>Tout marquer comme lu</button>}
+            </div>
+            <ul className="max-h-96 divide-y divide-stone-100 overflow-y-auto">
+              {(q.data?.items ?? []).length === 0 && <li className="px-4 py-8 text-center text-sm text-stone-500">Rien de nouveau.</li>}
+              {(q.data?.items ?? []).map((n: any) => (
+                <li key={n.id} className={`px-4 py-3 ${n.read_at ? '' : 'bg-brand-50/40'}`}>
+                  <div className="flex items-start gap-2">
+                    {n.critical ? <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600" /> : <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.read_at ? 'bg-transparent' : 'bg-brand-500'}`} />}
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium leading-snug">{n.title}</div>
+                      {n.body && <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-xs text-stone-600">{n.body}</p>}
+                      <div className="mt-1 text-[11px] text-stone-400">{FAMILY[n.family] ?? n.family} · {fmtDate(n.created_at)}</div>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

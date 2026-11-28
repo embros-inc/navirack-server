@@ -32,10 +32,38 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'security.alert': (v) => ({ subject: `Alerte de sécurité — ${v.count} site(s)`, text: `${v.summary}\n\nDétails : ${v.link}`, critical: true }),
 };
 
+/** Notification families. Account and security mails cannot be turned off (contract, incident duties). */
+export const FAMILIES: Record<string, { label: string; locked: boolean }> = {
+  account: { label: 'Compte et connexion', locked: true },
+  security: { label: 'Sécurité (failles, fichiers malveillants, envois bloqués)', locked: true },
+  operations: { label: 'Exploitation (déploiements, sauvegardes, tâches planifiées)', locked: false },
+  sites: { label: 'Sites (suspension, changements de version)', locked: false },
+};
+export function familyOf(template: string): string {
+  if (template.startsWith('account.')) return 'account';
+  if (template.startsWith('security.') || template === 'mail.blocked') return 'security';
+  if (template.startsWith('site.')) return 'sites';
+  return 'operations';
+}
+
+/**
+ * Queues a mail and, when the address belongs to a user, an in-app notification.
+ * A user may opt out of e-mails of non-locked families; critical alerts still reach them in the panel.
+ */
 export async function queueMail(q: Queryable, to: string, template: string, vars: Record<string, any>) {
   const t = TEMPLATES[template];
   if (!t) throw new Error(`unknown mail template ${template}`);
   const m = t(vars);
+  const family = familyOf(template);
+  const user = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
+  // No in-app copy of invitations or password resets: they concern someone not (yet) logged in.
+  if (user && !['account.invitation', 'account.password_reset'].includes(template)) {
+    await q.query(`INSERT INTO notifications (user_id, family, title, body, critical) VALUES ($1,$2,$3,$4,$5)`, [user.id, family, m.subject, m.text.slice(0, 2000), !!m.critical]);
+  }
+  if (user && !FAMILIES[family].locked) {
+    const pref = (await q.query(`SELECT email FROM notification_prefs WHERE user_id=$1 AND family=$2`, [user.id, family])).rows[0];
+    if (pref && pref.email === false) return;
+  }
   await q.query(`INSERT INTO mail_outbox (to_address, template, subject, body, critical) VALUES ($1,$2,$3,$4,$5)`,
     [to, template, m.subject, m.text, !!m.critical]);
 }

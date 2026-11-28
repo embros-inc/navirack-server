@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { ApiError, post, queryClient } from '../api';
+import { ApiError, api, get, post, queryClient } from '../api';
+import { useQuery } from '@tanstack/react-query';
 import { ErrorBox, PageHeader, useToast } from '../components/ui';
 import { useMe } from '../me';
 
@@ -39,6 +40,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
         )}
       </section>
       {!forced && !me.impersonatorId && <PasswordForm />}
+      {!forced && <NotificationPrefs />}
     </>
   );
 }
@@ -62,6 +64,30 @@ function PasswordForm() {
         <ErrorBox error={m.error} />
         <button className="btn-primary" disabled={m.isPending}>Changer le mot de passe</button>
       </form>
+    </section>
+  );
+}
+
+function NotificationPrefs() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['notification-prefs'], queryFn: () => get('/me/notification-prefs') });
+  const m = useMutation({
+    mutationFn: (p: { family: string; email: boolean }) => api('PUT', '/me/notification-prefs', p),
+    onSuccess: () => { toast('Préférence enregistrée'); queryClient.invalidateQueries({ queryKey: ['notification-prefs'] }); },
+  });
+  return (
+    <section className="card mt-4 max-w-xl p-5">
+      <h2 className="mb-1 font-semibold">Notifications par e-mail</h2>
+      <p className="mb-3 text-sm text-stone-600">Toutes les alertes restent visibles dans le panneau (cloche). Les e-mails de sécurité et de compte ne peuvent pas être désactivés.</p>
+      <ul className="space-y-2">
+        {(q.data ?? []).map((p: any) => (
+          <li key={p.family}><label className={`flex items-center justify-between gap-3 text-sm ${p.locked ? 'text-stone-500' : ''}`}>
+            <span>{p.label}</span>
+            <input type="checkbox" className="h-4 w-4" checked={p.email} disabled={p.locked || m.isPending} onChange={(e) => m.mutate({ family: p.family, email: e.target.checked })} aria-label={`E-mails : ${p.label}`} />
+          </label></li>
+        ))}
+      </ul>
+      <ErrorBox error={m.error} />
     </section>
   );
 }

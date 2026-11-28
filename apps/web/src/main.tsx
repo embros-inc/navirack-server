@@ -1,6 +1,7 @@
 import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
+import { NotificationBell } from './components/Notifications';
 import '@fontsource-variable/inter';
 import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
@@ -45,10 +46,11 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
     <div className="flex h-full flex-col bg-stone-900 px-3 py-4 text-stone-100">
       <div className="mb-6 flex items-center gap-2.5 px-2">
         <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-500 text-white"><Server className="h-4 w-4" /></div>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold tracking-tight">GSM</div>
           <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
+        <div className="hidden lg:block"><NotificationBell /></div>
       </div>
       <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/5 px-3 py-2 text-sm text-stone-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-stone-200">
         <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[10px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
@@ -93,6 +95,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <div className="flex items-center gap-2"><div className="grid h-7 w-7 place-items-center rounded-md bg-brand-500 text-white"><Server className="h-3.5 w-3.5" /></div><span className="text-sm font-semibold">GSM</span></div>
         <div className="flex items-center gap-1">
           <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
+          <NotificationBell tone="light" />
           <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
         </div>
       </header>
