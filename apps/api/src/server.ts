@@ -24,6 +24,7 @@ import { registerNotifications } from './routes/notifications.js';
 import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
+import { registerObservability } from './routes/observability.js';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
@@ -41,6 +42,7 @@ export interface BuildOptions {
   txtResolver?: { resolveTxt(h: string): Promise<string[][]> };
   mailServer?: MailServer;
   mailResolver?: MailResolver;
+  probe?: import('./services/uptime.js').HttpProbe;
 }
 
 export async function buildApp(opts: BuildOptions = {}) {
@@ -58,6 +60,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,
+    probe: opts.probe,
   };
   ctx.bus.setMaxListeners(1000);
 
@@ -87,6 +90,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerUsage(app, ctx);
   registerDatabase(app, ctx);
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });
+  registerObservability(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
@@ -94,7 +98,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   if (existsSync(web)) {
     // wildcard: files are looked up on each request, so a rebuilt UI is served without restart.
     await app.register(fstatic, {
-      root: web, wildcard: true,
+      root: web, wildcard: true, preCompressed: true, // serves .br / .gz built by scripts/compress-assets.mjs
       setHeaders: (res: any, path: string) => (typeof res.header === 'function' ? res.header.bind(res) : res.setHeader.bind(res))('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'),
     });
     app.setNotFoundHandler((req, reply) => {

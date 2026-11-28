@@ -48,6 +48,8 @@ export interface Agent {
   dumpDatabase(dbName: string): Promise<Buffer>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
   importDatabase(dbName: string, data: Buffer): Promise<void>;
+  /** Last lines of the site's access log, error log or application output (docker logs). */
+  logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -165,6 +167,18 @@ export class FakeAgent implements Agent {
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);
+  }
+
+  extraLogs: string[] = [];
+  async logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) {
+    const t = (i: number) => new Date(Date.now() - (lines - i) * 37_000).toISOString();
+    const out: string[] = [];
+    for (let i = 0; i < Math.min(lines, 60); i++) {
+      if (kind === 'access') out.push(`203.0.113.${(i * 7) % 250} - - [${t(i)}] "GET ${['/', '/contact', '/wp-login.php', '/boutique', '/favicon.ico'][i % 5]} HTTP/2" ${[200, 200, 403, 200, 404][i % 5]} ${1200 + i * 31} "-" "Mozilla/5.0"`);
+      else if (kind === 'error') { if (i % 6 === 0) out.push(`${t(i)} [error] PHP Warning: Undefined array key "page" in /var/www/html/wp-content/themes/${envSlug}/functions.php on line ${40 + i}`); }
+      else out.push(`${t(i)} ${['worker ready', 'cache warmed', 'GET /api/health 200 3ms'][i % 3]}`);
+    }
+    return [...out, ...this.extraLogs].slice(-lines);
   }
 
   diskOverride = new Map<string, number>();

@@ -8,6 +8,7 @@ import { FileManager } from './Files';
 import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
+import { SiteLogs, UptimeCard } from './Observability';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
@@ -34,9 +35,17 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['variables', 'Variables', 'settings'], ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['access', 'Accès SFTP/SSH', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
-  const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
+  // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
+  const GROUP: Record<string, string> = { variables: 'settings', access: 'files' };
+  const active = GROUP[sub[0]] ?? sub[0];
+  const subNav = (items: [string, string, boolean][]) => (
+    <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
+      {items.filter(([, , show]) => show).map(([k, l]) => <Link key={k} to={`${base}/${k}`} className={`-mb-px border-b-2 pb-2 ${sub[0] === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500 hover:text-stone-800'}`}>{l}</Link>)}
+    </div>
+  );
+  const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${active === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
@@ -57,14 +66,16 @@ export function EnvironmentPage() {
         {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
       </Tabs>
       <CanCtx.Provider value={can}>
-      {!TABS.some(([k]) => k === sub[0]) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
+      {!TABS.some(([k]) => k === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
+      {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', 'Réglages du runtime', true], ['variables', 'Variables et mise en veille', can('settings')]])}
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'variables' && <VariablesTab envId={id} env={e} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
+      {(sub[0] === 'files' || sub[0] === 'access') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true]])}
       {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
       {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
@@ -145,6 +156,7 @@ function Overview({ env }: { env: any }) {
         </dl>
         <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
       </div>
+      <div className="md:col-span-2"><UptimeCard env={env} /></div>
       <div className="md:col-span-2"><UsageCard env={env} /></div>
       {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
       {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text="L'application, ses fichiers et sa base sont supprimés après une sauvegarde finale." action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
@@ -539,6 +551,20 @@ const ACTIONS: Record<string, string> = {
   'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': 'Mot de passe de la base régénéré',
 };
 function Journal({ envId }: { envId: number }) {
+  const [view, setView] = useState<'activity' | 'logs'>('logs');
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-4 border-b border-stone-100 text-sm">
+        {([['logs', 'Logs du site'], ['activity', 'Activité du panneau']] as const).map(([k, l]) => (
+          <button key={k} className={`-mb-px border-b-2 pb-2 ${view === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500'}`} onClick={() => setView(k)}>{l}</button>
+        ))}
+      </div>
+      {view === 'logs' ? <SiteLogs envId={envId} /> : <Activity envId={envId} />}
+    </div>
+  );
+}
+
+function Activity({ envId }: { envId: number }) {
   const q = useQuery({ queryKey: ['env', envId, 'journal'], queryFn: () => get(`/environments/${envId}/journal`) });
   if (!q.data) return <Loading error={q.error} />;
   if (!q.data.length) return <Empty>Aucun événement.</Empty>;

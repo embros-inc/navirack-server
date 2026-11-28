@@ -14,6 +14,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Déploiements | File par environnement, étapes, journal en direct (SSE) avec secrets masqués, annulation, retour arrière, webhooks GitHub/Gitea/Forgejo/GitLab |
 | Fichiers et shell | Gestionnaire de fichiers web (navigation, éditeur avec verrou anti-écrasement, téléversement par glisser-déposer jusqu'à 20 Mo, téléchargement, renommage, suppression, tout journalisé), comptes SFTP/SSH par environnement (dossier racine, lecture seule, IP autorisées, expiration), verrouillage après 5 échecs ; passerelles SFTPGo et ContainerSSH pilotées par le panneau |
 | Tâches planifiées | Cron par environnement : modèles (WordPress, Laravel), fréquences lisibles ou expression cron, 5 min minimum, jamais de chevauchement, sautées si le site est arrêté ou en déploiement, sortie masquée et historique, alerte unique au premier échec |
+| Logs et disponibilité | Logs d'accès, d'erreurs et de l'application (filtre, téléchargement, secrets masqués) ; vérification de chaque site toutes les 5 minutes, alerte après 2 échecs puis au retour, disponibilité 24 h / 7 jours, temps de réponse, sites injoignables sur le tableau de bord |
 | Ressources | Processeur, mémoire et disque par environnement face aux limites du forfait, courbe sur 24 h, aucune consommation quand le site est arrêté, alerte disque à 90 % (une par jour), plus gros consommateurs pour l'équipe |
 | Bases de données | Export .sql.gz en un clic ; import .sql ou .sql.gz (50 Mo) contrôlé, précédé d'une sauvegarde, base remise en l'état si l'import échoue, confirmation écrite en production ; droit « base de données » requis |
 | Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
@@ -59,7 +60,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 95 tests d'intégration (PGlite en mémoire)
+npm test                        # 97 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -107,7 +108,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 ### Ressources
 
-Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base).
+Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
 Tests de l'installation : `sh e2e/install/test-install.sh` (46 vérifications : installation, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
@@ -172,7 +173,7 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`).
+2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site.
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
 5. **Quotas disque** par environnement.

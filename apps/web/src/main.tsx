@@ -1,4 +1,4 @@
-import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
+import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { Flag, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
@@ -11,16 +11,24 @@ import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
-import { DashboardPage } from './pages/Dashboard';
-import { SitesPage, SitePage } from './pages/Sites';
-import { EnvironmentPage } from './pages/Environment';
-import { ClientsPage, ClientPage } from './pages/Clients';
-import { CatalogPage } from './pages/Catalog';
-import { AuditPage } from './pages/Audit';
-import { ProfilePage } from './pages/Profile';
-import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './pages/Security';
-import { PlansPage } from './pages/Plans';
-import { MailDomainPage, MailDomainsPage } from './pages/Mailboxes';
+// Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const DashboardPage = page(() => import('./pages/Dashboard'), 'DashboardPage');
+const SitesPage = page(() => import('./pages/Sites'), 'SitesPage');
+const SitePage = page(() => import('./pages/Sites'), 'SitePage');
+const EnvironmentPage = page(() => import('./pages/Environment'), 'EnvironmentPage');
+const ClientsPage = page(() => import('./pages/Clients'), 'ClientsPage');
+const ClientPage = page(() => import('./pages/Clients'), 'ClientPage');
+const CatalogPage = page(() => import('./pages/Catalog'), 'CatalogPage');
+const AuditPage = page(() => import('./pages/Audit'), 'AuditPage');
+const ProfilePage = page(() => import('./pages/Profile'), 'ProfilePage');
+const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
+const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
+const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
+const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
+const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
+const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
+const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -120,7 +128,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>Revenir à mon compte</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8">{me.require2fa ? <ProfilePage forced /> : children}</div>
+        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8"><Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
       </main>
     </div>
   );
@@ -139,7 +147,7 @@ function App() {
   return (
     <Routes>
       <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
-      <Route path="/signaler" element={<PublicAbusePage />} />
+      <Route path="/signaler" element={<Suspense fallback={null}><PublicAbusePage /></Suspense>} />
       <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
           <Shell me={meQ.data}>

@@ -30,6 +30,13 @@ try {
   nextPrompt = 'production';
   await page.setInputFiles('input[aria-label="Fichier SQL à importer"]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
   await toast('Base importée'); ok('base : export .sql.gz, import avec confirmation et sauvegarde préalable');
+  step = 'logs';
+  await page.goto(B + '/environments/1/journal'); await page.waitForSelector('[aria-label="Lignes de log"]');
+  await page.click('[role=tab]:has-text("Accès")'); await page.fill('[aria-label="Filtrer les logs"]', 'wp-login'); await page.keyboard.press('Enter');
+  await page.waitForFunction(() => { const t = document.querySelector('[aria-label="Lignes de log"]')?.textContent ?? ''; return t.includes('wp-login') && !t.includes('/contact'); });
+  await page.waitForSelector('text=Disponibilité').catch(() => {});
+  await shot('logs'); await page.click('button:has-text("Activité du panneau")'); await page.waitForSelector('ol li');
+  ok('logs du site : erreurs, accès filtrés, activité du panneau');
   step = 'palette';
   await page.keyboard.press('Control+k'); await page.waitForSelector('[aria-label="Recherche rapide"]');
   await page.keyboard.type('vitrine prod'); await page.waitForSelector('[role=option]:has-text("Site vitrine › production")');

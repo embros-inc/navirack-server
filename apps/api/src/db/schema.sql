@@ -499,3 +499,15 @@ CREATE OR REPLACE VIEW gsm_mail_group_members AS
 
 -- v6: web rules per environment (HTTPS, HSTS, canonical host, redirects, IP allow-list, password protection)
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS web_rules JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+-- v7: uptime checks (every 5 min for running sites, kept 30 days)
+CREATE TABLE IF NOT EXISTS uptime_checks (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ok             BOOLEAN NOT NULL,
+  status         INTEGER,
+  ms             INTEGER,
+  error          TEXT,
+  PRIMARY KEY (environment_id, at)
+);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_state TEXT NOT NULL DEFAULT 'unknown';

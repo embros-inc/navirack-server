@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { get } from '../api';
 import { Empty, fmtDate, Loading, PageHeader, Status } from '../components/ui';
 import { isStaff, useMe } from '../me';
+import { DownSitesAlert } from './Observability';
 import { AlertTriangle, Globe, PauseCircle, PlayCircle, Users } from 'lucide-react';
 
 export function DashboardPage() {
@@ -31,6 +32,7 @@ export function DashboardPage() {
           </Link>
         ))}
       </div>
+      <DownSitesAlert />
       {isStaff(me) && <TopConsumers />}
       <h2 className="mb-2 text-sm font-semibold">Derniers déploiements</h2>
       {q.data.recentDeployments.length === 0 ? <Empty>Aucun déploiement pour l'instant.</Empty> : (

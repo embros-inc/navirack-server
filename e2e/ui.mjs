@@ -56,7 +56,7 @@ await page.waitForSelector('text=Révision 2');
 await shot('08-settings-saved');
 
 // access
-await page.click('nav >> text=Accès SFTP/SSH');
+await page.click('main nav a:text-is("Fichiers")'); await page.click('a:has-text("Comptes SFTP / SSH")');
 await page.click('button:has-text("Nouveau compte")');
 const af = page.locator('form').last();
 await af.locator('select').first().selectOption('ssh');
@@ -66,6 +66,7 @@ await shot('09-access');
 
 // overview + journal
 await page.click('main nav a:text-is("Journal")');
+await page.click('button:has-text("Activité du panneau")');
 await page.waitForSelector('text=Configuration modifiée');
 await shot('10-journal');
 await page.click('nav >> text=Catalogue');

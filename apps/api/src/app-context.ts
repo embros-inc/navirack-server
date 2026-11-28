@@ -16,6 +16,8 @@ export interface Ctx {
   mailer: Mailer;
   agent: Agent;
   mailServer: MailServer;
+  /** HTTP probe for uptime checks (tests inject a fake). */
+  probe?: import('./services/uptime.js').HttpProbe;
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
 }
