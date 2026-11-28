@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
-import { PGlite } from '@electric-sql/pglite';
 
 export interface Queryable {
   query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -26,6 +25,8 @@ export function schemaSql(): string {
 /** PostgreSQL in production; embedded PGlite (in-memory or on-disk) for development and tests. */
 export async function openDb(url: string): Promise<Db> {
   if (url.startsWith('pglite:')) {
+    // Loaded only in dev/tests: production with PostgreSQL never pays for the embedded engine.
+    const { PGlite } = await import('@electric-sql/pglite');
     const path = url.slice('pglite:'.length);
     if (path !== 'memory') mkdirSync(resolve(path), { recursive: true });
     const lite = new PGlite(path === 'memory' ? undefined : path);
@@ -43,7 +44,8 @@ export async function openDb(url: string): Promise<Db> {
       close: () => lite.close(),
     };
   }
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // Small pool, idle connections closed after 10 s: each PostgreSQL connection is a process with its own memory.
+  const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DB_POOL_MAX ?? 4), idleTimeoutMillis: 10_000, application_name: 'gsm' } as pg.PoolConfig);
   return {
     query: (sql, params) => pool.query(sql, params as any[]) as any,
     async tx(fn) {
@@ -64,7 +66,25 @@ export async function openDb(url: string): Promise<Db> {
   };
 }
 
-export async function migrate(db: Db): Promise<void> {
+/**
+ * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
+ * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
+ */
+export const SCHEMA_VERSION = 4;
+export const APP_VERSION = process.env.GSM_VERSION ?? '0.2.0';
+
+export class DowngradeError extends Error {}
+
+export async function migrate(db: Db): Promise<{ from: number | null; to: number }> {
+  await db.query(`CREATE TABLE IF NOT EXISTS gsm_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  const row = (await db.query(`SELECT value FROM gsm_meta WHERE key='schema_version'`)).rows[0];
+  const hasData = (await db.query(`SELECT to_regclass('public.users') IS NOT NULL AS t`)).rows[0].t;
+  // Databases created before versioning existed are schema 3.
+  const from = row ? Number(row.value) : hasData ? 3 : null;
+  if (from !== null && from > SCHEMA_VERSION && process.env.GSM_ALLOW_DOWNGRADE !== '1') {
+    throw new DowngradeError(`Les données ont été créées par une version plus récente (schéma ${from}) que celle-ci (schéma ${SCHEMA_VERSION}). `
+      + `Installez une version au moins aussi récente, ou restaurez une sauvegarde compatible.`);
+  }
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -73,4 +93,10 @@ export async function migrate(db: Db): Promise<void> {
   for (const stmt of sql.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean)) {
     await db.query(stmt);
   }
+  const to = Math.max(from ?? 0, SCHEMA_VERSION);
+  for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
+    await db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
+  }
+  await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('installed_at', now()::text) ON CONFLICT DO NOTHING`);
+  return { from, to };
 }

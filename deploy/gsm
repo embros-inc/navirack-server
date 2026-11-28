@@ -1,0 +1,160 @@
+#!/bin/sh
+# gsm — administration du gestionnaire de sites mutualisé installé par install.sh.
+# Programmes : $GSM_HOME (/opt/gsm). Données : $GSM_DATA (/var/lib/gsm) — base, secrets, sauvegardes.
+set -eu
+
+GSM_HOME=${GSM_HOME:-/opt/gsm}
+GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
+[ -f "$GSM_HOME/stack.env" ] || { echo "gsm n'est pas installé ($GSM_HOME/stack.env introuvable)." >&2; exit 1; }
+# shellcheck disable=SC1091
+. "$GSM_HOME/stack.env"
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
+ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
+
+dc() {
+  if [ "${GSM_COOLIFY:-0}" = 1 ] && [ -n "${GSM_DOMAIN:-}" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
+  docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
+}
+
+health() { curl -fsS "http://127.0.0.1:${GSM_PORT}/healthz" 2>/dev/null; }
+
+wait_healthy() {
+  i=0
+  while [ $i -lt "${1:-90}" ]; do health >/dev/null && return 0; i=$((i + 1)); sleep 1; done
+  return 1
+}
+
+confirm() { # confirm "question" — yes/no, default no
+  [ "${ASSUME_YES:-0}" = 1 ] && return 0
+  printf '%s [o/N] ' "$1"; read -r a || a=
+  case "$a" in o|O|oui|OUI|y|Y|yes) return 0 ;; *) return 1 ;; esac
+}
+
+set_env() { # set_env KEY VALUE (in stack.env)
+  if grep -q "^$1=" "$GSM_HOME/stack.env"; then sed -i "s|^$1=.*|$1=$2|" "$GSM_HOME/stack.env"; else echo "$1=$2" >> "$GSM_HOME/stack.env"; fi
+}
+
+cmd_status() {
+  dc ps
+  h=$(health || true)
+  if [ -n "$h" ]; then ok "Panneau en ligne : $h"; else warn "Le panneau ne répond pas sur le port $GSM_PORT."; fi
+  say "Données : $GSM_DATA ($(du -sh "$GSM_DATA" 2>/dev/null | cut -f1))"
+  say "Version : $GSM_VERSION   Adresse : ${GSM_DOMAIN:+https://$GSM_DOMAIN }http://${GSM_BIND}:${GSM_PORT}"
+}
+
+cmd_backup() {
+  mkdir -p "$GSM_DATA/backups"
+  f="$GSM_DATA/backups/gsm-$(date +%Y%m%d-%H%M%S).sql.gz"
+  dc exec -T postgres pg_dump -U gsm --clean --if-exists gsm | gzip > "$f.tmp" && mv "$f.tmp" "$f"
+  [ -s "$f" ] || die "sauvegarde vide"
+  ls -1t "$GSM_DATA"/backups/gsm-*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f   # keep the 10 latest
+  ok "Sauvegarde : $f"
+  LAST_BACKUP=$f
+}
+
+cmd_restore() {
+  f=${1:-}; [ -f "$f" ] || die "fichier de sauvegarde introuvable : $f"
+  confirm "Remplacer TOUTES les données du panneau par $f ?" || { say "Annulé."; exit 1; }
+  dc stop gsm
+  gunzip -c "$f" | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -U gsm -d gsm >/dev/null
+  dc start gsm
+  wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : gsm logs"
+}
+
+cmd_update() {
+  target=${1:-latest}
+  prev=$GSM_VERSION
+  say "Mise à jour $prev → $target"
+  cmd_backup
+  set_env GSM_VERSION "$target"; GSM_VERSION=$target
+  dc pull gsm || warn "Téléchargement impossible ; tentative avec l'image locale."
+  dc up -d
+  if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then ok "Mise à jour terminée ($(health))."; return 0; fi
+  warn "La nouvelle version ne démarre pas : retour à $prev et restauration de la sauvegarde."
+  set_env GSM_VERSION "$prev"; GSM_VERSION=$prev
+  dc up -d
+  ASSUME_YES=1 cmd_restore "$LAST_BACKUP"
+  die "mise à jour annulée, $prev rétablie."
+}
+
+cmd_uninstall() {
+  mode=keep
+  for a in "$@"; do
+    case "$a" in
+      --purge) mode=purge ;;
+      --keep-data) mode=keep ;;
+      --yes) ASSUME_YES=1 ;;
+      --yes-delete-all-data) PURGE_CONFIRMED=1 ;;
+      --no-final-backup) NO_FINAL_BACKUP=1 ;;
+      *) die "option inconnue : $a" ;;
+    esac
+  done
+  say "Les sites déployés dans Coolify ne sont pas concernés : seul le panneau est retiré."
+  if [ "$mode" = keep ]; then
+    say "Désinstallation en conservant les données ($GSM_DATA)."
+    confirm "Continuer ?" || { say "Annulé."; exit 1; }
+    dc down --remove-orphans --rmi all >/dev/null 2>&1 || dc down --remove-orphans
+    rm -rf "$GSM_HOME"; rm -f "$GSM_BIN"
+    ok "Panneau désinstallé. Données conservées dans $GSM_DATA."
+    say "Pour reprendre : relancez install.sh (même dossier de données) — tout redémarre à l'identique."
+    return 0
+  fi
+  # --purge: the only irreversible command. Show exactly what goes, keep a last export, demand an explicit word.
+  size=$(du -sh "$GSM_DATA" 2>/dev/null | cut -f1)
+  warn "SUPPRESSION DÉFINITIVE du panneau ET de ses données : $GSM_DATA ($size)"
+  warn "Clients, comptes, configurations, journaux, clés de chiffrement : rien ne pourra être récupéré."
+  if [ "${PURGE_CONFIRMED:-0}" != 1 ]; then
+    [ -t 0 ] || die "confirmation requise : relancez avec --yes-delete-all-data (non interactif) ou dans un terminal."
+    printf 'Pour confirmer, tapez SUPPRIMER : '; read -r word || word=
+    [ "$word" = SUPPRIMER ] || { say "Annulé : rien n'a été supprimé."; exit 1; }
+  fi
+  if [ "${NO_FINAL_BACKUP:-0}" != 1 ]; then
+    final="${GSM_FINAL_BACKUP_DIR:-/root}/gsm-final-$(date +%Y%m%d-%H%M%S).sql.gz"
+    if dc exec -T postgres pg_dump -U gsm gsm 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
+      say "Dernier export conservé hors du dossier supprimé : $final"
+      say "(il ne contient pas la clé de chiffrement : les mots de passe stockés y restent illisibles)"
+    else rm -f "$final"; warn "Export final impossible (base arrêtée ?)."; fi
+  fi
+  dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
+  rm -rf "$GSM_DATA" "$GSM_HOME"; rm -f "$GSM_BIN"
+  ok "Panneau et données supprimés."
+}
+
+cmd_doctor() {
+  docker info >/dev/null 2>&1 && ok "Docker opérationnel" || warn "Docker ne répond pas"
+  docker compose version >/dev/null 2>&1 && ok "Docker Compose v2" || warn "Docker Compose v2 absent"
+  [ "${GSM_COOLIFY:-0}" = 1 ] && ok "Coolify détecté : cohabitation (réseau et ports séparés)"
+  health >/dev/null && ok "Panneau en ligne" || warn "Panneau injoignable sur $GSM_PORT"
+  free -m 2>/dev/null | awk '/^Mem:/ {print "Mémoire disponible : " $7 " Mo"}'
+  df -h "$GSM_DATA" 2>/dev/null | awk 'NR==2 {print "Disque (données) : " $4 " libres"}'
+}
+
+case "${1:-help}" in
+  status) cmd_status ;;
+  logs) shift; dc logs --tail 200 "$@" ;;
+  start) dc up -d; if wait_healthy 90; then ok "Démarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus)."; fi ;;
+  stop) dc stop && ok "Arrêté (données intactes)." ;;
+  restart) dc restart; if wait_healthy 90; then ok "Redémarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne redémarre pas (journaux ci-dessus)."; fi ;;
+  backup) cmd_backup ;;
+  restore) shift; cmd_restore "${1:-}" ;;
+  update) shift; cmd_update "${1:-latest}" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  doctor) cmd_doctor ;;
+  version) say "$GSM_VERSION"; health || true; echo ;;
+  *) cat <<EOF
+Usage : gsm <commande>
+  status                 état des services, version, espace utilisé
+  logs [-f] [gsm|postgres]
+  start | stop | restart
+  backup                 export de la base dans $GSM_DATA/backups (10 derniers gardés)
+  restore <fichier>      remplace les données par une sauvegarde (confirmation)
+  update [version]       sauvegarde, mise à jour, retour automatique en cas d'échec
+  uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
+  uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
+  doctor                 vérifications (Docker, Coolify, mémoire, disque)
+EOF
+  ;;
+esac

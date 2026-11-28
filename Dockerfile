@@ -7,10 +7,12 @@ COPY apps/web/package.json apps/web/
 RUN npm ci
 COPY . .
 RUN npm run build -w apps/web && npm run build -w apps/api \
+ && node scripts/packs-to-json.mjs packs \
  && npm prune --omit=dev
 
 FROM node:24-bookworm-slim
-ENV NODE_ENV=production PORT=3001 PACKS_DIR=/app/packs
+# Hard ceiling well under 250 MB; measured use is ~85 MB.
+ENV NODE_ENV=production PORT=3001 PACKS_DIR=/app/packs NODE_OPTIONS=--max-old-space-size=160
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tini curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/node_modules ./node_modules
@@ -18,7 +20,7 @@ COPY --from=build /app/apps/api/package.json ./apps/api/package.json
 COPY --from=build /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/web/dist ./apps/web/dist
-COPY packs ./packs
+COPY --from=build /app/packs ./packs
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /data && chown node:node /data
 USER node

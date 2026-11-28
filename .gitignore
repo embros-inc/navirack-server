@@ -4,3 +4,4 @@ dist/
 *.log
 .data/
 apps/web/dist/
+packs/*/pack.json

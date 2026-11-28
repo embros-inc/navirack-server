@@ -1,0 +1,113 @@
+#!/bin/sh
+# Install / uninstall / reinstall scenarios, run against the real scripts (deploy/install.sh, deploy/gsm)
+# with a simulated docker (e2e/install/docker) that runs PostgreSQL 16 and the built app as local processes.
+#   FAKE_APP_0_1_0=<older build>  FAKE_APP_0_2_0=<current build>  sh e2e/install/test-install.sh
+set -u
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+T=${T:-/tmp/gsmtest}
+export GSM_HOME=$T/opt GSM_DATA=$T/data GSM_BIN=$T/bin/gsm FAKE_STATE=$T/state GSM_FINAL_BACKUP_DIR=$T/final GSM_TEST=1
+export PATH="$ROOT/e2e/install:$T/bin:$PATH" FAKE_PG_PORT=5440
+export FAKE_APP_0_1_0=${FAKE_APP_0_1_0:-/tmp/gsm-old} FAKE_APP_0_2_0=${FAKE_APP_0_2_0:-$ROOT}
+PORT=8095 B=http://127.0.0.1:8095 J=$T/cookies
+pass=0 fail=0
+check() { if eval "$2"; then pass=$((pass + 1)); printf '  \033[32m✓\033[0m %s\n' "$1"; else fail=$((fail + 1)); printf '  \033[31m✗ %s\033[0m\n' "$1"; fi; }
+step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+api() { curl -s -b "$J" -c "$J" -H 'content-type: application/json' "$@"; }
+login() { rm -f "$J"; api -X POST "$B/api/auth/login" -d "{\"email\":\"$1\",\"password\":\"$2\"}" | grep -q '"id"'; }
+install() { sh "$ROOT/deploy/install.sh" --port $PORT --yes "$@" > "$T/install.out" 2>&1; }
+pw_from_output() { sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\).*/\1/p' "$T/install.out"; }
+cleanup() { [ -d "$T" ] && cp "$T"/*.out /tmp/keep/ 2>/dev/null; [ -f "$GSM_HOME/stack.env" ] && gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1; pkill -f "apps/api/dist/server.js" 2>/dev/null; su postgres -s /bin/sh -c "/usr/lib/postgresql/16/bin/pg_ctl -D $GSM_DATA/postgres -m fast stop" >/dev/null 2>&1; rm -rf "$T"; mkdir -p "$T/bin" "$T/final"; }
+cleanup; [ -n "${STOP_AFTER:-}" ] || true
+
+step "1. Installation neuve (version 0.1.0, Coolify présent)"
+FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci; rc=$?
+check "install.sh se termine sans erreur" "[ $rc = 0 ]"
+check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"
+check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
+PW=$(pw_from_output)
+check "mot de passe administrateur affiché une fois" "[ -n \"$PW\" ]"
+check "connexion de l'administrateur" "login ops@exemple.ci $PW"
+check "commande gsm installée" "[ -x $GSM_BIN ]"
+check "secrets à part, lisibles par root seul" "[ \"\$(stat -c %a $GSM_DATA/secrets.env)\" = 600 ] && grep -q '^APP_KEY=' $GSM_DATA/secrets.env"
+check "Coolify non touché (aucun appel sur ses conteneurs ni son réseau)" "! grep -E 'coolify' $FAKE_STATE/calls | grep -vq 'ps --format'"
+
+step "2. Données de travail"
+PLAN=$(api "$B/api/plans" | sed -n 's/^\[{"id":\([0-9]*\).*/\1/p')
+api -X POST "$B/api/clients" -d "{\"name\":\"Imprimerie Koné\",\"plan_id\":$PLAN,\"owner\":{\"name\":\"Awa\",\"email\":\"awa@kone.ci\"}}" > $T/client.json
+CID=$(sed -n 's/.*"client":{"id":\([0-9]*\).*/\1/p' $T/client.json)
+api -X POST "$B/api/sites" -d "{\"client_id\":$CID,\"name\":\"Catalogue\",\"runtime_pack\":\"php\",\"mode\":\"git\",\"git_repo\":\"https://github.com/exemple/catalogue.git\",\"git_branch\":\"main\"}" > $T/site.json
+EID=$(sed -n 's/.*"environment":{"id":\([0-9]*\).*/\1/p' $T/site.json)
+sleep 3
+SECRET1=$(api "$B/api/environments/$EID/webhook" | sed -n 's/.*"secret":"\([^"]*\)".*/\1/p')
+check "client et site créés" "[ -n \"$CID\" ] && [ -n \"$EID\" ]"
+check "secret de webhook (chiffré en base) lisible" "[ -n \"$SECRET1\" ]"
+gsm backup > $T/backup.out 2>&1
+check "gsm backup produit une sauvegarde" "ls $GSM_DATA/backups/gsm-*.sql.gz >/dev/null 2>&1"
+
+step "3. Désinstallation : refus puis conservation des données"
+echo n | gsm uninstall > $T/u0.out 2>&1; rc=$?
+check "réponse « non » : rien n'est fait" "[ $rc != 0 ] && [ -f $GSM_HOME/stack.env ] && curl -fs $B/healthz >/dev/null"
+echo o | gsm uninstall > $T/u1.out 2>&1; rc=$?
+check "réponse « oui » : désinstallé" "[ $rc = 0 ]"
+check "programmes et commande retirés" "[ ! -d $GSM_HOME ] && [ ! -e $GSM_BIN ]"
+check "panneau arrêté" "! curl -fs $B/healthz >/dev/null"
+check "données conservées (base, secrets, sauvegardes)" "[ -f $GSM_DATA/postgres/PG_VERSION ] && [ -f $GSM_DATA/secrets.env ] && ls $GSM_DATA/backups/*.sql.gz >/dev/null"
+KEY_BEFORE=$(grep APP_KEY $GSM_DATA/secrets.env)
+
+step "4. Réinstallation avec une version plus récente (0.2.0) : reprise directe"
+FAKE_COOLIFY=1 install --version 0.2.0; rc=$?
+check "install.sh se termine sans erreur" "[ $rc = 0 ]"
+check "reprise annoncée, aucun nouvel administrateur" "grep -q 'reprise' $T/install.out && ! grep -q 'Mot de passe   :' $T/install.out"
+check "même port retrouvé sans le redonner" "grep -q 'GSM_PORT=$PORT' $GSM_HOME/stack.env"
+check "version 0.2.0, schéma migré (4)" "curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\",\"schema\":4'"
+check "ancien mot de passe administrateur toujours valable" "login ops@exemple.ci $PW"
+check "client et site retrouvés" "api $B/api/clients | grep -q 'Imprimerie Koné' && api $B/api/sites | grep -q Catalogue"
+check "secrets identiques, données chiffrées toujours lisibles" "[ \"\$(grep APP_KEY $GSM_DATA/secrets.env)\" = \"$KEY_BEFORE\" ] && api $B/api/environments/$EID/webhook | grep -q \"$SECRET1\""
+check "journal du serveur : reprise schéma 3 → 4" "grep -q 'Reprise des données existantes : schéma 3 → 4' $FAKE_STATE/gsm.log"
+check "installation déjà présente : seconde installation refusée" "! sh $ROOT/deploy/install.sh --yes --port 8096 >/dev/null 2>&1"
+
+step "5. Mise à jour vers une version défaillante : retour automatique"
+export FAKE_APP_9_9_9=$T/broken-app; mkdir -p $T/broken-app/apps/api/dist; echo 'process.exit(1)' > $T/broken-app/apps/api/dist/server.js
+gsm update 9.9.9 > $T/update.out 2>&1; rc=$?
+check "mise à jour refusée (échec signalé)" "[ $rc != 0 ] && grep -q 'retour à 0.2.0' $T/update.out"
+check "version 0.2.0 rétablie et en ligne, données intactes" "curl -fs $B/healthz | grep -q '0.2.0' && login ops@exemple.ci $PW && api $B/api/clients | grep -q 'Imprimerie Koné'"
+
+step "6. Protection contre le retour à une version plus ancienne"
+psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='99' where key='schema_version'" >/dev/null
+gsm restart > $T/r.out 2>&1; rc=$?
+check "démarrage refusé sur des données plus récentes" "[ $rc != 0 ] && grep -q 'version plus récente' $FAKE_STATE/gsm.log"
+psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='4' where key='schema_version'" >/dev/null
+gsm start > /dev/null 2>&1
+check "redémarre une fois les données compatibles" "curl -fs $B/healthz >/dev/null"
+
+step "7. Suppression totale : confirmation obligatoire"
+gsm uninstall --purge < /dev/null > $T/p0.out 2>&1; rc=$?
+check "sans confirmation : refus, rien supprimé" "[ $rc != 0 ] && [ -d $GSM_DATA/postgres ] && curl -fs $B/healthz >/dev/null"
+if command -v script >/dev/null; then
+  printf 'supprimer\n' | script -qec "gsm uninstall --purge --no-final-backup" /dev/null > $T/p1.out 2>&1
+  check "mot de confirmation erroné (terminal) : refus" "[ -d $GSM_DATA/postgres ] && grep -q 'Annulé' $T/p1.out"
+fi
+gsm uninstall --purge --yes-delete-all-data > $T/p2.out 2>&1; rc=$?
+check "confirmation explicite : suppression faite" "[ $rc = 0 ]"
+check "données, programmes et commande supprimés" "[ ! -d $GSM_DATA ] && [ ! -d $GSM_HOME ] && [ ! -e $GSM_BIN ]"
+check "dernier export conservé hors du dossier supprimé" "ls $GSM_FINAL_BACKUP_DIR/gsm-final-*.sql.gz >/dev/null 2>&1 && gunzip -c $GSM_FINAL_BACKUP_DIR/gsm-final-*.sql.gz | grep -q 'Imprimerie Koné'"
+check "panneau arrêté" "! curl -fs $B/healthz >/dev/null"
+
+step "8. Réinstallation après suppression : installation neuve"
+install --version 0.2.0 --admin-email nouveau@exemple.ci; rc=$?
+PW2=$(pw_from_output)
+check "nouvelle installation, nouvel administrateur" "[ $rc = 0 ] && [ -n \"$PW2\" ] && login nouveau@exemple.ci $PW2"
+check "aucune donnée de l'ancienne installation" "! api $B/api/clients | grep -q 'Imprimerie Koné' && ! login ops@exemple.ci $PW"
+
+step "9. Port occupé et proxy Coolify"
+gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
+python3 -m http.server 8097 --bind 127.0.0.1 >/dev/null 2>&1 & HP=$!; sleep 1
+sh "$ROOT/deploy/install.sh" --port 8097 --version 0.2.0 --yes > $T/busy.out 2>&1; rc=$?
+check "port occupé détecté avant toute installation" "[ $rc != 0 ] && grep -q 'déjà utilisé' $T/busy.out && [ ! -d $GSM_HOME ]"
+kill $HP
+FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
+check "avec un domaine : publié par le proxy Coolify, port local seulement" "[ $rc = 0 ] && grep -q 'GSM_BIND=127.0.0.1' $GSM_HOME/stack.env && grep -q 'stack.coolify.yml' $FAKE_STATE/calls"
+[ -n "${KEEP:-}" ] || cleanup; [ -n "${STOP_AFTER:-}" ] || true
+
+printf '\n%s réussis, %s en échec\n' "$pass" "$fail"
+[ "$fail" = 0 ]

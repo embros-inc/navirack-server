@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
-import { migrate, openDb } from './db/index.js';
+import { migrate, openDb , APP_VERSION, DowngradeError, SCHEMA_VERSION } from './db/index.js';
 import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
@@ -42,7 +42,8 @@ export interface BuildOptions {
 export async function buildApp(opts: BuildOptions = {}) {
   const cfg = { ...loadConfig(), ...opts.cfg };
   const db = await openDb(cfg.databaseUrl);
-  await migrate(db);
+  const mig = await migrate(db);
+  if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(`Reprise des données existantes : schéma ${mig.from} → ${mig.to}`);
   const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
     : new FakeOrchestrator());
@@ -66,7 +67,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     app.log.error(err);
     return reply.code(500).send({ error: 'Erreur interne' });
   });
-  app.get('/healthz', async () => ({ ok: true, orchestrator: orch.name, agent: ctx.agent.name }));
+  app.get('/healthz', async () => ({ ok: true, version: APP_VERSION, schema: SCHEMA_VERSION, orchestrator: orch.name, agent: ctx.agent.name }));
   registerApi(app, ctx);
   registerAccess(app, ctx);
   registerAutomation(app, ctx);
@@ -102,7 +103,10 @@ export async function buildApp(opts: BuildOptions = {}) {
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const { app, ctx } = await buildApp({ logger: true });
+  const { app, ctx } = await buildApp({ logger: true }).catch((e) => {
+    if (e instanceof DowngradeError) { console.error(`\n${e.message}\n`); process.exit(3); }
+    throw e;
+  });
   const stopWorker = startWorker(ctx);
   const port = Number(process.env.PORT ?? 3001);
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });

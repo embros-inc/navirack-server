@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import QRCode from 'qrcode';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, requireStaff, requireSuperadmin } from '../app-context.js';
@@ -23,7 +22,7 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
     const secret = newTotpSecret();
     await db.query(`UPDATE users SET totp_secret=$2 WHERE id=$1`, [a.id, secret]);
     const url = otpauthUrl(a.email, secret);
-    return { secret, otpauthUrl: url, qr: await QRCode.toDataURL(url, { margin: 1, width: 200 }) };
+    return { secret, otpauthUrl: url, qr: await (await import('qrcode')).default.toDataURL(url, { margin: 1, width: 200 }) };
   });
 
   app.post('/api/me/2fa/enable', async (req) => {

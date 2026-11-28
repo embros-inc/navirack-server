@@ -1,7 +1,7 @@
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import YAML from 'yaml';
+import { createRequire } from 'node:module';
 import { HttpError } from './lib/core.js';
 
 // ---------- types ----------
@@ -66,12 +66,23 @@ export function validatePack(p: Partial<Pack>): string[] {
   return errs;
 }
 
+/**
+ * pack.json is generated from pack.yaml at image build (scripts/packs-to-json.mjs) so production never loads
+ * the YAML parser (~6 MB). In development, or if pack.yaml is newer, the YAML is parsed directly.
+ */
+function readPackMeta(pdir: string) {
+  const json = join(pdir, 'pack.json'), yml = join(pdir, 'pack.yaml');
+  if (existsSync(json) && statSync(json).mtimeMs >= statSync(yml).mtimeMs) return JSON.parse(readFileSync(json, 'utf8'));
+  const YAML = createRequire(import.meta.url)('yaml');
+  return YAML.parse(readFileSync(yml, 'utf8'));
+}
+
 export function loadPacks(dir = defaultPacksDir()): Map<string, Pack> {
   const packs = new Map<string, Pack>();
   for (const id of readdirSync(dir)) {
     const pdir = join(dir, id);
     if (!existsSync(join(pdir, 'pack.yaml'))) continue;
-    const meta = YAML.parse(readFileSync(join(pdir, 'pack.yaml'), 'utf8'));
+    const meta = readPackMeta(pdir);
     const schema = JSON.parse(readFileSync(join(pdir, 'schema.json'), 'utf8'));
     const pack: Pack = { presets: {}, ...meta, schema, dir: pdir };
     const errs = validatePack(pack);

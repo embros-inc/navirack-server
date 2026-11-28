@@ -1,4 +1,3 @@
-import nodemailer from 'nodemailer';
 import type { Queryable } from '../db/index.js';
 
 /** Platform (system) mail. Every message goes through the outbox table: retries, proof of sending, no lost alerts. */
@@ -12,8 +11,12 @@ export class LogMailer implements Mailer {
 }
 
 export function smtpMailer(url: string, from: string): Mailer {
-  const t = nodemailer.createTransport(url);
-  return { send: async (m) => { await t.sendMail({ from, to: m.to, subject: m.subject, text: m.text }); } };
+  // nodemailer is loaded on the first send only.
+  let t: Promise<{ sendMail(o: object): Promise<unknown> }> | null = null;
+  return { send: async (m) => {
+    t ??= import('nodemailer').then((n) => n.default.createTransport(url));
+    await (await t).sendMail({ from, to: m.to, subject: m.subject, text: m.text });
+  } };
 }
 
 type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; critical?: boolean };

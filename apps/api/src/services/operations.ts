@@ -11,6 +11,7 @@ export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload
   const { rows } = await q.query(
     `INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES ($1,$2,$3,$4) RETURNING *`,
     [envId, kind, JSON.stringify(payload), by]);
+  setTimeout(nudgeWorker, 50); // after the caller's transaction has committed
   return rows[0];
 }
 
@@ -288,24 +289,33 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   }
 }
 
-/** Background loop used by the server process. */
-export function startWorker(ctx: Ctx, intervalMs = 1000) {
-  let stopped = false;
+let wakeWorker: (() => void) | null = null;
+/** Called after enqueueing: the worker starts the operation at once instead of waiting for its next poll. */
+export function nudgeWorker() { wakeWorker?.(); }
+
+/**
+ * Background loop. Busy: back-to-back. Idle: sleeps (1 s, doubling to idleMaxMs) unless woken by nudgeWorker().
+ * The outbox and the scheduler run on their own slower cadence, so an idle panel makes ~1 query every few seconds.
+ */
+export function startWorker(ctx: Ctx, intervalMs = 1000, idleMaxMs = 8000) {
+  let stopped = false, idle = intervalMs, lastOutbox = 0, lastTick = 0;
+  const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wakeWorker = () => { clearTimeout(t); idle = intervalMs; r(); }; });
   const loop = async () => {
     while (!stopped) {
       try {
         const n = await workOnce(ctx);
-        const { flushOutbox } = await import('./mail.js');
-        await flushOutbox(ctx.db, ctx.mailer);
-        const { schedulerTick } = await import('./automation.js');
-        await schedulerTick(ctx);
-        if (!n) await new Promise((r) => setTimeout(r, intervalMs));
+        const now = Date.now();
+        if (n || now - lastOutbox >= 5_000) { lastOutbox = now; const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer); }
+        if (now - lastTick >= 15_000) { lastTick = now; const { schedulerTick } = await import('./automation.js'); await schedulerTick(ctx); }
+        if (n) { idle = intervalMs; continue; }
+        await sleep(idle);
+        idle = Math.min(idleMaxMs, idle * 2);
       } catch (e) {
         console.error('worker error', e);
-        await new Promise((r) => setTimeout(r, intervalMs));
+        await sleep(intervalMs);
       }
     }
   };
   void loop();
-  return () => { stopped = true; };
+  return () => { stopped = true; wakeWorker?.(); };
 }

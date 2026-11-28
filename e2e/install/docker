@@ -1,0 +1,71 @@
+#!/bin/sh
+# Simulated docker/compose for install tests: "containers" are local processes using the same files and env.
+#  postgres → real PostgreSQL 16 on $GSM_DATA/postgres (port $FAKE_PG_PORT); gsm → node <app>/apps/api/dist/server.js
+#  App directory per version: FAKE_APP_<version with . and - as _>, else $FAKE_APP. Every call is logged to $FAKE_STATE/calls.
+set -eu
+S=${FAKE_STATE:?}; mkdir -p "$S"; chmod 777 "$S"; echo "docker $*" >> "$S/calls"
+PG=/usr/lib/postgresql/16/bin; PGP=${FAKE_PG_PORT:-5440}
+case "${1:-}" in
+  info) exit 0 ;;
+  ps) [ "${FAKE_COOLIFY:-0}" = 1 ] && echo coolify; exit 0 ;;
+  compose) shift ;;
+  *) exit 0 ;;
+esac
+[ "${1:-}" = version ] && { echo "Docker Compose version v2.30.0 (simulé)"; exit 0; }
+files= envs=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p) shift ;; -f) files="$files $2"; shift ;; --env-file) envs="$envs $2"; shift ;;
+    *) break ;;
+  esac; shift
+done
+set -a; for e in $envs; do . "$e"; done; [ -f "${GSM_HOME:-/nonexistent}/gsm.env" ] && . "$GSM_HOME/gsm.env"; set +a
+sub=$1; shift
+appdir() { v=$(echo "$GSM_VERSION" | tr '.-' '__'); eval "d=\${FAKE_APP_$v:-\${FAKE_APP:?}}"; echo "$d"; }
+as_pg() { if [ "$(id -u)" = 0 ]; then su postgres -s /bin/sh -c "$*"; else sh -c "$*"; fi; }
+pg_up() {
+  D=$GSM_DATA/postgres
+  [ "$(id -u)" = 0 ] && chmod o+x "$GSM_DATA"
+  if [ ! -f "$D/PG_VERSION" ]; then
+    # A real postgres container starts as root; the local postgres user only needs to traverse the data dir.
+    [ "$(id -u)" = 0 ] && { chown postgres "$D"; chmod o+x "$GSM_DATA"; }; chmod 700 "$D"
+    as_pg "$PG/initdb -D $D -U gsm --auth=trust" >/dev/null
+    as_pg "$PG/pg_ctl -D $D -o '-p $PGP -k /tmp -c shared_buffers=16MB' -l $S/pg.log -w start" >/dev/null
+    psql -q -h localhost -p "$PGP" -U gsm -d postgres -c "create database gsm" >/dev/null
+  else
+    as_pg "$PG/pg_ctl -D $D status" >/dev/null 2>&1 || as_pg "$PG/pg_ctl -D $D -o '-p $PGP -k /tmp -c shared_buffers=16MB' -l $S/pg.log -w start" >/dev/null
+  fi
+}
+pg_down() { as_pg "$PG/pg_ctl -D $GSM_DATA/postgres -m fast -w stop" >/dev/null 2>&1 || true; }
+app_up() {
+  # Like compose: a running container is kept only if its image (version) did not change.
+  if [ -f "$S/gsm.pid" ] && kill -0 "$(cat "$S/gsm.pid")" 2>/dev/null; then
+    [ "$(cat "$S/gsm.version" 2>/dev/null)" = "$GSM_VERSION" ] && return 0
+    app_down
+  fi
+  echo "$GSM_VERSION" > "$S/gsm.version"
+  A=$(appdir)
+  ( cd "$A" && env NODE_ENV=production DATABASE_URL="postgres://gsm@localhost:$PGP/gsm" PORT="$GSM_PORT" PACKS_DIR="$A/packs" HOST=127.0.0.1 \
+      REQUIRE_STAFF_2FA=false nohup node apps/api/dist/server.js >> "$S/gsm.log" 2>&1 & echo $! > "$S/gsm.pid" )
+}
+app_down() { [ -f "$S/gsm.pid" ] && { kill "$(cat "$S/gsm.pid")" 2>/dev/null || true; sleep 1; rm -f "$S/gsm.pid"; }; return 0; }
+case "$sub" in
+  pull) [ -d "$(appdir 2>/dev/null)" ] || { echo "image $GSM_IMAGE:$GSM_VERSION introuvable" >&2; exit 1; } ;;
+  up) pg_up; app_up ;;
+  down) app_down; pg_down ;;
+  stop) case "${1:-all}" in gsm) app_down ;; postgres) pg_down ;; *) app_down; pg_down ;; esac ;;
+  start) case "${1:-all}" in gsm) app_up ;; postgres) pg_up ;; *) pg_up; app_up ;; esac ;;
+  restart) app_down; app_up ;;
+  ps) as_pg "$PG/pg_ctl -D $GSM_DATA/postgres status" >/dev/null 2>&1 && echo "gsm-postgres-1  running"
+      [ -f "$S/gsm.pid" ] && kill -0 "$(cat "$S/gsm.pid")" 2>/dev/null && echo "gsm-gsm-1       running"; exit 0 ;;
+  logs) cat "$S/gsm.log" 2>/dev/null | tail -50 ;;
+  exec)
+    xenv=
+    while [ $# -gt 0 ]; do case "$1" in -T) ;; -e) xenv="$xenv $2"; shift ;; *) break ;; esac; shift; done
+    svc=$1; shift
+    if [ "$svc" = postgres ]; then
+      cmd=$1; shift; exec "$cmd" -h localhost -p "$PGP" "$@"
+    else
+      A=$(appdir); cd "$A"; exec env $xenv NODE_ENV=production DATABASE_URL="postgres://gsm@localhost:$PGP/gsm" PACKS_DIR="$A/packs" "$@"
+    fi ;;
+esac
