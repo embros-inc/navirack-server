@@ -5,7 +5,7 @@ import { audit, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -102,6 +102,19 @@ async function runOperation(ctx: Ctx, op: any) {
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
     case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
+    case 'scan': {
+      const sec = await import('./security.js');
+      if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
+      await sec.runMalwareScan(ctx, env, op.requested_by);
+      await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1, now()) ON CONFLICT (job) DO UPDATE SET last_run=now()`, [`scan:${env.id}`]);
+      return;
+    }
+    case 'security-fix': {
+      const sec = await import('./security.js');
+      const r = await sec.fixFinding(ctx, op.payload.findingId, op.requested_by);
+      if (!r.ok) throw new Error(r.reason);
+      return;
+    }
   }
 }
 

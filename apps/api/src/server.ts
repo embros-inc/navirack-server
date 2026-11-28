@@ -14,6 +14,7 @@ import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerApi } from './routes/api.js';
 import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
+import { registerSecurity } from './routes/security.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -56,6 +57,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerApi(app, ctx);
   registerAccess(app, ctx);
   registerAutomation(app, ctx);
+  registerSecurity(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

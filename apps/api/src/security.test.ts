@@ -1,0 +1,152 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer, flushOutbox } from './services/mail.js';
+import { workOnce } from './services/operations.js';
+import { classifyFile, compareVersions, isAffected, normalizeWordfence, notifyFindings, priorityOf, storeVulns } from './services/security.js';
+
+const agent = new FakeAgent();
+const mailer = new LogMailer();
+let app: any, ctx: any;
+let cookie = '';
+const call = async (method: string, url: string, payload?: unknown) => {
+  const r = await app.inject({ method, url, payload, headers: { cookie } });
+  const set = r.headers['set-cookie'];
+  if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+  return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+};
+const drain = async () => { for (let i = 0; i < 50 && (await workOnce(ctx)) > 0; i++); };
+const envs: { id: number; slug: string }[] = [];
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer, pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  const plan = (await call('GET', '/api/plans')).body[1];
+  const c = await call('POST', '/api/clients', { name: 'Agence', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@agence.test' } });
+  for (const name of ['Boutique', 'Vitrine', 'Blog']) {
+    const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name, runtime_pack: 'php', mode: 'files', preset: 'wordpress' });
+    envs.push({ id: s.body.environment.id, slug: s.body.environment.slug });
+  }
+  await drain();
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('règles', () => {
+  it('compare les versions et les plages affectées', () => {
+    expect(compareVersions('6.4.10', '6.4.9')).toBe(1);
+    expect(compareVersions('2.0', '2.0.0')).toBe(0);
+    expect(isAffected({ affected_from: '*', affected_to: '3.2.1', to_inclusive: true }, '3.2.1')).toBe(true);
+    expect(isAffected({ affected_from: '*', affected_to: '3.2.1', to_inclusive: false }, '3.2.1')).toBe(false);
+    expect(isAffected({ affected_from: '2.0', affected_to: '3.0', to_inclusive: true }, '1.9')).toBe(false);
+  });
+  it('priorise selon CVSS, exploitation, activité et e-commerce', () => {
+    expect(priorityOf({ cvss: 9.8, kev: false, unauthenticated: true }, { active: true, ecommerce: false })).toBe('P0');
+    expect(priorityOf({ cvss: 9.1, kev: false, unauthenticated: false }, { active: true, ecommerce: false })).toBe('P1');
+    expect(priorityOf({ cvss: 7.5, kev: false, unauthenticated: false }, { active: true, ecommerce: true })).toBe('P1');
+    expect(priorityOf({ cvss: 9.1, kev: false, unauthenticated: false }, { active: false, ecommerce: false })).toBe('P2');
+    expect(priorityOf({ cvss: 5, kev: true, unauthenticated: false }, { active: false, ecommerce: false })).toBe('P0');
+  });
+  it('classe les fichiers avant toute action', () => {
+    expect(classifyFile('wp-includes/version.php')).toBe('core');
+    expect(classifyFile('wp-content/uploads/2026/11/x.php')).toBe('intruder');
+    expect(classifyFile('wp-content/uploads/2026/11/photo.jpg')).toBe('media');
+    expect(classifyFile('wp-config.php')).toBe('sensitive');
+    expect(classifyFile('wp-content/themes/mon-theme/functions.php')).toBe('custom');
+    expect(classifyFile('wp-content/plugins/contact-form-7/x.php', { officialPlugin: true })).toBe('official');
+  });
+  it('normalise le flux Wordfence v3', () => {
+    const v = normalizeWordfence({ abc: { id: 'abc', title: 'Contact Form X <= 5.8.3 - Unauthenticated RCE', cvss: { score: 9.8 },
+      software: [{ type: 'plugin', slug: 'contact-form-x', patched_versions: ['5.8.4'], affected_versions: { '* - 5.8.3': { from_version: '*', from_inclusive: true, to_version: '5.8.3', to_inclusive: true } } }] } });
+    expect(v[0]).toMatchObject({ slug: 'contact-form-x', affected_to: '5.8.3', patched_in: '5.8.4', cvss: 9.8, unauthenticated: true });
+  });
+});
+
+describe('faille critique sur tous les sites concernés', () => {
+  it("détecte la faille selon les versions installées et alerte une seule fois par client", async () => {
+    agent.inventory.set(envs[0].slug, [{ type: 'core', slug: 'wordpress', version: '6.8.3', active: true }, { type: 'plugin', slug: 'contact-form-x', version: '5.8.1', active: true }, { type: 'plugin', slug: 'woocommerce', version: '10.2.0', active: true }]);
+    agent.inventory.set(envs[1].slug, [{ type: 'core', slug: 'wordpress', version: '6.8.3', active: true }, { type: 'plugin', slug: 'contact-form-x', version: '5.8.3', active: false }]);
+    agent.inventory.set(envs[2].slug, [{ type: 'core', slug: 'wordpress', version: '6.8.3', active: true }, { type: 'plugin', slug: 'contact-form-x', version: '5.9.0', active: true }]);
+    await storeVulns(ctx.db, normalizeWordfence({ abc: { id: 'abc', title: 'Contact Form X <= 5.8.3 - Unauthenticated RCE', cvss: { score: 9.8 },
+      software: [{ type: 'plugin', slug: 'contact-form-x', patched_versions: ['5.8.4'], affected_versions: { x: { from_version: '*', to_version: '5.8.3', to_inclusive: true } } }] } }));
+    for (const e of envs) await call('POST', `/api/environments/${e.id}/security/scan`);
+    await drain();
+    const overview = (await call('GET', '/api/security')).body;
+    expect(overview.findings.map((f: any) => [f.environment, f.priority]).sort()).toEqual([[envs[0].slug, 'P0'], [envs[1].slug, 'P1']].sort());
+    await notifyFindings(ctx);
+    await notifyFindings(ctx);
+    await flushOutbox(ctx.db, mailer);
+    const alerts = mailer.sent.filter((m) => /Alerte de sécurité/.test(m.subject));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].text).not.toMatch(/password/i);
+  });
+
+  it('corrige en un clic sur tous les sites : sauvegarde, version minimale corrigée, contrôle', async () => {
+    const ref = (await call('GET', '/api/security')).body.findings[0].ref;
+    expect((await call('POST', '/api/vulnerabilities/fix-all', { ref })).body.queued).toBe(2);
+    await drain();
+    expect((await call('GET', '/api/security')).body.findings).toHaveLength(0);
+    expect(agent.updates.filter((u) => u.slug === 'contact-form-x').map((u) => u.version)).toEqual(['5.8.4', '5.8.4']);
+    const backups = (await call('GET', `/api/environments/${envs[0].id}/backups`)).body;
+    expect(backups.some((b: any) => b.kind === 'pre-change' && /contact-form-x/.test(b.note))).toBe(true);
+  });
+
+  it("revient en arrière si le site ne répond plus après la mise à jour", async () => {
+    agent.inventory.get(envs[2].slug)!.push({ type: 'plugin', slug: 'gallery-y', version: '1.0.0', active: true });
+    await storeVulns(ctx.db, [{ id: 'gy', source: 'test', title: 'Gallery Y XSS', type: 'plugin', slug: 'gallery-y', affected_from: null, affected_to: '1.0.0', to_inclusive: true, patched_in: '1.0.1', cvss: 7.2, kev: false, unauthenticated: false }]);
+    await call('POST', `/api/environments/${envs[2].id}/security/scan`);
+    await drain();
+    const f = (await call('GET', `/api/environments/${envs[2].id}/security`)).body.findings.find((x: any) => x.component === 'plugin:gallery-y');
+    agent.failHealth = true;
+    await call('POST', `/api/findings/${f.id}/fix`);
+    await drain();
+    agent.failHealth = false;
+    const after = (await call('GET', `/api/environments/${envs[2].id}/security`)).body.findings.find((x: any) => x.id === f.id);
+    expect(after.status).toBe('open');
+    expect(after.details.last_fix).toBe('rolled_back');
+  });
+});
+
+describe('nettoyage sans perte', () => {
+  it('quarantaine des intrus, réparation du cœur, fichiers du client laissés à la validation', async () => {
+    const e = envs[1];
+    agent.infections.set(e.slug, [
+      { path: 'wp-content/uploads/2026/11/cache.php', signature: 'Php.Webshell.Generic', sha256: 'a'.repeat(64) },
+      { path: 'wp-includes/load.php', signature: 'Php.Injected.Eval', sha256: 'b'.repeat(64) },
+      { path: 'wp-content/themes/mon-theme/functions.php', signature: 'Php.Injected.Eval', sha256: 'c'.repeat(64) },
+    ]);
+    await call('POST', `/api/environments/${e.id}/security/scan`);
+    await drain();
+    const sec = (await call('GET', `/api/environments/${e.id}/security`)).body;
+    const byClass = Object.fromEntries(sec.findings.filter((f: any) => f.kind === 'malware').map((f: any) => [f.component, f.status]));
+    expect(byClass).toEqual({ intruder: 'quarantined', core: 'fixed', custom: 'open' });
+    expect(sec.quarantine).toHaveLength(1);
+    const backups = (await call('GET', `/api/environments/${e.id}/backups`)).body;
+    expect(backups.some((b: any) => b.kind === 'evidence')).toBe(true);
+    expect((await call('POST', `/api/quarantine/${sec.quarantine[0].id}/restore`)).status).toBe(200);
+  });
+});
+
+describe('conformité et signalements', () => {
+  it('le formulaire public de signalement accuse réception et rattache le site', async () => {
+    await call('PATCH', `/api/environments/${envs[0].id}`, { domains: ['boutique-agence.ci'] });
+    const r = await app.inject({ method: 'POST', url: '/api/public/abuse', payload: { url: 'https://boutique-agence.ci/login', category: 'phishing', description: 'Page imitant une banque, demande les identifiants.' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().reference).toMatch(/^SIG-\d{6}$/);
+    const list = (await call('GET', '/api/abuse')).body;
+    expect(list[0].environment).toBe(envs[0].slug);
+  });
+
+  it('les contrôles portent leur base légale', async () => {
+    const c = (await call('GET', '/api/compliance')).body;
+    const byId = Object.fromEntries(c.controls.map((x: any) => [x.id, x]));
+    expect(byId.B1.legal).toContain('RGPD art. 32(1)(b)');
+    expect(byId.B1.status).toBe('fail'); // admin without 2FA in this test run
+    expect(byId.I1.legal).toContain('DSA art. 16');
+    expect(byId.C3.legal).toContain('Décret n° 2021-1362');
+    expect(byId.D2.status).toBe('unknown');
+    expect(c.controls.every((x: any) => x.legal.length > 0)).toBe(true);
+  });
+});

@@ -191,6 +191,27 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
       }
     }
   }
+  // Nightly security scan of every running environment (inventory + vulnerabilities + malware).
+  if (now.getUTCHours() === 3 && await due(ctx.db, 'scans', 60 * 60_000, now)) {
+    ran.push('scans');
+    const { rows } = await ctx.db.query(
+      `SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping')
+          AND NOT EXISTS (SELECT 1 FROM scheduler_runs r WHERE r.job = 'scan:' || e.id AND r.last_run > $1::timestamptz - interval '20 hours')`, [now.toISOString()]);
+    for (const r of rows) await enqueue(ctx.db, r.id, 'scan' as any, {}, null);
+  }
+  // Grouped security digest (one mail per client).
+  if (await due(ctx.db, 'security-digest', 5 * 60_000, now)) {
+    ran.push('security-digest');
+    const { notifyFindings } = await import('./security.js');
+    await notifyFindings(ctx);
+  }
+  // Retention of personal data in logs (contrôles C1, C3, C6): audit 13 months, connection data 1 year.
+  if (await due(ctx.db, 'log-retention', 24 * 3600_000, now)) {
+    ran.push('log-retention');
+    await ctx.db.query(`DELETE FROM audit_events WHERE at < $1::timestamptz - interval '13 months'`, [now.toISOString()]);
+    await ctx.db.query(`DELETE FROM access_sessions WHERE at < $1::timestamptz - interval '1 year'`, [now.toISOString()]);
+    await ctx.db.query(`DELETE FROM sessions WHERE expires_at < now()`);
+  }
   // Catalog sync: daily.
   if (await due(ctx.db, 'catalog', 24 * 3600_000, now)) {
     ran.push('catalog');

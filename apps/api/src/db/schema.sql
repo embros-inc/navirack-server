@@ -340,3 +340,20 @@ CREATE TABLE IF NOT EXISTS quarantine (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at     TIMESTAMPTZ NOT NULL DEFAULT now() + interval '30 days'
 );
+
+-- DSA notice & action (contrôles I1, I2)
+CREATE TABLE IF NOT EXISTS abuse_reports (
+  id           SERIAL PRIMARY KEY,
+  url          TEXT NOT NULL,
+  category     TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  reporter_email TEXT,
+  reporter_ip  TEXT,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL,
+  status       TEXT NOT NULL DEFAULT 'received' CHECK (status IN ('received','reviewing','actioned','rejected')),
+  decision     TEXT,
+  decided_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at   TIMESTAMPTZ
+);
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
