@@ -1,0 +1,48 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer } from './services/mail.js';
+
+const orch = new FakeOrchestrator();
+let app: any, ctx: any;
+function actor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown) => {
+    const r = await app.inject({ method, url, payload, headers: { cookie } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+const admin = actor(), owner = actor();
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await admin.login('admin@gsm.test', 'admin-password-123');
+  const plan = (await admin.call('GET', '/api/plans')).body[0];
+  const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
+  await owner.login('ama@atelier.test', c.body.initialPassword);
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('tableau de bord serveur', () => {
+  it('ressources de la machine, état interne du panneau et services reliés ; réservé à l\'équipe', async () => {
+    const r = await admin.call('GET', '/api/server');
+    expect(r.status).toBe(200);
+    expect(r.body.host.cpus).toBeGreaterThan(0);
+    expect(r.body.panel.schema).toBeGreaterThanOrEqual(8);
+    expect(r.body.database.ok).toBe(true);
+    expect(r.body.queue).toMatchObject({ queued: 0, running: 0 });
+    expect(r.body.counts.clients).toBe(1);
+    expect(r.body.services.map((s: any) => s.name)).toEqual(['Moteur de déploiement', 'Agent serveur', 'Serveur de messagerie', 'Envoi des e-mails du panneau']);
+    expect((await owner.call('GET', '/api/server')).status).toBe(403);
+  });
+  it('signale un moteur injoignable', async () => {
+    orch.ping = async () => ({ ok: false, detail: 'HTTP 401' });
+    const s = (await admin.call('GET', '/api/server')).body.services[0];
+    expect(s).toMatchObject({ ok: false, detail: 'HTTP 401' });
+  });
+});

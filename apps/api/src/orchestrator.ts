@@ -34,6 +34,8 @@ export interface Orchestrator {
   restart(resourceRef: string): Promise<void>;
   status(resourceRef: string): Promise<'running' | 'stopped' | 'error' | 'unknown'>;
   remove(resourceRef: string): Promise<void>;
+  /** Engine reachable and credentials valid. */
+  ping(): Promise<{ ok: boolean; detail?: string }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,6 +86,7 @@ export class FakeOrchestrator implements Orchestrator {
   async stop(r: string) { this.resources.set(r, { ...(this.resources.get(r) ?? {}), state: 'stopped' }); }
   async restart(r: string) { await this.start(r); }
   async status(r: string) { return this.resources.get(r)?.state ?? 'unknown'; }
+  async ping() { return { ok: true, detail: 'simulation' }; }
   async remove(r: string) { this.resources.delete(r); }
 }
 
@@ -166,6 +169,8 @@ export class CoolifyOrchestrator implements Orchestrator {
 
   // [verified] /applications/{uuid}/start|stop|restart
   async start(r: string) { await this.call('POST', `/applications/${r}/start`); }
+  // [P-1] Version endpoint of the Coolify API, used as a reachability and token check.
+  async ping() { try { const v = await this.call<unknown>('GET', '/version'); return { ok: true, detail: `Coolify ${typeof v === 'string' ? v : JSON.stringify(v)}` }; } catch (e) { return { ok: false, detail: (e as Error).message }; } }
   async stop(r: string) { await this.call('POST', `/applications/${r}/stop`); }
   async restart(r: string) { await this.call('POST', `/applications/${r}/restart`); }
   async status(r: string) {

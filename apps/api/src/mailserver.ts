@@ -12,6 +12,7 @@ export interface MailServer {
   usage(addresses: string[]): Promise<Record<string, number>>;
   /** Deletes the stored messages of an account (after its row is gone). */
   purgeAccount(address: string): Promise<void>;
+  ping(): Promise<{ ok: boolean; detail?: string }>;
 }
 
 export class FakeMailServer implements MailServer {
@@ -26,6 +27,7 @@ export class FakeMailServer implements MailServer {
   async setQuota(address: string, mb: number) { this.quotas.set(address, mb); }
   async usage(addresses: string[]) { return Object.fromEntries(addresses.map((a) => [a, this.used.get(a) ?? 0])); }
   async purgeAccount(address: string) { this.purged.push(address); this.quotas.delete(address); }
+  async ping() { return { ok: true, detail: 'simulation' }; }
 }
 
 /**
@@ -59,4 +61,6 @@ export class StalwartMailServer implements MailServer {
     return out;
   }
   async purgeAccount(address: string) { await this.call('DELETE', `/api/principal/${encodeURIComponent(address)}`); }
+  // [P-1] Health endpoint path to confirm on the deployed Stalwart version.
+  async ping() { try { const r = await fetch(`${this.url.replace(/\/$/, '')}/healthz/ready`); return { ok: r.ok, detail: `HTTP ${r.status}` }; } catch (e) { return { ok: false, detail: (e as Error).message }; } }
 }

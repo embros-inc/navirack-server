@@ -1,0 +1,56 @@
+import { useQuery } from '@tanstack/react-query';
+import { CheckCircle2, CircleAlert } from 'lucide-react';
+import { get } from '../api';
+import { fmtDate, Loading, PageHeader } from '../components/ui';
+import { Gauge } from './Mail';
+
+const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: 'Rétention des sauvegardes', reconcile: 'Réconciliation avec le moteur', catalog: 'Catalogue des versions', 'security-scan': 'Analyse de sécurité', 'security-digest': 'Résumé sécurité', 'log-retention': 'Purge des journaux', usage: 'Mesure des ressources', uptime: 'Disponibilité des sites', 'wp-auto-update': 'Mises à jour WordPress automatiques' };
+
+export function ServerPage() {
+  const q = useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
+  if (!q.data) return <Loading error={q.error} />;
+  const d = q.data;
+  const memUsed = d.host.mem_total_mb - d.host.mem_free_mb;
+  return (
+    <>
+      <PageHeader title="Serveur" subtitle={`${d.host.hostname} · ${d.host.cpus} processeur(s) · démarré depuis ${d.host.uptime_h} h · panneau ${d.panel.version} (schéma ${d.panel.schema})`} />
+      <div className="mb-6 grid gap-4 md:grid-cols-3">
+        <section className="card space-y-3 p-4"><h3 className="text-sm font-semibold">Machine</h3>
+          <Gauge label="Mémoire (Mo)" used={memUsed} max={d.host.mem_total_mb} />
+          {d.host.disk && <Gauge label="Disque (Go)" used={d.host.disk.total_gb - d.host.disk.free_gb} max={d.host.disk.total_gb} />}
+          <div className="text-xs text-stone-600">Charge 1 / 5 / 15 min : <span className="font-mono">{d.host.load.join(' · ')}</span> <span className="text-stone-400">({d.host.cpus} cœurs)</span></div>
+        </section>
+        <section className="card p-4 text-sm"><h3 className="mb-2 text-sm font-semibold">Panneau</h3>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+            <dt className="text-stone-500">Mémoire</dt><dd>{d.panel.rss_mb} Mo</dd>
+            <dt className="text-stone-500">Base</dt><dd>{d.database.size_mb} Mo · {d.database.latency_ms} ms</dd>
+            <dt className="text-stone-500">File d'opérations</dt><dd>{d.queue.running} en cours, {d.queue.queued} en attente{d.queue.oldest_queued_s > 300 && <span className="text-amber-700"> (la plus ancienne depuis {Math.round(d.queue.oldest_queued_s / 60)} min)</span>}</dd>
+            <dt className="text-stone-500">Échecs (24 h)</dt><dd className={d.queue.failed_24h ? 'text-red-700' : ''}>{d.queue.failed_24h}</dd>
+            <dt className="text-stone-500">E-mails en attente</dt><dd>{d.outbox.queued}{d.outbox.failed > 0 && <span className="text-red-700"> · {d.outbox.failed} en échec</span>}</dd>
+          </dl>
+        </section>
+        <section className="card p-4 text-sm"><h3 className="mb-2 text-sm font-semibold">Hébergé</h3>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+            <dt className="text-stone-500">Clients</dt><dd>{d.counts.clients}</dd><dt className="text-stone-500">Sites</dt><dd>{d.counts.sites}</dd>
+            <dt className="text-stone-500">Environnements</dt><dd>{d.counts.running} en ligne / {d.counts.environments}</dd><dt className="text-stone-500">Boîtes mail</dt><dd>{d.counts.mailboxes}</dd>
+          </dl>
+        </section>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <section><h3 className="mb-2 text-sm font-semibold">Services reliés</h3>
+          <div className="card divide-y divide-stone-100">{d.services.map((s: any) => (
+            <div key={s.name} className="flex items-center gap-3 p-3 text-sm">
+              {s.ok ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" /> : <CircleAlert className="h-5 w-5 shrink-0 text-red-600" />}
+              <div className="min-w-0"><div className="font-medium">{s.name} <span className="font-normal text-stone-400">({s.driver})</span></div>{s.detail && <div className="truncate text-xs text-stone-500">{s.detail}</div>}</div>
+            </div>
+          ))}</div>
+        </section>
+        <section><h3 className="mb-2 text-sm font-semibold">Tâches automatiques (dernière exécution)</h3>
+          <div className="card divide-y divide-stone-100 text-sm">{d.scheduler.length === 0 ? <div className="p-3 text-stone-500">Aucune exécution pour l'instant.</div> : d.scheduler.map((j: any) => (
+            <div key={j.job} className="flex justify-between gap-3 p-3"><span>{JOBS[j.job] ?? j.job}</span><span className="text-xs text-stone-500">{fmtDate(j.last_run)}</span></div>
+          ))}</div>
+        </section>
+      </div>
+    </>
+  );
+}

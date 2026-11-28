@@ -19,6 +19,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Bases de données | Export .sql.gz en un clic ; import .sql ou .sql.gz (50 Mo) contrôlé, précédé d'une sauvegarde, base remise en l'état si l'import échoue, confirmation écrite en production ; droit « base de données » requis |
 | Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
+| Serveur (équipe) | Charge, mémoire et disque de la machine ; mémoire du panneau, taille et latence de la base, file d'opérations et e-mails en attente ; état du moteur de déploiement, de l'agent, du serveur de messagerie et de l'envoi SMTP ; dernière exécution de chaque tâche automatique |
 | WordPress | Onglet par site (détecté automatiquement) : mises à jour disponibles, mise à jour d'un élément ou de tout avec sauvegarde et retour automatique, politique automatique de nuit (correctifs seulement ou tout), mode maintenance (503), extensions activées/désactivées, nouveau mot de passe administrateur montré une fois ; vue d'ensemble de tous les sites WordPress et mise à jour de toute la flotte |
 | Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
@@ -61,7 +62,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 103 tests d'intégration (PGlite en mémoire)
+npm test                        # 105 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
