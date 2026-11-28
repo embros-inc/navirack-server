@@ -444,3 +444,55 @@ CREATE TABLE IF NOT EXISTS usage_samples (
   disk_mb        INTEGER NOT NULL,
   PRIMARY KEY (environment_id, at)
 );
+
+-- v5: hosted mailboxes. Stalwart reads accounts through the gsm_mail_* views (read-only role), the panel writes.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS mailboxes_max INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS mailbox_quota_mb INTEGER NOT NULL DEFAULT 2048;
+
+CREATE TABLE IF NOT EXISTS mail_domains (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  domain       TEXT NOT NULL UNIQUE,
+  dkim_selector TEXT NOT NULL DEFAULT 'gsm',
+  dkim_public  TEXT NOT NULL,
+  dkim_private_enc TEXT NOT NULL,
+  catch_all    TEXT,
+  active       BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS mailboxes (
+  id           SERIAL PRIMARY KEY,
+  domain_id    INTEGER NOT NULL REFERENCES mail_domains(id) ON DELETE CASCADE,
+  address      TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  quota_mb     INTEGER NOT NULL,
+  active       BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS mail_aliases (
+  id          SERIAL PRIMARY KEY,
+  domain_id   INTEGER NOT NULL REFERENCES mail_domains(id) ON DELETE CASCADE,
+  address     TEXT NOT NULL UNIQUE,
+  mailbox_ids INTEGER[] NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Stalwart SQL directory reference schema (accounts / emails / group_members), as views.
+-- An alias with one target is an extra address of that mailbox; with several it is a group (distribution list).
+CREATE OR REPLACE VIEW gsm_mail_accounts AS
+  SELECT m.address AS name, m.password_hash AS secret, m.display_name AS description, 'individual'::text AS type, (m.active AND d.active) AS active
+    FROM mailboxes m JOIN mail_domains d ON d.id = m.domain_id
+  UNION ALL
+  SELECT a.address, NULL, 'Liste de diffusion', 'group', d.active
+    FROM mail_aliases a JOIN mail_domains d ON d.id = a.domain_id WHERE cardinality(a.mailbox_ids) > 1;
+
+CREATE OR REPLACE VIEW gsm_mail_emails AS
+  SELECT m.address AS name, a.address
+    FROM mail_aliases a JOIN mailboxes m ON m.id = a.mailbox_ids[1] WHERE cardinality(a.mailbox_ids) = 1;
+
+CREATE OR REPLACE VIEW gsm_mail_group_members AS
+  SELECT m.address AS name, a.address AS member_of
+    FROM mail_aliases a JOIN mailboxes m ON m.id = ANY (a.mailbox_ids) WHERE cardinality(a.mailbox_ids) > 1;

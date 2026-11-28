@@ -3,6 +3,7 @@
 #   curl -fsSL <url>/install.sh | sudo sh
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
+#                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
 
@@ -12,7 +13,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-}
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-}
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -31,6 +32,8 @@ while [ $# -gt 0 ]; do
     --image) GSM_IMAGE=$2; shift ;;
     --coolify-url) COOLIFY_URL=$2; shift ;;
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
+    --with-mail) WITH_MAIL=1 ;;
+    --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
     --yes) ASSUME_YES=1 ;;
     -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
@@ -66,12 +69,22 @@ if [ "$EXISTING" = 1 ]; then
 fi
 if [ -f "$GSM_HOME/stack.env" ]; then die "GSM est déjà installé dans $GSM_HOME. Utilisez « gsm update » ou « gsm uninstall »."; fi
 port_busy "$PORT" && die "le port $PORT est déjà utilisé. Choisissez-en un autre : --port 8091"
+if [ "$EXISTING" = 1 ] && grep -q '"mail": *true' "$GSM_DATA/install.json" && [ "$WITH_MAIL" = 0 ]; then
+  WITH_MAIL=1; MAIL_HOSTNAME=${MAIL_HOSTNAME:-$(sed -n 's/.*"mail_hostname": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")}
+fi
+if [ "$WITH_MAIL" = 1 ]; then
+  [ -n "$MAIL_HOSTNAME" ] || die "--with-mail demande --mail-hostname (ex. mail.exemple.ci, avec un enregistrement A vers ce serveur)."
+  for p in 25 465 587 993; do port_busy $p && die "le port $p (messagerie) est déjà utilisé sur ce serveur."; done
+  warn "Messagerie : les ports 25/465/587/993 seront ouverts. Le proxy de Cloudflare ne relaie pas le courrier :"
+  warn "l'adresse IP de ce serveur sera publique. Un serveur dédié à la messagerie est recommandé."
+  warn "Vérifiez aussi que votre hébergeur autorise le port 25 sortant et configurez le PTR (DNS inverse) sur $MAIL_HOSTNAME."
+fi
 
 # ------------------------------------------------------------------ fichiers du programme
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml gsm; do
+for f in stack.yml stack.coolify.yml stack.mail.yml mail-directory.sql gsm; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
@@ -88,6 +101,7 @@ else
 APP_KEY=$(rand 48)
 HOOK_SECRET=$(rand 40)
 POSTGRES_PASSWORD=$(rand 32)
+MAIL_RO_PASSWORD=$(rand 32)
 EOF
   umask 022
 fi
@@ -102,7 +116,10 @@ GSM_PORT=$PORT
 GSM_BIND=$BIND
 GSM_DOMAIN=$DOMAIN
 GSM_COOLIFY=$COOLIFY
+GSM_MAIL=$WITH_MAIL
+MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
+grep -q '^MAIL_RO_PASSWORD=' "$GSM_DATA/secrets.env" || echo "MAIL_RO_PASSWORD=$(rand 32)" >> "$GSM_DATA/secrets.env"   # older installs
 # Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
 [ -f "$GSM_HOME/gsm.env" ] || cat > "$GSM_HOME/gsm.env" <<EOF
 PUBLIC_URL=$PUBLIC_URL
@@ -112,12 +129,14 @@ COOLIFY_TOKEN=$COOLIFY_TOKEN
 SMTP_URL=
 MAIL_FROM=
 DNS_TARGET=
+MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
 
 # ------------------------------------------------------------------ démarrage
 export GSM_HOME GSM_BIN
 say "Téléchargement et démarrage (image $GSM_IMAGE:$VERSION)…"
-dc() { if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
+dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
+       if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
 dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."
 dc up -d
@@ -127,6 +146,15 @@ i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
 done
 health=$(curl -fsS "http://127.0.0.1:$PORT/healthz")
 ok "Panneau en ligne : $health"
+
+# ------------------------------------------------------------------ messagerie : rôle en lecture seule pour Stalwart
+if [ "$WITH_MAIL" = 1 ]; then
+  mkdir -p "$GSM_DATA/stalwart"
+  ro=$(sed -n 's/^MAIL_RO_PASSWORD=//p' "$GSM_DATA/secrets.env")
+  dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -v ro_password="$ro" -U gsm -d gsm < "$GSM_HOME/mail-directory.sql" >/dev/null \
+    || die "création du rôle de lecture pour la messagerie impossible"
+  ok "Messagerie : rôle gsm_mail_ro créé (lecture des boîtes uniquement)."
+fi
 
 # ------------------------------------------------------------------ premier administrateur (première installation seulement)
 ADMIN_PASSWORD=
@@ -144,7 +172,8 @@ appv=$(printf '%s' "$health" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 first=$(sed -n 's/.*"installed_at": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json" 2>/dev/null || true)
 cat > "$GSM_DATA/install.json" <<EOF
 { "version": "$appv", "schema": ${schema:-0}, "installed_at": "${first:-$(date -u +%FT%TZ)}", "updated_at": "$(date -u +%FT%TZ)",
-  "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME" }
+  "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME",
+  "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME" }
 EOF
 
 say ""
@@ -159,5 +188,14 @@ fi
 if grep -q '^ORCHESTRATOR=fake' "$GSM_HOME/gsm.env"; then
   warn "  Mode simulation : aucun site n'est réellement déployé tant que Coolify n'est pas relié."
   warn "  Renseignez COOLIFY_URL et COOLIFY_TOKEN dans $GSM_HOME/gsm.env, mettez ORCHESTRATOR=coolify, puis « gsm restart »."
+fi
+if [ "$WITH_MAIL" = 1 ]; then
+  say "  Messagerie   : $MAIL_HOSTNAME — annuaire SQL de Stalwart (administration locale : http://127.0.0.1:8091) :"
+  say "     base PostgreSQL « gsm » sur l'hôte « postgres », utilisateur gsm_mail_ro (mot de passe : MAIL_RO_PASSWORD dans $GSM_DATA/secrets.env)"
+  say '     queryLogin        : SELECT name, secret, description, type FROM gsm_mail_accounts WHERE name = $1 AND active = true'
+  say '     queryRecipient    : SELECT a.name FROM gsm_mail_accounts a WHERE a.active = true AND (a.name = $1 OR a.name IN (SELECT e.name FROM gsm_mail_emails e WHERE e.address = $1))'
+  say '     queryMemberOf     : SELECT member_of FROM gsm_mail_group_members WHERE name = $1'
+  say '     queryEmailAliases : SELECT address FROM gsm_mail_emails WHERE name = $1'
+  say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $GSM_HOME/gsm.env et « gsm restart »."
 fi
 say "  Commandes    : gsm status | gsm update | gsm backup | gsm uninstall [--purge]"

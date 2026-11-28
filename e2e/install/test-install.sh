@@ -9,6 +9,7 @@ export GSM_HOME=$T/opt GSM_DATA=$T/data GSM_BIN=$T/bin/gsm FAKE_STATE=$T/state G
 export PATH="$ROOT/e2e/install:$T/bin:$PATH" FAKE_PG_PORT=5440
 export FAKE_APP_0_1_0=${FAKE_APP_0_1_0:-/tmp/gsm-old} FAKE_APP_0_2_0=${FAKE_APP_0_2_0:-$ROOT}
 PORT=8095 B=http://127.0.0.1:8095 J=$T/cookies
+SCHEMA=$(sed -n 's/.*SCHEMA_VERSION = \([0-9]*\).*/\1/p' "$ROOT/apps/api/src/db/index.ts")
 pass=0 fail=0
 check() { if eval "$2"; then pass=$((pass + 1)); printf '  \033[32m✓\033[0m %s\n' "$1"; else fail=$((fail + 1)); printf '  \033[31m✗ %s\033[0m\n' "$1"; fi; }
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -59,11 +60,11 @@ FAKE_COOLIFY=1 install --version 0.2.0; rc=$?
 check "install.sh se termine sans erreur" "[ $rc = 0 ]"
 check "reprise annoncée, aucun nouvel administrateur" "grep -q 'reprise' $T/install.out && ! grep -q 'Mot de passe   :' $T/install.out"
 check "même port retrouvé sans le redonner" "grep -q 'GSM_PORT=$PORT' $GSM_HOME/stack.env"
-check "version 0.2.0, schéma migré (4)" "curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\",\"schema\":4'"
+check "version 0.2.0, schéma migré ($SCHEMA)" "curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\",\"schema\":$SCHEMA'"
 check "ancien mot de passe administrateur toujours valable" "login ops@exemple.ci $PW"
 check "client et site retrouvés" "api $B/api/clients | grep -q 'Imprimerie Koné' && api $B/api/sites | grep -q Catalogue"
 check "secrets identiques, données chiffrées toujours lisibles" "[ \"\$(grep APP_KEY $GSM_DATA/secrets.env)\" = \"$KEY_BEFORE\" ] && api $B/api/environments/$EID/webhook | grep -q \"$SECRET1\""
-check "journal du serveur : reprise schéma 3 → 4" "grep -q 'Reprise des données existantes : schéma 3 → 4' $FAKE_STATE/gsm.log"
+check "journal du serveur : reprise schéma 3 → $SCHEMA" "grep -q 'Reprise des données existantes : schéma 3 → $SCHEMA' $FAKE_STATE/gsm.log"
 check "installation déjà présente : seconde installation refusée" "! sh $ROOT/deploy/install.sh --yes --port 8096 >/dev/null 2>&1"
 
 step "5. Mise à jour vers une version défaillante : retour automatique"
@@ -76,7 +77,7 @@ step "6. Protection contre le retour à une version plus ancienne"
 psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='99' where key='schema_version'" >/dev/null
 gsm restart > $T/r.out 2>&1; rc=$?
 check "démarrage refusé sur des données plus récentes" "[ $rc != 0 ] && grep -q 'version plus récente' $FAKE_STATE/gsm.log"
-psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='4' where key='schema_version'" >/dev/null
+psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='$SCHEMA' where key='schema_version'" >/dev/null
 gsm start > /dev/null 2>&1
 check "redémarre une fois les données compatibles" "curl -fs $B/healthz >/dev/null"
 
@@ -107,6 +108,21 @@ check "port occupé détecté avant toute installation" "[ $rc != 0 ] && grep -q
 kill $HP
 FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
 check "avec un domaine : publié par le proxy Coolify, port local seulement" "[ $rc = 0 ] && grep -q 'GSM_BIND=127.0.0.1' $GSM_HOME/stack.env && grep -q 'stack.coolify.yml' $FAKE_STATE/calls"
+
+step "10. Messagerie complète (--with-mail)"
+gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
+sh "$ROOT/deploy/install.sh" --port $PORT --version 0.2.0 --yes --with-mail > $T/mail0.out 2>&1; rc=$?
+check "nom du serveur de messagerie exigé" "[ $rc != 0 ] && grep -q 'mail-hostname' $T/mail0.out"
+install --version 0.2.0 --with-mail --mail-hostname mail.exemple.ci; rc=$?
+check "installation avec messagerie, avertissements IP et port 25" "[ $rc = 0 ] && grep -q 'Cloudflare' $T/install.out && grep -q 'port 25 sortant' $T/install.out"
+check "pile de messagerie ajoutée" "grep -q 'stack.mail.yml' $FAKE_STATE/calls && grep -q 'GSM_MAIL=1' $GSM_HOME/stack.env"
+check "rôle de lecture : lit les vues des boîtes" "psql -tA -h localhost -p 5440 -U gsm_mail_ro -d gsm -c 'select count(*) from gsm_mail_accounts' >/dev/null 2>&1"
+check "rôle de lecture : aucun accès au reste (utilisateurs, secrets)" "! psql -tA -h localhost -p 5440 -U gsm_mail_ro -d gsm -c 'select * from users' >/dev/null 2>&1"
+echo o | gsm uninstall >/dev/null 2>&1
+install --version 0.2.0; rc=$?
+check "réinstallation : messagerie et son nom retrouvés sans les redonner" "[ $rc = 0 ] && grep -q 'GSM_MAIL=1' $GSM_HOME/stack.env && grep -q 'MAIL_HOSTNAME=mail.exemple.ci' $GSM_HOME/stack.env"
+gsm uninstall --purge --yes-delete-all-data --no-final-backup > $T/pm.out 2>&1
+check "suppression totale : les boîtes mail sont annoncées dans l'avertissement" "grep -q 'boîtes mail' $T/pm.out"
 [ -n "${KEEP:-}" ] || cleanup; [ -n "${STOP_AFTER:-}" ] || true
 
 printf '\n%s réussis, %s en échec\n' "$pass" "$fail"

@@ -1,0 +1,19 @@
+# Added by install.sh --with-mail: Stalwart (SMTP, IMAP, POP3, JMAP) reading the mailboxes managed by the panel.
+# Recommended on its own server: mail ports cannot go through Cloudflare's proxy, so the server IP becomes public.
+# [P-1] Image name and in-container paths to confirm against the Stalwart release used.
+services:
+  stalwart:
+    image: ${STALWART_IMAGE:-stalwartlabs/stalwart:latest}
+    restart: unless-stopped
+    hostname: ${MAIL_HOSTNAME}
+    ports:
+      - "25:25"
+      - "465:465"
+      - "587:587"
+      - "993:993"
+      - "4190:4190"
+      - "127.0.0.1:${STALWART_ADMIN_PORT:-8091}:8080"   # administration, local only
+    volumes:
+      - ${GSM_DATA}/stalwart:/opt/stalwart
+    mem_limit: 256m
+    networks: [gsm]

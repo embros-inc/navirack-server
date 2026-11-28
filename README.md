@@ -20,6 +20,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
 | Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
+| Boîtes mail | Domaines de messagerie (clé DKIM générée, enregistrements DNS à copier et vérifiés : MX, SPF fusionné, DKIM, DMARC, autoconfiguration), boîtes (mot de passe, taille, suspension, espace utilisé), alias et listes de diffusion, adresse attrape-tout, suppression confirmée par l'adresse ; limites par forfait. Serveur Stalwart (option `--with-mail`) lisant les comptes dans des vues SQL via un rôle en lecture seule |
 | E-mails des sites | Identifiants SMTP par environnement injectés en variables, quotas horaire et journalier par forfait (en destinataires), blocage automatique et alerte en cas de pic, refus de l'usurpation d'expéditeur, capture hors production, journal sans contenu (30 jours), vérification SPF/DKIM/DMARC |
 | Navigation | Recherche rapide Ctrl+K / ⌘K (sites, environnements, domaines, clients, pages ; sans accents, au clavier), interface adaptée au téléphone, mises à jour en direct |
 | IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
@@ -58,7 +59,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 80 tests d'intégration (PGlite en mémoire)
+npm test                        # 90 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -72,6 +73,7 @@ curl -fsSL <url-du-dépôt>/deploy/install.sh | sudo sh -s -- --admin-email moi@
 #           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker
 ```
 
+- **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé.
 - **À côté de Coolify** : projet, réseau et ports séparés (aucun usage de 80/443/8000). Avec `--domain`, le panneau rejoint le proxy de Coolify et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
 - Sans `--coolify-url`/`--coolify-token`, le panneau démarre en **mode simulation** (rien n'est réellement déployé) : renseignez-les ensuite dans `/opt/gsm/gsm.env`, passez `ORCHESTRATOR=coolify`, puis `gsm restart`.
@@ -107,7 +109,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base).
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (39 vérifications : installation, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (46 vérifications : installation, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 
@@ -142,6 +144,9 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `DNS_TARGET` | IP (ou nom) vers laquelle les clients font pointer leurs domaines ; sert à la vérification DNS | — |
 | `MAIL_GATEWAY_HOST`, `MAIL_GATEWAY_PORT` | Passerelle SMTP vue par les sites | `smtp-relay`, `587` |
 | `MAIL_SPF_INCLUDE`, `MAIL_DKIM_SELECTOR` | Vérification SPF/DKIM du fournisseur d'envoi | — |
+| `MAIL_HOSTNAME` | Nom du serveur de messagerie (MX, IMAP, SMTP) | — |
+| `STALWART_URL`, `STALWART_TOKEN` | API d'administration de Stalwart (domaines, DKIM, quotas) ; sans elles : mode simulation | — |
+| `MAIL_WEBMAIL_URL` | Lien vers un webmail, affiché aux clients | — |
 | `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
 | `PORT`, `HOST` | Écoute HTTP | `3001`, `0.0.0.0` |
 
@@ -174,7 +179,8 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.
 7. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
 8. **Installation avec Docker réel** : `install.sh` et `gsm` sont testés avec un Docker simulé ; à valider sur un serveur (images publiées, proxy Coolify : noms de l'entrée `https` et du résolveur `letsencrypt`).
-9. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+9. **Stalwart** : nom de l'image, appels de l'API d'administration (`apps/api/src/mailserver.ts` : domaines, clés DKIM, quotas, attrape-tout, espace utilisé) et requêtes de l'annuaire SQL affichées par l'installateur, à valider sur la version déployée.
+10. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 

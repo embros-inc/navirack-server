@@ -15,6 +15,7 @@ die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 
 dc() {
+  if [ "${GSM_MAIL:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
   if [ "${GSM_COOLIFY:-0}" = 1 ] && [ -n "${GSM_DOMAIN:-}" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
   docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
 }
@@ -106,6 +107,7 @@ cmd_uninstall() {
   size=$(du -sh "$GSM_DATA" 2>/dev/null | cut -f1)
   warn "SUPPRESSION DÉFINITIVE du panneau ET de ses données : $GSM_DATA ($size)"
   warn "Clients, comptes, configurations, journaux, clés de chiffrement : rien ne pourra être récupéré."
+  [ "${GSM_MAIL:-0}" = 1 ] && warn "Messagerie : TOUTES les boîtes mail et leurs messages ($GSM_DATA/stalwart) seront aussi supprimés."
   if [ "${PURGE_CONFIRMED:-0}" != 1 ]; then
     [ -t 0 ] || die "confirmation requise : relancez avec --yes-delete-all-data (non interactif) ou dans un terminal."
     printf 'Pour confirmer, tapez SUPPRIMER : '; read -r word || word=

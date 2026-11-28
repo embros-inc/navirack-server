@@ -1,5 +1,5 @@
 import { StrictMode, useContext, useEffect, useState, type ReactNode } from 'react';
-import { Flag, Globe, Layers, LayoutDashboard, LogOut, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Flag, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import '@fontsource-variable/inter';
@@ -20,6 +20,7 @@ import { AuditPage } from './pages/Audit';
 import { ProfilePage } from './pages/Profile';
 import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './pages/Security';
 import { PlansPage } from './pages/Plans';
+import { MailDomainPage, MailDomainsPage } from './pages/Mailboxes';
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -59,6 +60,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
+        {(isStaff(me) || me.clientRole === 'owner') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
       </nav>
@@ -153,6 +155,8 @@ function App() {
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/security" element={<SecurityPage />} />
+              <Route path="/mail" element={<MailDomainsPage />} />
+              <Route path="/mail/:id" element={<MailDomainPage />} />
               <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
               <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />
               <Route path="*" element={<div className="card p-8 text-center text-sm text-stone-600">Page introuvable. <a className="text-brand-700 underline" href="/">Retour au tableau de bord</a></div>} />

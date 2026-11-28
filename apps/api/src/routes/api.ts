@@ -122,9 +122,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
   const planBody = z.object({ name: z.string().trim().min(2).max(40), max_sites: z.number().int().min(1).max(1000), cpu_limit: z.number().positive().max(64), memory_mb: z.number().int().min(128).max(262144),
     disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1).max(365), allow_sleep: z.boolean().default(true),
-    mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500) })
+    mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500),
+    mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048) })
     .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: 'Le quota journalier doit être au moins égal au quota horaire', path: ['mail_per_day'] });
-  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day'] as const;
+  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb'] as const;
   app.post('/api/plans', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const b = parse(planBody, req.body);

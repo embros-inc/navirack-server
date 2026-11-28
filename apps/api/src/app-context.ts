@@ -1,3 +1,4 @@
+import type { MailServer } from './mailserver.js';
 import type { Db, Queryable } from './db/index.js';
 import type { Config, EventBus } from './lib/core.js';
 import { forbidden, notFound } from './lib/core.js';
@@ -14,6 +15,7 @@ export interface Ctx {
   orch: Orchestrator;
   mailer: Mailer;
   agent: Agent;
+  mailServer: MailServer;
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
 }

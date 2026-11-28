@@ -23,6 +23,8 @@ import { registerMail } from './routes/mail.js';
 import { registerNotifications } from './routes/notifications.js';
 import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
+import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
+import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -37,6 +39,8 @@ export interface BuildOptions {
   /** DNS resolver for domain checks (tests inject a fake). */
   resolver?: Resolver;
   txtResolver?: { resolveTxt(h: string): Promise<string[][]> };
+  mailServer?: MailServer;
+  mailResolver?: MailResolver;
 }
 
 export async function buildApp(opts: BuildOptions = {}) {
@@ -51,6 +55,8 @@ export async function buildApp(opts: BuildOptions = {}) {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch,
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
     agent: opts.agent ?? new FakeAgent(),
+    mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
+      ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,
   };
   ctx.bus.setMaxListeners(1000);
@@ -80,6 +86,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerNotifications(app, ctx);
   registerUsage(app, ctx);
   registerDatabase(app, ctx);
+  registerMailboxes(app, ctx, { resolver: opts.mailResolver });
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
