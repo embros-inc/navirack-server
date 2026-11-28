@@ -22,6 +22,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration, montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que) |
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
 | Transfert de site | L'équipe rattache un site à un autre client (confirmation par le nom) avec environnements, domaines, sauvegardes et historique ; accès des collaborateurs de l'ancien client retirés ; refusé si la messagerie du domaine appartient encore à l'ancien client ; deux propriétaires prévenus. [P-1] la ressource reste dans le projet Coolify d'origine |
+| Diagnostic HTTPS | Par environnement, à la demande : certificat (émetteur, validité, jours restants), HTTP/2 négocié, HTTP/3 annoncé (en-tête Alt-Svc), redirection http → https, HSTS, noindex. Vérification quotidienne des certificats avec alerte 14 jours avant l'expiration. HTTP/3 lui-même n'est pas testé (pas de client QUIC dans Node) |
 | Annonces | Maintenances prévues, incidents et informations publiés par l'équipe : bandeau pour tous les utilisateurs (incidents non masquables), envoi facultatif par e-mail aux propriétaires des comptes, fin et historique |
 | Serveur (équipe) | Système d'exploitation (version, mises à jour en attente dont sécurité, redémarrage nécessaire, mises à jour automatiques) remonté par l'agent ; charge, mémoire et disque de la machine ; mémoire du panneau, taille et latence de la base, file d'opérations et e-mails en attente ; état du moteur de déploiement, de l'agent, du serveur de messagerie et de l'envoi SMTP ; dernière exécution de chaque tâche automatique |
 | Installation en un clic | WordPress à la création d'un site PHP (titre, langue, identifiant administrateur — « admin » refusé —, e-mail) : installé juste après le premier déploiement avec la base du site, mot de passe fort montré une fois et effacé de la file d'opérations après exécution |
@@ -68,7 +69,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 117 tests d'intégration (PGlite en mémoire)
+npm test                        # 119 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 

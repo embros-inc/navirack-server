@@ -26,6 +26,15 @@ export function registerObservability(app: FastifyInstance, ctx: Ctx) {
     return { kind: q.kind, lines };
   });
 
+  // On-demand HTTP/TLS diagnostic of the environment's public domains.
+  app.get('/api/environments/:id/http-check', async (req) => {
+    const a = me(req);
+    const env = await envFor(ctx.db, a, z.coerce.number().int().positive().parse((req.params as any).id), 'view');
+    const { defaultHttpChecker, publicDomains } = await import('../services/httpcheck.js');
+    const domains = publicDomains(env.domains ?? []);
+    return { checked_at: new Date().toISOString(), results: await Promise.all(domains.map((d) => (ctx.httpChecker ?? defaultHttpChecker)(d))) };
+  });
+
   app.get('/api/environments/:id/uptime', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');

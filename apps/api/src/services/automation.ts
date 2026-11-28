@@ -229,6 +229,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkUptime, defaultProbe } = await import('./uptime.js');
     await checkUptime(ctx, ctx.probe ?? defaultProbe, now);
   }
+  // Certificates: daily, warns 14 days before expiry.
+  if (await due(ctx.db, 'certificates', 24 * 3600_000, now)) {
+    ran.push('certificates');
+    const { checkCertificates, defaultHttpChecker } = await import('./httpcheck.js');
+    await checkCertificates(ctx, ctx.httpChecker ?? defaultHttpChecker, now);
+  }
   // Resource usage: every 5 minutes (also raises disk quota alerts).
   if (await due(ctx.db, 'usage', 5 * 60_000, now)) {
     ran.push('usage');

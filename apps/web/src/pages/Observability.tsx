@@ -74,3 +74,37 @@ export function DownSitesAlert() {
     </div>
   );
 }
+
+/** On-demand HTTPS diagnostic: certificate, HTTP/2, HTTP/3 advertisement, redirect, headers. */
+export function HttpCheckCard({ env }: { env: any }) {
+  const real = (env.domains ?? []).filter((d: string) => !d.endsWith('.localhost'));
+  const [run, setRun] = useState(0);
+  const q = useQuery({ queryKey: ['env', env.id, 'http-check', run], queryFn: () => get(`/environments/${env.id}/http-check`), enabled: run > 0, staleTime: Infinity });
+  const yes = (v: boolean | null, good = true) => v == null ? <span className="text-stone-400">inconnu</span> : <span className={v === good ? 'text-emerald-700' : 'text-amber-700'}>{v ? 'oui' : 'non'}</span>;
+  return (
+    <section className="card p-4 text-sm">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h3 className="font-semibold">Diagnostic HTTPS</h3>
+        {real.length > 0 && <button className="btn-ghost" disabled={q.isFetching} onClick={() => setRun((n) => n + 1)}>{q.isFetching ? 'Analyse…' : run ? 'Relancer' : 'Lancer le diagnostic'}</button>}
+      </div>
+      {real.length === 0 ? <p className="text-stone-500">Ajoutez un domaine public pour vérifier le certificat et les protocoles.</p>
+        : !q.data ? <p className="text-stone-500">Certificat, HTTP/2, annonce HTTP/3, redirection vers HTTPS et en-têtes de sécurité. Les certificats sont aussi vérifiés chaque jour : alerte 14 jours avant l'expiration.</p>
+        : <div className="space-y-3">{q.data.results.map((r: any) => (
+          <div key={r.domain}>
+            <div className="font-medium">{r.domain} {r.error ? <span className="text-red-700">— {r.error}</span> : <span className={r.ok ? 'text-emerald-700' : 'text-red-700'}>— {r.ok ? 'OK' : 'à corriger'}</span>}</div>
+            {!r.error && (
+              <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-4">
+                <div><dt className="text-stone-500">Certificat</dt><dd>{r.cert ? <span className={r.cert.trusted && r.cert.days_left >= 14 ? 'text-emerald-700' : 'text-red-700'}>{r.cert.trusted ? r.cert.issuer : 'non reconnu'} · {r.cert.days_left} j</span> : '—'}</dd></div>
+                <div><dt className="text-stone-500">HTTP/2</dt><dd>{yes(r.h2)}</dd></div>
+                <div><dt className="text-stone-500">HTTP/3 annoncé</dt><dd>{yes(r.h3_advertised)}</dd></div>
+                <div><dt className="text-stone-500">http → https</dt><dd>{yes(r.redirects_to_https)}</dd></div>
+                <div><dt className="text-stone-500">Réponse</dt><dd>{r.status ?? '—'}</dd></div>
+                <div><dt className="text-stone-500">HSTS</dt><dd>{yes(r.hsts)}</dd></div>
+                <div><dt className="text-stone-500">Non indexé</dt><dd>{r.noindex ? 'oui' : 'non'}</dd></div>
+              </dl>
+            )}
+          </div>
+        ))}</div>}
+    </section>
+  );
+}

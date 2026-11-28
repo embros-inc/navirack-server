@@ -8,7 +8,7 @@ import { FileManager } from './Files';
 import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
-import { SiteLogs, UptimeCard } from './Observability';
+import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
 import { WordPressTab } from './WordPress';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
@@ -160,6 +160,7 @@ function Overview({ env }: { env: any }) {
         <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">Gérer les comptes →</Link>
       </div>
       <div className="md:col-span-2"><UptimeCard env={env} /></div>
+      <div className="md:col-span-2"><HttpCheckCard env={env} /></div>
       <div className="md:col-span-2"><UsageCard env={env} /></div>
       {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
       {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text="L'application, ses fichiers et sa base sont supprimés après une sauvegarde finale." action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}

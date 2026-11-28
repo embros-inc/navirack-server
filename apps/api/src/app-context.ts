@@ -18,6 +18,8 @@ export interface Ctx {
   mailServer: MailServer;
   /** HTTP probe for uptime checks (tests inject a fake). */
   probe?: import('./services/uptime.js').HttpProbe;
+  /** HTTP/TLS diagnostic (tests inject a fake). */
+  httpChecker?: import('./services/httpcheck.js').HttpChecker;
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
 }

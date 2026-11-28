@@ -47,6 +47,7 @@ export interface BuildOptions {
   mailServer?: MailServer;
   mailResolver?: MailResolver;
   probe?: import('./services/uptime.js').HttpProbe;
+  httpChecker?: import('./services/httpcheck.js').HttpChecker;
 }
 
 // Validation messages in French (they are shown as-is in the interface).
@@ -68,6 +69,7 @@ export async function buildApp(opts: BuildOptions = {}) {
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
+    httpChecker: opts.httpChecker,
   };
   ctx.bus.setMaxListeners(1000);
 
