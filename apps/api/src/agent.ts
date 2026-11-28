@@ -70,7 +70,13 @@ export interface Agent {
    *  `dnf updateinfo list --security`, `needs-restarting -r`, `systemctl is-enabled dnf-automatic.timer`.
    *  null when no host agent is connected. */
   systemStatus(): Promise<SystemStatus | null>;
+  /** [P-1] Intrusion prevention (CrowdSec on the host, reading Traefik and SSH logs):
+   *  `cscli decisions list -o json` / `cscli decisions delete --id <id>`. null when not installed. */
+  intrusions(): Promise<IntrusionDecision[] | null>;
+  unblock(decisionId: string): Promise<void>;
 }
+
+export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
 export interface SystemStatus {
   os: string; kernel: string; updates: number; security_updates: number;
@@ -187,6 +193,22 @@ export class FakeAgent implements Agent {
   async systemStatus() {
     if (this.system || !this.opts.demo) return this.system;
     return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };
+  }
+  decisions: IntrusionDecision[] | null = null;
+  async intrusions() {
+    if (!this.decisions && this.opts.demo) {
+      const h = (n: number) => new Date(Date.now() + n * 3600_000).toISOString();
+      this.decisions = [
+        { id: '101', ip: '203.0.113.45', scenario: 'crowdsecurity/http-wordpress-scan', origin: 'crowdsec', until: h(4), events: 38 },
+        { id: '102', ip: '198.51.100.7', scenario: 'crowdsecurity/ssh-bf', origin: 'crowdsec', until: h(3), events: 12 },
+        { id: '103', ip: '192.0.2.200', scenario: 'crowdsecurity/http-bad-user-agent', origin: 'CAPI', until: h(150), events: 1 },
+      ];
+    }
+    return this.decisions;
+  }
+  async unblock(decisionId: string) {
+    if (!this.decisions?.some((d) => d.id === decisionId)) throw new Error('décision introuvable');
+    this.decisions = this.decisions.filter((d) => d.id !== decisionId);
   }
   installs: { envSlug: string; spec: AppInstallSpec }[] = [];
   async installApp(envSlug: string, spec: AppInstallSpec) {

@@ -51,4 +51,17 @@ describe('tableau de bord serveur', () => {
     agent.system = { os: 'Ubuntu 24.04', kernel: '6.8', updates: 3, security_updates: 1, reboot_required: true, auto_security_updates: false, checked_at: new Date().toISOString() };
     expect((await admin.call('GET', '/api/server')).body.system).toMatchObject({ os: 'Ubuntu 24.04', security_updates: 1, reboot_required: true });
   });
+  it('intrusions bloquées : liste, déblocage motivé et journalisé, réservé à l\'équipe', async () => {
+    expect((await admin.call('GET', '/api/security/intrusions')).body).toMatchObject({ available: false });
+    agent.decisions = [{ id: '7', ip: '203.0.113.9', scenario: 'crowdsecurity/ssh-bf', origin: 'crowdsec', until: new Date(Date.now() + 3600_000).toISOString(), events: 5 }];
+    const r = (await admin.call('GET', '/api/security/intrusions')).body;
+    expect(r.decisions).toHaveLength(1);
+    expect(r.byScenario).toEqual({ 'crowdsecurity/ssh-bf': 1 });
+    expect((await owner.call('GET', '/api/security/intrusions')).status).toBe(403);
+    expect((await admin.call('POST', '/api/security/intrusions/7/unblock', { reason: 'x' })).status).toBe(422);
+    expect((await admin.call('POST', '/api/security/intrusions/7/unblock', { reason: 'Adresse du bureau du client' })).status).toBe(200);
+    expect(agent.decisions).toEqual([]);
+    const ev = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='security.unblocked'`)).rows[0].details;
+    expect(ev).toMatchObject({ ip: '203.0.113.9', reason: 'Adresse du bureau du client' });
+  });
 });

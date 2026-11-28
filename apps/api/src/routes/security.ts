@@ -15,6 +15,26 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 
   // Overview across all environments the actor can see.
+  // Intrusion prevention (host): IP addresses currently blocked and why. Staff only.
+  app.get('/api/security/intrusions', async (req) => {
+    const a = me(req); requireStaff(a);
+    const list = await ctx.agent.intrusions();
+    if (!list) return { available: false, decisions: [] };
+    const byScenario: Record<string, number> = {};
+    for (const d of list) byScenario[d.scenario] = (byScenario[d.scenario] ?? 0) + 1;
+    return { available: true, decisions: list, byScenario };
+  });
+  app.post('/api/security/intrusions/:id/unblock', async (req) => {
+    const a = me(req); requireStaff(a);
+    const decisionId = z.string().regex(/^[0-9a-z-]{1,64}$/i).parse((req.params as any).id);
+    const b = z.object({ reason: z.string().trim().min(5).max(300) }).parse(req.body ?? {});
+    const d = (await ctx.agent.intrusions())?.find((x) => x.id === decisionId);
+    if (!d) throw new HttpError(404, 'Blocage introuvable (déjà expiré ?)');
+    await ctx.agent.unblock(decisionId);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.unblocked', details: { ip: d.ip, scenario: d.scenario, reason: b.reason } });
+    return { ok: true };
+  });
+
   app.get('/api/security', async (req) => {
     const a = me(req);
     const scope = isStaff(a) ? '' : 'AND s.client_id = $1';

@@ -265,6 +265,11 @@ try {
   await page.waitForSelector('text=hooks.exemple.ci/gsm'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
+  step = 'intrusions';
+  await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=203.0.113.45');
+  await shot('intrusions'); await page.click('li:has-text("203.0.113.45") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
+  await page.waitForSelector('text=203.0.113.45', { state: 'detached' });
+  ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { const f = page.locator('form').last();

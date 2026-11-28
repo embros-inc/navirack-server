@@ -31,6 +31,7 @@ export function SecurityPage() {
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: 'immédiat', P1: '< 24 h', P2: '< 7 j', P3: 'régulier' } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
+      {isStaff(me) && <Intrusions />}
       {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
         <div className="space-y-3">
           {[...groups.entries()].map(([ref, list]) => (
@@ -216,5 +217,36 @@ export function PublicAbusePage() {
         )}
       </div>
     </div>
+  );
+}
+
+const SCENARIOS: Record<string, string> = {
+  'crowdsecurity/ssh-bf': 'Force brute SSH', 'crowdsecurity/http-wordpress-scan': 'Scan WordPress', 'crowdsecurity/http-bad-user-agent': 'Robot malveillant',
+  'crowdsecurity/http-probing': 'Sondage de pages', 'crowdsecurity/http-sensitive-files': 'Recherche de fichiers sensibles',
+};
+
+function Intrusions() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['intrusions'], queryFn: () => get('/security/intrusions'), refetchInterval: 60_000 });
+  const unblock = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => post(`/security/intrusions/${id}/unblock`, { reason }),
+    onSuccess: () => { toast('Adresse débloquée'); queryClient.invalidateQueries({ queryKey: ['intrusions'] }); },
+  });
+  if (!q.data) return null;
+  return (
+    <section className="card mb-6 p-4 text-sm">
+      <h3 className="mb-1 font-semibold">Intrusions bloquées</h3>
+      {!q.data.available ? <p className="text-stone-500">La prévention d'intrusion (CrowdSec sur l'hôte, via l'agent serveur) n'est pas encore active sur ce serveur.</p>
+        : q.data.decisions.length === 0 ? <p className="text-stone-500">Aucune adresse bloquée en ce moment.</p> : (<>
+          <p className="mb-2 text-stone-600">{q.data.decisions.length} adresse(s) bloquée(s) : {Object.entries(q.data.byScenario).map(([k, n]) => `${SCENARIOS[k] ?? k} (${n})`).join(', ')}.</p>
+          <ul className="divide-y divide-stone-100">{q.data.decisions.map((d: any) => (
+            <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+              <span><span className="font-mono">{d.ip}</span> <span className="text-stone-500">— {SCENARIOS[d.scenario] ?? d.scenario}{d.origin === 'CAPI' ? ' (liste communautaire)' : ` · ${d.events} événement(s)`} · jusqu'au {fmtDate(d.until)}</span></span>
+              <button className="btn-ghost" onClick={() => { const reason = prompt(`Débloquer ${d.ip} ? Motif (journalisé) :`); if (reason) unblock.mutate({ id: d.id, reason }); }}>Débloquer</button>
+            </li>
+          ))}</ul>
+        </>)}
+      <ErrorBox error={unblock.error} />
+    </section>
   );
 }

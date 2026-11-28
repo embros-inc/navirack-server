@@ -22,6 +22,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration, montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que) |
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
 | Transfert de site | L'équipe rattache un site à un autre client (confirmation par le nom) avec environnements, domaines, sauvegardes et historique ; accès des collaborateurs de l'ancien client retirés ; refusé si la messagerie du domaine appartient encore à l'ancien client ; deux propriétaires prévenus. [P-1] la ressource reste dans le projet Coolify d'origine |
+| Intrusions (équipe) | Adresses IP bloquées par CrowdSec avec le type d'attaque (force brute SSH, scan WordPress, robots…), durée, déblocage motivé et journalisé |
 | Diagnostic HTTPS | Par environnement, à la demande : certificat (émetteur, validité, jours restants), HTTP/2 négocié, HTTP/3 annoncé (en-tête Alt-Svc), redirection http → https, HSTS, noindex. Vérification quotidienne des certificats avec alerte 14 jours avant l'expiration. HTTP/3 lui-même n'est pas testé (pas de client QUIC dans Node) |
 | Webhooks sortants (Intégrations) | Chaque événement du journal d'audit (site, déploiement, sauvegarde, sécurité, WordPress…) envoyé en JSON à une adresse choisie : filtre par famille, signature `X-GSM-Signature: sha256=<HMAC-SHA256 du corps>`, en-têtes `X-GSM-Event` et `X-GSM-Delivery`, réessais (1 min → 6 h), test, pause. Webhooks de plateforme (équipe) ou par client (propriétaire, HTTPS public uniquement, adresses privées refusées), activables par forfait. Premier point d'extension pour des modules externes |
 | Annonces | Maintenances prévues, incidents et informations publiés par l'équipe : bandeau pour tous les utilisateurs (incidents non masquables), envoi facultatif par e-mail aux propriétaires des comptes, fin et historique |
@@ -70,7 +71,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 121 tests d'intégration (PGlite en mémoire)
+npm test                        # 122 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -187,14 +188,18 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
 2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site, état du système hôte (paquets, redémarrage), commandes WP-CLI de la boîte à outils WordPress et de l'installation en un clic (`wp core download`, `wp config create`, `wp core install`).
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
-4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
+4. **WAF et prévention d'intrusion** : CrowdSec sur l'hôte lisant les logs Traefik et SSH, lecture et levée des blocages par l'agent (`cscli decisions list -o json`, `cscli decisions delete --id`).
 5. **Quotas disque** par environnement.
 6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.
 7. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
 8. **Installation avec Docker réel** : `install.sh` et `gsm` sont testés avec un Docker simulé ; à valider sur un serveur (images publiées, proxy Coolify : noms de l'entrée `https` et du résolveur `letsencrypt`).
 9. **Stalwart** : nom de l'image, appels de l'API d'administration (`apps/api/src/mailserver.ts` : domaines, clés DKIM, quotas, attrape-tout, espace utilisé) et requêtes de l'annuaire SQL affichées par l'installateur, à valider sur la version déployée.
 10. **Règles web** : noms des middlewares Traefik v3 et rattachement aux routeurs créés par Coolify (champ `custom_labels`).
-11. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+11. **Variantes d'image PHP** : construction des images OpenLiteSpeed, Nginx + PHP-FPM et Apache + mod_php (écoute sur `$PORT`, utilisateur non privilégié).
+12. **Mises à jour de sécurité du système** : `--security-updates` vérifié avec un `apt-get` simulé ; à valider sur Debian/Ubuntu réels et sur la famille Red Hat (dnf-automatic).
+13. **Transfert de site** : déplacement de la ressource vers le projet Coolify du nouveau client.
+14. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
+15. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 
