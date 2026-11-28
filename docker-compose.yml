@@ -18,6 +18,7 @@ services:
       MAIL_FROM: ${MAIL_FROM}
       SSH_HOST: ${SSH_HOST}
       SFTP_HOST: ${SFTP_HOST}
+      DNS_TARGET: ${DNS_TARGET}               # à définir : IP publique du serveur (vérification DNS)
       ADMIN_EMAIL: ${ADMIN_EMAIL}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
