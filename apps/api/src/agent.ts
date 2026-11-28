@@ -36,6 +36,8 @@ export interface Agent {
   /** Recursive for directories. */
   fsDelete(envSlug: string, path: string): Promise<void>;
   fsStat(envSlug: string, path: string): Promise<FileEntry | null>;
+  /** Runs a command in a tool container (same image, volume and variables as the site), non-root, time-limited. */
+  exec(envSlug: string, command: string, timeoutS: number): Promise<{ exitCode: number; output: string }>;
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -123,6 +125,13 @@ export class FakeAgent implements Agent {
     this.quarantined.delete(storageRef);
   }
   async healthCheck() { return !this.failHealth; }
+
+  execs: { env: string; command: string }[] = [];
+  async exec(envSlug: string, command: string) {
+    this.execs.push({ env: envSlug, command });
+    if (/\bfail\b|exit 1/.test(command)) return { exitCode: 1, output: `Erreur simulée pour : ${command}` };
+    return { exitCode: 0, output: `$ ${command}\nTerminé.` };
+  }
 
   volumes = new Map<string, MemoryVolume>();
   private vol(env: string) { let v = this.volumes.get(env); if (!v) this.volumes.set(env, (v = new MemoryVolume())); return v; }

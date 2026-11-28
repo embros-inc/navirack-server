@@ -1,3 +1,4 @@
+import { runDueJobs } from './cron.js';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
@@ -154,8 +155,10 @@ async function due(q: Queryable, job: string, everyMs: number, now: Date) {
   return true;
 }
 
-export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher } = {}) {
+export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher; awaitCron?: boolean } = {}) {
   const ran: string[] = [];
+  // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
+  if (await runDueJobs(ctx, now, { await: opts.awaitCron })) ran.push('cron');
   // Daily backups at each environment's backup hour (server time), at most one per 20 h.
   if (await due(ctx.db, 'backups', 5 * 60_000, now)) {
     ran.push('backups');

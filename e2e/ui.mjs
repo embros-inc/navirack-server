@@ -56,7 +56,7 @@ await page.waitForSelector('text=Révision 2');
 await shot('08-settings-saved');
 
 // access
-await page.click('nav >> text=Accès SFTP / SSH');
+await page.click('nav >> text=Accès SFTP/SSH');
 await page.click('button:has-text("Nouveau compte")');
 const af = page.locator('form').last();
 await af.locator('select').first().selectOption('ssh');

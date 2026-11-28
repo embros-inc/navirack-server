@@ -357,3 +357,32 @@ CREATE TABLE IF NOT EXISTS abuse_reports (
   decided_at   TIMESTAMPTZ
 );
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ;
+
+-- v3: scheduled tasks (cron) per environment
+CREATE TABLE IF NOT EXISTS cron_jobs (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  name           TEXT NOT NULL,
+  schedule       TEXT NOT NULL,
+  command        TEXT NOT NULL,
+  enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+  timeout_s      INTEGER NOT NULL DEFAULT 300,
+  next_run_at    TIMESTAMPTZ,
+  last_status    TEXT,
+  failures       INTEGER NOT NULL DEFAULT 0,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (next_run_at) WHERE enabled;
+
+CREATE TABLE IF NOT EXISTS cron_runs (
+  id          SERIAL PRIMARY KEY,
+  job_id      INTEGER NOT NULL REFERENCES cron_jobs(id) ON DELETE CASCADE,
+  trigger     TEXT NOT NULL DEFAULT 'schedule',
+  status      TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','succeeded','failed','skipped')),
+  exit_code   INTEGER,
+  output      TEXT,
+  started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cron_runs_one_running ON cron_runs (job_id) WHERE status = 'running';

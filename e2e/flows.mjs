@@ -108,6 +108,26 @@ try {
   await page.waitForSelector('text=Non incluse dans le forfait'); // client moved to Business (no sleep) earlier in this run
   await page.goto(B + '/environments/2/variables'); await page.selectOption('#sleep', '30'); await page.locator('section:has-text("Mise en veille") >> button:has-text("Enregistrer")').click(); await toast('Mise en veille après 30 min');
   await shot('variables'); ok('variable ajoutée (valeur jamais réaffichée), redéploiement, mise en veille');
+  step = 'cron';
+  await page.goto(B + '/environments/1/cron'); await page.waitForSelector('text=Aucune tâche planifiée');
+  await page.click('button:has-text("Nouvelle tâche")');
+  await page.selectOption('#cron-preset', '0'); 
+  if ((await page.inputValue('#cron-cmd')) !== 'wp cron event run --due-now') throw new Error('preset not applied');
+  await page.selectOption('#cron-freq', 'custom'); await page.fill('[aria-label="Expression cron"]', '* * * * *');
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Intervalle minimal');
+  await page.fill('[aria-label="Expression cron"]', '*/10 * * * *');
+  await page.click('.fixed button:has-text("Enregistrer")'); await toast('Tâche enregistrée — toutes les 10 minutes');
+  await page.waitForSelector('text=prochaine :');
+  await page.waitForSelector('main h1 >> text=En ligne', { timeout: 30000 });
+  for (let i = 0; i < 10; i++) { // the variable change above triggered a redeploy: runs are skipped until it ends
+    await page.click('button:has-text("Exécuter")');
+    const r = await Promise.race([page.waitForSelector('text=Exécution réussie', { timeout: 5000 }).then(() => 'ok'), page.waitForSelector('text=exécution sautée', { timeout: 5000 }).then(() => 'skip')]).catch(() => 'skip');
+    if (r === 'ok') break; await page.waitForTimeout(2000);
+  }
+  await page.click('[aria-label="Historique de WP-Cron"]'); await page.locator('.fixed li button').first().click();
+  await page.waitForSelector('pre:has-text("wp cron event run")'); await shot('cron-history'); await page.click('.fixed [aria-label=Fermer]');
+  await page.click('label:has-text("active") >> input'); await page.waitForSelector('text=en pause'); await shot('cron');
+  ok('tâche planifiée : modèle, refus < 5 min, exécution, historique, pause');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

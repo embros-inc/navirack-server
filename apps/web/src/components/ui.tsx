@@ -16,7 +16,7 @@ const STATUS: Record<string, [string, string]> = {
   succeeded: ['Réussi', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
   failed: ['Échec', 'bg-red-50 text-red-700 ring-red-200'],
   cancelled: ['Annulé', 'bg-stone-100 text-stone-500 ring-stone-200'],
-  skipped: ['Ignoré', 'bg-stone-100 text-stone-400 ring-stone-200'],
+  skipped: ['Sautée', 'bg-stone-100 text-stone-400 ring-stone-200'],
   active: ['Actif', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
   managed: ['Gérée', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
   legacy: ['Héritage', 'bg-amber-50 text-amber-700 ring-amber-200'],
@@ -137,7 +137,7 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
 
 /** Underlined tab bar that scrolls horizontally on small screens. */
 export function Tabs({ children }: { children: ReactNode }) {
-  return <nav className="-mx-4 mb-6 flex gap-5 overflow-x-auto border-b border-stone-200 px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">{children}</nav>;
+  return <nav className="-mx-4 mb-6 flex gap-4 overflow-x-auto border-b border-stone-200 px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">{children}</nav>;
 }
 
 /** Destructive action confirmed by typing a name (GitHub-style). */

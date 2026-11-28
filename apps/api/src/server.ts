@@ -18,6 +18,7 @@ import { registerSecurity } from './routes/security.js';
 import { registerFiles } from './routes/files.js';
 import { registerManage } from './routes/manage.js';
 import { registerDomains, type Resolver } from './routes/domains.js';
+import { registerCron } from './routes/cron.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
@@ -68,6 +69,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerFiles(app, ctx);
   registerManage(app, ctx);
   registerDomains(app, ctx, { resolver: opts.resolver });
+  registerCron(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
