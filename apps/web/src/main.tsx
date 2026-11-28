@@ -4,7 +4,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
 import '@fontsource-variable/inter';
-import { MeCtx, isStaff, type Me } from './me';
+import { MeCtx, hasFeature, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
@@ -72,8 +72,8 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
-        {(isStaff(me) || me.clientRole === 'owner') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
-        {(isStaff(me) || me.clientRole === 'owner') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
+        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
+        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
       </nav>

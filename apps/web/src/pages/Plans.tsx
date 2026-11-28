@@ -11,13 +11,14 @@ const FIELDS: [string, string, 'int' | 'num' | 'text' | 'bool', string?][] = [
   ['mail_per_hour', 'E-mails envoyés par heure (sites)', 'int'], ['mail_per_day', 'E-mails envoyés par jour (sites)', 'int'],
   ['mailboxes_max', 'Boîtes mail', 'int'], ['mailbox_quota_mb', 'Taille max. d\'une boîte (Mo)', 'int'], ['allow_sleep', 'Mise en veille automatique autorisée', 'bool'],
 ];
-const empty = { name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
+const empty = { disabled_features: [] as string[], name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
 
 export function PlansPage() {
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
+  const features = useQuery({ queryKey: ['features'], queryFn: () => get('/features') });
   const [form, setForm] = useState<any>(null);
   const save = useMutation({
     mutationFn: (f: any) => { const { id, clients, max_sites_used, created_at, ...body } = f; return id ? api('PUT', `/plans/${id}`, body) : post('/plans', body); },
@@ -45,7 +46,9 @@ export function PlansPage() {
               <dt className="text-stone-500">Boîtes mail</dt><dd className="tabular-nums">{p.mailboxes_max} × {go(p.mailbox_quota_mb)}</dd>
               <dt className="text-stone-500">Envois des sites</dt><dd className="tabular-nums">{p.mail_per_hour}/h · {p.mail_per_day}/j</dd>
               <dt className="text-stone-500">Mise en veille</dt><dd>{p.allow_sleep ? 'oui' : 'non'}</dd>
+              <dt className="text-stone-500">Fonctionnalités</dt><dd>{p.disabled_features?.length ? `${(features.data?.length ?? 0) - p.disabled_features.length} / ${features.data?.length ?? '…'}` : 'toutes'}</dd>
             </dl>
+            {p.disabled_features?.length > 0 && <p className="mt-2 text-xs text-stone-500">Non incluses : {p.disabled_features.map((k: string) => features.data?.find((f: any) => f.key === k)?.label ?? k).join(', ')}</p>}
           </section>
         ))}
       </div>
@@ -63,6 +66,12 @@ export function PlansPage() {
                 {(save.error as any)?.details?.[k] && typeof (save.error as any).details[k] === 'string' && <p className="mt-1 text-xs text-red-600">{(save.error as any).details[k]}</p>}
               </div>
             ))}
+            <fieldset className="sm:col-span-2"><legend className="label">Fonctionnalités incluses</legend>
+              <div className="grid gap-1 sm:grid-cols-2">{features.data?.map((f: any) => (
+                <label key={f.key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!(form.disabled_features ?? []).includes(f.key)}
+                  onChange={(e) => { const off = (form.disabled_features ?? []).filter((k: string) => k !== f.key); setForm({ ...form, disabled_features: e.target.checked ? off : [...off, f.key] }); }} />{f.label}</label>
+              ))}</div>
+            </fieldset>
             <div className="sm:col-span-2"><ErrorBox error={save.error} /></div>
             <div className="flex justify-end gap-2 sm:col-span-2"><button type="button" className="btn-ghost" onClick={() => setForm(null)}>Annuler</button><button className="btn-primary" disabled={save.isPending}>Enregistrer</button></div>
           </form>

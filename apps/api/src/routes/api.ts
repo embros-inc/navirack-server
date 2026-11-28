@@ -1,3 +1,4 @@
+import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/features.js';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -21,12 +22,24 @@ const parse = <T extends z.ZodType>(schema: T, data: unknown): z.infer<T> => {
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const auditFor = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip });
 
+/** Refuses a feature switched off by the client's plan. */
+export async function requireFeature(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, clientId: number, f: Feature) {
+  const off: string[] = (await q.query(`SELECT p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [clientId])).rows[0]?.disabled_features ?? [];
+  if (off.includes(f)) throw new HttpError(403, `Fonctionnalité non incluse dans votre forfait : ${FEATURES[f]}`, { feature: f });
+}
+
 const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root', 'test', 'user', 'wordpress', 'wp', 'webmaster', 'demo', 'guest', 'manager', 'support', 'info', 'contact']);
 
 export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 
   app.decorateRequest('actor', null);
+  const gateFeature = async (req: FastifyRequest) => {
+    const a = req.actor;
+    if (!a || isStaff(a) || !a.clientId) return;
+    const f = featureFor(req.method, req.url);
+    if (f) await requireFeature(db, a.clientId, f);
+  };
   app.addHook('onRequest', async (req) => {
     const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
     if (bearer && req.url.startsWith('/api/')) {
@@ -36,9 +49,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       if (/^\/api\/(auth\/|me\/(password|2fa|tokens)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
       if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      await gateFeature(req);
       return;
     }
     req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
+    await gateFeature(req);
     // Staff without a second factor may only enroll one (compliance control B1).
     const a = req.actor;
     if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp && !a.impersonatorId && req.url.startsWith('/api/')
@@ -65,8 +80,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/me', async (req) => {
     const a = me(req);
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
-    return { ...a, client, permissions: PERMISSIONS, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
+    const off: string[] = a.clientId ? (await db.query(`SELECT p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [a.clientId])).rows[0]?.disabled_features ?? [] : [];
+    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
   });
+
+  app.get('/api/features', async (req) => { me(req); return Object.entries(FEATURES).map(([key, label]) => ({ key, label })); });
 
   app.post('/api/auth/impersonate/:userId', async (req, reply) => {
     const a = me(req); requireStaff(a);
@@ -136,9 +154,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const planBody = z.object({ name: z.string().trim().min(2).max(40), max_sites: z.number().int().min(1).max(1000), cpu_limit: z.number().positive().max(64), memory_mb: z.number().int().min(128).max(262144),
     disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1).max(365), allow_sleep: z.boolean().default(true),
     mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500),
-    mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048) })
+    mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048),
+    disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default([]) })
     .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: 'Le quota journalier doit être au moins égal au quota horaire', path: ['mail_per_day'] });
-  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb'] as const;
+  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'disabled_features'] as const;
   app.post('/api/plans', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const b = parse(planBody, req.body);
@@ -273,6 +292,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const pack = ctx.packs.get(b.runtime_pack);
     if (!pack) throw new HttpError(422, 'Technologie inconnue');
     if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
+    if (!isStaff(a)) { if (b.mode === 'git') await requireFeature(db, b.client_id, 'git'); if (b.app) await requireFeature(db, b.client_id, 'wordpress'); }
     if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
     if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
     const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];

@@ -224,6 +224,12 @@ try {
   await page.waitForSelector('text=au moins égal au quota horaire');
   await page.fill('#plan-mail_per_day', '400'); await page.click('.fixed button:has-text("Enregistrer")'); await toast('Forfait enregistré');
   await page.waitForSelector('text=50/h · 400/j'); await shot('plans'); ok('forfaits : modification contrôlée');
+  step = 'plan-features';
+  await page.click('[aria-label="Modifier Essentiel"]'); await page.uncheck('.fixed label:has-text("Tâches planifiées") input');
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées'); await shot('plan-features');
+  await page.click('[aria-label="Modifier Essentiel"]'); await page.check('.fixed label:has-text("Tâches planifiées") input');
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées', { state: 'detached' });
+  ok('forfaits : fonctionnalités incluses (retrait puis rétablissement)');
   step = 'mailboxes';
   await page.goto(B + '/mail'); await page.waitForSelector('text=Aucun domaine de messagerie');
   await page.click('button:has-text("Ajouter un domaine")');

@@ -540,3 +540,6 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v11: features switched off per plan (empty = everything included, so existing plans keep all features)
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS disabled_features TEXT[] NOT NULL DEFAULT '{}';

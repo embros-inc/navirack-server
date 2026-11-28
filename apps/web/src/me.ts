@@ -5,7 +5,11 @@ export interface Me {
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null; impersonatorId: number | null;
   client: { id: number; name: string; status: string } | null;
   totp?: boolean; require2fa?: boolean;
+  /** Features included in the client's plan (every feature for staff). */
+  features?: string[];
 }
 export const MeCtx = createContext<Me | null>(null);
 export const useMe = () => useContext(MeCtx)!;
 export const isStaff = (m: Me) => m.role !== 'client';
+/** Feature included in the plan; staff always have every feature. */
+export const hasFeature = (m: Me, f: string) => isStaff(m) || !m.features || m.features.includes(f);

@@ -3,7 +3,7 @@ import { useMutation } from '@tanstack/react-query';
 import { ApiError, api, get, post, queryClient } from '../api';
 import { useQuery } from '@tanstack/react-query';
 import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
-import { useMe } from '../me';
+import { hasFeature, useMe } from '../me';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
   const me = useMe();
@@ -41,7 +41,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       </section>
       {!forced && !me.impersonatorId && <PasswordForm />}
       {!forced && <NotificationPrefs />}
-      {!forced && <ApiTokens />}
+      {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
     </>
   );
 }

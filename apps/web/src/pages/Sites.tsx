@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
 const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -60,7 +60,7 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
   const [wp, setWp] = useState({ on: false, title: '', admin_user: '', admin_email: '', locale: 'fr_FR' });
-  const canWp = f.runtime_pack === 'php' && f.mode === 'files';
+  const canWp = f.runtime_pack === 'php' && f.mode === 'files' && hasFeature(me, 'wordpress');
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
   const m = useMutation({
@@ -128,7 +128,7 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
         </div>
         <div><label className="label">Mode</label>
           <div className="flex gap-2">
-            {pack?.modes.map((mo: string) => (
+            {pack?.modes.filter((mo: string) => mo !== 'git' || hasFeature(me, 'git')).map((mo: string) => (
               <button type="button" key={mo} onClick={() => set('mode', mo)} className={`flex-1 rounded-md border px-3 py-2 text-left text-sm ${f.mode === mo ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
                 <div className="font-medium">{mo === 'git' ? 'Git' : 'Fichiers'}</div>
                 <div className="text-xs text-stone-500">{mo === 'git' ? 'Déployé depuis un dépôt' : 'Modifié par SFTP / gestionnaire de fichiers'}</div>

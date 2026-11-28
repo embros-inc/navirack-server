@@ -11,7 +11,7 @@ import { Gauge, MailTab } from './Mail';
 import { SiteLogs, UptimeCard } from './Observability';
 import { WordPressTab } from './WordPress';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
 
@@ -32,11 +32,12 @@ export function EnvironmentPage() {
   const nav = useNavigate();
   const loc = useLocation();
   const base = `/environments/${id}`;
+  const me = useMe();
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', 'Tâches', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
   const GROUP: Record<string, string> = { variables: 'settings', access: 'files' };
@@ -433,6 +434,7 @@ function RuntimeModal({ open, onClose, envId, current, pack }: { open: boolean; 
 
 function Access({ envId }: { envId: number }) {
   const can = useCan();
+  const me = useMe();
   const q = useQuery({ queryKey: ['env', envId, 'access'], queryFn: () => get(`/environments/${envId}/access`) });
   useLive((e) => { if (e.type === 'access.session' && e.environmentId === envId) queryClient.invalidateQueries({ queryKey: ['env', envId, 'access'] }); }, [envId]);
   const toast = useToast();
@@ -499,7 +501,7 @@ function Access({ envId }: { envId: number }) {
       <Modal open={open} onClose={() => setOpen(false)} title="Nouveau compte d'accès">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Type</label><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="sftp">SFTP (fichiers)</option><option value="ssh">SSH (terminal + fichiers)</option></select></div>
+            <div><label className="label">Type</label><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="sftp">SFTP (fichiers)</option>{hasFeature(me, 'ssh') && <option value="ssh">SSH (terminal + fichiers)</option>}</select></div>
             <div><label className="label">Libellé</label><input className="input" placeholder="ex. Agence web" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></div>
             <div><label className="label">Dossier racine</label><input className="input font-mono" value={f.root_path} onChange={(e) => setF({ ...f, root_path: e.target.value })} /></div>
             <div><label className="label">Droits</label><select className="input" value={f.permission} onChange={(e) => setF({ ...f, permission: e.target.value })}><option value="rw">Lecture et écriture</option><option value="rw-nodelete">Sans suppression</option><option value="ro">Lecture seule</option></select></div>

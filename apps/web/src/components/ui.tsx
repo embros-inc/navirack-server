@@ -70,7 +70,7 @@ export function ErrorBox({ error }: { error: unknown }) {
     : e.details && typeof e.details === 'object' ? Object.entries(e.details).map(([k, v]) => [k, String(v)]) : null;
   return (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-      {e.status === 403 ? "Vous n'avez pas les droits pour cette action ou cette page." : e.status === 404 && !e.message ? 'Élément introuvable.' : e.message}
+      {e.status === 403 && !e.details?.feature ? "Vous n'avez pas les droits pour cette action ou cette page." : e.status === 404 && !e.message ? 'Élément introuvable.' : e.message}
       {details && details.length > 0 && <ul className="mt-1 list-disc pl-5">{details.map(([k, v], i) => <li key={k + i}>{v}{k && <span className="text-red-600/70"> ({k.split('.').pop()})</span>}</li>)}</ul>}
     </div>
   );
