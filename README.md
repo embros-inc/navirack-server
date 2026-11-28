@@ -62,7 +62,54 @@ npm test                        # 80 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
-## Mise en production dans Coolify
+## Installation sur un serveur (recommandée)
+
+Une seule commande, sur un serveur avec Docker (avec ou sans Coolify) :
+
+```bash
+curl -fsSL <url-du-dépôt>/deploy/install.sh | sudo sh -s -- --admin-email moi@exemple.ci
+# options : --domain panel.exemple.ci  --port 8090  --version 0.2.0
+#           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker
+```
+
+- **À côté de Coolify** : projet, réseau et ports séparés (aucun usage de 80/443/8000). Avec `--domain`, le panneau rejoint le proxy de Coolify et n'ouvre aucun port public.
+- Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
+- Sans `--coolify-url`/`--coolify-token`, le panneau démarre en **mode simulation** (rien n'est réellement déployé) : renseignez-les ensuite dans `/opt/gsm/gsm.env`, passez `ORCHESTRATOR=coolify`, puis `gsm restart`.
+
+| Emplacement | Contenu | À la désinstallation |
+|---|---|---|
+| `/opt/gsm` | fichiers de la pile, réglages (`gsm.env`) | retiré |
+| `/usr/local/bin/gsm` | commande d'administration | retirée |
+| `/var/lib/gsm` | base de données, **secrets** (`secrets.env`), sauvegardes, `install.json` | conservé, sauf `--purge` |
+
+### Commande `gsm`
+
+```bash
+gsm status            # services, version, espace utilisé
+gsm backup            # export de la base (10 derniers gardés dans /var/lib/gsm/backups)
+gsm update [version]  # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
+gsm restore <fichier> # confirmation demandée
+gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
+gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
+                      # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
+gsm doctor            # Docker, Coolify, mémoire, disque
+```
+
+Les sites déployés dans Coolify ne sont jamais touchés par la désinstallation.
+
+### Réinstallation et reprise
+
+Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tout tel quel : mêmes secrets, comptes, clients, sites et configuration ; le port et le domaine précédents sont retrouvés. Une version **plus récente** met les données à niveau automatiquement (version du schéma enregistrée en base) ; une version **plus ancienne** refuse de démarrer sur des données plus récentes plutôt que de les abîmer.
+
+`secrets.env` contient la clé de chiffrement : sans elle, les mots de passe stockés sont illisibles. Sauvegardez `/var/lib/gsm` en entier.
+
+### Ressources
+
+Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base).
+
+Tests de l'installation : `sh e2e/install/test-install.sh` (39 vérifications : installation, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+
+## Variante : déploiement comme ressource Coolify
 
 1. Créer dans Coolify une ressource de type Docker Compose pointant sur ce dépôt (`docker-compose.yml` : panneau + PostgreSQL).
 2. Définir les variables d'environnement ci-dessous (au minimum `APP_KEY`, `HOOK_SECRET`, `PUBLIC_URL`, `POSTGRES_PASSWORD`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `COOLIFY_URL`, `COOLIFY_TOKEN`).
@@ -126,7 +173,8 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 5. **Quotas disque** par environnement.
 6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.
 7. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
-8. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+8. **Installation avec Docker réel** : `install.sh` et `gsm` sont testés avec un Docker simulé ; à valider sur un serveur (images publiées, proxy Coolify : noms de l'entrée `https` et du résolveur `letsencrypt`).
+9. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 
