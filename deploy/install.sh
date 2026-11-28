@@ -4,6 +4,7 @@
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
+#                      [--security-updates]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
 
@@ -35,12 +36,45 @@ while [ $# -gt 0 ]; do
     --with-mail) WITH_MAIL=1 ;;
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
+    --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
 done
+
+# ------------------------------------------------------------------ système
+ETC=${GSM_ETC:-/etc}
+OS_ID=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID:-inconnu}") || echo inconnu)
+OS_LIKE=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID_LIKE:-}") || true)
+case "$OS_ID $OS_LIKE" in
+  debian*|ubuntu*|*" debian"*) OS_FAMILY=debian ;;
+  rhel*|centos*|rocky*|almalinux*|fedora*|*rhel*|*fedora*) OS_FAMILY=rhel ;;
+  *) OS_FAMILY=other ;;
+esac
+case "$OS_FAMILY" in
+  debian) ok "Système : $OS_ID (famille Debian, cible principale)." ;;
+  rhel) ok "Système : $OS_ID (famille Red Hat : pris en charge via Docker, moins éprouvé que Debian/Ubuntu)." ;;
+  *) printf 'Attention : système %s non testé. Debian ou Ubuntu sont recommandés.\n' "$OS_ID" ;;
+esac
+
+# Automatic security updates of the host (opt-in): unattended-upgrades on Debian/Ubuntu, dnf-automatic on Red Hat.
+enable_security_updates() {
+  case "$OS_FAMILY" in
+    debian)
+      DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades >/dev/null || die "installation de unattended-upgrades impossible"
+      mkdir -p "$ETC/apt/apt.conf.d"
+      printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$ETC/apt/apt.conf.d/20auto-upgrades"
+      ok "Mises à jour de sécurité automatiques activées (unattended-upgrades)." ;;
+    rhel)
+      dnf install -y dnf-automatic >/dev/null || die "installation de dnf-automatic impossible"
+      sed -i 's/^upgrade_type *=.*/upgrade_type = security/; s/^apply_updates *=.*/apply_updates = yes/' "$ETC/dnf/automatic.conf"
+      systemctl enable --now dnf-automatic.timer >/dev/null || die "activation de dnf-automatic.timer impossible"
+      ok "Mises à jour de sécurité automatiques activées (dnf-automatic)." ;;
+    *) printf 'Attention : mises à jour automatiques non gérées sur %s, à configurer à la main.\n' "$OS_ID" ;;
+  esac
+}
 
 # ------------------------------------------------------------------ prérequis
 [ "$(id -u)" = 0 ] || [ "${GSM_TEST:-0}" = 1 ] || die "lancez l'installation en root (sudo)."
@@ -51,6 +85,8 @@ fi
 docker info >/dev/null 2>&1 || die "Docker est installé mais ne répond pas (service arrêté ?)."
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 est requis (paquet docker-compose-plugin)."
 command -v curl >/dev/null 2>&1 || die "curl est requis."
+
+[ "${SECURITY_UPDATES:-0}" = 1 ] && enable_security_updates
 
 COOLIFY=0
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify || [ -d /data/coolify/source ]; then

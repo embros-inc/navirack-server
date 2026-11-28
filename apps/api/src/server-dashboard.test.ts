@@ -6,6 +6,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 
 const orch = new FakeOrchestrator();
+const agent = new FakeAgent();
 let app: any, ctx: any;
 function actor() {
   let cookie = '';
@@ -19,7 +20,7 @@ function actor() {
 }
 const admin = actor(), owner = actor();
 beforeAll(async () => {
-  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent, mailer: new LogMailer(), pollMs: 0 }));
   await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
   await admin.login('admin@gsm.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
@@ -38,11 +39,16 @@ describe('tableau de bord serveur', () => {
     expect(r.body.queue).toMatchObject({ queued: 0, running: 0 });
     expect(r.body.counts.clients).toBe(1);
     expect(r.body.services.map((s: any) => s.name)).toEqual(['Moteur de déploiement', 'Agent serveur', 'Serveur de messagerie', 'Envoi des e-mails du panneau']);
+    expect(r.body.system).toBeNull();
     expect((await owner.call('GET', '/api/server')).status).toBe(403);
   });
   it('signale un moteur injoignable', async () => {
     orch.ping = async () => ({ ok: false, detail: 'HTTP 401' });
     const s = (await admin.call('GET', '/api/server')).body.services[0];
     expect(s).toMatchObject({ ok: false, detail: 'HTTP 401' });
+  });
+  it('état du système hôte remonté par l\'agent (mises à jour, redémarrage)', async () => {
+    agent.system = { os: 'Ubuntu 24.04', kernel: '6.8', updates: 3, security_updates: 1, reboot_required: true, auto_security_updates: false, checked_at: new Date().toISOString() };
+    expect((await admin.call('GET', '/api/server')).body.system).toMatchObject({ os: 'Ubuntu 24.04', security_updates: 1, reboot_required: true });
   });
 });

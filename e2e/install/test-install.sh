@@ -21,8 +21,12 @@ cleanup() { [ -d "$T" ] && cp "$T"/*.out /tmp/keep/ 2>/dev/null; [ -f "$GSM_HOME
 cleanup; [ -n "${STOP_AFTER:-}" ] || true
 
 step "1. Installation neuve (version 0.1.0, Coolify présent)"
-FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci; rc=$?
+mkdir -p $T/etc && printf 'ID=debian\nVERSION_ID="13"\n' > $T/etc/os-release
+printf '#!/bin/sh\necho "$@" >> %s/apt-calls\n' "$T" > $T/bin/apt-get && chmod +x $T/bin/apt-get
+GSM_ETC=$T/etc FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci --security-updates; rc=$?
 check "install.sh se termine sans erreur" "[ $rc = 0 ]"
+check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
+check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
 check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"
 check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
 PW=$(pw_from_output)

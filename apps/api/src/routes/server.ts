@@ -32,13 +32,14 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
                                      (SELECT count(*)::int FROM environments) AS environments, (SELECT count(*)::int FROM environments WHERE status='running') AS running,
                                      (SELECT count(*)::int FROM mailboxes) AS mailboxes, pg_database_size(current_database())::bigint AS db_bytes`);
     const [orch, mail] = await Promise.all([ctx.orch.ping().catch((e) => ({ ok: false, detail: (e as Error).message })), ctx.mailServer.ping().catch((e) => ({ ok: false, detail: (e as Error).message }))]);
+    const system = await ctx.agent.systemStatus().catch(() => null);
     const mem = process.memoryUsage();
     return {
       host: { hostname: os.hostname(), cpus: os.cpus().length, load: os.loadavg().map((x) => Math.round(x * 100) / 100), mem_total_mb: Math.round(os.totalmem() / 1048576),
         mem_free_mb: Math.round(os.freemem() / 1048576), uptime_h: Math.round(os.uptime() / 3600), disk },
       panel: { version: APP_VERSION, schema: SCHEMA_VERSION, node: process.version, uptime_min: Math.round((Date.now() - startedAt) / 60000), rss_mb: Math.round(mem.rss / 1048576), heap_mb: Math.round(mem.heapUsed / 1048576) },
       database: { ok: true, latency_ms: dbMs, size_mb: Math.round(Number(counts.db_bytes) / 1048576) },
-      queue, outbox, scheduler,
+      queue, outbox, scheduler, system,
       services: [
         { name: 'Moteur de déploiement', driver: ctx.orch.name, ...orch },
         { name: 'Agent serveur', driver: ctx.agent.name, ok: true, detail: ctx.agent.name === 'fake' ? 'simulation' : undefined },

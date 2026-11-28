@@ -36,6 +36,19 @@ export function ServerPage() {
           </dl>
         </section>
       </div>
+      <section className="card mb-6 p-4 text-sm">
+        <h3 className="mb-2 text-sm font-semibold">Système d'exploitation</h3>
+        {!d.system ? <p className="text-stone-500">Disponible quand l'agent serveur est installé sur l'hôte (le panneau tourne dans un conteneur et ne voit pas les paquets du système).</p> : (
+          <div className="flex flex-wrap items-start gap-x-8 gap-y-2">
+            <div><div className="text-stone-500">Système</div><div className="font-medium">{d.system.os}</div><div className="text-xs text-stone-500">noyau {d.system.kernel}</div></div>
+            <div><div className="text-stone-500">Mises à jour en attente</div><div className="font-medium">{d.system.updates}{d.system.security_updates > 0 && <span className="text-red-700"> dont {d.system.security_updates} de sécurité</span>}</div></div>
+            <div><div className="text-stone-500">Redémarrage</div><div className={d.system.reboot_required ? 'font-medium text-amber-700' : 'font-medium'}>{d.system.reboot_required ? 'nécessaire (noyau ou bibliothèques mis à jour)' : 'non nécessaire'}</div></div>
+            <div><div className="text-stone-500">Mises à jour de sécurité automatiques</div><div className={d.system.auto_security_updates === false ? 'font-medium text-amber-700' : 'font-medium'}>{d.system.auto_security_updates == null ? 'inconnu' : d.system.auto_security_updates ? 'activées' : 'désactivées'}</div>
+              {d.system.auto_security_updates === false && <div className="text-xs text-stone-500">Option <span className="font-mono">--security-updates</span> de l'installeur.</div>}</div>
+            <div className="text-xs text-stone-400 sm:ml-auto">Vérifié le {fmtDate(d.system.checked_at)}</div>
+          </div>
+        )}
+      </section>
       <div className="grid gap-4 md:grid-cols-2">
         <section><h3 className="mb-2 text-sm font-semibold">Services reliés</h3>
           <div className="card divide-y divide-stone-100">{d.services.map((s: any) => (

@@ -64,6 +64,17 @@ export interface Agent {
    *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
    *  Refuses when the web root already contains a site. */
   installApp(envSlug: string, spec: AppInstallSpec): Promise<{ version: string }>;
+  /** [P-1] Host system state, read on the host (not in the panel container):
+   *  /etc/os-release, `uname -r`; Debian/Ubuntu: `apt list --upgradable` (security = origin *-security),
+   *  /var/run/reboot-required, /etc/apt/apt.conf.d/20auto-upgrades; Red Hat: `dnf check-update`,
+   *  `dnf updateinfo list --security`, `needs-restarting -r`, `systemctl is-enabled dnf-automatic.timer`.
+   *  null when no host agent is connected. */
+  systemStatus(): Promise<SystemStatus | null>;
+}
+
+export interface SystemStatus {
+  os: string; kernel: string; updates: number; security_updates: number;
+  reboot_required: boolean; auto_security_updates: boolean | null; checked_at: string;
 }
 
 export interface AppInstallSpec {
@@ -172,6 +183,11 @@ export class FakeAgent implements Agent {
   }
   async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
   async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
+  system: SystemStatus | null = null;
+  async systemStatus() {
+    if (this.system || !this.opts.demo) return this.system;
+    return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };
+  }
   installs: { envSlug: string; spec: AppInstallSpec }[] = [];
   async installApp(envSlug: string, spec: AppInstallSpec) {
     if (this.installs.some((i) => i.envSlug === envSlug)) throw new Error('Un site est déjà installé à la racine');

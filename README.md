@@ -23,7 +23,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
 | Transfert de site | L'équipe rattache un site à un autre client (confirmation par le nom) avec environnements, domaines, sauvegardes et historique ; accès des collaborateurs de l'ancien client retirés ; refusé si la messagerie du domaine appartient encore à l'ancien client ; deux propriétaires prévenus. [P-1] la ressource reste dans le projet Coolify d'origine |
 | Annonces | Maintenances prévues, incidents et informations publiés par l'équipe : bandeau pour tous les utilisateurs (incidents non masquables), envoi facultatif par e-mail aux propriétaires des comptes, fin et historique |
-| Serveur (équipe) | Charge, mémoire et disque de la machine ; mémoire du panneau, taille et latence de la base, file d'opérations et e-mails en attente ; état du moteur de déploiement, de l'agent, du serveur de messagerie et de l'envoi SMTP ; dernière exécution de chaque tâche automatique |
+| Serveur (équipe) | Système d'exploitation (version, mises à jour en attente dont sécurité, redémarrage nécessaire, mises à jour automatiques) remonté par l'agent ; charge, mémoire et disque de la machine ; mémoire du panneau, taille et latence de la base, file d'opérations et e-mails en attente ; état du moteur de déploiement, de l'agent, du serveur de messagerie et de l'envoi SMTP ; dernière exécution de chaque tâche automatique |
 | Installation en un clic | WordPress à la création d'un site PHP (titre, langue, identifiant administrateur — « admin » refusé —, e-mail) : installé juste après le premier déploiement avec la base du site, mot de passe fort montré une fois et effacé de la file d'opérations après exécution |
 | Préproduction protégée | En-tête `X-Robots-Tag: noindex, nofollow` automatique sur tout environnement autre que la production (réglable dans les règles web), en plus de la capture des e-mails hors production |
 | WordPress | Onglet par site (détecté automatiquement) : mises à jour disponibles, mise à jour d'un élément ou de tout avec sauvegarde et retour automatique, politique automatique de nuit (correctifs seulement ou tout), mode maintenance (503), extensions activées/désactivées, nouveau mot de passe administrateur montré une fois ; vue d'ensemble de tous les sites WordPress et mise à jour de toute la flotte |
@@ -68,7 +68,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 116 tests d'intégration (PGlite en mémoire)
+npm test                        # 117 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -79,9 +79,11 @@ Une seule commande, sur un serveur avec Docker (avec ou sans Coolify) :
 ```bash
 curl -fsSL <url-du-dépôt>/deploy/install.sh | sudo sh -s -- --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090  --version 0.2.0
-#           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker
+#           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker  --security-updates
 ```
 
+- **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Coolify vise Linux).
+- **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé.
 - **À côté de Coolify** : projet, réseau et ports séparés (aucun usage de 80/443/8000). Avec `--domain`, le panneau rejoint le proxy de Coolify et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
@@ -181,7 +183,7 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site, commandes WP-CLI de la boîte à outils WordPress et de l'installation en un clic (`wp core download`, `wp config create`, `wp core install`).
+2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site, état du système hôte (paquets, redémarrage), commandes WP-CLI de la boîte à outils WordPress et de l'installation en un clic (`wp core download`, `wp config create`, `wp core install`).
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
 5. **Quotas disque** par environnement.
