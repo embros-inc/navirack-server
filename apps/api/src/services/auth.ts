@@ -57,3 +57,20 @@ export async function actorFromToken(q: Queryable, token: string | undefined, ip
 export async function destroySession(q: Queryable, token: string) {
   await q.query(`DELETE FROM sessions WHERE token_hash=$1`, [sha256(token)]);
 }
+
+export const API_TOKEN_PREFIX = 'gsm_';
+
+/** Resolves a personal API token. Last use is recorded at most once a minute to keep writes rare. */
+export async function actorFromApiToken(q: Queryable, token: string, ip: string | null): Promise<Actor | null> {
+  if (!token.startsWith(API_TOKEN_PREFIX)) return null;
+  const { rows } = await q.query(
+    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at FROM api_tokens t JOIN users u ON u.id=t.user_id
+      WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
+  const u = rows[0];
+  if (!u) return null;
+  if (!u.last_used_at || Date.now() - new Date(u.last_used_at).getTime() > 60_000) {
+    await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
+  }
+  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
+    totp: !!u.totp_confirmed, token: { id: u.token_id, readOnly: u.read_only } };
+}

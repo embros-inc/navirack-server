@@ -514,3 +514,17 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_state TEXT NOT NULL DEF
 
 -- v8: WordPress automatic update policy per environment
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS wp_auto_update TEXT NOT NULL DEFAULT 'none';
+
+-- v9: personal API tokens (Bearer gsm_…); only the hash is stored
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id            SERIAL PRIMARY KEY,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  token_hash    TEXT NOT NULL UNIQUE,
+  prefix        TEXT NOT NULL,
+  read_only     BOOLEAN NOT NULL DEFAULT TRUE,
+  expires_at    TIMESTAMPTZ,
+  last_used_at  TIMESTAMPTZ,
+  last_used_ip  TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);

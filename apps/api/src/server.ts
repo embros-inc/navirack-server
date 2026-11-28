@@ -27,6 +27,7 @@ import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
+import { registerTokens } from './routes/tokens.js';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
@@ -95,6 +96,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);
+  registerTokens(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

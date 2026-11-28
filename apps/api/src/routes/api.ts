@@ -4,7 +4,7 @@ import type { Actor, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
-import { actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
+import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
@@ -25,6 +25,16 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.decorateRequest('actor', null);
   app.addHook('onRequest', async (req) => {
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+    if (bearer && req.url.startsWith('/api/')) {
+      req.actor = await actorFromApiToken(db, bearer, req.ip);
+      if (!req.actor) throw new HttpError(401, 'Jeton d\'API invalide ou expiré');
+      // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+      if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      return;
+    }
     req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
     // Staff without a second factor may only enroll one (compliance control B1).
     const a = req.actor;

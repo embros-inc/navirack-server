@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { ApiError, api, get, post, queryClient } from '../api';
 import { useQuery } from '@tanstack/react-query';
-import { ErrorBox, PageHeader, useToast } from '../components/ui';
+import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
 import { useMe } from '../me';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
@@ -41,6 +41,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       </section>
       {!forced && !me.impersonatorId && <PasswordForm />}
       {!forced && <NotificationPrefs />}
+      {!forced && <ApiTokens />}
     </>
   );
 }
@@ -88,6 +89,52 @@ function NotificationPrefs() {
         ))}
       </ul>
       <ErrorBox error={m.error} />
+    </section>
+  );
+}
+
+function ApiTokens() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['tokens'], queryFn: () => get('/me/tokens') });
+  const [name, setName] = useState('');
+  const [write, setWrite] = useState(false);
+  const [days, setDays] = useState('90');
+  const [created, setCreated] = useState<any>(null);
+  const create = useMutation<any>({
+    mutationFn: () => post('/me/tokens', { name, read_only: !write, expires_days: days === 'never' ? null : Number(days) }),
+    onSuccess: (t) => { setCreated(t); setName(''); setWrite(false); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
+  });
+  const revoke = useMutation({
+    mutationFn: (id: number) => api('DELETE', `/me/tokens/${id}`),
+    onSuccess: () => { toast('Jeton révoqué'); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
+  });
+  return (
+    <section className="card mt-4 max-w-xl p-5">
+      <h2 className="mb-1 font-semibold">Jetons d'API</h2>
+      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte.</p>
+      {created && <div className="mb-3"><SecretOnce label={`Jeton « ${created.name} » — copiez-le maintenant`} value={created.token} /></div>}
+      <form className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
+        <input className="input" placeholder="Nom du jeton (ex. Script de suivi)" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label="Nom du jeton" />
+        <select className="input" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Durée de validité">
+          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option><option value="never">Sans expiration</option>
+        </select>
+        <button className="btn-primary" disabled={create.isPending}>Créer</button>
+        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} /> Autoriser les modifications (sinon lecture seule)</label>
+      </form>
+      <ErrorBox error={create.error ?? revoke.error} />
+      {q.data?.length ? (
+        <ul className="divide-y divide-stone-100 text-sm">{q.data.map((t: any) => (
+          <li key={t.id} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0">
+              <div className="font-medium">{t.name} <span className="font-mono text-xs font-normal text-stone-400">{t.prefix}…</span>
+                <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${t.read_only ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>{t.read_only ? 'lecture seule' : 'lecture et écriture'}</span>
+                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}</div>
+              <div className="text-xs text-stone-500">{t.expires_at ? `Expire le ${fmtDate(t.expires_at)}` : 'Sans expiration'} · {t.last_used_at ? `utilisé le ${fmtDate(t.last_used_at)}` : 'jamais utilisé'}</div>
+            </div>
+            <button className="btn-ghost text-red-700" onClick={() => { if (confirm(`Révoquer le jeton « ${t.name} » ? Les scripts qui l'utilisent cesseront de fonctionner.`)) revoke.mutate(t.id); }}>Révoquer</button>
+          </li>
+        ))}</ul>
+      ) : <p className="text-sm text-stone-500">Aucun jeton.</p>}
     </section>
   );
 }

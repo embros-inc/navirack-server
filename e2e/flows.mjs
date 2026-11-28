@@ -55,6 +55,16 @@ try {
   await shot('palette'); await page.keyboard.press('Enter'); await page.waitForURL('**/environments/1'); 
   await page.keyboard.press('Control+k'); await page.keyboard.type('kouadio'); await page.waitForSelector('[role=option]:has-text("Boulangerie Kouadio")'); await page.keyboard.press('Escape');
   ok('recherche rapide Ctrl+K (sans accents, plusieurs mots, clavier)');
+  step = 'api-tokens';
+  await page.goto(B + '/profile'); await page.fill('[aria-label="Nom du jeton"]', 'Script de suivi'); await page.click('button:has-text("Créer")');
+  await page.waitForSelector('text=copiez-le maintenant');
+  { const tok = await page.locator('.bg-amber-50 code').first().innerText();
+    const r = await page.request.get(B + '/api/sites', { headers: { authorization: 'Bearer ' + tok.trim() } }); if (r.status() !== 200) throw new Error('token GET ' + r.status());
+    const w = await page.request.post(B + '/api/sites', { headers: { authorization: 'Bearer ' + tok.trim() }, data: {} }); if (w.status() !== 403) throw new Error('read-only ' + w.status());
+    await shot('api-tokens');
+    await page.click('li:has-text("Script de suivi") >> button:has-text("Révoquer")'); await toast('Jeton révoqué');
+    const g = await page.request.get(B + '/api/sites', { headers: { authorization: 'Bearer ' + tok.trim() } }); if (g.status() !== 401) throw new Error('revoked ' + g.status()); }
+  ok('jetons d\'API : création montrée une fois, lecture seule, révocation immédiate');
   step = 'stop/start';
   await page.goto(B + '/environments/1');
   await page.click('main button:has-text("Arrêter")'); await toast('Arrêt demandé');

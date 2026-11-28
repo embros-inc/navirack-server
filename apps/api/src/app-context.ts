@@ -27,6 +27,8 @@ export interface Actor {
   id: number; email: string; name: string; role: Role;
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
   impersonatorId: number | null; ip: string | null; totp?: boolean;
+  /** Set when the request is authenticated with a personal API token. */
+  token?: { id: number; readOnly: boolean };
 }
 
 export const PERMISSIONS = [
