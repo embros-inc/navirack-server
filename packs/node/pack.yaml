@@ -7,10 +7,11 @@ upstream:
 policy:
   keep_branches: 3
   only_lts: true
+# Snapshot of endoflife.date on 2026-11-28; refreshed daily by the catalog sync job.
 branches:
-  - { branch: "26", latest_patch: "26.12.1", released_at: "2026-05-05", eol_at: "2029-04-30", lts: true }
-  - { branch: "24", latest_patch: "24.22.1", released_at: "2025-05-06", eol_at: "2028-04-30", lts: true, default: true }
-  - { branch: "22", latest_patch: "22.23.4", released_at: "2024-04-24", eol_at: "2027-04-30", lts: true }
+  - { branch: "26", latest_patch: "26.13.1", released_at: "2026-05-05", eol_at: "2029-04-30", lts: true }
+  - { branch: "24", latest_patch: "24.22.3", released_at: "2025-05-06", eol_at: "2028-04-30", lts: true, default: true }
+  - { branch: "22", latest_patch: "22.23.5", released_at: "2024-04-24", eol_at: "2027-04-30", lts: true }
 variants:
   slim:
     label: Exécution (image slim)

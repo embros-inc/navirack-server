@@ -19,6 +19,7 @@ export const DEPLOY_STEPS = ['Préparation', 'Construction et déploiement', 'Co
 /** Creates a deployment record (+ its steps) and queues it. A newer deployment cancels queued older ones. */
 export async function createDeployment(ctx: Ctx, envId: number, opts: {
   trigger: string; authorId: number | null; gitRef?: string | null; rollbackOf?: number | null; imageTag?: string | null;
+  commitSha?: string | null; commitMessage?: string | null;
 }) {
   return ctx.db.tx(async (q) => {
     const env = (await q.query(`SELECT * FROM environments WHERE id=$1 FOR UPDATE`, [envId])).rows[0];
@@ -30,9 +31,10 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
     }
     const num = Number((await q.query(`SELECT COALESCE(MAX(number),0)+1 AS n FROM deployments WHERE environment_id=$1`, [envId])).rows[0].n);
     const dep = (await q.query(
-      `INSERT INTO deployments (environment_id, number, trigger, author_id, git_ref, rollback_of, image_tag)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-      [envId, num, opts.trigger, opts.authorId, opts.gitRef ?? env.git_branch ?? null, opts.rollbackOf ?? null, opts.imageTag ?? null])).rows[0];
+      `INSERT INTO deployments (environment_id, number, trigger, author_id, git_ref, rollback_of, image_tag, commit_sha, commit_message)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [envId, num, opts.trigger, opts.authorId, opts.gitRef ?? env.git_branch ?? null, opts.rollbackOf ?? null, opts.imageTag ?? null,
+        opts.commitSha ?? null, opts.commitMessage ?? null])).rows[0];
     for (const [i, name] of DEPLOY_STEPS.entries()) {
       await q.query(`INSERT INTO deployment_steps (deployment_id, position, name) VALUES ($1,$2,$3)`, [dep.id, i + 1, name]);
     }
@@ -179,7 +181,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       const d = await ctx.orch.getDeployment(handle.deploymentRef);
       for (const line of d.logs.slice(seen)) await log(ctx, env, depId, 2, line, /erreur|error/i.test(line) ? 'error' : 'info', secrets);
       seen = d.logs.length;
-      if (d.status === 'succeeded') { if (d.commitSha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
+      if (d.status === 'succeeded') { if (d.commitSha && !dep.commit_sha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
       if (d.status === 'failed' || d.status === 'cancelled') return fail('Le moteur a signalé un échec ; la version précédente reste en ligne.');
       if (Date.now() > deadline) return fail('Délai dépassé (30 min)');
       if (ctx.pollMs) await new Promise((r) => setTimeout(r, ctx.pollMs));
@@ -248,6 +250,8 @@ export function startWorker(ctx: Ctx, intervalMs = 1000) {
         const n = await workOnce(ctx);
         const { flushOutbox } = await import('./mail.js');
         await flushOutbox(ctx.db, ctx.mailer);
+        const { schedulerTick } = await import('./automation.js');
+        await schedulerTick(ctx);
         if (!n) await new Promise((r) => setTimeout(r, intervalMs));
       } catch (e) {
         console.error('worker error', e);

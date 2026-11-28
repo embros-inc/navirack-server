@@ -22,7 +22,7 @@ export type Role = 'superadmin' | 'technician' | 'client';
 export interface Actor {
   id: number; email: string; name: string; role: Role;
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
-  impersonatorId: number | null; ip: string | null;
+  impersonatorId: number | null; ip: string | null; totp?: boolean;
 }
 
 export const PERMISSIONS = [

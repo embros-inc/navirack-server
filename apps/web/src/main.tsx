@@ -13,6 +13,7 @@ import { EnvironmentPage } from './pages/Environment';
 import { ClientsPage, ClientPage } from './pages/Clients';
 import { CatalogPage } from './pages/Catalog';
 import { AuditPage } from './pages/Audit';
+import { ProfilePage } from './pages/Profile';
 
 
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
@@ -41,7 +42,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <div className="mt-8 border-t border-stone-100 px-3 pt-4 text-xs text-stone-500">
           <div className="truncate font-medium text-stone-700">{me.name}</div>
           <div className="truncate">{me.email}</div>
-          <button className="mt-2 text-stone-600 underline hover:text-stone-900" onClick={() => logout.mutate()}>Se déconnecter</button>
+          <div className="mt-2 flex gap-3"><NavLink to="/profile" className="text-stone-600 underline hover:text-stone-900">Sécurité</NavLink><button className="text-stone-600 underline hover:text-stone-900" onClick={() => logout.mutate()}>Se déconnecter</button></div>
         </div>
       </aside>
       <main className="min-w-0 flex-1">
@@ -51,7 +52,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>Revenir à mon compte</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl p-6">{children}</div>
+        <div className="mx-auto max-w-6xl p-6">{me.require2fa ? <ProfilePage forced /> : children}</div>
       </main>
     </div>
   );
@@ -76,6 +77,7 @@ function App() {
               <Route path="/clients/:id" element={<ClientPage />} />
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/audit" element={<AuditPage />} />
+              <Route path="/profile" element={<ProfilePage />} />
               <Route path="*" element={<div className="text-sm text-stone-500">Page introuvable.</div>} />
             </Routes>
           </Shell>

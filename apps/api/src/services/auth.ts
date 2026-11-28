@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
 import type { Actor } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
+import { verifyTotp } from './automation.js';
 
 export const SESSION_COOKIE = 'gsm_session';
 
@@ -23,11 +24,23 @@ export async function createSession(q: Queryable, userId: number, ip: string | n
   return token;
 }
 
-export async function login(q: Queryable, email: string, password: string, ip: string | null, ttlHours: number) {
+export async function login(q: Queryable, email: string, password: string, ip: string | null, ttlHours: number, code?: string) {
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
   const ok = user && !user.disabled && (await verifyPassword(user.password_hash, password));
-  await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: ok ? 'auth.login' : 'auth.login_failed', details: { email }, ip });
-  if (!ok) throw new HttpError(401, 'Identifiants invalides');
+  if (!ok) {
+    await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.login_failed', details: { email }, ip });
+    throw new HttpError(401, 'Identifiants invalides');
+  }
+  if (user.totp_confirmed) {
+    if (!code) throw new HttpError(401, 'Code de double authentification requis', { totp: true });
+    const step = verifyTotp(user.totp_secret, code, Date.now(), user.totp_last_step);
+    if (step == null) {
+      await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.totp_failed', ip });
+      throw new HttpError(401, 'Code de double authentification invalide', { totp: true });
+    }
+    await q.query(`UPDATE users SET totp_last_step=$2 WHERE id=$1`, [user.id, step]);
+  }
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email, totp: !!user.totp_confirmed }, ip });
   return { token: await createSession(q, user.id, ip, ttlHours), user };
 }
 
@@ -38,7 +51,7 @@ export async function actorFromToken(q: Queryable, token: string | undefined, ip
       WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
-  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: u.impersonator_id, ip };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: u.impersonator_id, ip, totp: !!u.totp_confirmed };
 }
 
 export async function destroySession(q: Queryable, token: string) {

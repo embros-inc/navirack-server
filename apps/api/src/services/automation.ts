@@ -1,0 +1,200 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Ctx } from '../app-context.js';
+import type { Queryable } from '../db/index.js';
+import { audit } from '../lib/core.js';
+import { enqueue } from './operations.js';
+
+// ===========================================================================
+// TOTP (RFC 6238) — second factor for staff accounts
+// ===========================================================================
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+export function base32Encode(buf: Buffer): string {
+  let bits = 0, value = 0, out = '';
+  for (const byte of buf) { value = (value << 8) | byte; bits += 8; while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+export function base32Decode(s: string): Buffer {
+  const clean = s.replace(/=+$/, '').toUpperCase().replace(/\s/g, '');
+  let bits = 0, value = 0; const out: number[] = [];
+  for (const c of clean) { const i = B32.indexOf(c); if (i < 0) throw new Error('base32 invalide'); value = (value << 5) | i; bits += 5; if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+export const newTotpSecret = () => base32Encode(randomBytes(20));
+export function totp(secret: string, step: number): string {
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(step));
+  const h = createHmac('sha1', base32Decode(secret)).update(counter).digest();
+  const o = h[h.length - 1] & 15;
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
+}
+export const currentStep = (now = Date.now()) => Math.floor(now / 30_000);
+/** Accepts the current code and ±1 step; returns the matched step (to block replays) or null. */
+export function verifyTotp(secret: string, code: string, now = Date.now(), lastStep?: number | null): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
+  const s = currentStep(now);
+  for (const st of [s - 1, s, s + 1]) {
+    if (lastStep != null && st <= lastStep) continue;
+    if (timingSafeEqual(Buffer.from(totp(secret, st)), Buffer.from(code))) return st;
+  }
+  return null;
+}
+export const otpauthUrl = (email: string, secret: string) =>
+  `otpauth://totp/GSM:${encodeURIComponent(email)}?secret=${secret}&issuer=GSM&algorithm=SHA1&digits=6&period=30`;
+
+// ===========================================================================
+// Git push webhooks (GitHub, Gitea/Forgejo, GitLab) → deployment
+// ===========================================================================
+export interface PushEvent { provider: string; branch: string | null; sha: string | null; message: string | null; author: string | null; ping?: boolean }
+
+export function newWebhookSecret() { return randomBytes(24).toString('base64url'); }
+
+/** Verifies the provider signature and extracts the push. Returns null when the signature is invalid. */
+export function parsePush(headers: Record<string, unknown>, raw: Buffer, secret: string): PushEvent | null {
+  const h = (k: string) => (headers[k] as string | undefined) ?? undefined;
+  const hmacHex = createHmac('sha256', secret).update(raw).digest('hex');
+  const eq = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  let provider: string;
+  if (h('x-github-event')) {
+    if (!eq(h('x-hub-signature-256') ?? '', `sha256=${hmacHex}`)) return null;
+    provider = 'github';
+    if (h('x-github-event') === 'ping') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+    if (h('x-github-event') !== 'push') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+  } else if (h('x-gitea-event') || h('x-forgejo-event')) {
+    if (!eq(h('x-gitea-signature') ?? h('x-forgejo-signature') ?? '', hmacHex)) return null;
+    provider = 'gitea';
+    if ((h('x-gitea-event') ?? h('x-forgejo-event')) !== 'push') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+  } else if (h('x-gitlab-event')) {
+    if (!eq(h('x-gitlab-token') ?? '', secret)) return null;
+    provider = 'gitlab';
+    if (h('x-gitlab-event') !== 'Push Hook') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+  } else return null;
+  const p = JSON.parse(raw.toString('utf8') || '{}');
+  const ref: string = p.ref ?? '';
+  const branch = ref.startsWith('refs/heads/') ? ref.slice(11) : null;
+  const sha = p.after ?? p.checkout_sha ?? null;
+  const head = p.head_commit ?? (Array.isArray(p.commits) ? p.commits[p.commits.length - 1] : null);
+  if (sha && /^0+$/.test(sha)) return { provider, branch, sha: null, message: null, author: null, ping: true }; // branch deleted
+  return { provider, branch, sha, message: head?.message?.split('\n')[0]?.slice(0, 200) ?? null, author: head?.author?.name ?? p.user_name ?? null };
+}
+
+// ===========================================================================
+// Runtime catalog sync (endoflife.date API v1)
+// ===========================================================================
+export type Fetcher = (url: string) => Promise<any>;
+export const httpFetcher: Fetcher = async (url) => {
+  const r = await fetch(url, { headers: { accept: 'application/json' } });
+  if (!r.ok) throw new Error(`${url} → ${r.status}`);
+  return r.json();
+};
+
+/** Pulls branches of every pack from endoflife.date and upserts runtime_branches. New branches arrive as candidates. */
+export async function syncCatalog(ctx: Ctx, fetcher: Fetcher = httpFetcher): Promise<{ pack: string; added: string[]; updated: number; error?: string }[]> {
+  const report = [];
+  for (const pack of ctx.packs.values()) {
+    try {
+      const data = await fetcher(`https://endoflife.date/api/v1/products/${pack.upstream.eol_product}`);
+      const releases: any[] = data?.result?.releases ?? [];
+      const known = new Set(pack.branches.map((b) => b.branch));
+      const existing = new Set((await ctx.db.query(`SELECT branch FROM runtime_branches WHERE pack=$1`, [pack.id])).rows.map((r) => r.branch));
+      const added: string[] = []; let updated = 0;
+      const newestKnown = pack.branches.map((b) => b.released_at ?? '').sort().pop() ?? '';
+      for (const r of releases) {
+        if (!r?.name) continue;
+        const isNewer = (r.releaseDate ?? '') >= newestKnown;
+        if (!known.has(r.name) && !existing.has(r.name) && !isNewer) continue; // ignore very old branches
+        const status = r.isEol ? 'eol' : 'managed';
+        const isNewRow = !known.has(r.name) && !existing.has(r.name);
+        await ctx.db.query(
+          `INSERT INTO runtime_branches (pack, branch, latest_patch, released_at, eol_at, lts, status, published)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (pack, branch) DO UPDATE SET latest_patch=EXCLUDED.latest_patch, released_at=EXCLUDED.released_at,
+             eol_at=EXCLUDED.eol_at, lts=EXCLUDED.lts, updated_at=now()`,
+          [pack.id, r.name, r.latest?.name ?? null, r.releaseDate ?? null, typeof r.eolFrom === 'string' ? r.eolFrom : null, !!r.isLts,
+            isNewRow ? 'candidate' : status, known.has(r.name)]);
+        if (isNewRow) added.push(r.name); else updated++;
+      }
+      if (added.length) await audit(ctx.db, { action: 'catalog.new_branch', details: { pack: pack.id, branches: added } });
+      report.push({ pack: pack.id, added, updated });
+    } catch (e) {
+      report.push({ pack: pack.id, added: [], updated: 0, error: (e as Error).message });
+    }
+  }
+  await applyCatalogOverrides(ctx);
+  return report;
+}
+
+/** Merges synced upstream data into the in-memory packs (latest patch, EOL, published candidates). */
+export async function applyCatalogOverrides(ctx: Ctx) {
+  const { rows } = await ctx.db.query(`SELECT * FROM runtime_branches`);
+  for (const r of rows) {
+    const pack = ctx.packs.get(r.pack);
+    if (!pack) continue;
+    const iso = (d: any) => (d ? new Date(d).toISOString().slice(0, 10) : undefined);
+    let b = pack.branches.find((x) => x.branch === r.branch);
+    if (!b) {
+      b = { branch: r.branch, candidate: !r.published };
+      pack.branches.push(b);
+    }
+    b.latest_patch = r.latest_patch ?? b.latest_patch;
+    b.released_at = iso(r.released_at) ?? b.released_at;
+    b.eol_at = iso(r.eol_at) ?? b.eol_at;
+    b.lts = r.lts || b.lts;
+    if (r.published) b.candidate = false;
+  }
+  for (const p of ctx.packs.values()) p.branches.sort((a, b) => (b.released_at ?? '9999').localeCompare(a.released_at ?? '9999'));
+}
+
+// ===========================================================================
+// Scheduler: periodic jobs, each guarded by its own interval
+// ===========================================================================
+async function due(q: Queryable, job: string, everyMs: number, now: Date) {
+  const r = (await q.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [job])).rows[0];
+  if (r && now.getTime() - new Date(r.last_run).getTime() < everyMs) return false;
+  await q.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=EXCLUDED.last_run`, [job, now.toISOString()]);
+  return true;
+}
+
+export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher } = {}) {
+  const ran: string[] = [];
+  // Daily backups at each environment's backup hour (server time), at most one per 20 h.
+  if (await due(ctx.db, 'backups', 5 * 60_000, now)) {
+    ran.push('backups');
+    const { rows } = await ctx.db.query(
+      `SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
+        WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND e.backup_hour = $1
+          AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.kind='scheduled' AND b.created_at > $2::timestamptz - interval '20 hours')`,
+      [now.getUTCHours(), now.toISOString()]);
+    for (const r of rows) {
+      const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note) VALUES ($1,'scheduled','Sauvegarde quotidienne') RETURNING id`, [r.id])).rows[0];
+      await enqueue(ctx.db, r.id, 'backup', { backupId: b.id }, null);
+    }
+  }
+  // Retention: expire backups past their date (evidence backups are kept while an incident is open).
+  if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
+    ran.push('retention');
+    await ctx.db.query(`UPDATE backups SET status='expired' WHERE status='succeeded' AND kind <> 'evidence' AND retain_until < $1`, [now.toISOString()]);
+  }
+  // Reconciliation: the engine is the truth for container state.
+  if (await due(ctx.db, 'reconcile', 5 * 60_000, now)) {
+    ran.push('reconcile');
+    const { rows } = await ctx.db.query(
+      `SELECT e.id, e.status, e.orchestrator_ref, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id
+        WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped')
+          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.status IN ('queued','running'))`);
+    for (const e of rows) {
+      let actual: string;
+      try { actual = await ctx.orch.status(e.orchestrator_ref); } catch { continue; }
+      if ((actual === 'running' || actual === 'stopped') && actual !== e.status) {
+        await ctx.db.query(`UPDATE environments SET status=$2 WHERE id=$1`, [e.id, actual]);
+        await audit(ctx.db, { clientId: e.client_id, environmentId: e.id, action: 'environment.drift', details: { expected: e.status, actual } });
+        ctx.bus.publish({ type: 'environment.updated', clientId: e.client_id, environmentId: e.id, data: { status: actual } });
+      }
+    }
+  }
+  // Catalog sync: daily.
+  if (await due(ctx.db, 'catalog', 24 * 3600_000, now)) {
+    ran.push('catalog');
+    await syncCatalog(ctx, opts.fetcher).catch(() => undefined);
+  }
+  return ran;
+}

@@ -1,13 +1,23 @@
-import { useQuery } from '@tanstack/react-query';
-import { get } from '../api';
-import { Loading, PageHeader, Status } from '../components/ui';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { get, post, queryClient } from '../api';
+import { Loading, PageHeader, Status, useToast } from '../components/ui';
+import { useMe } from '../me';
 
 export function CatalogPage() {
   const q = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog') });
+  const me = useMe();
+  const toast = useToast();
+  const sync = useMutation({
+    mutationFn: () => post('/catalog/sync'),
+    onSuccess: (r: any[]) => { toast(r.map((x) => x.error ? `${x.pack} : échec` : `${x.pack} : ${x.added.length} nouvelle(s)`).join(' · ')); queryClient.invalidateQueries({ queryKey: ['catalog'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const publish = useMutation({ mutationFn: ({ pack, branch }: any) => post(`/catalog/${pack}/${branch}/publish`), onSuccess: () => { toast('Version publiée'); queryClient.invalidateQueries({ queryKey: ['catalog'] }); } });
   if (!q.data) return <Loading />;
   return (
     <>
-      <PageHeader title="Catalogue des runtimes" subtitle="Règle N, N-1, N-2 : les trois dernières branches sont gérées ; les autres passent en héritage puis en fin de vie, sans coupure." />
+      <PageHeader title="Catalogue des runtimes" subtitle="Règle N, N-1, N-2 : les trois dernières branches sont gérées ; les autres passent en héritage puis en fin de vie, sans coupure."
+        actions={<button className="btn-ghost" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Synchronisation…' : 'Synchroniser (endoflife.date)'}</button>} />
       <div className="space-y-6">
         {q.data.map((p: any) => (
           <section key={p.id} className="card p-4">
@@ -21,7 +31,8 @@ export function CatalogPage() {
                 <tr key={b.branch}>
                   <td className="td font-medium">{b.branch}</td><td className="td"><Status value={b.status} /></td>
                   <td className="td font-mono text-xs">{b.latest_patch ?? 'à synchroniser'}</td><td className="td text-stone-500">{b.released_at ?? '—'}</td><td className="td text-stone-500">{b.eol_at ?? '—'}</td>
-                  <td className="td text-xs">{b.isDefault && <span className="rounded bg-brand-50 px-1.5 py-0.5 text-brand-700">par défaut</span>} {b.isNew && <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">nouvelle</span>}</td>
+                  <td className="td text-xs">{b.isDefault && <span className="rounded bg-brand-50 px-1.5 py-0.5 text-brand-700">par défaut</span>} {b.isNew && <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">nouvelle</span>}
+                    {b.status === 'candidate' && me.role === 'superadmin' && <button className="btn-primary ml-2" onClick={() => { if (confirm(`Publier ${p.name} ${b.branch} ? Elle sera proposée aux sites.`)) publish.mutate({ pack: p.id, branch: b.branch }); }}>Publier</button>}</td>
                 </tr>
               ))}</tbody>
             </table>

@@ -6,9 +6,12 @@ import { ErrorBox } from '../components/ui';
 export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [needCode, setNeedCode] = useState(false);
   const m = useMutation({
-    mutationFn: () => post('/auth/login', { email, password }),
+    mutationFn: () => post('/auth/login', { email, password, code: needCode ? code : undefined }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['me'] }),
+    onError: (e: any) => { if (e.details?.totp) setNeedCode(true); },
   });
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
@@ -19,7 +22,8 @@ export function LoginPage() {
         </div>
         <div><label className="label" htmlFor="email">Adresse e-mail</label><input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
         <div><label className="label" htmlFor="pw">Mot de passe</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
-        <ErrorBox error={m.error} />
+        {needCode && <div><label className="label" htmlFor="code">Code de l'application d'authentification</label><input id="code" className="input font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} autoFocus required /></div>}
+        {!(needCode && !code) && <ErrorBox error={m.error} />}
         <button className="btn-primary w-full justify-center" disabled={m.isPending}>{m.isPending ? 'Connexion…' : 'Se connecter'}</button>
       </form>
     </div>

@@ -102,6 +102,7 @@ function Overview({ env }: { env: any }) {
           {secret && <div className="mt-3"><SecretOnce label="Mot de passe de la base" value={secret.password} /><p className="mt-1 text-xs text-stone-500">Redéployez pour que le site utilise le nouveau mot de passe.</p></div>}
         </div>
       )}
+      {env.mode === 'git' && <WebhookCard envId={env.id} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">Connexion</h3>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
@@ -487,5 +488,23 @@ function Journal({ envId }: { envId: number }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+function WebhookCard({ envId }: { envId: number }) {
+  const q = useQuery({ queryKey: ['env', envId, 'webhook'], queryFn: () => get(`/environments/${envId}/webhook`) });
+  const [show, setShow] = useState(false);
+  const toast = useToast();
+  const rotate = useMutation({ mutationFn: () => post(`/environments/${envId}/webhook/rotate`), onSuccess: () => { toast('Nouveau secret généré : mettez à jour le dépôt'); queryClient.invalidateQueries({ queryKey: ['env', envId, 'webhook'] }); } });
+  if (!q.data) return null;
+  return (
+    <div className="card p-4 md:col-span-2">
+      <h3 className="mb-1 text-sm font-semibold">Déploiement automatique à chaque push</h3>
+      <p className="mb-3 text-xs text-stone-500">Ajoutez ce webhook dans votre dépôt (GitHub, GitLab, Gitea/Forgejo) — type de contenu JSON, événement « push ». Seule la branche <b>{q.data.branch}</b> déclenche un déploiement.</p>
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
+        <dt className="text-stone-500">URL</dt><dd><code className="break-all text-xs">{q.data.url}</code></dd>
+        <dt className="text-stone-500">Secret</dt><dd className="flex items-center gap-2"><code className="text-xs">{show ? q.data.secret : '••••••••••••'}</code><button className="text-xs text-brand-700 hover:underline" onClick={() => setShow(!show)}>{show ? 'Masquer' : 'Afficher'}</button><button className="text-xs text-stone-600 hover:underline" onClick={() => { if (confirm('Générer un nouveau secret ? L\'ancien cessera de fonctionner.')) rotate.mutate(); }}>Renouveler</button></dd>
+      </dl>
+    </div>
   );
 }

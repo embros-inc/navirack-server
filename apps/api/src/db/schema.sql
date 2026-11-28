@@ -266,3 +266,77 @@ CREATE TABLE IF NOT EXISTS compliance_checks (
   evidence    JSONB NOT NULL DEFAULT '{}',
   checked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v2 additions (beyond MVP)
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS webhook_secret TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_hour INTEGER NOT NULL DEFAULT 2;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
+
+CREATE TABLE IF NOT EXISTS scheduler_runs (
+  job        TEXT PRIMARY KEY,
+  last_run   TIMESTAMPTZ NOT NULL
+);
+
+-- WordPress inventory (one row per component per environment), refreshed by the agent.
+CREATE TABLE IF NOT EXISTS wp_components (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL CHECK (type IN ('core','plugin','theme')),
+  slug       TEXT NOT NULL,
+  version    TEXT NOT NULL,
+  active     BOOLEAN NOT NULL DEFAULT TRUE,
+  premium    BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (environment_id, type, slug)
+);
+
+-- Vulnerability feed (Wordfence Intelligence v3 / OSV), normalized.
+CREATE TABLE IF NOT EXISTS vulnerabilities (
+  id          TEXT PRIMARY KEY,
+  source      TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  type        TEXT NOT NULL,
+  slug        TEXT NOT NULL,
+  affected_from TEXT,
+  affected_to   TEXT NOT NULL,
+  to_inclusive  BOOLEAN NOT NULL DEFAULT TRUE,
+  patched_in  TEXT,
+  cvss        NUMERIC,
+  kev         BOOLEAN NOT NULL DEFAULT FALSE,
+  unauthenticated BOOLEAN NOT NULL DEFAULT FALSE,
+  published_at TIMESTAMPTZ,
+  references_json JSONB NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS vulnerabilities_slug ON vulnerabilities (type, slug);
+
+-- Findings = vulnerability x environment (or malware detection).
+CREATE TABLE IF NOT EXISTS findings (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL CHECK (kind IN ('vulnerability','malware')),
+  ref            TEXT NOT NULL,
+  priority       TEXT NOT NULL CHECK (priority IN ('P0','P1','P2','P3')),
+  title          TEXT NOT NULL,
+  component      TEXT,
+  installed_version TEXT,
+  fixed_version  TEXT,
+  status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','fixing','fixed','quarantined','ignored','false_positive')),
+  details        JSONB NOT NULL DEFAULT '{}',
+  detected_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at    TIMESTAMPTZ,
+  UNIQUE (environment_id, kind, ref)
+);
+
+CREATE TABLE IF NOT EXISTS quarantine (
+  id             SERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  finding_id     INTEGER REFERENCES findings(id) ON DELETE SET NULL,
+  original_path  TEXT NOT NULL,
+  sha256         TEXT NOT NULL,
+  signature      TEXT NOT NULL,
+  file_class     TEXT NOT NULL,
+  storage_ref    TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'held' CHECK (status IN ('held','restored','deleted')),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ NOT NULL DEFAULT now() + interval '30 days'
+);

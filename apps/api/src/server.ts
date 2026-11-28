@@ -13,6 +13,8 @@ import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerApi } from './routes/api.js';
 import { registerAccess } from './routes/access.js';
+import { registerAutomation } from './routes/automation.js';
+import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
 
@@ -53,6 +55,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   app.get('/healthz', async () => ({ ok: true, orchestrator: orch.name, agent: ctx.agent.name }));
   registerApi(app, ctx);
   registerAccess(app, ctx);
+  registerAutomation(app, ctx);
+  await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
   const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');

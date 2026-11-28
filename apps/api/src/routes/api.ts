@@ -25,12 +25,18 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.decorateRequest('actor', null);
   app.addHook('onRequest', async (req) => {
     req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
+    // Staff without a second factor may only enroll one (compliance control B1).
+    const a = req.actor;
+    if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp && !a.impersonatorId && req.url.startsWith('/api/')
+        && !/^\/api\/(me|auth\/logout|me\/2fa\/(setup|enable))(\?|$)/.test(req.url)) {
+      throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+    }
   });
 
   // ------------------------------------------------------------------ auth
   app.post('/api/auth/login', async (req, reply) => {
-    const body = parse(z.object({ email: z.string().email(), password: z.string().min(1) }), req.body);
-    const { token, user } = await login(db, body.email, body.password, req.ip, ctx.cfg.sessionTtlHours);
+    const body = parse(z.object({ email: z.string().email(), password: z.string().min(1), code: z.string().optional() }), req.body);
+    const { token, user } = await login(db, body.email, body.password, req.ip, ctx.cfg.sessionTtlHours, body.code);
     setCookie(reply, token, ctx.cfg.sessionTtlHours);
     return { id: user.id, name: user.name, role: user.role };
   });
@@ -45,7 +51,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/me', async (req) => {
     const a = me(req);
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
-    return { ...a, client, permissions: PERMISSIONS };
+    return { ...a, client, permissions: PERMISSIONS, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
   });
 
   app.post('/api/auth/impersonate/:userId', async (req, reply) => {

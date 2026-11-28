@@ -7,14 +7,13 @@ upstream:
 policy:
   keep_branches: 3
   only_lts: false
-# Snapshot of upstream state on 2026-11-28 (null = unknown, filled by the daily catalog sync from endoflife.date).
-# Release dates of 8.5 and older and EOL of 8.3+ are taken from the PHP support policy (2 + 2 years, end of calendar year).
+# Snapshot of endoflife.date on 2026-11-28; refreshed daily by the catalog sync job.
 branches:
   - { branch: "8.6", latest_patch: "8.6.0", released_at: "2026-11-19", eol_at: "2030-12-31" }
-  - { branch: "8.5", latest_patch: "8.5.12", released_at: "2025-11-20", eol_at: "2029-12-31", default: true }
-  - { branch: "8.4", latest_patch: null, released_at: "2024-11-21", eol_at: "2028-12-31" }
-  - { branch: "8.3", latest_patch: null, released_at: "2023-11-23", eol_at: "2027-12-31" }
-  - { branch: "8.2", latest_patch: null, released_at: "2022-12-08", eol_at: "2026-12-31" }
+  - { branch: "8.5", latest_patch: "8.5.13", released_at: "2025-11-20", eol_at: "2029-12-31", default: true }
+  - { branch: "8.4", latest_patch: "8.4.28", released_at: "2024-11-21", eol_at: "2028-12-31" }
+  - { branch: "8.3", latest_patch: "8.3.37", released_at: "2023-11-23", eol_at: "2027-12-31" }
+  - { branch: "8.2", latest_patch: "8.2.36", released_at: "2022-12-08", eol_at: "2026-12-31" }
 variants:
   ols:
     label: OpenLiteSpeed + LSPHP
