@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
+import { EnvironmentSecurity } from './Security';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
@@ -26,7 +27,7 @@ export function EnvironmentPage() {
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading />;
   const e = q.data;
-  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['journal', 'Journal']];
+  const TABS: [string, string][] = [['', "Vue d'ensemble"], ['deployments', 'Déploiements'], ['settings', 'Configuration'], ['access', 'Accès SFTP / SSH'], ['backups', 'Sauvegardes'], ['security', 'Sécurité'], ['journal', 'Journal']];
   const tabCls = (k: string) => `border-b-2 px-1 pb-2 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
@@ -52,6 +53,7 @@ export function EnvironmentPage() {
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'access' && <Access envId={id} />}
       {sub[0] === 'backups' && <Backups envId={id} />}
+      {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
       {sub[0] === 'journal' && <Journal envId={id} />}
     </>
   );
@@ -171,6 +173,11 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
   }, [depId]);
   useEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines, follow]);
   const cancel = useMutation({ mutationFn: () => post(`/deployments/${depId}/cancel`), onSuccess: () => toast('Déploiement annulé'), onError: (e: any) => toast(e.message, 'error') });
+  const explain = useMutation<any>({ mutationFn: () => post(`/deployments/${depId}/explain`) });
+  const applySuggestion = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${envId}/settings`, { changes: { [explain.data.suggestion.key]: coerce(explain.data.suggestion.value) }, note: 'Suggestion de l\'assistant IA (confirmée)' }),
+    onSuccess: () => { toast('Réglage appliqué, redéploiement lancé'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error'),
+  });
   const d = dep.data;
   if (!d) return <Loading />;
   return (
@@ -182,7 +189,21 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
           <span className="text-sm text-stone-500">{TRIGGERS[d.trigger]} · {d.author ?? 'système'} · {duration(d.started_at, d.finished_at)}</span>
         </div>
         {['queued', 'running'].includes(d.status) && <button className="btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>Annuler</button>}
+        {d.status === 'failed' && <button className="btn-ghost" onClick={() => explain.mutate()} disabled={explain.isPending}>{explain.isPending ? 'Analyse…' : 'Expliquer cette erreur'}</button>}
       </div>
+      {explain.data && (
+        <div className="card border-sky-200 bg-sky-50/50 p-4 text-sm">
+          <div className="mb-1 text-xs font-medium text-sky-800">Assistant IA — explication (à vérifier)</div>
+          <p className="whitespace-pre-line">{explain.data.explanation}</p>
+          {explain.data.suggestion && (
+            <div className="mt-3 flex items-center gap-3">
+              <span>Suggestion : <code>{explain.data.suggestion.key} = {explain.data.suggestion.value}</code></span>
+              <button className="btn-primary" disabled={applySuggestion.isPending} onClick={() => { if (confirm(`Appliquer ${explain.data.suggestion.key} = ${explain.data.suggestion.value} et redéployer ?`)) applySuggestion.mutate(); }}>Appliquer (avec confirmation)</button>
+            </div>
+          )}
+        </div>
+      )}
+      {explain.error && <ErrorBox error={explain.error} />}
       <ol className="grid grid-cols-2 gap-2 md:grid-cols-4">
         {d.steps.map((s: any) => (
           <li key={s.id} className={`card p-3 ${s.status === 'running' ? 'border-amber-300' : ''}`}>
@@ -507,4 +528,10 @@ function WebhookCard({ envId }: { envId: number }) {
       </dl>
     </div>
   );
+}
+
+function coerce(v: string): unknown {
+  if (v === 'true' || v === 'false') return v === 'true';
+  if (/^\d+$/.test(v)) return Number(v);
+  return v.replace(/^["']|["']$/g, '');
 }

@@ -14,6 +14,7 @@ import { ClientsPage, ClientPage } from './pages/Clients';
 import { CatalogPage } from './pages/Catalog';
 import { AuditPage } from './pages/Audit';
 import { ProfilePage } from './pages/Profile';
+import { AbusePage, CompliancePage, PublicAbusePage, SecurityPage } from './pages/Security';
 
 
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
@@ -34,8 +35,11 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <nav className="space-y-0.5">
           <NavLink to="/" end className={link}>Tableau de bord</NavLink>
           <NavLink to="/sites" className={link}>Sites</NavLink>
+          <NavLink to="/security" className={link}>Sécurité</NavLink>
           {isStaff(me) && <NavLink to="/clients" className={link}>Clients</NavLink>}
           {isStaff(me) && <NavLink to="/catalog" className={link}>Catalogue</NavLink>}
+          {isStaff(me) && <NavLink to="/compliance" className={link}>Conformité</NavLink>}
+          {isStaff(me) && <NavLink to="/abuse" className={link}>Signalements</NavLink>}
           {isStaff(me) && <NavLink to="/audit" className={link}>Journal d'audit</NavLink>}
           {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}>Mon compte</NavLink>}
         </nav>
@@ -65,6 +69,7 @@ function App() {
   return (
     <Routes>
       <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
+      <Route path="/signaler" element={<PublicAbusePage />} />
       <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
           <Shell me={meQ.data}>
@@ -78,6 +83,9 @@ function App() {
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/audit" element={<AuditPage />} />
               <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/security" element={<SecurityPage />} />
+              <Route path="/compliance" element={<CompliancePage />} />
+              <Route path="/abuse" element={<AbusePage />} />
               <Route path="*" element={<div className="text-sm text-stone-500">Page introuvable.</div>} />
             </Routes>
           </Shell>
