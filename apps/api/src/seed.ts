@@ -7,9 +7,9 @@ import { loadConfig } from './lib/core.js';
 import { assertStrongPassword, hashPassword } from './services/auth.js';
 
 export async function seed(q: Queryable, admin: { email: string; password: string; name?: string }) {
-  await q.query(`INSERT INTO plans (name, max_sites, cpu_limit, memory_mb, disk_mb, php_memory_max, backup_retention_days, allow_sleep)
-                 VALUES ('Essentiel', 3, 0.5, 512, 5120, '256M', 7, TRUE), ('Pro', 10, 1, 1024, 20480, '512M', 14, TRUE),
-                        ('Business', 30, 2, 2048, 51200, '1G', 30, FALSE)
+  await q.query(`INSERT INTO plans (name, max_sites, cpu_limit, memory_mb, disk_mb, php_memory_max, backup_retention_days, allow_sleep, mail_per_hour, mail_per_day)
+                 VALUES ('Essentiel', 3, 0.5, 512, 5120, '256M', 7, TRUE, 50, 300), ('Pro', 10, 1, 1024, 20480, '512M', 14, TRUE, 200, 1000),
+                        ('Business', 30, 2, 2048, 51200, '1G', 30, FALSE, 1000, 5000)
                  ON CONFLICT (name) DO NOTHING`);
   const exists = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [admin.email])).rows[0];
   if (exists) return exists.id as number;

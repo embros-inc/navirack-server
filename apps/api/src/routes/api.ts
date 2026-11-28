@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx, Permission } from '../app-context.js';
+import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
@@ -609,6 +610,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`,
       [env.id, JSON.stringify({ DB_HOST: 'mariadb', DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
   }
+  await ensureMailAccount(ctx.db, env);
   const deployment = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id });
   const fresh = (await ctx.db.query(`SELECT * FROM environments WHERE id=$1`, [env.id])).rows[0];
   return { ...publicEnv(fresh), firstDeployment: deployment.id };

@@ -214,6 +214,8 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     await ctx.db.query(`DELETE FROM audit_events WHERE at < $1::timestamptz - interval '13 months'`, [now.toISOString()]);
     await ctx.db.query(`DELETE FROM access_sessions WHERE at < $1::timestamptz - interval '1 year'`, [now.toISOString()]);
     await ctx.db.query(`DELETE FROM sessions WHERE expires_at < now()`);
+    // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
+    await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
   // Catalog sync: daily.
   if (await due(ctx.db, 'catalog', 24 * 3600_000, now)) {

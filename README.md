@@ -18,6 +18,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
 | Conformité | Contrôles techniques automatisés avec leurs bases légales (RGPD, LCEN, DSA…), formulaire public de signalement `/signaler` |
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret |
+| E-mails des sites | Identifiants SMTP par environnement injectés en variables, quotas horaire et journalier par forfait (en destinataires), blocage automatique et alerte en cas de pic, refus de l'usurpation d'expéditeur, capture hors production, journal sans contenu (30 jours), vérification SPF/DKIM/DMARC |
 | IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
 
 ## Architecture
@@ -54,7 +55,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 60 tests d'intégration (PGlite en mémoire)
+npm test                        # 66 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -89,6 +90,8 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |
 | `WORDFENCE_API_KEY` | Active la synchronisation de la base de vulnérabilités | désactivé |
 | `DNS_TARGET` | IP (ou nom) vers laquelle les clients font pointer leurs domaines ; sert à la vérification DNS | — |
+| `MAIL_GATEWAY_HOST`, `MAIL_GATEWAY_PORT` | Passerelle SMTP vue par les sites | `smtp-relay`, `587` |
+| `MAIL_SPF_INCLUDE`, `MAIL_DKIM_SELECTOR` | Vérification SPF/DKIM du fournisseur d'envoi | — |
 | `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
 | `PORT`, `HOST` | Écoute HTTP | `3001`, `0.0.0.0` |
 
@@ -118,8 +121,9 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF** (CrowdSec ou ModSecurity) devant le proxy.
 5. **Quotas disque** par environnement.
-6. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
-7. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.
+7. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
+8. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 

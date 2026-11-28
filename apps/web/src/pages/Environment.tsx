@@ -7,6 +7,7 @@ import { EnvironmentSecurity } from './Security';
 import { FileManager } from './Files';
 import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
+import { MailTab } from './Mail';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
@@ -33,7 +34,7 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['variables', 'Variables', 'settings'], ['cron', 'Tâches', 'view'], ['files', 'Fichiers', 'files'], ['access', 'Accès SFTP/SSH', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['variables', 'Variables', 'settings'], ['cron', 'Tâches', 'view'], ['mail', 'E-mails', 'view'], ['files', 'Fichiers', 'files'], ['access', 'Accès SFTP/SSH', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${sub[0] === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
@@ -63,6 +64,7 @@ export function EnvironmentPage() {
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'variables' && <VariablesTab envId={id} env={e} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
+      {sub[0] === 'mail' && <MailTab envId={id} />}
       {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
       {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}

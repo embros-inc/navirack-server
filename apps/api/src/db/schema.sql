@@ -386,3 +386,31 @@ CREATE TABLE IF NOT EXISTS cron_runs (
   finished_at TIMESTAMPTZ
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cron_runs_one_running ON cron_runs (job_id) WHERE status = 'running';
+
+-- v3: outgoing mail from sites (SMTP gateway asks the panel: auth + per-message policy)
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS mail_per_hour INTEGER NOT NULL DEFAULT 100;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS mail_per_day INTEGER NOT NULL DEFAULT 500;
+
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  environment_id INTEGER PRIMARY KEY REFERENCES environments(id) ON DELETE CASCADE,
+  username       TEXT NOT NULL UNIQUE,
+  password_hash  TEXT NOT NULL,
+  mode           TEXT NOT NULL DEFAULT 'deliver' CHECK (mode IN ('deliver','capture','disabled')),
+  status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked')),
+  blocked_reason TEXT,
+  blocked_at     TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS mail_log (
+  id             BIGSERIAL PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  sender         TEXT NOT NULL,
+  recipients     INTEGER NOT NULL,
+  first_rcpt     TEXT,
+  size_bytes     INTEGER,
+  action         TEXT NOT NULL CHECK (action IN ('accept','capture','defer','reject')),
+  reason         TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mail_log_env_time ON mail_log (environment_id, created_at DESC);

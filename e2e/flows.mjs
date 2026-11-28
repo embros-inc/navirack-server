@@ -42,7 +42,8 @@ try {
   await page.click('.fixed button:has-text("Appliquer")'); await toast('Sauvegarde puis redéploiement');
   await page.goto(B + '/environments/1'); await page.waitForSelector('text=PHP 8.4', { timeout: 30000 }); ok('changement PHP 8.5 → 8.4');
   step = 'add env + delete env';
-  await page.goto(B + '/sites/1'); await page.fill('form input.input', 'preprod'); await page.click('button:has-text("Ajouter")');
+  await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
+  await page.fill('#new-env-name', 'preprod'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
   await page.waitForSelector('a:has-text("preprod")'); await page.click('a:has-text("preprod")');
   await page.waitForSelector('text=Supprimer cet environnement', { timeout: 20000 });
   await page.click('button:has-text("Supprimer l\'environnement")');
@@ -128,6 +129,12 @@ try {
   await page.waitForSelector('pre:has-text("wp cron event run")'); await shot('cron-history'); await page.click('.fixed [aria-label=Fermer]');
   await page.click('label:has-text("active") >> input'); await page.waitForSelector('text=en pause'); await shot('cron');
   ok('tâche planifiée : modèle, refus < 5 min, exécution, historique, pause');
+  step = 'mail';
+  await page.goto(B + '/environments/1/mail'); await page.waitForSelector('text=Paramètres SMTP');
+  await page.waitForSelector('text=Authentification du domaine');
+  await page.click('label:has-text("Capturer")'); await toast('Mode d\'envoi enregistré');
+  await page.click('button:has-text("Nouveau mot de passe")'); await page.waitForSelector('text=Mot de passe SMTP');
+  await shot('mail'); ok('e-mails : paramètres SMTP, mode capture, quotas, DNS');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

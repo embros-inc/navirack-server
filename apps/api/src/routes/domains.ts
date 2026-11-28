@@ -15,7 +15,7 @@ const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError
 const id = z.coerce.number().int().positive();
 
 /** Variables written by the platform (database credentials); visible by name, never editable. */
-export const SYSTEM_VARS = new Set(['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_PORT']);
+export const SYSTEM_VARS = new Set(['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_PORT', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', 'MAIL_FROM']);
 const VAR_KEY = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const RESERVED_PREFIXES = ['GSM_', 'COOLIFY_', 'SERVICE_'];
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;

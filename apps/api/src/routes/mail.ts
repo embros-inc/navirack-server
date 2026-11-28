@@ -1,0 +1,170 @@
+/**
+ * Outgoing mail from sites. The SMTP gateway (Postfix/Stalwart, P-1) asks the panel:
+ *  - /hooks/mail/auth   → are these SMTP credentials valid?
+ *  - /hooks/mail/policy → for each message: accept, capture (non-production), defer (hourly quota) or reject.
+ * The panel keeps quotas per plan, blocks an account on an abnormal spike (likely compromised site),
+ * logs sender / recipient count / first recipient / status — never the content.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { timingSafeEqual } from 'node:crypto';
+import { promises as dnsp } from 'node:dns';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { envFor, isStaff } from '../app-context.js';
+import type { Queryable } from '../db/index.js';
+import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
+import { hashPassword, verifyPassword } from '../services/auth.js';
+import { envRecipients, queueMail } from '../services/mail.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const id = z.coerce.number().int().positive();
+
+export const gateway = () => ({ host: process.env.MAIL_GATEWAY_HOST ?? 'smtp-relay', port: Number(process.env.MAIL_GATEWAY_PORT ?? 587) });
+/** Variables injected into the site; managed by the platform (see SYSTEM_VARS). */
+export const MAIL_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', 'MAIL_FROM'];
+
+/** Creates the SMTP account of an environment if missing and injects its variables. Returns the password when created. */
+export async function ensureMailAccount(q: Queryable, env: { id: number; name: string; slug: string; domains: string[] }): Promise<string | null> {
+  if ((await q.query(`SELECT 1 FROM mail_accounts WHERE environment_id=$1`, [env.id])).rows.length) return null;
+  const password = randomPassword(24);
+  const username = `smtp-${env.id}-${randomPassword(6).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`;
+  const mode = env.name === 'production' ? 'deliver' : 'capture';
+  await q.query(`INSERT INTO mail_accounts (environment_id, username, password_hash, mode) VALUES ($1,$2,$3,$4)`, [env.id, username, await hashPassword(password), mode]);
+  await setMailVars(q, env, username, password);
+  return password;
+}
+
+async function setMailVars(q: Queryable, env: { id: number; domains: string[] }, username: string, password: string) {
+  const g = gateway();
+  const domain = env.domains.find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+  await q.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify({
+    SMTP_HOST: g.host, SMTP_PORT: String(g.port), SMTP_USER: username, SMTP_PASSWORD: password, SMTP_SECURE: 'tls', MAIL_FROM: `no-reply@${domain}`,
+  })]);
+}
+
+type TxtResolver = { resolveTxt(h: string): Promise<string[][]> };
+export async function checkMailDns(domain: string, resolver: TxtResolver = dnsp) {
+  const txt = async (h: string) => { try { return (await resolver.resolveTxt(h)).map((r) => r.join('')); } catch { return []; } };
+  const spfInclude = process.env.MAIL_SPF_INCLUDE; // e.g. include:spf.provider.example
+  const selector = process.env.MAIL_DKIM_SELECTOR;
+  const spf = (await txt(domain)).find((r) => r.toLowerCase().startsWith('v=spf1'));
+  const dkim = selector ? (await txt(`${selector}._domainkey.${domain}`)).find((r) => /p=/.test(r)) : undefined;
+  const dmarc = (await txt(`_dmarc.${domain}`)).find((r) => r.toLowerCase().startsWith('v=dmarc1'));
+  return {
+    domain,
+    spf: { ok: !!spf && (!spfInclude || spf.includes(spfInclude)), found: spf ?? null, expected: `v=spf1 ${spfInclude ?? 'include:<fournisseur d\'envoi>'} ~all` },
+    dkim: { ok: !!dkim, found: dkim ? 'présent' : null, expected: selector ? `${selector}._domainkey : clé publique fournie par le fournisseur d'envoi` : 'sélecteur DKIM non configuré (MAIL_DKIM_SELECTOR)' },
+    dmarc: { ok: !!dmarc, found: dmarc ?? null, expected: `_dmarc : v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}` },
+  };
+}
+
+export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver?: TxtResolver } = {}) {
+  const { db } = ctx;
+
+  const checkHookSecret = (req: FastifyRequest) => {
+    const got = Buffer.from(String(req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
+    const want = Buffer.from(ctx.cfg.hookSecret);
+    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, 'hook secret invalide');
+  };
+  const hook = (path: string, h: (req: FastifyRequest) => Promise<unknown>) => { app.post(`/hooks${path}`, h); app.post(`/hooks/k/:key${path}`, h); };
+
+  const usage = async (envId: number) => (await db.query(
+    // Quotas count recipients, not messages: one mail to 500 people weighs 500.
+    `SELECT COALESCE(sum(recipients) FILTER (WHERE created_at > now() - interval '1 hour'),0)::int AS hour, COALESCE(sum(recipients),0)::int AS day
+       FROM mail_log WHERE environment_id=$1 AND action IN ('accept','capture') AND created_at > now() - interval '24 hours'`, [envId])).rows[0];
+
+  async function accountRow(username: string) {
+    return (await db.query(
+      `SELECT m.*, e.id AS env_id, e.name AS env_name, e.domains, e.status AS env_status, s.client_id, s.name AS site_name, c.status AS client_status,
+              p.mail_per_hour, p.mail_per_day
+         FROM mail_accounts m JOIN environments e ON e.id=m.environment_id JOIN sites s ON s.id=e.site_id
+         JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE m.username=$1`, [username])).rows[0];
+  }
+
+  // ---------------------------------------------------------------- gateway hooks
+  hook('/mail/auth', async (req) => {
+    checkHookSecret(req);
+    const b = z.object({ username: z.string(), password: z.string() }).parse(req.body);
+    const acc = await accountRow(b.username);
+    const ok = !!acc && acc.client_status === 'active' && await verifyPassword(acc.password_hash, b.password);
+    return { ok };
+  });
+
+  hook('/mail/policy', async (req) => {
+    checkHookSecret(req);
+    const b = z.object({ username: z.string(), sender: z.string().max(320), recipients: z.array(z.string().max(320)).min(1).max(1000), size: z.number().int().min(0).optional() }).parse(req.body);
+    const acc = await accountRow(b.username);
+    if (!acc) return { action: 'reject', message: 'Compte inconnu' };
+    const log = async (action: string, reason: string | null) => {
+      await db.query(`INSERT INTO mail_log (environment_id, sender, recipients, first_rcpt, size_bytes, action, reason) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [acc.env_id, b.sender.toLowerCase(), b.recipients.length, b.recipients[0].toLowerCase(), b.size ?? null, action, reason]);
+      return { action, message: reason ?? 'OK' };
+    };
+    if (acc.client_status !== 'active') return log('reject', 'Client suspendu');
+    if (acc.status === 'blocked') return log('reject', `Envois bloqués : ${acc.blocked_reason}`);
+    if (acc.mode === 'disabled') return log('reject', 'Envoi désactivé pour cet environnement');
+    // Anti-spoofing: the sender must belong to one of the environment's domains.
+    const senderDomain = b.sender.split('@')[1]?.toLowerCase() ?? '';
+    const domains: string[] = acc.domains;
+    if (!domains.some((d) => senderDomain === d || senderDomain.endsWith(`.${d}`) || d.endsWith(`.${senderDomain}`))) {
+      return log('reject', `Expéditeur non autorisé : utilisez une adresse de ${domains.filter((d) => !d.endsWith('.localhost')).join(', ') || 'votre domaine'}`);
+    }
+    const u = await usage(acc.env_id);
+    if (u.day + b.recipients.length > acc.mail_per_day) {
+      // Daily quota blown in one go is the classic sign of a compromised site sending spam: block and alert.
+      await db.query(`UPDATE mail_accounts SET status='blocked', blocked_reason=$2, blocked_at=now() WHERE environment_id=$1`, [acc.env_id, `quota journalier dépassé (${acc.mail_per_day})`]);
+      for (const to of await envRecipients(db, acc.client_id)) await queueMail(db, to, 'mail.blocked', { site: acc.site_name, environment: acc.env_name, limit: acc.mail_per_day });
+      await audit(db, { clientId: acc.client_id, environmentId: acc.env_id, action: 'mail.blocked', details: { sentToday: u.day, limit: acc.mail_per_day } });
+      return log('reject', 'Quota journalier dépassé : envois bloqués, contactez le support');
+    }
+    if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', `Quota horaire atteint (${acc.mail_per_hour}/h) : nouvel essai plus tard`);
+    return log(acc.mode === 'capture' ? 'capture' : 'accept', acc.mode === 'capture' ? 'Capturé (environnement hors production, non délivré)' : null);
+  });
+
+  // ---------------------------------------------------------------- panel
+  app.get('/api/environments/:id/mail', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    await ensureMailAccount(db, env);
+    const acc = (await db.query(`SELECT username, mode, status, blocked_reason, blocked_at FROM mail_accounts WHERE environment_id=$1`, [env.id])).rows[0];
+    const plan = (await db.query(`SELECT p.mail_per_hour, p.mail_per_day FROM plans p JOIN clients c ON c.plan_id=p.id WHERE c.id=$1`, [env.client_id])).rows[0];
+    const log = (await db.query(`SELECT id, sender, recipients, first_rcpt, action, reason, created_at FROM mail_log WHERE environment_id=$1 ORDER BY id DESC LIMIT 50`, [env.id])).rows;
+    const sendingDomain = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? null;
+    return {
+      account: acc, gateway: gateway(), usage: await usage(env.id), limits: { hour: plan.mail_per_hour, day: plan.mail_per_day },
+      log, dns: sendingDomain ? await checkMailDns(sendingDomain, opts.txtResolver) : null,
+    };
+  });
+
+  app.put('/api/environments/:id/mail', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const b = z.object({ mode: z.enum(['deliver', 'capture', 'disabled']) }).parse(req.body);
+    await ensureMailAccount(db, env);
+    await db.query(`UPDATE mail_accounts SET mode=$2 WHERE environment_id=$1`, [env.id, b.mode]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.mode', details: b });
+    return { ok: true };
+  });
+
+  /** Unblocking is reserved to staff: the cause (compromised site?) must be checked first. */
+  app.post('/api/environments/:id/mail/unblock', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    if (!isStaff(a)) throw forbidden();
+    await db.query(`UPDATE mail_accounts SET status='active', blocked_reason=NULL, blocked_at=NULL WHERE environment_id=$1`, [env.id]);
+    await audit(db, { actorId: a.id, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.unblocked' });
+    return { ok: true };
+  });
+
+  app.post('/api/environments/:id/mail/reset-password', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    await ensureMailAccount(db, env);
+    const acc = (await db.query(`SELECT username FROM mail_accounts WHERE environment_id=$1`, [env.id])).rows[0];
+    const password = randomPassword(24);
+    await db.query(`UPDATE mail_accounts SET password_hash=$2 WHERE environment_id=$1`, [env.id, await hashPassword(password)]);
+    await setMailVars(db, env, acc.username, password);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.password_reset' });
+    return { username: acc.username, password, note: 'Les variables SMTP du site sont mises à jour : redéployez pour appliquer.' };
+  });
+}
