@@ -9,7 +9,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Clients et accès | Clients, forfaits modifiables depuis l'interface (sites, processeur, mémoire, disque, PHP, sauvegardes, e-mails, mise en veille ; jamais sous l'usage réel), changement de forfait d'un client, utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
 | Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale ; copie d'un environnement vers un autre (fichiers et/ou base, adresses WordPress réécrites, sauvegarde de sécurité et retour automatique si le site ne répond plus, confirmation écrite pour la production) |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 (OpenLiteSpeed ou FPM), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
-| Domaines et variables | Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
+| Domaines et variables | Règles web : HTTPS forcé, HSTS, adresse principale (www ou non), redirections 301/302, accès limité à des IP, protection par mot de passe (traduites en middlewares Traefik). Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
 | Réglages | Formulaire généré depuis `schema.json`, bornes issues du forfait, niveaux client/technicien/admin, préréglages (WordPress, WooCommerce, Laravel…), révisions restaurables |
 | Déploiements | File par environnement, étapes, journal en direct (SSE) avec secrets masqués, annulation, retour arrière, webhooks GitHub/Gitea/Forgejo/GitLab |
 | Fichiers et shell | Gestionnaire de fichiers web (navigation, éditeur avec verrou anti-écrasement, téléversement par glisser-déposer jusqu'à 20 Mo, téléchargement, renommage, suppression, tout journalisé), comptes SFTP/SSH par environnement (dossier racine, lecture seule, IP autorisées, expiration), verrouillage après 5 échecs ; passerelles SFTPGo et ContainerSSH pilotées par le panneau |
@@ -59,7 +59,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 90 tests d'intégration (PGlite en mémoire)
+npm test                        # 95 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -180,7 +180,8 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 7. **SFTPGo et ContainerSSH** déployés avec les exemples de `deploy/`, dont l'emplacement exact de `external_auth_hook` dans la configuration SFTPGo de la version utilisée.
 8. **Installation avec Docker réel** : `install.sh` et `gsm` sont testés avec un Docker simulé ; à valider sur un serveur (images publiées, proxy Coolify : noms de l'entrée `https` et du résolveur `letsencrypt`).
 9. **Stalwart** : nom de l'image, appels de l'API d'administration (`apps/api/src/mailserver.ts` : domaines, clés DKIM, quotas, attrape-tout, espace utilisé) et requêtes de l'annuaire SQL affichées par l'installateur, à valider sur la version déployée.
-10. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+10. **Règles web** : noms des middlewares Traefik v3 et rattachement aux routeurs créés par Coolify (champ `custom_labels`).
+11. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 

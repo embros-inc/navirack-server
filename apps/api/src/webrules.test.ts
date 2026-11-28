@@ -1,0 +1,79 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import bcrypt from 'bcryptjs';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer } from './services/mail.js';
+import { workOnce } from './services/operations.js';
+import { defaultWebRules, traefikMiddlewares, webRulesSchema } from './lib/webrules.js';
+
+const orch = new FakeOrchestrator();
+let app: any, ctx: any, cookie = '';
+const call = async (method: string, url: string, payload?: unknown) => {
+  const r = await app.inject({ method, url, payload, headers: { cookie } });
+  const set = r.headers['set-cookie'];
+  if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+  return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+};
+let env: any;
+const drain = async () => { for (let i = 0; i < 40 && (await workOnce(ctx)) > 0; i++); };
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  const plan = (await call('GET', '/api/plans')).body[0];
+  const c = await call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
+  env = (await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Blog', runtime_pack: 'php', mode: 'files' })).body.environment;
+  await drain();
+  await call('PUT', `/api/environments/${env.id}/domains`, { domains: ['atelier.ci', 'www.atelier.ci'], redeploy: false });
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('règles web → middlewares Traefik', () => {
+  it('par défaut : HTTPS forcé, rien d\'autre', () => {
+    expect(traefikMiddlewares('blog', ['atelier.ci'], defaultWebRules()).chain).toEqual(['gsm-blog-https']);
+  });
+  it('domaine canonique, redirections, IP autorisées, mot de passe', () => {
+    const r = webRulesSchema.parse({ hsts: true, canonical: 'apex', ip_allow: ['203.0.113.0/24'], redirects: [{ from: '/ancienne-page', to: '/nouvelle', code: 301 }, { from: '/promo', to: 'https://boutique.ci/soldes', code: 302 }],
+      basic_auth: { enabled: true, users: [{ user: 'client', hash: '$2b$10$abcdefghijklmnopqrstuv' }] } });
+    const { labels, chain } = traefikMiddlewares('blog', ['atelier.ci', 'www.atelier.ci', 'blog.preview.localhost'], r);
+    expect(chain).toEqual(['gsm-blog-ipallow', 'gsm-blog-auth', 'gsm-blog-https', 'gsm-blog-hsts', 'gsm-blog-canonical', 'gsm-blog-r1', 'gsm-blog-r2']);
+    expect(labels['traefik.http.middlewares.gsm-blog-canonical.redirectregex.regex']).toBe('^https?://www\\.(atelier\\.ci)(.*)');
+    expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.regex']).toBe('^https?://([^/]+)/ancienne-page/?$');
+    expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.replacement']).toBe('https://${1}/nouvelle');
+    expect(labels['traefik.http.middlewares.gsm-blog-r2.redirectregex.permanent']).toBe('false');
+    expect(labels['traefik.http.middlewares.gsm-blog-ipallow.ipallowlist.sourcerange']).toBe('203.0.113.0/24');
+  });
+  it('refuse les entrées invalides', () => {
+    expect(webRulesSchema.safeParse({ ip_allow: ['999.1.1.1'] }).success).toBe(false);
+    expect(webRulesSchema.safeParse({ redirects: [{ from: 'sans-slash', to: '/x' }] }).success).toBe(false);
+    expect(webRulesSchema.safeParse({ redirects: [{ from: '/a', to: 'javascript:alert(1)' }] }).success).toBe(false);
+  });
+});
+
+describe('API des règles web', () => {
+  it('enregistre, hache les mots de passe (jamais renvoyés) et redéploie avec les middlewares', async () => {
+    const r = await call('PUT', `/api/environments/${env.id}/web-rules`, {
+      rules: { force_https: true, canonical: 'www', redirects: [{ from: '/contact.html', to: '/contact', code: 301 }], basic_auth: { enabled: true } },
+      users: [{ user: 'recette', password: 'mot-de-passe-recette' }],
+    });
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.body)).not.toContain('$2');
+    expect(r.body.rules.basic_auth.users).toEqual([{ user: 'recette' }]);
+    const stored = (await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules;
+    expect(await bcrypt.compare('mot-de-passe-recette', stored.basic_auth.users[0].hash)).toBe(true);
+    await drain();
+    const spec = [...orch.deployments.values()].at(-1)!.spec!;
+    expect(spec.middlewares!.chain).toEqual(['gsm-' + env.slug + '-auth', 'gsm-' + env.slug + '-https', 'gsm-' + env.slug + '-canonical', 'gsm-' + env.slug + '-r1']);
+  });
+  it('garde le mot de passe existant si non redonné ; exige un mot de passe pour un nouvel utilisateur', async () => {
+    const before = (await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash;
+    await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { basic_auth: { enabled: true } }, users: [{ user: 'recette' }], redeploy: false });
+    expect((await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash).toBe(before);
+    expect((await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { basic_auth: { enabled: true } }, users: [{ user: 'nouveau' }] })).status).toBe(422);
+    expect((await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { basic_auth: { enabled: true } }, users: [] })).status).toBe(422);
+    expect((await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { ip_allow: ['10.0.0.300'] } })).status).toBe(422);
+  });
+});

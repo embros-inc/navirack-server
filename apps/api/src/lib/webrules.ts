@@ -1,0 +1,62 @@
+/**
+ * Web rules of an environment (HTTPS, HSTS, canonical host, redirects, IP allow-list, password protection)
+ * and their translation into Traefik middleware labels, applied by the engine at the next deployment.
+ * [P-1] Label names follow Traefik v3 (ipAllowList; v2 used ipWhiteList); attaching the middlewares to the
+ * routers Coolify generates is done by the orchestrator and must be checked on the target Coolify version.
+ */
+import { z } from 'zod';
+
+const cidr = z.string().trim().refine((s) => {
+  const m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/);
+  if (m) return m.slice(1, 5).every((x) => Number(x) <= 255) && (m[5] === undefined || Number(m[5]) <= 32);
+  return /^[0-9a-f:]+(?:\/\d{1,3})?$/i.test(s) && s.includes(':');
+}, 'Adresse IP ou plage CIDR invalide');
+
+export const webRulesSchema = z.object({
+  force_https: z.boolean().default(true),
+  hsts: z.boolean().default(false),
+  canonical: z.enum(['none', 'www', 'apex']).default('none'),
+  redirects: z.array(z.object({
+    from: z.string().trim().regex(/^\/[^\s?#]*$/, 'Chemin source : commence par / , sans espace ni ?'),
+    to: z.string().trim().min(1).max(2000).refine((t) => t.startsWith('/') || /^https?:\/\/[^\s]+$/.test(t), 'Destination : chemin (/…) ou adresse https://…'),
+    code: z.union([z.literal(301), z.literal(302)]).default(301),
+  })).max(200).default([]),
+  ip_allow: z.array(cidr).max(100).default([]),
+  basic_auth: z.object({
+    enabled: z.boolean().default(false),
+    users: z.array(z.object({ user: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/), hash: z.string().startsWith('$2') })).max(50).default([]),
+  }).default({ enabled: false, users: [] }),
+});
+export type WebRules = z.infer<typeof webRulesSchema>;
+export const defaultWebRules = (): WebRules => webRulesSchema.parse({});
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Traefik labels for the environment's middlewares, plus the ordered middleware chain to attach to its routers. */
+export function traefikMiddlewares(slug: string, domains: string[], r: WebRules): { labels: Record<string, string>; chain: string[] } {
+  const labels: Record<string, string> = {};
+  const chain: string[] = [];
+  const mw = (name: string, kv: Record<string, string>) => {
+    const id = `gsm-${slug}-${name}`;
+    for (const [k, v] of Object.entries(kv)) labels[`traefik.http.middlewares.${id}.${k}`] = v;
+    chain.push(id);
+  };
+  const real = domains.filter((d) => !d.endsWith('.localhost'));
+  if (r.ip_allow.length) mw('ipallow', { 'ipallowlist.sourcerange': r.ip_allow.join(',') });
+  if (r.basic_auth.enabled && r.basic_auth.users.length) {
+    mw('auth', { 'basicauth.users': r.basic_auth.users.map((u) => `${u.user}:${u.hash}`).join(','), 'basicauth.realm': 'Acces restreint' });
+  }
+  if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
+  if (r.hsts) mw('hsts', { 'headers.stsseconds': '31536000', 'headers.stsincludesubdomains': 'false' });
+  if (r.canonical !== 'none' && real.length) {
+    const apex = [...new Set(real.map((d) => d.replace(/^www\./, '')))];
+    const alt = apex.map(esc).join('|');
+    if (r.canonical === 'apex') mw('canonical', { 'redirectregex.regex': `^https?://www\\.(${alt})(.*)`, 'redirectregex.replacement': 'https://${1}${2}', 'redirectregex.permanent': 'true' });
+    else mw('canonical', { 'redirectregex.regex': `^https?://(${alt})(.*)`, 'redirectregex.replacement': 'https://www.${1}${2}', 'redirectregex.permanent': 'true' });
+  }
+  r.redirects.forEach((x, i) => {
+    const target = x.to.startsWith('/') ? `https://\${1}${x.to}` : x.to;
+    mw(`r${i + 1}`, { 'redirectregex.regex': `^https?://([^/]+)${esc(x.from)}/?$`, 'redirectregex.replacement': target, 'redirectregex.permanent': String(x.code === 301) });
+  });
+  return { labels, chain };
+}

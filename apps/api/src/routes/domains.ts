@@ -10,6 +10,8 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
+import bcrypt from 'bcryptjs';
+import { traefikMiddlewares, webRulesSchema, type WebRules } from '../lib/webrules.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -105,6 +107,46 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
       details: { set: Object.keys(b.set), removed: b.remove } }); // names only, never values
     const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Variables modifiées') : null;
     return { ok: true, deploymentId };
+  });
+
+  // ---------------------------------------------------------------- web rules
+  const publicRules = (r: WebRules) => ({ ...r, basic_auth: { enabled: r.basic_auth.enabled, users: r.basic_auth.users.map((u) => ({ user: u.user })) } });
+
+  app.get('/api/environments/:id/web-rules', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    const rules = webRulesSchema.parse(env.web_rules ?? {});
+    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules).chain.length };
+  });
+
+  app.put('/api/environments/:id/web-rules', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const body = z.object({
+      rules: z.record(z.string(), z.unknown()),
+      // Users: a password replaces the stored hash; without one the existing hash is kept.
+      users: z.array(z.object({ user: z.string(), password: z.string().max(200).optional() })).max(50).default([]),
+      redeploy: z.boolean().default(true),
+    }).parse(req.body);
+    const current = webRulesSchema.parse(env.web_rules ?? {});
+    const users = [];
+    for (const u of body.users) {
+      const kept = current.basic_auth.users.find((x) => x.user === u.user);
+      if (u.password) {
+        if (u.password.length < 8) throw new HttpError(422, `Mot de passe de ${u.user} : 8 caractères minimum`);
+        users.push({ user: u.user, hash: await bcrypt.hash(u.password, 10) });
+      } else if (kept) users.push(kept);
+      else throw new HttpError(422, `Mot de passe requis pour ${u.user}`);
+    }
+    const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users } });
+    if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+    const rules = parsed.data;
+    if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, 'Ajoutez au moins un utilisateur pour protéger le site par mot de passe');
+    await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.web_rules',
+      details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled } });
+    const deploymentId = body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Règles web modifiées') : null;
+    return { rules: publicRules(rules), deploymentId };
   });
 
   // ---------------------------------------------------------------- automatic sleep

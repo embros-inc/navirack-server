@@ -496,3 +496,6 @@ CREATE OR REPLACE VIEW gsm_mail_emails AS
 CREATE OR REPLACE VIEW gsm_mail_group_members AS
   SELECT m.address AS name, a.address AS member_of
     FROM mail_aliases a JOIN mailboxes m ON m.id = ANY (a.mailbox_ids) WHERE cardinality(a.mailbox_ids) > 1;
+
+-- v6: web rules per environment (HTTPS, HSTS, canonical host, redirects, IP allow-list, password protection)
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS web_rules JSONB NOT NULL DEFAULT '{}'::jsonb;

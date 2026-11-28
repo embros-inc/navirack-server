@@ -14,6 +14,8 @@ export interface DeploySpec {
   git?: { repo: string; ref: string } | null;
   limits: { cpu: number; memoryMb: number };
   sleepAfterMin: number | null;
+  /** Traefik middlewares built from the environment's web rules (see lib/webrules.ts). */
+  middlewares?: { labels: Record<string, string>; chain: string[] };
 }
 
 export interface DeployHandle { resourceRef: string; deploymentRef: string }
@@ -123,6 +125,12 @@ export class CoolifyOrchestrator implements Orchestrator {
       resourceRef = created.uuid;
     } else {
       await this.call('PATCH', `/applications/${resourceRef}`, { dockerfile: spec.dockerfile, domains: spec.domains.map((d) => `https://${d}`).join(',') });
+    }
+    if (spec.middlewares?.chain.length) {
+      // [P-1] Custom labels: Coolify renders them into a compose file, hence $ doubled. The field name, its
+      // encoding, and how the chain is attached to the routers Coolify names itself must be checked.
+      const lines = Object.entries(spec.middlewares.labels).map(([k, v]) => `${k}=${v.replace(/\$/g, '$$$$')}`);
+      await this.call('PATCH', `/applications/${resourceRef}`, { custom_labels: Buffer.from(lines.join('\n')).toString('base64') });
     }
     if (Object.keys(spec.env).length) {
       await this.call('PATCH', `/applications/${resourceRef}/envs/bulk`, { data: Object.entries(spec.env).map(([key, value]) => ({ key, value })) });

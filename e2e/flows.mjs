@@ -117,6 +117,15 @@ try {
   await page.fill('#new-domain', 'HTTPS://Boulangerie-Kouadio.ci/'); await page.click('form button:has-text("Ajouter")');
   await toast('Domaines enregistrés'); await page.waitForSelector('text=boulangerie-kouadio.ci');
   await page.waitForSelector('text=Aucun enregistrement DNS', { timeout: 20000 }); await shot('domains'); ok('ajout d\'un domaine (normalisé), état DNS, redéploiement');
+  step = 'web rules';
+  await page.selectOption('#canonical', 'apex');
+  await page.click('button:has-text("Ajouter une redirection")'); await page.fill('[aria-label="Ancienne adresse"]', '/ancien-catalogue'); await page.fill('[aria-label="Nouvelle adresse"]', '/catalogue');
+  await page.fill('#ip-allow', '999.0.0.1'); await page.click('button:has-text("Enregistrer et appliquer")'); await page.waitForSelector('text=Adresse IP ou plage CIDR invalide');
+  await page.fill('#ip-allow', '');
+  await page.check('text=Protéger le site par un mot de passe'); await page.fill('[aria-label="Identifiant"]', 'recette'); await page.fill('[aria-label="Mot de passe"]', 'mot-de-passe-recette');
+  await page.click('button:has-text("Enregistrer et appliquer")'); await toast('Règles enregistrées');
+  await page.reload(); await page.waitForSelector('[aria-label="Mot de passe"][placeholder="inchangé"]');
+  await shot('web-rules'); ok('règles web : adresse principale, redirection, IP refusée si invalide, mot de passe (jamais réaffiché)');
   step = 'variables';
   await page.goto(B + '/environments/1/variables'); await page.waitForSelector('text=Variables d\'environnement');
   await page.fill('#var-key', 'stripe key'); await page.fill('#var-val', 'sk_live_123');

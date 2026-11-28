@@ -1,3 +1,4 @@
+import { traefikMiddlewares, webRulesSchema } from '../lib/webrules.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
 import { planOf } from '../app-context.js';
@@ -185,6 +186,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
           env: art.env, files: art.iniFile ? [art.iniFile] : [], domains: env.domains ?? [],
           git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
+          middlewares: traefikMiddlewares(env.slug, env.domains ?? [], webRulesSchema.parse(env.web_rules ?? {})),
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: imageTag });

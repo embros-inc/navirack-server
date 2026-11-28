@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CheckCircle2, CircleAlert, CircleDashed, ExternalLink, Lock, Plus, Trash2 } from 'lucide-react';
 import { api, get, queryClient } from '../api';
@@ -59,6 +59,7 @@ export function DomainsTab({ envId }: { envId: number }) {
           </form>
         )}
         <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? 'Vérification…' : 'Revérifier le DNS'}</button>
+        <WebRulesSection envId={envId} />
       </div>
       <aside className="card h-fit p-4 text-sm">
         <h3 className="mb-2 font-semibold">Faire pointer un domaine</h3>
@@ -155,5 +156,83 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
         )}
       </section>
     </div>
+  );
+}
+
+type Redirect = { from: string; to: string; code: 301 | 302 };
+export function WebRulesSection({ envId }: { envId: number }) {
+  const can = useCan();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['env', envId, 'web-rules'], queryFn: () => get(`/environments/${envId}/web-rules`) });
+  const [f, setF] = useState<any>(null);
+  const [ips, setIps] = useState('');
+  const [users, setUsers] = useState<{ user: string; password: string; existing: boolean }[]>([]);
+  useEffect(() => {
+    if (!q.data) return;
+    setF(q.data.rules); setIps(q.data.rules.ip_allow.join('\n'));
+    setUsers(q.data.rules.basic_auth.users.map((u: any) => ({ user: u.user, password: '', existing: true })));
+  }, [q.data]);
+  const save = useMutation({
+    mutationFn: () => api('PUT', `/environments/${envId}/web-rules`, {
+      rules: { ...f, ip_allow: ips.split(/[\s,]+/).filter(Boolean) },
+      users: users.filter((u) => u.user.trim()).map((u) => ({ user: u.user.trim(), ...(u.password ? { password: u.password } : {}) })),
+    }),
+    onSuccess: (r: any) => { toast(r.deploymentId ? 'Règles enregistrées, redéploiement lancé' : 'Règles enregistrées'); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
+  });
+  if (!f) return <Loading error={q.error} />;
+  const ro = !can('settings');
+  const setR = (i: number, patch: Partial<Redirect>) => setF({ ...f, redirects: f.redirects.map((r: Redirect, j: number) => (j === i ? { ...r, ...patch } : r)) });
+  return (
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+      <section className="card space-y-3 p-4">
+        <h3 className="text-sm font-semibold">HTTPS et redirections</h3>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.force_https} onChange={(e) => setF({ ...f, force_https: e.target.checked })} />Forcer HTTPS (http:// redirigé vers https://)</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.hsts} onChange={(e) => setF({ ...f, hsts: e.target.checked })} />HSTS : les navigateurs n'utiliseront plus que HTTPS pendant un an <span className="text-xs text-stone-500">(à n'activer qu'une fois HTTPS fiable)</span></label>
+        <div><label className="label" htmlFor="canonical">Adresse principale</label>
+          <select id="canonical" className="input max-w-md" disabled={ro} value={f.canonical} onChange={(e) => setF({ ...f, canonical: e.target.value })}>
+            <option value="none">Aucune redirection entre www et sans www</option>
+            <option value="apex">Sans www (www.exemple.ci → exemple.ci)</option>
+            <option value="www">Avec www (exemple.ci → www.exemple.ci)</option>
+          </select></div>
+        <div>
+          <div className="label">Redirections de pages</div>
+          {f.redirects.length === 0 && <p className="text-xs text-stone-500">Aucune. Utile après une refonte pour conserver le référencement des anciennes adresses.</p>}
+          <div className="space-y-2">
+            {f.redirects.map((r: Redirect, i: number) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <input aria-label="Ancienne adresse" className="input basis-48 flex-1 font-mono text-xs" placeholder="/ancienne-page" disabled={ro} value={r.from} onChange={(e) => setR(i, { from: e.target.value })} />
+                <span className="text-stone-400">→</span>
+                <input aria-label="Nouvelle adresse" className="input basis-56 flex-1 font-mono text-xs" placeholder="/nouvelle-page ou https://…" disabled={ro} value={r.to} onChange={(e) => setR(i, { to: e.target.value })} />
+                <select aria-label="Type de redirection" className="input w-36" disabled={ro} value={r.code} onChange={(e) => setR(i, { code: Number(e.target.value) as 301 | 302 })}>
+                  <option value={301}>301 définitive</option><option value={302}>302 temporaire</option>
+                </select>
+                {!ro && <button type="button" className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label="Retirer la redirection" onClick={() => setF({ ...f, redirects: f.redirects.filter((_: unknown, j: number) => j !== i) })}><Trash2 className="h-4 w-4" /></button>}
+              </div>
+            ))}
+          </div>
+          {!ro && <button type="button" className="btn-ghost mt-2" onClick={() => setF({ ...f, redirects: [...f.redirects, { from: '', to: '', code: 301 }] })}><Plus className="h-4 w-4" />Ajouter une redirection</button>}
+        </div>
+      </section>
+      <section className="card space-y-3 p-4">
+        <h3 className="text-sm font-semibold">Protection de l'accès</h3>
+        <div><label className="label" htmlFor="ip-allow">N'autoriser que ces adresses IP <span className="font-normal text-stone-500">(vide = tout le monde ; une par ligne, plages CIDR acceptées)</span></label>
+          <textarea id="ip-allow" rows={2} className="input font-mono text-xs" placeholder="203.0.113.10&#10;198.51.100.0/24" disabled={ro} value={ips} onChange={(e) => setIps(e.target.value)} /></div>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.basic_auth.enabled} onChange={(e) => { setF({ ...f, basic_auth: { ...f.basic_auth, enabled: e.target.checked } }); if (e.target.checked && !users.length) setUsers([{ user: '', password: '', existing: false }]); }} />Protéger le site par un mot de passe (pratique pour une préproduction)</label>
+        {f.basic_auth.enabled && (
+          <div className="space-y-2">
+            {users.map((u, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <input aria-label="Identifiant" className="input basis-40 flex-1" placeholder="identifiant" disabled={ro || u.existing} value={u.user} onChange={(e) => setUsers(users.map((x, j) => (j === i ? { ...x, user: e.target.value } : x)))} />
+                <input aria-label="Mot de passe" className="input basis-48 flex-1" type="password" autoComplete="new-password" placeholder={u.existing ? 'inchangé' : 'mot de passe (8 car. min.)'} disabled={ro} value={u.password} onChange={(e) => setUsers(users.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))} />
+                {!ro && <button type="button" className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label="Retirer l'utilisateur" onClick={() => setUsers(users.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>}
+              </div>
+            ))}
+            {!ro && <button type="button" className="btn-ghost" onClick={() => setUsers([...users, { user: '', password: '', existing: false }])}><Plus className="h-4 w-4" />Ajouter un utilisateur</button>}
+          </div>
+        )}
+      </section>
+      <ErrorBox error={save.error} />
+      {!ro && <div className="flex justify-end"><button className="btn-primary" disabled={save.isPending}>{save.isPending ? 'Enregistrement…' : 'Enregistrer et appliquer'}</button></div>}
+    </form>
   );
 }
