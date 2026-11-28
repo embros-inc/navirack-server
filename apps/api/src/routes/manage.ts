@@ -167,4 +167,37 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     await audit(db, { ...auditFor(a, req.ip), clientId: site.client_id, action: 'site.deleted', details: { name: site.name, finalSnapshots: snapshots } });
     return { ok: true, finalSnapshots: snapshots };
   });
+
+  // ------------------------------------------------------------------ transfer a site to another client (staff)
+  app.post('/api/sites/:id/transfer', async (req) => {
+    const a = me(req);
+    if (!isStaff(a)) throw forbidden();
+    const site = (await db.query(`SELECT s.*, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id=$1`, [id.parse((req.params as { id: string }).id)])).rows[0];
+    if (!site) throw notFound('Site');
+    const b = z.object({ client_id: z.number().int().positive(), confirm: z.string() }).parse(req.body ?? {});
+    if (b.confirm !== site.name) throw new HttpError(422, `Saisissez « ${site.name} » pour confirmer`);
+    if (b.client_id === site.client_id) throw new HttpError(422, 'Le site appartient déjà à ce client');
+    const target = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
+    if (!target) throw notFound('Client');
+    if (target.status !== 'active') throw new HttpError(409, 'Le client destinataire est suspendu');
+    const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [target.id])).rows[0].n;
+    if (count >= target.max_sites) throw new HttpError(409, `Le forfait du client destinataire est plein (${target.max_sites} sites)`);
+    if ((await db.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [target.id, site.slug])).rows.length) throw new HttpError(409, 'Le client destinataire a déjà un site portant ce nom');
+    if ((await db.query(`SELECT 1 FROM operations o JOIN environments e ON e.id=o.environment_id WHERE e.site_id=$1 AND o.status IN ('queued','running')`, [site.id])).rows.length) throw new HttpError(409, 'Une opération est en cours sur ce site');
+    // Mail domains belong to the client: a domain served by this site and used for mailboxes must be moved first.
+    const mail = (await db.query(`SELECT d.domain FROM mail_domains d, environments e WHERE e.site_id=$1 AND d.client_id=$2
+                                   AND (e.domains ? d.domain OR e.domains ? ('www.' || d.domain))`, [site.id, site.client_id])).rows;
+    if (mail.length) throw new HttpError(409, `La messagerie de ${mail.map((m: any) => m.domain).join(', ')} appartient à l'ancien client : supprimez ou recréez ce domaine de messagerie d'abord`);
+    const removed = await db.tx(async (q) => {
+      const r = await q.query(`DELETE FROM site_permissions WHERE site_id=$1 RETURNING user_id`, [site.id]);
+      await q.query(`UPDATE sites SET client_id=$2 WHERE id=$1`, [site.id, target.id]);
+      const details = { site: site.name, from: site.client_name, to: target.name, collaborator_access_removed: r.rows.length };
+      await audit(q, { ...auditFor(a, req.ip), clientId: site.client_id, action: 'site.transferred_out', details });
+      await audit(q, { ...auditFor(a, req.ip), clientId: target.id, action: 'site.transferred_in', details });
+      return r.rows.length;
+    });
+    const owners = (await db.query(`SELECT email, client_id FROM users WHERE client_id = ANY($1) AND client_role='owner' AND NOT disabled`, [[site.client_id, target.id]])).rows;
+    for (const o of owners) await queueMail(db, o.email, 'site.transferred', { site: site.name, from: site.client_name, to: target.name, incoming: o.client_id === target.id });
+    return { ok: true, collaborator_access_removed: removed };
+  });
 }

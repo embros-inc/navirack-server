@@ -270,6 +270,12 @@ try {
     const envUrl = page.url().replace(/\/deployments\/.*/, '');
     await page.goto(envUrl); await page.waitForSelector('main a:has-text("WordPress")', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
   ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, onglet WordPress');
+  step = 'transfer';
+  await page.goto(B + '/sites'); await page.click('a:has-text("Blog Kouadio")'); await page.click('button:has-text("Transférer…")');
+  await page.selectOption('#transfer-client', { label: 'Garage Bamba' }); await page.fill('#confirm-name', 'Blog Kouadio'); await shot('transfer');
+  await page.click('.fixed button:has-text("Transférer")'); await toast('Site transféré');
+  await page.waitForSelector('main >> text=Garage Bamba ·');
+  ok('transfert d\'un site vers un autre client (confirmation par le nom)');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');

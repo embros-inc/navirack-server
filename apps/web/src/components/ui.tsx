@@ -143,19 +143,20 @@ export function Tabs({ children }: { children: ReactNode }) {
 }
 
 /** Destructive action confirmed by typing a name (GitHub-style). */
-export function ConfirmByName({ open, onClose, title, name, description, action, pending, error, onConfirm }: {
+export function ConfirmByName({ open, onClose, title, name, description, action, pending, error, onConfirm, ready = true, pendingLabel = 'Suppression…' }: {
   open: boolean; onClose: () => void; title: string; name: string; description: ReactNode; action: string; pending?: boolean; error?: unknown; onConfirm: () => void;
+  /** Extra condition (e.g. a choice made in the description). */ ready?: boolean; pendingLabel?: string;
 }) {
   const [typed, setTyped] = useState('');
   return (
     <Modal open={open} onClose={() => { setTyped(''); onClose(); }} title={title}>
-      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (typed === name) onConfirm(); }}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (typed === name && ready) onConfirm(); }}>
         <div className="text-sm text-stone-600">{description}</div>
         <div><label className="label" htmlFor="confirm-name">Pour confirmer, saisissez <b className="font-mono text-stone-800">{name}</b></label>
           <input id="confirm-name" className="input" autoComplete="off" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></div>
         <ErrorBox error={error} />
         <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={typed !== name || pending}>{pending ? 'Suppression…' : action}</button></div>
+          <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
       </form>
     </Modal>
   );

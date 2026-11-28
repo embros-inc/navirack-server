@@ -182,6 +182,16 @@ export function SitePage() {
     mutationFn: () => api('DELETE', `/sites/${id}`, { confirm: q.data.name }),
     onSuccess: () => { toast('Site supprimé. Une sauvegarde finale a été conservée.'); queryClient.invalidateQueries({ queryKey: ['sites'] }); nav('/sites'); },
   });
+  const [moving, setMoving] = useState(false);
+  const [target, setTarget] = useState('');
+  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: moving && isStaff(me) });
+  const move = useMutation<any>({
+    mutationFn: () => post(`/sites/${id}/transfer`, { client_id: Number(target), confirm: q.data.name }),
+    onSuccess: (r) => {
+      toast(`Site transféré${r.collaborator_access_removed ? ` (${r.collaborator_access_removed} accès collaborateur retiré(s))` : ''}`);
+      setMoving(false); setTarget(''); queryClient.invalidateQueries({ queryKey: ['site', Number(id)] }); queryClient.invalidateQueries({ queryKey: ['sites'] });
+    },
+  });
   if (!q.data) return <Loading error={q.error} />;
   const canDelete = isStaff(me) || me.clientRole === 'owner';
   return (
@@ -201,6 +211,17 @@ export function SitePage() {
         </form>
       </div>
       <div className="mt-3"><ErrorBox error={addEnv.error} /></div>
+      {isStaff(me) && <DangerZone title="Transférer à un autre client" text="Le site passe avec ses environnements, domaines, sauvegardes et historique. Les accès des collaborateurs de l'ancien client sont retirés." action="Transférer…" onClick={() => setMoving(true)} />}
+      <ConfirmByName open={moving} onClose={() => { setMoving(false); setTarget(''); }} title="Transférer le site" name={q.data.name} action="Transférer" pendingLabel="Transfert…" ready={!!target}
+        description={<>
+          <p className="mb-3">Actuellement chez <b>{q.data.client_name}</b>. Les deux propriétaires seront prévenus par e-mail.</p>
+          <label className="label" htmlFor="transfer-client">Nouveau client</label>
+          <select id="transfer-client" className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">Choisir…</option>
+            {clients.data?.filter((c: any) => c.id !== q.data.client_id).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </>}
+        pending={move.isPending} error={move.error} onConfirm={() => move.mutate()} />
       {canDelete && <DangerZone title="Supprimer le site" text="Tous ses environnements, fichiers et bases sont supprimés. Une sauvegarde finale de chacun est conservée." action="Supprimer le site" onClick={() => setDeleting(true)} />}
       <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer le site" name={q.data.name} action="Supprimer définitivement"
         description={<>Les {q.data.environments.length} environnement(s) de <b>{q.data.name}</b> seront arrêtés et supprimés après une sauvegarde finale.</>}
