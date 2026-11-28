@@ -2,11 +2,11 @@ import { traefikMiddlewares, webRulesSchema } from '../lib/webrules.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
 import { planOf } from '../app-context.js';
-import { audit, HttpError, maskSecrets } from '../lib/core.js';
+import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -106,6 +106,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
     case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
+    case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -286,6 +287,31 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
   await matchFindings(ctx, [env.id]);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.updated',
     details: { items: todo.map((u) => `${u.type}:${u.slug} ${u.current} → ${u.latest}`), trigger: p.trigger ?? 'manual' } });
+}
+
+/**
+ * One-click application install (WordPress) into a new PHP environment. The administrator password
+ * travels encrypted in the operation payload and is erased from it once the run ends, success or not.
+ */
+async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
+  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; password_enc?: string };
+  try {
+    if (!p.password_enc) throw new Error('mot de passe administrateur absent (opération déjà exécutée)');
+    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    if (!dbRow) throw new Error('aucune base de données pour cet environnement');
+    const host = (env.domains as string[])[0];
+    const { version } = await ctx.agent.installApp(env.slug, {
+      app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email,
+      adminPassword: decryptSecret(ctx.cfg.appKey, p.password_enc),
+      db: { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
+    });
+    const { refreshInventory, matchFindings } = await import('./security.js');
+    await refreshInventory(ctx, env);
+    await matchFindings(ctx, [env.id]);
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'app.installed', details: { app: p.app, version, admin_user: p.admin_user } });
+  } finally {
+    await ctx.db.query(`UPDATE operations SET payload = payload - 'password_enc' WHERE id=$1`, [op.id]);
+  }
 }
 
 /**

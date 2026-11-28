@@ -59,6 +59,17 @@ export interface Agent {
   wpAdmins(envSlug: string): Promise<{ login: string; email: string }[]>;
   /** WP-CLI: `wp user update <login> --user_pass=<password> --skip-email`. */
   wpSetPassword(envSlug: string, login: string, password: string): Promise<void>;
+  /** [P-1] One-click install into the empty web root, as the site user, with WP-CLI:
+   *  `wp core download --locale=<locale>` · `wp config create --dbhost --dbname --dbuser --dbpass` ·
+   *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
+   *  Refuses when the web root already contains a site. */
+  installApp(envSlug: string, spec: AppInstallSpec): Promise<{ version: string }>;
+}
+
+export interface AppInstallSpec {
+  app: 'wordpress'; url: string; title: string; locale: string;
+  adminUser: string; adminEmail: string; adminPassword: string;
+  db: { host: string; name: string; user: string; password: string };
 }
 
 const enoent = (p: string) => Object.assign(new Error(`introuvable : ${p}`), { code: 'ENOENT' });
@@ -161,6 +172,16 @@ export class FakeAgent implements Agent {
   }
   async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
   async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
+  installs: { envSlug: string; spec: AppInstallSpec }[] = [];
+  async installApp(envSlug: string, spec: AppInstallSpec) {
+    if (this.installs.some((i) => i.envSlug === envSlug)) throw new Error('Un site est déjà installé à la racine');
+    const version = this.latest.get('core:wordpress') ?? '6.8.3';
+    this.installs.push({ envSlug, spec });
+    this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db.name}');\n$table_prefix = 'wp_';\n`), true);
+    this.inventory.set(envSlug, [{ type: 'core', slug: 'wordpress', version, active: true }, { type: 'theme', slug: 'twentytwentyfive', version: '1.2', active: true }]);
+    this.passwords.set(`${envSlug}:${spec.adminUser}`, spec.adminPassword);
+    return { version };
+  }
   async wpRepairCore(envSlug: string) {
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !/^(wp-admin|wp-includes)\//.test(d.path)));
   }

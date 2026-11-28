@@ -127,7 +127,7 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">Opérations récentes</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration', scan: 'Analyse de sécurité', 'security-fix': 'Correctif de sécurité', sync: 'Copie d\'environnement' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: 'Déploiement', start: 'Démarrage', stop: 'Arrêt', restart: 'Redémarrage', backup: 'Sauvegarde', restore: 'Restauration', scan: 'Analyse de sécurité', 'security-fix': 'Correctif de sécurité', sync: 'Copie d\'environnement', 'wp-update': 'Mise à jour WordPress', 'app-install': 'Installation de WordPress' } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
           ))}
         </ul>
       </div>

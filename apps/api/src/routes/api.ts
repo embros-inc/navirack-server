@@ -260,10 +260,16 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
       domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
       git_repo: z.string().url().optional(), git_branch: z.string().optional(),
+      app: z.object({
+        kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
+        admin_user: z.string().regex(/^[a-z0-9._-]{3,40}$/i, 'Identifiant : 3 à 40 lettres, chiffres, . _ -').refine((u) => u.toLowerCase() !== 'admin', 'L\'identifiant « admin » est le premier essayé par les robots : choisissez-en un autre'),
+        locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
+      }).optional(),
     }), req.body);
     if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
     const pack = ctx.packs.get(b.runtime_pack);
     if (!pack) throw new HttpError(422, 'Technologie inconnue');
+    if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
     if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
     if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
     const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
@@ -283,6 +289,13 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
       domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
     });
+    if (b.app) {
+      // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
+      const password = randomPassword(20);
+      await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user,
+        admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
+      return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/` } };
+    }
     return { site, environment: env };
   });
 

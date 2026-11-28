@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
-import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
+import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 
 export function SitesPage() {
@@ -56,6 +56,10 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
   const pack = catalog.data?.find((p: any) => p.id === f.runtime_pack);
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
+  const [wp, setWp] = useState({ on: false, title: '', admin_user: '', admin_email: '', locale: 'fr_FR' });
+  const canWp = f.runtime_pack === 'php' && f.mode === 'files';
+  const [created, setCreated] = useState<any>(null);
+  const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
   const m = useMutation({
     mutationFn: () => post('/sites', {
       client_id: isStaff(me) ? Number(f.client_id) : me.clientId,
@@ -63,14 +67,21 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
       runtime_branch: f.runtime_branch || undefined, runtime_variant: f.runtime_variant || undefined,
       preset: f.preset || undefined, domain: f.domain || undefined,
       git_repo: f.mode === 'git' ? f.git_repo : undefined, git_branch: f.mode === 'git' ? f.git_branch : undefined,
+      app: canWp && wp.on ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
     }),
     onSuccess: (r: any) => {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       toast('Site créé : premier déploiement lancé');
-      onClose();
-      nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`);
+      if (r.app) setCreated(r); else goToDeployment(r);
     },
   });
+  if (created) return (
+    <Modal open={open} onClose={() => goToDeployment(created)} title="WordPress en cours d'installation">
+      <p className="mb-3 text-sm text-stone-600">L'installation démarre juste après le premier déploiement. Connectez-vous ensuite sur <span className="font-mono text-xs">{created.app.admin_url}</span> avec l'identifiant <strong>{created.app.admin_user}</strong>.</p>
+      <SecretOnce label={`Mot de passe de ${created.app.admin_user}`} value={created.app.admin_password} />
+      <div className="flex justify-end pt-4"><button className="btn-primary" onClick={() => goToDeployment(created)}>J'ai noté le mot de passe — suivre le déploiement</button></div>
+    </Modal>
+  );
   return (
     <Modal open={open} onClose={onClose} title="Nouveau site">
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
@@ -125,6 +136,23 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2"><label className="label">Dépôt Git (URL)</label><input className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
             <div><label className="label">Branche</label><input className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
+          </div>
+        )}
+        {canWp && (
+          <div className="rounded-md border border-stone-200 p-3">
+            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => setWp((w) => ({ ...w, on: e.target.checked }))} /> Installer WordPress (dernière version)</label>
+            {wp.on && (
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">Titre du site</label><input id="wp-title" className="input" placeholder={f.name || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
+                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{3,40}" title="3 à 40 lettres, chiffres, . _ - (pas « admin »)" /></div>
+                <div><label className="label" htmlFor="wp-email">E-mail administrateur</label><input id="wp-email" className="input" type="email" value={wp.admin_email} onChange={(e) => setWp((w) => ({ ...w, admin_email: e.target.value }))} required /></div>
+                <div><label className="label" htmlFor="wp-locale">Langue</label>
+                  <select id="wp-locale" className="input" value={wp.locale} onChange={(e) => setWp((w) => ({ ...w, locale: e.target.value }))}>
+                    <option value="fr_FR">Français</option><option value="en_US">English</option><option value="es_ES">Español</option><option value="de_DE">Deutsch</option><option value="pt_PT">Português</option><option value="it_IT">Italiano</option>
+                  </select></div>
+                <p className="text-xs text-stone-500 sm:col-span-2 sm:self-end">Un mot de passe fort est généré et affiché une seule fois.</p>
+              </div>
+            )}
           </div>
         )}
         <div><label className="label">Domaine (facultatif)</label><input className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>

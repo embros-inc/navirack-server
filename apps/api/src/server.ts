@@ -4,7 +4,7 @@ import fstatic from '@fastify/static';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { migrate, openDb , APP_VERSION, DowngradeError, SCHEMA_VERSION } from './db/index.js';
 import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
@@ -47,6 +47,9 @@ export interface BuildOptions {
   mailResolver?: MailResolver;
   probe?: import('./services/uptime.js').HttpProbe;
 }
+
+// Validation messages in French (they are shown as-is in the interface).
+z.config(z.locales.fr());
 
 export async function buildApp(opts: BuildOptions = {}) {
   const cfg = { ...loadConfig(), ...opts.cfg };

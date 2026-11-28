@@ -242,6 +242,23 @@ try {
   await page.click('button:has-text("Boîtes (")'); await page.click('[aria-label="Supprimer commandes@boulangerie-kouadio.ci"]');
   await page.fill('#confirm-name', 'commandes@boulangerie-kouadio.ci'); await page.click('button:has-text("Supprimer la boîte et ses messages")'); await toast('Boîte supprimée');
   ok('messagerie : domaine, boîtes (mot de passe contrôlé), liste de diffusion, DNS, suppression confirmée');
+  step = 'app-install';
+  await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
+  { const f = page.locator('form').last();
+    await f.locator('select').first().selectOption({ label: 'Boulangerie Kouadio' });
+    await f.locator('input').first().fill('Blog Kouadio');
+    await f.locator('select').nth(1).selectOption('php');
+    await page.click('button:has-text("Fichiers")');
+    await page.check('text=Installer WordPress');
+    await page.fill('#wp-user', 'admin'); await page.fill('#wp-email', 'awa@kouadio.ci');
+    await page.click('button:has-text("Créer et déployer")');
+    await page.waitForSelector('text=premier essayé par les robots');
+    await page.fill('#wp-user', 'awa.kouadio'); await page.click('button:has-text("Créer et déployer")');
+    await page.waitForSelector('text=WordPress en cours d\'installation'); await shot('app-install');
+    await page.click('button:has-text("suivre le déploiement")'); await page.waitForURL('**/deployments/**');
+    const envUrl = page.url().replace(/\/deployments\/.*/, '');
+    await page.goto(envUrl); await page.waitForSelector('main a:has-text("WordPress")', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
+  ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, onglet WordPress');
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');
