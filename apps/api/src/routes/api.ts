@@ -12,6 +12,7 @@ import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
+import { complianceEnabled } from '../services/edition.js';
 import { placeEnvironment } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 
@@ -118,7 +119,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
     const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
-    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
+    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
   });
 
   // Public: the login page shows the branding of the host name it is served on.

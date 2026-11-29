@@ -251,11 +251,13 @@ function toolContainer(acc: any) {
             image: `gsm/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
             user: acc.runtime_pack === 'node' ? 'node' : 'www-data',
             workingdir: '/workspace',
-            env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`],
+            env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`, `GSM_ENV=${acc.env_slug}`],
             labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },
           },
+          // zsh with completion (tools/Dockerfile); its history goes to a per-environment home volume, outside the web root. [P-1] shellCommand
+          shellCommand: ['/bin/zsh', '-l'],
           host: {
-            binds: [`gsm_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`],
+            binds: [`gsm_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`, `gsm_home_${acc.env_slug}:/home/gsm`],
             network_mode: `gsm_net_${acc.env_slug}`,
             readonlyrootfs: false,
             nanocpus: Math.round(Math.min(1, Number(acc.cpu_limit)) * 1e9),

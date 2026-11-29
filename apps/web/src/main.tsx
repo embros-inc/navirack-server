@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Network, ExternalLink, Puzzle, Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { HardDrive, Network, ExternalLink, Puzzle, Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -31,6 +31,7 @@ const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage'
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const ResellerPage = page(() => import('./pages/Reseller'), 'ResellerPage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
+const ServersPage = page(() => import('./pages/Servers'), 'ServersPage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
 const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
@@ -66,7 +67,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
     `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-white/10 font-medium text-white' : 'text-stone-300 hover:bg-white/5 hover:text-white'}`;
   const initials = me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const sidebar = (
-    <div className="flex h-full flex-col bg-stone-900 px-3 py-4 text-stone-100">
+    <div className="flex h-full flex-col overflow-y-auto bg-stone-900 px-3 py-4 text-stone-100">
       <div className="mb-6 flex items-center gap-2.5 px-2">
         <BrandMark b={brand} />
         <div className="min-w-0 flex-1">
@@ -94,13 +95,14 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
           <nav className="space-y-0.5">
             <NavLink to="/server" className={link}><Gauge className={ICON} />Serveur</NavLink>
+            <NavLink to="/servers" className={link}><HardDrive className={ICON} />Serveurs</NavLink>
             <NavLink to="/backups" className={link}><DatabaseBackup className={ICON} />Sauvegardes</NavLink>
             <NavLink to="/announcements" className={link}><Megaphone className={ICON} />Annonces</NavLink>
             <NavLink to="/clients" className={link}><Users className={ICON} />Clients</NavLink>
             <NavLink to="/plans" className={link}><Package className={ICON} />Forfaits</NavLink>
             <NavLink to="/catalog" className={link}><Layers className={ICON} />Catalogue</NavLink>
-            <NavLink to="/compliance" className={link}><Scale className={ICON} />Conformité</NavLink>
-            <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>
+            {me.compliance && <NavLink to="/compliance" className={link}><Scale className={ICON} />Conformité</NavLink>}
+            {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
             <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
             {modMenu.data?.map((m: any) => <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className={link({ isActive: false })}><ExternalLink className={ICON} />{m.label}</a>)}
@@ -190,7 +192,8 @@ function App() {
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/reseller" element={<ResellerPage />} />
- <Route path="/dns" element={<DnsPage />} />
+              <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
+              <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />

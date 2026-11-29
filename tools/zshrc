@@ -1,0 +1,17 @@
+# GSM terminal: completion, history search, suggestions, highlighting. The history lives in /home/gsm
+# (a per-environment volume, never inside the web root) so it survives sessions without being public.
+HISTFILE=/home/gsm/.zsh_history
+HISTSIZE=10000
+SAVEHIST=10000
+setopt APPEND_HISTORY INC_APPEND_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE HIST_REDUCE_BLANKS EXTENDED_HISTORY
+setopt AUTO_CD INTERACTIVE_COMMENTS
+autoload -Uz compinit && compinit -d /home/gsm/.zcompdump 2>/dev/null
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+bindkey '^[[A' history-beginning-search-backward
+bindkey '^[[B' history-beginning-search-forward
+for f in /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh; do [ -r "$f" ] && . "$f" && break; done
+for f in /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh; do [ -r "$f" ] && . "$f" && break; done
+PROMPT='%F{green}%n%f@%F{cyan}${GSM_ENV:-site}%f %F{yellow}%~%f %# '
+[ -n "$GSM_MOTD" ] && [ -z "$GSM_MOTD_SHOWN" ] && { print -P "%F{8}$GSM_MOTD%f"; export GSM_MOTD_SHOWN=1; }
+alias ll='ls -lah' la='ls -A'

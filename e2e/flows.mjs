@@ -399,6 +399,17 @@ try {
   await page.goto(B + '/dns'); await page.fill('#loc-name', 'atelier-yao.ci'); await page.click('button:has-text("Créer la zone")'); await toast('Zone créée sur le DNS du serveur');
   await page.waitForSelector('td:has-text("DNS du serveur")'); await shot('dns');
   ok('DNS : compte Cloudflare connecté, zone liée, MX ajouté, site pointé vers le serveur, mode « sous attaque », zone sur le DNS du serveur');
+  step = 'servers';
+  await page.goto(B + '/servers'); await page.waitForSelector('text=ce serveur');
+  await page.click('button:has-text("Ajouter un serveur")'); await page.fill('#srv-name', 'VPS Abidjan 2'); await page.selectOption('#srv-ref', { label: 'vps-abidjan-2 (203.0.113.20)' });
+  await page.fill('#srv-mem', '16384'); await page.click('.fixed button:has-text("Créer")');
+  await page.waitForSelector('text=--join'); await page.waitForSelector('li:has-text("VPS Abidjan 2") >> text=déconnecté'); await shot('servers');
+  await page.goto(B + '/environments/1/variables'); await page.click('button:has-text("Ajouter Redis")'); await toast('variable REDIS_URL ajoutée');
+  await page.waitForSelector('section:has-text("Bases et caches") >> text=REDIS_URL'); await shot('services');
+  await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
+  await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
+  await page.click('.fixed [aria-label=Fermer]');
+  ok('serveurs : ajout avec commande de liaison, état déconnecté ; Redis ajouté à un site ; destination S3 de Coolify reprise');
 } catch (e) { issues.push(`[${step}] FAILED ${e.message.split('\n')[0]}`); await shot('failure'); }
 console.log(issues.length ? issues.join('\n') : 'ALL FLOWS OK');
 await browser.close();

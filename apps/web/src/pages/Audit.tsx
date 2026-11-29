@@ -1,3 +1,4 @@
+import { ExportsPanel } from '../components/Exports';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { get } from '../api';
@@ -10,6 +11,7 @@ export function AuditPage() {
   return (
     <>
       <PageHeader title="Journal d'audit" subtitle="Qui a fait quoi, quand et d'où (500 derniers événements)." />
+      <ExportsPanel />
       <input className="input mb-4 max-w-xs" placeholder="Filtrer (action, utilisateur, client, IP)…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       {!q.data ? <Loading error={q.error} /> : (
         <div className="card overflow-x-auto"><table className="w-full">

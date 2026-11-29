@@ -5,6 +5,7 @@ import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { BrandingForm } from './Reseller';
+import { ExportsPanel } from '../components/Exports';
 
 /** Staff: makes a client a reseller, with the plans it may sell and its quotas. */
 function ResellerSettings({ clientId }: { clientId: number }) {
@@ -37,6 +38,22 @@ function ResellerSettings({ clientId }: { clientId: number }) {
         <ErrorBox error={save.error} />
         <button className="btn-primary" disabled={save.isPending}>Enregistrer</button>
       </form>
+    </section>
+  );
+}
+
+function ComplianceSetting() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['compliance-setting'], queryFn: () => get('/settings/compliance') });
+  const set = useMutation({ mutationFn: (enabled: boolean) => api('PUT', '/settings/compliance', { enabled }), onSuccess: () => { toast('Réglage enregistré'); queryClient.invalidateQueries({ queryKey: ['compliance-setting'] }); queryClient.invalidateQueries({ queryKey: ['me'] }); } });
+  if (!q.data) return null;
+  return (
+    <section className="card mt-8 space-y-2 p-4" aria-labelledby="cmp-h">
+      <h2 id="cmp-h" className="text-sm font-semibold">Conformité et signalements</h2>
+      {q.data.locked ? <p className="text-sm text-stone-600">Toujours actifs dans l'édition cloud.</p> : <>
+        <p className="text-sm text-stone-600">Contrôles légaux, formulaire public de signalement (/signaler) et traitement des signalements. Sur votre propre serveur, vous en êtes responsable : utile dès que vous hébergez des sites de clients tiers.</p>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={q.data.enabled} onChange={(e) => set.mutate(e.target.checked)} />Activer</label>
+      </>}
     </section>
   );
 }
@@ -76,6 +93,7 @@ export function ClientsPage() {
         </table></div>
       )}
       {me.role === 'superadmin' && <PlatformBranding />}
+      {me.role === 'superadmin' && <ComplianceSetting />}
       <Modal open={open} onClose={() => setOpen(false)} title="Nouveau client">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
           <div><label className="label">Nom du client</label><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></div>
@@ -134,6 +152,7 @@ export function ClientPage() {
         actions={isStaff(me) && (c.status === 'active'
           ? <button className="btn-danger" onClick={() => { if (confirm('Suspendre ce client ? Ses sites seront arrêtés et ses accès coupés.')) status.mutate('suspended'); }}>Suspendre</button>
           : <button className="btn-primary" onClick={() => status.mutate('active')}>Réactiver</button>)} />
+      {!isStaff(me) && me.clientRole === 'owner' && <ExportsPanel />}
       <h2 className="mb-2 text-sm font-semibold">Utilisateurs</h2>
       <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">Nom</th><th className="th">E-mail</th><th className="th">Rôle</th><th className="th" /></tr></thead>

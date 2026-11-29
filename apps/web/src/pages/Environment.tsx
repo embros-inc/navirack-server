@@ -12,6 +12,7 @@ import { Gauge, MailTab } from './Mail';
 import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
+import { ServicesSection } from '../components/Services';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 
@@ -74,10 +75,10 @@ export function EnvironmentPage() {
       {!TABS.some(([k]) => k === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-      {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', 'Réglages du runtime', true], ['variables', 'Variables et mise en veille', can('settings')]])}
+      {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', 'Réglages du runtime', true], ['variables', 'Variables, bases et mise en veille', can('settings')]])}
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
-      {sub[0] === 'variables' && <VariablesTab envId={id} env={e} />}
+      {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
       {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}

@@ -241,6 +241,8 @@ for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
 install -m 755 "$GSM_HOME/gsm" "$GSM_BIN"
+# Terminal tool images are built from tools/ (gsm tools-build).
+[ -d "$here/../tools" ] && { rm -rf "$GSM_HOME/tools"; cp -r "$here/../tools" "$GSM_HOME/tools"; }
 
 # ------------------------------------------------------------------ secrets (créés une fois, conservés pour toujours)
 if [ -f "$GSM_DATA/secrets.env" ]; then

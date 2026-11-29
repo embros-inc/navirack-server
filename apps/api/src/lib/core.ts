@@ -16,7 +16,9 @@ export interface Config {
   sshHost: string;
   sftpHost: string;
   sessionTtlHours: number;
-  requireStaff2fa: boolean;  // staff must enroll a second factor before using the panel
+  requireStaff2fa: boolean;
+  /** cloud: GSM operates the hosting itself (compliance always on); self-hosted: the server owner decides. */
+  edition: 'self-hosted' | 'cloud';  // staff must enroll a second factor before using the panel
   anthropicApiKey?: string;  // optional: enables the « Expliquer cette erreur » assistant
   aiModel: string;
   /** SSH gateway used by the web terminal (ContainerSSH). Absent: terminal unavailable (demo gateway in development). */
@@ -47,6 +49,7 @@ export function loadConfig(env = process.env): Config {
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
     sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
+    edition: env.GSM_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     aiModel: env.AI_MODEL ?? 'claude-sonnet-5-5',

@@ -15,6 +15,7 @@ import { registerApi } from './routes/api.js';
 import { registerResellers } from './routes/resellers.js';
 import { registerServers } from './routes/servers.js';
 import { registerServices } from './routes/services.js';
+import { registerExports } from './routes/exports.js';
 import { AgentHub } from './services/agent-hub.js';
 import { routeAgent } from './agent-router.js';
 import { guardOrchestrator } from './orchestrator-guard.js';
@@ -158,6 +159,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerDns(app, ctx);
   registerServers(app, ctx);
   registerServices(app, ctx);
+  registerExports(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

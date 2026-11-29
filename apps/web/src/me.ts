@@ -7,6 +7,9 @@ export interface Me {
   totp?: boolean; require2fa?: boolean;
   /** Features included in the client's plan (every feature for staff). */
   features?: string[];
+  edition?: 'self-hosted' | 'cloud';
+  /** Compliance and abuse reports switched on (staff only). */
+  compliance?: boolean;
 }
 export const MeCtx = createContext<Me | null>(null);
 export const useMe = () => useContext(MeCtx)!;

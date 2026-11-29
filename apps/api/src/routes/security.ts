@@ -1,3 +1,4 @@
+import { complianceEnabled } from '../services/edition.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -134,14 +135,27 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ compliance (legal bases in each control)
+  const gate = async () => { if (!(await complianceEnabled(ctx))) throw new HttpError(404, 'Conformité et signalements désactivés sur ce serveur'); };
+  app.get('/api/settings/compliance', async (req) => { requireStaff(me(req)); return { enabled: await complianceEnabled(ctx), edition: ctx.cfg.edition, locked: ctx.cfg.edition === 'cloud' }; });
+  app.put('/api/settings/compliance', async (req) => {
+    const a = me(req); if (a.role !== 'superadmin') throw new HttpError(403, 'Accès refusé');
+    if (ctx.cfg.edition === 'cloud') throw new HttpError(422, 'Toujours actif dans l\'édition cloud');
+    const b = z.object({ enabled: z.boolean() }).parse(req.body);
+    await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('compliance_enabled', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [b.enabled ? '1' : '0']);
+    await audit(db, { actorId: a.id, ip: a.ip, action: b.enabled ? 'compliance.enabled' : 'compliance.disabled' });
+    return { enabled: b.enabled };
+  });
+
   app.get('/api/compliance', async (req) => {
     requireStaff(me(req));
+    await gate();
     return runCompliance(ctx);
   });
 
   // ------------------------------------------------------------------ DSA notice & action (public form)
   const abuseHits = new Map<string, number[]>();
   app.post('/api/public/abuse', async (req) => {
+    await gate();
     const now = Date.now();
     const hits = (abuseHits.get(req.ip) ?? []).filter((t) => now - t < 3600_000);
     if (hits.length >= 10) throw new HttpError(429, 'Trop de signalements depuis cette adresse, réessayez plus tard');
@@ -159,11 +173,13 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/abuse', async (req) => {
     requireStaff(me(req));
+    await gate();
     return (await db.query(`SELECT r.*, e.slug AS environment FROM abuse_reports r LEFT JOIN environments e ON e.id=r.environment_id ORDER BY r.id DESC LIMIT 200`)).rows;
   });
 
   app.post('/api/abuse/:id/decide', async (req) => {
     const a = me(req); requireStaff(a);
+    await gate();
     const b = z.object({ status: z.enum(['actioned', 'rejected']), decision: z.string().min(10).max(2000), suspendEnvironment: z.boolean().default(false) }).parse(req.body);
     const r = (await db.query(`UPDATE abuse_reports SET status=$2, decision=$3, decided_by=$4, decided_at=now() WHERE id=$1 RETURNING *`,
       [id.parse((req.params as any).id), b.status, b.decision, a.id])).rows[0];

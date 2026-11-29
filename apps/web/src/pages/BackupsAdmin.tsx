@@ -113,6 +113,10 @@ function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClos
   const empty = { provider: 'r2', name: '', endpoint: '', bucket: '', region: '', prefix: 'gsm', access_key: '', secret_key: '' };
   const [f, setF] = useState<any>(empty);
   const [created, setCreated] = useState<any>(null);
+  // Destinations already declared in Coolify: endpoint, bucket and region prefilled; keys are typed here (Coolify does not return them).
+  const engine = useQuery({ queryKey: ['engine-storages'], queryFn: () => get('/backup-targets/engine-storages'), enabled: open, retry: false });
+  const fromEngine = (x: any) => setF({ ...f, provider: /r2\.cloudflarestorage\.com/.test(x.endpoint) ? 'r2' : /backblazeb2/.test(x.endpoint) ? 'b2' : /wasabisys/.test(x.endpoint) ? 'wasabi' : /amazonaws/.test(x.endpoint) ? 'aws' : 'other',
+    name: x.name, endpoint: x.endpoint.replace(/^https?:\/\//, ''), bucket: x.bucket, region: x.region === 'auto' ? '' : x.region });
   const set = (k: string, v: string) => setF((x: any) => ({ ...x, [k]: v }));
   const save = useMutation<any>({
     mutationFn: () => post('/backup-targets', f.provider === 'local' ? { provider: 'local', name: f.name, prefix: f.prefix } : { ...f, region: f.region || undefined }),
@@ -132,6 +136,12 @@ function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClos
         </div>
       ) : (
         <form className="grid gap-3 text-sm sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          {(engine.data?.length ?? 0) > 0 && (
+            <div className="rounded-md border border-stone-200 bg-stone-50 p-2 sm:col-span-2">
+              <div className="mb-1 text-xs text-stone-600">Déjà déclarées dans Coolify (adresse et bucket repris ; saisissez les clés) :</div>
+              <div className="flex flex-wrap gap-1">{engine.data.map((x: any) => <button type="button" key={x.ref} className="btn-ghost" onClick={() => fromEngine(x)}>{x.name} · {x.bucket}</button>)}</div>
+            </div>
+          )}
           <div><label className="label" htmlFor="t-provider">Service</label>
             <select id="t-provider" className="input" value={f.provider} onChange={(e) => set('provider', e.target.value)}>
               {Object.entries(providers).map(([k, p]) => <option key={k} value={k}>{p.label}</option>)}

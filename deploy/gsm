@@ -248,6 +248,22 @@ cmd_validate() {
   ok "Rapport : $report (aucun secret n'y figure ; envoyez-le pour analyse)."
 }
 
+# Tool images of the terminal (zsh, completion, WP-CLI for PHP): gsm tools-build <php|node|static> <version>
+cmd_tools_build() {
+  pack=${1:-}; ver=${2:-}
+  [ -n "$pack" ] && [ -n "$ver" ] || die "usage : gsm tools-build <php|node|static> <version>   (ex. gsm tools-build php 8.4)"
+  case "$pack" in
+    php) base="php:$ver-cli"; user=www-data ;;
+    node) base="node:$ver-bookworm-slim"; user=node ;;
+    static) base="debian:stable-slim"; user=www-data ;;
+    *) base="$pack:$ver"; user=1000 ;;
+  esac
+  src=${GSM_SOURCE_DIR:-$GSM_HOME}
+  [ -f "$src/tools/Dockerfile" ] || die "tools/Dockerfile introuvable dans $src"
+  docker build -q --build-arg BASE="$base" --build-arg TOOLS_USER="$user" -t "gsm/tools-$pack:$ver" "$src/tools" >/dev/null || die "construction de gsm/tools-$pack:$ver impossible"
+  ok "Image du terminal prête : gsm/tools-$pack:$ver (zsh, complétion, historique)"
+}
+
 cmd_uninstall() {
   mode=keep
   for a in "$@"; do
@@ -318,6 +334,7 @@ case "${1:-help}" in
   uninstall) shift; cmd_uninstall "$@" ;;
   doctor) cmd_doctor ;;
   validate) cmd_validate ;;
+  tools-build) shift; cmd_tools_build "$@" ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
   *) cat <<EOF
 Usage : gsm <commande>
@@ -333,6 +350,7 @@ Usage : gsm <commande>
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
   doctor                 vérifications (Docker, Coolify, mémoire, disque)
+  tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
   validate               rapport complet sur un serveur réel (Coolify, agent, restic, MariaDB, DNS) à envoyer pour analyse
 EOF
   ;;

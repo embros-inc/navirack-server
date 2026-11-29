@@ -130,6 +130,11 @@ describe('nettoyage sans perte', () => {
 });
 
 describe('conformité et signalements', () => {
+  it('auto-hébergé : désactivé par défaut (404), activable par le super-admin', async () => {
+    expect((await app.inject({ method: 'POST', url: '/api/public/abuse', payload: {} })).statusCode).toBe(404);
+    expect((await call('GET', '/api/settings/compliance')).body).toMatchObject({ enabled: false, edition: 'self-hosted', locked: false });
+    expect((await call('PUT', '/api/settings/compliance', { enabled: true })).status).toBe(200);
+  });
   it('le formulaire public de signalement accuse réception et rattache le site', async () => {
     expect((await call('PATCH', `/api/environments/${envs[0].id}`, { domains: ['boutique-agence.ci'] })).status).toBe(422);
     expect((await call('PUT', `/api/environments/${envs[0].id}/domains`, { domains: ['boutique-agence.ci'], redeploy: false })).status).toBe(200);
