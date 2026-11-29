@@ -21,6 +21,7 @@ dc() {
   if [ -n "${GSM_DOMAIN:-}" ] && { [ "${GSM_PROXY:-}" = coolify ] || { [ -z "${GSM_PROXY:-}" ] && [ "${GSM_COOLIFY:-0}" = 1 ]; }; }; then
     set -- -f "$GSM_HOME/stack.coolify.yml" "$@"   # panel published by Coolify's proxy (interconnection)
   fi
+  if [ "${GSM_PROXY:-}" = coolify ] && [ "${COMPOSE_PROFILES:-}" = webmail ]; then set -- -f "$GSM_HOME/stack.webmail-coolify.yml" "$@"; fi
   docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
 }
 
@@ -119,7 +120,7 @@ cmd_update() {
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
     say "Construction de l'image $GSM_IMAGE:$target…"
     docker build -q -t "$GSM_IMAGE:$target" "$GSM_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
-    for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
+    for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
     install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
   fi
   say "Mise à jour $prev → $target"

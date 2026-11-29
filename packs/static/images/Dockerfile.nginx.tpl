@@ -2,3 +2,4 @@
 FROM nginx:{{patch}}-alpine
 COPY gsm/nginx.conf /etc/nginx/conf.d/default.conf
 COPY . /usr/share/nginx/html
+RUN mkdir -p /srv/storage

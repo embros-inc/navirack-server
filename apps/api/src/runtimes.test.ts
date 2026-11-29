@@ -236,3 +236,20 @@ describe('création de sites', () => {
     expect((await call('PUT', `/api/environments/${env.id}/runtime`, { branch: '3.12', variant: 'uvicorn', policy: 'pin', pinned_patch: '3.12\nRUN id' })).status).toBe(422);
   });
 });
+
+describe('static and PHP packs: build context and Git mode', () => {
+  it('ships the nginx configuration the static Dockerfile copies', () => {
+    const packs = loadPacks();
+    const st = packs.get('static')!;
+    const art = render(st, '1.28', 'nginx');
+    expect(art.dockerfile).toContain('COPY gsm/nginx.conf');
+    const conf = art.files?.find((f) => f.path === 'gsm/nginx.conf');
+    expect(conf?.content).toContain('listen 8080;');
+    expect(conf?.content).toContain('location ~ /\\. { return 404; }');
+  });
+  it('declares a separate persistent folder for Git-mode PHP and static sites', () => {
+    const packs = loadPacks();
+    expect(packs.get('php')!.contract.git_persistent_paths).toEqual(['/var/www/storage']);
+    expect(packs.get('static')!.contract.git_persistent_paths).toEqual(['/srv/storage']);
+  });
+});

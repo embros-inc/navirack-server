@@ -27,12 +27,12 @@ services:
 
   # Optional webmail (install.sh --with-webmail sets COMPOSE_PROFILES=webmail): SnappyMail, IMAP/SMTP only,
   # no database (settings and per-user data are files in its volume). Started only with the "webmail" profile,
-  # so nothing runs when it is not wanted. Published on webmail.<MAIL_HOSTNAME> by Coolify's Traefik, like the
-  # panel itself in stack.coolify.yml (same labels, same proxy network).
+  # so nothing runs when it is not wanted. Published on webmail.<MAIL_HOSTNAME> by GSM's own proxy (route file
+  # written by install.sh) or, next to Coolify, by Coolify's Traefik through stack.webmail-coolify.yml.
   # [P-1] Image (community image djmaze/snappymail, from a SnappyMail maintainer), port 8888, data path and the
   # UPLOAD_MAX_SIZE / MEMORY_LIMIT / SECURE_COOKIES variables to confirm against the image version pinned; the
   # default domain must then be set to IMAP stalwart:993 (TLS) and SMTP stalwart:465 (TLS) in SnappyMail's
-  # administration, once; Traefik entrypoint / certificate resolver names as in stack.coolify.yml.
+  # administration, once.
   webmail:
     image: ${WEBMAIL_IMAGE:-djmaze/snappymail:latest}
     profiles: [webmail]
@@ -44,19 +44,8 @@ services:
     volumes:
       - ${GSM_DATA}/webmail:/var/lib/snappymail
     ports:
-      - "127.0.0.1:${WEBMAIL_PORT:-8092}:8888"           # for a reverse proxy other than Coolify's
+      - "127.0.0.1:${WEBMAIL_PORT:-8092}:8888"           # for any other reverse proxy
     mem_limit: 192m
-    networks: [gsm, coolify]
+    networks: [gsm]
     depends_on: [stalwart]
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=coolify
-      - traefik.http.routers.gsm-webmail.rule=Host(`webmail.${MAIL_HOSTNAME}`)
-      - traefik.http.routers.gsm-webmail.entrypoints=https
-      - traefik.http.routers.gsm-webmail.tls=true
-      - traefik.http.routers.gsm-webmail.tls.certresolver=letsencrypt
-      - traefik.http.services.gsm-webmail.loadbalancer.server.port=8888
 
-networks:
-  coolify:
-    external: true

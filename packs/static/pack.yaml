@@ -20,6 +20,7 @@ contract:
   default_port: 8080
   user: nginx
   persistent_paths: [/usr/share/nginx/html]
+  git_persistent_paths: [/srv/storage]   # Git mode: the site comes from the image; only this folder persists
   stop_signal: SIGQUIT
   healthcheck: { path: /, expect: [200] }
 detect:
