@@ -25,6 +25,7 @@ mkdir -p $T/etc && printf 'ID=debian\nVERSION_ID="13"\n' > $T/etc/os-release
 printf '#!/bin/sh\necho "$@" >> %s/apt-calls\n' "$T" > $T/bin/apt-get && chmod +x $T/bin/apt-get
 GSM_ETC=$T/etc FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci --security-updates; rc=$?
 check "install.sh se termine sans erreur" "[ $rc = 0 ]"
+check "lancé depuis le dépôt : image construite sur le serveur, source retenue pour les mises à jour" "grep -q 'docker build -q -t gsm-local:0.1.0' $FAKE_STATE/calls && grep -q 'GSM_IMAGE=gsm-local' $GSM_HOME/stack.env && grep -q 'GSM_SOURCE_DIR=$ROOT' $GSM_HOME/stack.env"
 check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
 check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"

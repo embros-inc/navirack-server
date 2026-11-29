@@ -4,6 +4,7 @@
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
+#                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--security-updates]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
@@ -30,7 +31,8 @@ while [ $# -gt 0 ]; do
     --version) VERSION=$2; shift ;;
     --data-dir) GSM_DATA=$2; shift ;;
     --admin-email) ADMIN_EMAIL=$2; shift ;;
-    --image) GSM_IMAGE=$2; shift ;;
+    --image) GSM_IMAGE=$2; IMAGE_SET=1; shift ;;
+    --no-build) NO_BUILD=1 ;;
     --coolify-url) COOLIFY_URL=$2; shift ;;
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
     --with-mail) WITH_MAIL=1 ;;
@@ -38,11 +40,22 @@ while [ $# -gt 0 ]; do
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
 done
+
+# ------------------------------------------------------------------ source : dépôt cloné → image construite ici
+SRC_DIR=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || echo /nonexistent)
+BUILD=0
+if [ "${IMAGE_SET:-0}" != 1 ] && [ "${NO_BUILD:-0}" != 1 ] && [ -f "$SRC_DIR/Dockerfile" ] && [ -f "$SRC_DIR/apps/api/package.json" ]; then
+  BUILD=1
+  GSM_IMAGE=gsm-local
+  if [ "$VERSION" = latest ]; then
+    VERSION="src-$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M)"
+  fi
+fi
 
 # ------------------------------------------------------------------ système
 ETC=${GSM_ETC:-/etc}
@@ -147,6 +160,7 @@ cat > "$GSM_HOME/stack.env" <<EOF
 GSM_HOME=$GSM_HOME
 GSM_DATA=$GSM_DATA
 GSM_IMAGE=$GSM_IMAGE
+GSM_SOURCE_DIR=$( [ "$BUILD" = 1 ] && echo "$SRC_DIR" )
 GSM_VERSION=$VERSION
 GSM_PORT=$PORT
 GSM_BIND=$BIND
@@ -170,11 +184,18 @@ EOF
 
 # ------------------------------------------------------------------ démarrage
 export GSM_HOME GSM_BIN
-say "Téléchargement et démarrage (image $GSM_IMAGE:$VERSION)…"
+if [ "$BUILD" = 1 ]; then
+  say "Construction de l'image depuis les sources ($SRC_DIR, version $VERSION) : quelques minutes la première fois…"
+  docker build -q -t "$GSM_IMAGE:$VERSION" "$SRC_DIR" >/dev/null || die "construction de l'image impossible (voir ci-dessus). Rien n'a été démarré."
+  ok "Image construite : $GSM_IMAGE:$VERSION"
+else
+  say "Téléchargement et démarrage (image $GSM_IMAGE:$VERSION)…"
+fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
        if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
-dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."
+if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
+else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
 dc up -d
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « gsm start »."; }
