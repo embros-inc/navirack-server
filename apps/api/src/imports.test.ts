@@ -53,6 +53,7 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect((await owner.call('POST', `/api/environments/${envId}/import`, { source: link, confirm: 'production' })).status).toBe(409);
     await drain();
     const list = (await owner.call('GET', `/api/environments/${envId}/imports`)).body;
+    expect(list[0].report.files).toBe(3);
     expect(list[0]).toMatchObject({ status: 'succeeded', report: { kind: 'cpanel', tablePrefix: 'bk_', oldUrl: 'http://ancien-site.ci', replacements: 42 } });
     expect(list[0].safety_backup_id).toBeTruthy();
     expect(agent.imports.at(-1)!.spec.source).toBe(link);

@@ -280,14 +280,14 @@ export class FakeAgent implements Agent {
     const name = spec.source.split('?')[0].split('/').pop() ?? '';
     if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error('format d\'archive inconnu (attendu : .tar, .tar.gz ou .zip)');
     const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';
-    for (const p of v.subtree('/').filter((x) => x !== '/').sort((a, b) => b.length - a.length)) v.nodes.delete(p);
+    for (const p of [...v.nodes.keys()].filter((x) => x !== '/').sort((a, b) => b.length - a.length)) v.nodes.delete(p);
     v.write('/index.php', Buffer.from('<?php // importé'), true);
     if (kind !== 'files') {
       v.write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db?.name ?? ''}');\n$table_prefix = 'bk_';\n`), true);
       v.write('/wp-content/uploads/2026/01/photo.jpg', Buffer.from('jpg'), true);
       this.inventory.set(envSlug, [{ type: 'core', slug: 'wordpress', version: '6.7.1', active: true }, { type: 'plugin', slug: 'woocommerce', version: '9.4.0', active: true }]);
     }
-    const files = v.subtree('/').filter((p) => v.get(p)?.type === 'file');
+    const files = [...v.nodes.keys()].filter((p) => v.get(p)?.type === 'file');
     return { kind, files: files.length, bytes: files.length * 1000, sqlFile: kind === 'cpanel' ? `${name.replace(/\.tar\.gz$/, '')}/mysql/site.sql` : kind === 'wordpress' ? 'site.sql' : undefined,
       tablePrefix: kind === 'files' ? undefined : 'bk_', oldUrl: kind === 'files' ? undefined : 'http://ancien-site.ci', replacements: kind === 'files' ? 0 : 42, warnings: [] };
   }
