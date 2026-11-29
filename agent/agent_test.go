@@ -305,6 +305,10 @@ func TestQuarantineRoundTrip(t *testing.T) {
 
 func TestArchiveLogs(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
+	a.cfg.Engine.ProxyMode = "coolify" // interconnection: Coolify's proxy serves the sites (default: gsm-proxy)
+	if (EngineConfig{}).withDefaults().proxyContainer() != "gsm-proxy" {
+		t.Fatal("GSM's own proxy by default")
+	}
 	fr.docker = func(c Cmd) (Result, bool) {
 		if c.Args[0] == "logs" && c.Args[len(c.Args)-1] == "coolify-proxy" {
 			return Result{Stdout: []byte("GET / 200\nGET /wp-login.php 403\n")}, true

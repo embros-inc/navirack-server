@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -42,6 +43,7 @@ type Config struct {
 	SiteUID        int
 	PanelURL       string // join mode (secondary server): the panel's address
 	PanelToken     string // join mode: this server's token
+	Engine         EngineConfig
 }
 
 func env(k, def string) string {
@@ -67,6 +69,7 @@ func loadConfig() (*Config, error) {
 		SiteUID:        33,
 		PanelURL:       os.Getenv("AGENT_PANEL_URL"),
 		PanelToken:     os.Getenv("AGENT_PANEL_TOKEN"),
+		Engine:         loadEngineConfig(),
 	}
 	if c.PanelURL != "" {
 		// Join mode: no socket; the server token also derives the quarantine key unless one is set.
@@ -89,6 +92,9 @@ func loadConfig() (*Config, error) {
 type Agent struct {
 	cfg *Config
 	run Runner
+
+	engOnce sync.Once
+	eng     *engineState
 }
 
 type call struct {

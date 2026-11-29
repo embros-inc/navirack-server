@@ -38,20 +38,22 @@ func (a *Agent) volumePath(slug string) (string, error) {
 	return p, nil
 }
 
-// container returns the id of the running site container of an environment.
+// container returns the id of the running site container of an environment: the native engine's
+// gsm-<slug>, or a container created by Coolify that carries the same label (see pickContainer).
 func (a *Agent) container(slug string) (string, error) {
 	if err := checkSlug(slug); err != nil {
 		return "", err
 	}
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-q", "--filter", "label=" + a.cfg.ContainerLabel + "=" + slug}, Timeout: 20 * time.Second})
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "--filter", "label=" + a.cfg.ContainerLabel + "=" + slug,
+		"--format", "{{.ID}}\t{{.Names}}\t{{.Label \"gsm.role\"}}\t{{.Label \"gsm.session-user\"}}"}, Timeout: 20 * time.Second})
 	if err != nil {
 		return "", err
 	}
-	ids := strings.Fields(string(out))
-	if len(ids) == 0 {
+	id := pickContainer(string(out), slug)
+	if id == "" {
 		return "", fmt.Errorf("no running container for %s", slug)
 	}
-	return ids[0], nil
+	return id, nil
 }
 
 // toolRun starts a short-lived container sharing the site container's volumes and network (so it

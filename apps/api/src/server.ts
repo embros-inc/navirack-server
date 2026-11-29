@@ -9,6 +9,7 @@ import { migrate, openDb , APP_VERSION, DowngradeError, SCHEMA_VERSION } from '.
 import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
+import { NativeOrchestrator } from './orchestrator-native.js';
 import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerAuth } from './routes/auth.js';
@@ -96,16 +97,17 @@ export async function buildApp(opts: BuildOptions = {}) {
   const db = await openDb(cfg.databaseUrl);
   const mig = await migrate(db);
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(`Reprise des données existantes : schéma ${mig.from} → ${mig.to}`);
+  const hub = new AgentHub();
+  // Real host agent when its socket is configured; otherwise the simulated one (demo data).
+  const agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
   const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
-    : new FakeOrchestrator());
-  const hub = new AgentHub();
+    : cfg.orchestrator === 'native' ? new NativeOrchestrator(() => agent) : new FakeOrchestrator());
   const guarded = guardOrchestrator(orch, () => db);
   const ctx: Ctx = {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch: guarded,
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
-    // Real host agent when its socket is configured; otherwise the simulated one (demo data).
-    agent: routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db),
+    agent,
     hub,
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN, stalwartMaster()) : new FakeMailServer()),

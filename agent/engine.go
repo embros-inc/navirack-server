@@ -1,0 +1,1357 @@
+package main
+
+// Native engine: builds and runs the sites' containers on this server with Docker alone, without
+// Coolify. The panel's NativeOrchestrator calls these methods (through the local socket or, for a
+// secondary server, through the remote-agent hub).
+//
+// Isolation: the engine only ever acts on containers, volumes and networks it created itself, which
+// carry the label gsm.managed=true (and gsm.env=<slug>). Any other container, Coolify's or the
+// host's, is refused even when its name matches. Secrets never reach a command line: the variables
+// go through an env file (0600) and the Traefik labels through a label file (0600).
+//
+// [P-1] Everything here is exercised with a simulated Docker in the tests; the full flow (build,
+// swap, Traefik routing, Let's Encrypt) must be checked on a real server.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Labels carried by everything the native engine creates.
+const (
+	labelManaged = "gsm.managed"
+	labelEnv     = "gsm.env"
+	labelRole    = "gsm.role"
+	imageRepo    = "gsm-site/" // gsm-site/<slug>:<job id>
+	maxJobLines  = 3000
+)
+
+// EngineConfig is read from the agent's environment (agent.env, written by install.sh).
+type EngineConfig struct {
+	EdgeNetwork    string // network shared by the proxy and the site containers
+	ProxyMode      string // gsm: GSM's own proxy (gsm-proxy); coolify: Coolify's proxy routes the sites; none
+	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
+	EntryHTTP      string // Traefik entrypoint names and certificate resolver
+	EntryHTTPS     string
+	CertResolver   string
+	Builder        string // buildx builder with a low CPU weight (empty: the Docker daemon's own builder)
+	KeepImages     int    // images kept per environment for rollbacks
+	RedisImage     string
+	PostgresImage  string
+	HealthTimeout  time.Duration
+}
+
+func loadEngineConfig() EngineConfig {
+	keep, _ := strconv.Atoi(os.Getenv("AGENT_KEEP_IMAGES"))
+	return EngineConfig{
+		EdgeNetwork:    os.Getenv("AGENT_EDGE_NETWORK"),
+		ProxyMode:      os.Getenv("AGENT_PROXY_MODE"),
+		CoolifyNetwork: os.Getenv("AGENT_COOLIFY_NETWORK"),
+		EntryHTTP:      os.Getenv("AGENT_PROXY_ENTRY_HTTP"),
+		EntryHTTPS:     os.Getenv("AGENT_PROXY_ENTRY_HTTPS"),
+		CertResolver:   os.Getenv("AGENT_PROXY_CERTRESOLVER"),
+		Builder:        os.Getenv("AGENT_BUILDER"),
+		KeepImages:     keep,
+		RedisImage:     os.Getenv("AGENT_REDIS_IMAGE"),
+		PostgresImage:  os.Getenv("AGENT_POSTGRES_IMAGE"),
+	}.withDefaults()
+}
+
+// withDefaults fills the unset fields. In interconnection mode the names are those of Coolify's
+// proxy configuration: [P-1] entrypoints "http"/"https" and resolver "letsencrypt" to confirm on
+// the target Coolify version (they can be overridden in agent.env).
+func (c EngineConfig) withDefaults() EngineConfig {
+	def := func(v *string, d string) {
+		if *v == "" {
+			*v = d
+		}
+	}
+	def(&c.ProxyMode, "gsm")
+	def(&c.EdgeNetwork, "gsm-edge")
+	def(&c.CoolifyNetwork, "coolify")
+	if c.ProxyMode == "coolify" {
+		def(&c.EntryHTTP, "http")
+		def(&c.EntryHTTPS, "https")
+		def(&c.CertResolver, "letsencrypt")
+	} else {
+		def(&c.EntryHTTP, "web")
+		def(&c.EntryHTTPS, "websecure")
+		def(&c.CertResolver, "gsmle")
+	}
+	def(&c.RedisImage, "valkey/valkey:8-alpine")
+	def(&c.PostgresImage, "postgres:17-alpine")
+	if c.KeepImages < 1 {
+		c.KeepImages = 3
+	}
+	if c.HealthTimeout <= 0 {
+		c.HealthTimeout = 2 * time.Minute
+	}
+	return c
+}
+
+// proxyContainer is the reverse proxy serving the sites of this server (its access log is archived).
+func (c EngineConfig) proxyContainer() string {
+	if c.ProxyMode == "coolify" {
+		return "coolify-proxy"
+	}
+	return "gsm-proxy"
+}
+
+// routerNetwork is the network Traefik uses to reach the site containers.
+func (c EngineConfig) routerNetwork() string {
+	if c.ProxyMode == "coolify" {
+		return c.CoolifyNetwork
+	}
+	return c.EdgeNetwork
+}
+
+// ---------------------------------------------------------------------------------------------
+// Specification sent by the panel (NativeOrchestrator.deploy).
+
+type engineFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type engineSpec struct {
+	Dockerfile    string                      `json:"dockerfile"`
+	Files         []engineFile                `json:"files"`
+	Git           *struct{ Repo, Ref string } `json:"git"`
+	Env           map[string]string           `json:"env"`
+	Domains       []string                    `json:"domains"`
+	CPU           float64                     `json:"cpu"`
+	MemoryMb      int                         `json:"memoryMb"`
+	Port          int                         `json:"port"`
+	VolumePath    string                      `json:"volumePath"`
+	HealthPath    string                      `json:"healthPath"`
+	Middlewares   middlewares                 `json:"middlewares"`
+	SleepAfterMin int                         `json:"sleepAfterMin"`
+	RuntimeTag    string                      `json:"runtimeTag"`
+}
+
+type middlewares struct {
+	Labels map[string]string `json:"labels"`
+	Chain  []string          `json:"chain"`
+}
+
+// runSpec is what the engine needs to (re)create the site container; stored next to the env file so
+// that a rollback recreates the container with the same settings and an older image.
+type runSpec struct {
+	Image         string      `json:"image"`
+	Domains       []string    `json:"domains"`
+	CPU           float64     `json:"cpu"`
+	MemoryMb      int         `json:"memoryMb"`
+	Port          int         `json:"port"`
+	VolumePath    string      `json:"volumePath"`
+	HealthPath    string      `json:"healthPath"`
+	Middlewares   middlewares `json:"middlewares"`
+	SleepAfterMin int         `json:"sleepAfterMin"`
+	RuntimeTag    string      `json:"runtimeTag"`
+}
+
+var (
+	domainRe   = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	envKeyRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	mountRe    = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,200}$`)
+	healthRe   = regexp.MustCompile(`^/[A-Za-z0-9._~/%?=&+-]{0,200}$`)
+	repoRe     = regexp.MustCompile(`^(https://|ssh://|git@)[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]{3,500}$`)
+	refRe      = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
+	jobIDRe    = regexp.MustCompile(`^j[0-9]{10}-[0-9a-f]{6}$`)
+	mwKeyTail  = regexp.MustCompile(`^[a-z0-9]+\.[A-Za-z0-9._-]{1,120}$`)
+	mwNameTail = regexp.MustCompile(`^[a-z0-9]{1,30}$`)
+	dbPassRe   = regexp.MustCompile(`^[A-Za-z0-9]{16,128}$`)
+	tagRe      = regexp.MustCompile(`^[A-Za-z0-9._/:-]{0,200}$`)
+)
+
+func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
+
+// validate checks everything that reaches a file, a label or a command line.
+func (s *engineSpec) validate(slug string, webRoot string) (runSpec, error) {
+	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
+		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
+	if strings.TrimSpace(s.Dockerfile) == "" {
+		return r, errors.New("empty Dockerfile")
+	}
+	if len(s.Dockerfile) > 1<<20 {
+		return r, errors.New("Dockerfile too large")
+	}
+	if len(s.Files) > 50 {
+		return r, errors.New("too many files")
+	}
+	for _, f := range s.Files {
+		if _, err := contextPath(f.Path); err != nil {
+			return r, err
+		}
+		if len(f.Content) > 1<<20 {
+			return r, fmt.Errorf("file %s too large", f.Path)
+		}
+	}
+	if s.Git != nil {
+		if !repoRe.MatchString(s.Git.Repo) || strings.HasPrefix(s.Git.Repo, "-") {
+			return r, errors.New("invalid git repository address")
+		}
+		if !refRe.MatchString(s.Git.Ref) || strings.HasPrefix(s.Git.Ref, "-") || strings.Contains(s.Git.Ref, "..") {
+			return r, errors.New("invalid git reference")
+		}
+	}
+	if len(s.Env) > 500 {
+		return r, errors.New("too many variables")
+	}
+	for k, v := range s.Env {
+		if !envKeyRe.MatchString(k) {
+			return r, fmt.Errorf("invalid variable name %q", k)
+		}
+		if !noControl(v) {
+			return r, fmt.Errorf("variable %s: multi-line values are not supported", k)
+		}
+	}
+	if len(s.Domains) > 100 {
+		return r, errors.New("too many domains")
+	}
+	for _, d := range s.Domains {
+		if !domainRe.MatchString(d) {
+			return r, fmt.Errorf("invalid domain %q", d)
+		}
+		r.Domains = append(r.Domains, strings.ToLower(d))
+	}
+	if r.CPU <= 0 {
+		r.CPU = 1
+	}
+	if r.CPU < 0.05 || r.CPU > 64 {
+		return r, errors.New("invalid CPU limit")
+	}
+	if r.MemoryMb == 0 {
+		r.MemoryMb = 512
+	}
+	if r.MemoryMb < 32 || r.MemoryMb > 262144 {
+		return r, errors.New("invalid memory limit")
+	}
+	if r.Port == 0 {
+		r.Port = 8080
+	}
+	if r.Port < 1 || r.Port > 65535 {
+		return r, errors.New("invalid port")
+	}
+	if r.VolumePath == "" {
+		r.VolumePath = webRoot
+	}
+	if !mountRe.MatchString(r.VolumePath) || path.Clean(r.VolumePath) != r.VolumePath || r.VolumePath == "/" || strings.Contains(r.VolumePath, "..") {
+		return r, errors.New("invalid volume path")
+	}
+	if r.HealthPath == "" {
+		r.HealthPath = "/"
+	}
+	if !healthRe.MatchString(r.HealthPath) {
+		return r, errors.New("invalid health check path")
+	}
+	if !tagRe.MatchString(r.RuntimeTag) {
+		return r, errors.New("invalid runtime tag")
+	}
+	mw, err := checkMiddlewares(slug, s.Middlewares)
+	if err != nil {
+		return r, err
+	}
+	r.Middlewares = mw
+	return r, nil
+}
+
+// checkMiddlewares only lets through the environment's own middlewares (traefik.http.middlewares.gsm-<slug>-*)
+// and the shared firewall: a label can never declare a router or a service, so a site cannot capture
+// another site's domain through its web rules.
+func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
+	out := middlewares{Labels: map[string]string{}, Chain: []string{}}
+	prefix := "traefik.http.middlewares.gsm-" + slug + "-"
+	for k, v := range m.Labels {
+		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
+			return out, fmt.Errorf("label %q refused: only the environment's own middlewares are allowed", k)
+		}
+		if !noControl(v) || len(v) > 8000 {
+			return out, fmt.Errorf("label %q: invalid value", k)
+		}
+		out.Labels[k] = v
+	}
+	for _, c := range m.Chain {
+		if c == "gsm-waf@file" {
+			out.Chain = append(out.Chain, c)
+			continue
+		}
+		if !strings.HasPrefix(c, "gsm-"+slug+"-") || !mwNameTail.MatchString(strings.TrimPrefix(c, "gsm-"+slug+"-")) {
+			return out, fmt.Errorf("middleware %q refused", c)
+		}
+		out.Chain = append(out.Chain, c)
+	}
+	return out, nil
+}
+
+// contextPath maps a spec file to its place in the build context: a relative path is written as is
+// (e.g. gsm/nginx.conf, read by the pack's Dockerfile), an absolute path goes under gsm/files/ and is
+// copied to that path in the image.
+func contextPath(p string) (string, error) {
+	if p == "" || len(p) > 300 || !noControl(p) || strings.ContainsAny(p, " \t\\\"'`$") {
+		return "", fmt.Errorf("invalid file path %q", p)
+	}
+	clean := path.Clean(p)
+	if strings.HasPrefix(p, "/") {
+		if clean == "/" {
+			return "", fmt.Errorf("invalid file path %q", p)
+		}
+		return "gsm/files" + clean, nil
+	}
+	if clean == "." || strings.HasPrefix(clean, "..") || clean == "Dockerfile.gsm" {
+		return "", fmt.Errorf("invalid file path %q", p)
+	}
+	return clean, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure builders (unit-tested without a Docker daemon).
+
+func containerName(slug string) string     { return "gsm-" + slug }
+func privateNetwork(slug string) string    { return "gsm_net_" + slug }
+func dbContainer(slug, kind string) string { return "gsmdb-" + kind + "-" + slug }
+func dbVolume(slug, kind string) string    { return "gsmdb_" + kind + "_" + slug }
+
+func hostRule(domains []string) string {
+	parts := make([]string, 0, len(domains))
+	for _, d := range domains {
+		parts = append(parts, "Host(`"+d+"`)")
+	}
+	return strings.Join(parts, " || ")
+}
+
+// siteLabels returns every label of a site container: ownership, then Traefik routing (one HTTP and
+// one HTTPS router per environment, the web-rule middlewares in order, the shared firewall first).
+func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
+	l := map[string]string{
+		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "gsm",
+	}
+	if r.RuntimeTag != "" {
+		l["gsm.runtime"] = r.RuntimeTag
+	}
+	if r.SleepAfterMin > 0 {
+		l["gsm.sleep-after-min"] = strconv.Itoa(r.SleepAfterMin) // recorded only: no automatic sleep yet
+	}
+	var public []string // .localhost names (development) get no certificate
+	for _, d := range r.Domains {
+		if !strings.HasSuffix(d, ".localhost") {
+			public = append(public, d)
+		}
+	}
+	if len(r.Domains) == 0 || c.ProxyMode == "none" {
+		l["traefik.enable"] = "false"
+		return l
+	}
+	for k, v := range r.Middlewares.Labels {
+		l[k] = v
+	}
+	svc := "gsm-" + slug
+	l["traefik.enable"] = "true"
+	l["traefik.docker.network"] = c.routerNetwork()
+	l["traefik.http.services."+svc+".loadbalancer.server.port"] = strconv.Itoa(r.Port)
+	chain := func(withRedirect bool) string {
+		var out []string
+		for _, m := range r.Middlewares.Chain {
+			if !withRedirect && m == "gsm-"+slug+"-https" {
+				continue
+			}
+			out = append(out, m)
+		}
+		return strings.Join(out, ",")
+	}
+	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
+	httpR := "traefik.http.routers." + svc + "-http."
+	l[httpR+"rule"] = hostRule(r.Domains)
+	l[httpR+"entrypoints"] = c.EntryHTTP
+	l[httpR+"service"] = svc
+	if mw := chain(len(public) > 0); mw != "" {
+		l[httpR+"middlewares"] = mw
+	}
+	if len(public) > 0 {
+		httpsR := "traefik.http.routers." + svc + "-https."
+		l[httpsR+"rule"] = hostRule(public)
+		l[httpsR+"entrypoints"] = c.EntryHTTPS
+		l[httpsR+"service"] = svc
+		l[httpsR+"tls"] = "true"
+		l[httpsR+"tls.certresolver"] = c.CertResolver
+		if mw := chain(false); mw != "" {
+			l[httpsR+"middlewares"] = mw
+		}
+	}
+	return l
+}
+
+// keyValueFile renders KEY=value lines in a stable order (docker --env-file / --label-file).
+func keyValueFile(m map[string]string) []byte {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b bytes.Buffer
+	for _, k := range keys {
+		b.WriteString(k + "=" + m[k] + "\n")
+	}
+	return b.Bytes()
+}
+
+// rootCaps: what an image that starts as root needs to drop to its own user (nginx, postgres…).
+// Images that declare an unprivileged USER (every GSM pack) get no capability at all.
+var rootCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+
+func capArgs(rootUser bool) []string {
+	args := []string{"--cap-drop", "ALL"}
+	if rootUser {
+		for _, c := range rootCaps {
+			args = append(args, "--cap-add", c)
+		}
+	}
+	return append(args, "--security-opt", "no-new-privileges")
+}
+
+func limitArgs(cpu float64, memMb, pids int) []string {
+	m := strconv.Itoa(memMb) + "m"
+	return []string{"--cpus", strconv.FormatFloat(cpu, 'f', -1, 64), "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
+}
+
+// siteCreateArgs: `docker create` of a site container. No port published (the proxy reaches it on
+// the network), no Docker socket, no privilege, logs capped, restarted unless stopped from the panel.
+func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFile string, r runSpec, rootUser bool) []string {
+	args := []string{"create", "--name", name, "--label-file", labelFile, "--env-file", envFile,
+		"--restart", "unless-stopped", "--stop-timeout", "20",
+		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
+		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
+		"--network", privateNetwork(slug), "--network-alias", "site"}
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, capArgs(rootUser)...)
+	return append(args, image)
+}
+
+// extraNetworks: networks joined after creation (proxy side). The edge network is always joined (it
+// also reaches the shared MariaDB); Coolify's network only in interconnection mode.
+func extraNetworks(c EngineConfig) []string {
+	n := []string{c.EdgeNetwork}
+	if c.ProxyMode == "coolify" && c.CoolifyNetwork != c.EdgeNetwork {
+		n = append(n, c.CoolifyNetwork)
+	}
+	return n
+}
+
+// buildArgs: the image build. Run through the low-priority Background wrapper (nice/ionice); with a
+// dedicated builder (AGENT_BUILDER), the build steps also run in that builder's low CPU weight.
+func buildArgs(c EngineConfig, slug, image, dir string) (string, []string) {
+	common := []string{"--progress=plain", "-f", filepath.Join(dir, "Dockerfile.gsm"), "-t", image,
+		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, dir}
+	if c.Builder != "" {
+		return "docker", append([]string{"buildx", "build", "--builder", c.Builder, "--load"}, common...)
+	}
+	return "docker", append([]string{"build"}, common...)
+}
+
+// gitFetchArgs: shallow fetch of one reference (branch, tag or commit), without storing the address
+// (it may carry a token) in the repository configuration.
+func gitFetchArgs(dir, repo, ref string) [][]string {
+	return [][]string{
+		{"-C", dir, "init", "-q"},
+		{"-C", dir, "-c", "protocol.file.allow=never", "fetch", "-q", "--depth", "1", "--", repo, ref},
+		{"-C", dir, "checkout", "-q", "FETCH_HEAD"},
+	}
+}
+
+// redisScript writes the password into a private file inside the container, so that it never
+// appears in a process command line, then starts the server as its own user (the image's entrypoint
+// drops root).
+const redisScript = `umask 077; s=valkey-server; command -v valkey-server >/dev/null 2>&1 || s=redis-server; ` +
+	`u=valkey; id valkey >/dev/null 2>&1 || u=redis; printf 'requirepass "%s"\nappendonly yes\nmaxmemory %s\nmaxmemory-policy allkeys-lru\n' "$REDIS_PASSWORD" "$GSM_MAXMEMORY" > /tmp/gsm.conf; ` +
+	`chown "$u" /tmp/gsm.conf; unset REDIS_PASSWORD; exec docker-entrypoint.sh "$s" /tmp/gsm.conf`
+
+func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []string {
+	name := dbContainer(slug, kind)
+	args := []string{"run", "-d", "--name", name,
+		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, "--label", labelRole + "=db", "--label", "gsm.db=" + kind, "--label", "managed-by=gsm",
+		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
+		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
+		"--network", privateNetwork(slug), "--network-alias", name}
+	args = append(args, limitArgs(0.5, memMb, 256)...)
+	args = append(args, capArgs(true)...)
+	if kind == "redis" {
+		return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/data", c.RedisImage, "sh", "-c", redisScript)
+	}
+	return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/var/lib/postgresql/data", c.PostgresImage)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Jobs (builds and rollbacks run in the background; the panel polls them).
+
+type job struct {
+	mu            sync.Mutex
+	ID            string `json:"id"`
+	Slug          string `json:"slug"`
+	Status        string `json:"status"` // queued, running, succeeded, failed, cancelled
+	Logs          []string
+	CommitSha     string `json:"commitSha,omitempty"`
+	CommitMessage string `json:"commitMessage,omitempty"`
+	Image         string `json:"image"`
+	cancel        chan struct{}
+	cancelOnce    sync.Once
+	truncated     bool
+}
+
+type jobView struct {
+	Status        string   `json:"status"`
+	Logs          []string `json:"logs"`
+	CommitSha     string   `json:"commitSha,omitempty"`
+	CommitMessage string   `json:"commitMessage,omitempty"`
+	Image         string   `json:"image"`
+}
+
+func (j *job) log(format string, args ...interface{}) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.appendLocked(fmt.Sprintf(format, args...))
+}
+
+func (j *job) appendLocked(line string) {
+	if j.truncated {
+		return
+	}
+	if len(j.Logs) >= maxJobLines {
+		j.Logs = append(j.Logs, "… (journal tronqué)")
+		j.truncated = true
+		return
+	}
+	j.Logs = append(j.Logs, line)
+}
+
+func (j *job) view() jobView {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return jobView{Status: j.Status, Logs: append([]string{}, j.Logs...), CommitSha: j.CommitSha, CommitMessage: j.CommitMessage, Image: j.Image}
+}
+
+func (j *job) cancelled() bool {
+	select {
+	case <-j.cancel:
+		return true
+	default:
+		return false
+	}
+}
+
+// lineWriter streams a command's output into the job log, line by line, masking URL credentials.
+type lineWriter struct {
+	j   *job
+	buf []byte
+}
+
+var urlCred = regexp.MustCompile(`(https?://)[^/@\s]+@`)
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexAny(w.buf, "\n\r")
+		if i < 0 {
+			break
+		}
+		if line := strings.TrimSpace(string(w.buf[:i])); line != "" {
+			w.j.log("%s", urlCred.ReplaceAllString(line, "$1•••@"))
+		}
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) Flush() {
+	if line := strings.TrimSpace(string(w.buf)); line != "" {
+		w.j.log("%s", urlCred.ReplaceAllString(line, "$1•••@"))
+	}
+	w.buf = nil
+}
+
+type engineState struct {
+	mu    sync.Mutex
+	jobs  map[string]*job
+	slot  chan struct{} // one build at a time on this server: the sites keep the machine
+	probe func(url, host string) (int, error)
+	sleep func(time.Duration)
+}
+
+func (a *Agent) engine() *engineState {
+	a.engOnce.Do(func() {
+		a.eng = &engineState{jobs: map[string]*job{}, slot: make(chan struct{}, 1), probe: httpProbe, sleep: time.Sleep}
+	})
+	return a.eng
+}
+
+func (a *Agent) ecfg() EngineConfig { return a.cfg.Engine.withDefaults() }
+
+func httpProbe(url, host string) (int, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	if host != "" {
+		req.Host = host
+	}
+	cl := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := cl.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	res.Body.Close()
+	return res.StatusCode, nil
+}
+
+func newJobID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("j%010d-%s", time.Now().Unix(), hex.EncodeToString(b))
+}
+
+func (a *Agent) engineDir(slug string) string { return filepath.Join(a.cfg.DataDir, "engine", slug) }
+
+func (a *Agent) saveJob(j *job) {
+	v := j.view()
+	dir := filepath.Join(a.engineDir(j.Slug), "jobs")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	b, _ := json.Marshal(v)
+	_ = os.WriteFile(filepath.Join(dir, j.ID+".json"), b, 0o600)
+}
+
+func (a *Agent) setStatus(j *job, s string) {
+	j.mu.Lock()
+	j.Status = s
+	j.mu.Unlock()
+	a.saveJob(j)
+}
+
+type deployResult struct {
+	JobID     string `json:"jobId"`
+	Container string `json:"container"`
+	Image     string `json:"image"`
+}
+
+func (a *Agent) startJob(slug, id, image string, work func(j *job) error) deployResult {
+	j := &job{ID: id, Slug: slug, Status: "queued", Image: image, cancel: make(chan struct{})}
+	e := a.engine()
+	e.mu.Lock()
+	e.jobs[id] = j
+	e.mu.Unlock()
+	a.saveJob(j)
+	go func() {
+		select {
+		case e.slot <- struct{}{}:
+		case <-j.cancel:
+			a.setStatus(j, "cancelled")
+			return
+		}
+		defer func() { <-e.slot }()
+		a.setStatus(j, "running")
+		err := work(j)
+		switch {
+		case j.cancelled():
+			j.log("Annulé.")
+			a.setStatus(j, "cancelled")
+		case err != nil:
+			j.log("ERREUR : %v", err)
+			a.setStatus(j, "failed")
+		default:
+			a.setStatus(j, "succeeded")
+		}
+	}()
+	return deployResult{JobID: id, Container: containerName(slug), Image: image}
+}
+
+// engineDeploy validates the specification, then builds and swaps the site container in the background.
+func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
+	if err := checkSlug(slug); err != nil {
+		return deployResult{}, err
+	}
+	r, err := s.validate(slug, a.cfg.WebRoot)
+	if err != nil {
+		return deployResult{}, err
+	}
+	if err := a.refuseForeign(slug, containerName(slug)); err != nil {
+		return deployResult{}, err
+	}
+	id := newJobID()
+	image := imageRepo + slug + ":" + id
+	r.Image = image
+	return a.startJob(slug, id, image, func(j *job) error {
+		dir, err := os.MkdirTemp(a.engineDirMust(slug), "build-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		if err := a.prepareContext(j, dir, s); err != nil {
+			return err
+		}
+		if j.cancelled() {
+			return nil
+		}
+		j.log("Construction de l'image %s (priorité basse)…", image)
+		name, args := buildArgs(a.ecfg(), slug, image, dir)
+		lw := &lineWriter{j: j}
+		res, err := a.run.Run(Cmd{Name: name, Args: args, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
+		lw.Flush()
+		if err != nil {
+			return err
+		}
+		if j.cancelled() {
+			return nil
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("la construction a échoué (code %d)", res.ExitCode)
+		}
+		if err := a.writeEnv(slug, s.Env); err != nil {
+			return err
+		}
+		return a.swap(j, slug, r)
+	}), nil
+}
+
+func (a *Agent) engineDirMust(slug string) string {
+	d := a.engineDir(slug)
+	_ = os.MkdirAll(d, 0o700)
+	_ = os.Chmod(d, 0o700)
+	return d
+}
+
+// prepareContext fills the build context: source (git), Dockerfile.gsm and the spec files.
+func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
+	df := s.Dockerfile
+	if s.Git != nil {
+		j.log("Récupération du code (%s @ %s)…", urlCred.ReplaceAllString(s.Git.Repo, "$1•••@"), s.Git.Ref)
+		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref) {
+			lw := &lineWriter{j: j}
+			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true"},
+				Stdout: lw, Stderr: lw, Timeout: 10 * time.Minute, Background: true, Cancel: j.cancel})
+			lw.Flush()
+			if err != nil {
+				return err
+			}
+			if res.ExitCode != 0 {
+				return fmt.Errorf("git %s : code %d (adresse, référence ou accès au dépôt)", args[2], res.ExitCode)
+			}
+		}
+		if out, err := a.must(Cmd{Name: "git", Args: []string{"-C", dir, "log", "-1", "--format=%H%n%s"}, Timeout: 30 * time.Second}); err == nil {
+			parts := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)
+			j.mu.Lock()
+			j.CommitSha = parts[0]
+			if len(parts) > 1 {
+				j.CommitMessage = parts[1]
+			}
+			j.mu.Unlock()
+		}
+		_ = os.RemoveAll(filepath.Join(dir, ".git"))
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "gsm"), 0o755); err != nil {
+		return err
+	}
+	var copies []string
+	for _, f := range s.Files {
+		rel, _ := contextPath(f.Path)
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if !strings.HasPrefix(full, dir+string(os.PathSeparator)) {
+			return fmt.Errorf("invalid file path %q", f.Path)
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(f.Content), 0o644); err != nil {
+			return err
+		}
+		if strings.HasPrefix(f.Path, "/") {
+			copies = append(copies, "COPY "+rel+" "+path.Clean(f.Path))
+		}
+	}
+	if len(copies) > 0 {
+		df = strings.TrimRight(df, "\n") + "\n# Files generated by GSM (per-environment configuration)\n" + strings.Join(copies, "\n") + "\n"
+	}
+	return os.WriteFile(filepath.Join(dir, "Dockerfile.gsm"), []byte(df), 0o644)
+}
+
+func (a *Agent) writeEnv(slug string, env map[string]string) error {
+	return writePrivate(filepath.Join(a.engineDirMust(slug), "env"), keyValueFile(env))
+}
+
+func writePrivate(file string, data []byte) error {
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	return os.Rename(tmp, file)
+}
+
+// containerState: exists, carries gsm.managed=true for this environment, and its state.
+type ctrState struct {
+	Exists, Managed bool
+	Env, Status     string
+	Restarts        int
+}
+
+func (a *Agent) inspectContainer(name string) (ctrState, error) {
+	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
+		`{{index .Config.Labels "gsm.managed"}}|{{index .Config.Labels "gsm.env"}}|{{.State.Status}}|{{.RestartCount}}`, name}, Timeout: 20 * time.Second})
+	if err != nil {
+		return ctrState{}, err
+	}
+	if r.ExitCode != 0 {
+		return ctrState{}, nil // no such container
+	}
+	f := strings.Split(strings.TrimSpace(string(r.Stdout)), "|")
+	for len(f) < 4 {
+		f = append(f, "")
+	}
+	n, _ := strconv.Atoi(f[3])
+	return ctrState{Exists: true, Managed: f[0] == "true", Env: f[1], Status: f[2], Restarts: n}, nil
+}
+
+// refuseForeign is the agent-side isolation guard: a container with this name that GSM did not
+// create (no gsm.managed=true, or another environment) is never touched.
+func (a *Agent) refuseForeign(slug, name string) error {
+	st, err := a.inspectContainer(name)
+	if err != nil {
+		return err
+	}
+	if st.Exists && (!st.Managed || st.Env != slug) {
+		return fmt.Errorf("isolation: container %s was not created by GSM for %s, it is left untouched", name, slug)
+	}
+	return nil
+}
+
+func (a *Agent) ensureNetwork(name, slug string, mustExist bool) error {
+	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"network", "inspect", "-f", "{{.Name}}", name}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 {
+		return nil
+	}
+	if mustExist {
+		return fmt.Errorf("network %s not found (is the proxy running?)", name)
+	}
+	args := []string{"network", "create", "--label", labelManaged + "=true"}
+	if slug != "" {
+		args = append(args, "--label", labelEnv+"="+slug)
+	}
+	_, err := a.must(Cmd{Name: "docker", Args: append(args, name), Timeout: 30 * time.Second})
+	return err
+}
+
+func (a *Agent) ensureVolume(name, slug string) error {
+	_, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "create", "--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, name}, Timeout: 30 * time.Second})
+	return err
+}
+
+func (a *Agent) imageRunsAsRoot(image string) bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Config.User}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return true
+	}
+	u := strings.TrimSpace(string(out))
+	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
+}
+
+// swap starts the new container next to the running one, waits until it answers, then retires the
+// old one: Traefik serves both during the overlap (same service), so the site stays online. On any
+// failure the new container is removed and the previous version keeps serving.
+func (a *Agent) swap(j *job, slug string, r runSpec) error {
+	c := a.ecfg()
+	name, next := containerName(slug), containerName(slug)+"-next"
+	for _, n := range []string{name, next} {
+		if err := a.refuseForeign(slug, n); err != nil {
+			return err
+		}
+	}
+	if err := a.ensureNetwork(privateNetwork(slug), slug, false); err != nil {
+		return err
+	}
+	for _, n := range extraNetworks(c) {
+		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
+			return err
+		}
+	}
+	volume := a.volumeName(slug)
+	if err := a.ensureVolume(volume, slug); err != nil {
+		return err
+	}
+	dir := a.engineDirMust(slug)
+	envFile, labelFile := filepath.Join(dir, "env"), filepath.Join(dir, "labels")
+	if _, err := os.Stat(envFile); err != nil {
+		if err := writePrivate(envFile, nil); err != nil {
+			return err
+		}
+	}
+	if err := writePrivate(labelFile, keyValueFile(siteLabels(c, slug, r))); err != nil {
+		return err
+	}
+	if st, _ := a.inspectContainer(next); st.Exists {
+		_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", next}, Timeout: time.Minute})
+	}
+	j.log("Démarrage du nouveau conteneur…")
+	if _, err := a.must(Cmd{Name: "docker", Args: siteCreateArgs(c, slug, next, r.Image, volume, envFile, labelFile, r, a.imageRunsAsRoot(r.Image)), Timeout: 2 * time.Minute}); err != nil {
+		return err
+	}
+	cleanup := func() { _, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", next}, Timeout: time.Minute}) }
+	for _, n := range extraNetworks(c) {
+		if _, err := a.must(Cmd{Name: "docker", Args: []string{"network", "connect", n, next}, Timeout: 30 * time.Second}); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"start", next}, Timeout: 2 * time.Minute}); err != nil {
+		cleanup()
+		return err
+	}
+	if err := a.waitHealthy(j, next, c.EdgeNetwork, r); err != nil {
+		if out, lerr := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", "30", next}, Timeout: 30 * time.Second}); lerr == nil {
+			for _, l := range splitLines(string(out.Stdout) + string(out.Stderr)) {
+				j.log("  %s", l)
+			}
+		}
+		cleanup()
+		return err
+	}
+	if j.cancelled() {
+		cleanup()
+		return nil
+	}
+	j.log("Contrôle de santé : réponse HTTP reçue")
+	if st, _ := a.inspectContainer(name); st.Exists {
+		_, _ = a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "20", name}, Timeout: time.Minute})
+		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
+			return err
+		}
+	}
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"rename", next, name}, Timeout: 30 * time.Second}); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(r)
+	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
+		return err
+	}
+	j.log("Bascule du trafic terminée")
+	a.pruneImages(slug, r.Image)
+	return nil
+}
+
+// waitHealthy waits until the container answers HTTP (any status below 500) on its port, probed by the
+// agent from the host on the edge network: no curl or wget is needed in the image.
+func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
+	e := a.engine()
+	deadline := time.Now().Add(a.ecfg().HealthTimeout)
+	host := ""
+	if len(r.Domains) > 0 {
+		host = r.Domains[0]
+	}
+	last := ""
+	for {
+		if j.cancelled() {
+			return nil
+		}
+		st, err := a.inspectContainer(name)
+		if err != nil {
+			return err
+		}
+		if !st.Exists || st.Status == "exited" || st.Status == "dead" || st.Restarts > 0 {
+			return fmt.Errorf("le conteneur s'est arrêté au démarrage (état %s)", st.Status)
+		}
+		if st.Status == "running" {
+			out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
+			ip := strings.TrimSpace(string(out))
+			if err == nil && ip != "" {
+				code, perr := e.probe("http://"+ip+":"+strconv.Itoa(r.Port)+r.HealthPath, host)
+				if perr == nil && code > 0 && code < 500 {
+					return nil
+				}
+				if perr != nil {
+					last = perr.Error()
+				} else {
+					last = "HTTP " + strconv.Itoa(code)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("contrôle de santé : pas de réponse correcte sur le port %d (%s)", r.Port, last)
+		}
+		e.sleep(2 * time.Second)
+	}
+}
+
+// pruneImages keeps the last KeepImages images of the environment (and the one in use).
+func (a *Agent) pruneImages(slug, current string) {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "ls", "--filter", "reference=" + imageRepo + slug, "--format", "{{.Tag}}"}, Timeout: 30 * time.Second})
+	if err != nil {
+		return
+	}
+	for _, tag := range imagesToPrune(strings.Fields(string(out)), current, a.ecfg().KeepImages) {
+		_, _ = a.must(Cmd{Name: "docker", Args: []string{"image", "rm", imageRepo + slug + ":" + tag}, Timeout: 2 * time.Minute, Background: true})
+	}
+}
+
+func imagesToPrune(tags []string, current string, keep int) []string {
+	var ours []string
+	for _, t := range tags {
+		if jobIDRe.MatchString(t) {
+			ours = append(ours, t)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(ours)))
+	cur := current[strings.LastIndex(current, ":")+1:]
+	var out []string
+	for i, t := range ours {
+		if i >= keep && t != cur {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// engineRollback recreates the site container from a stored image, with the stored settings.
+func (a *Agent) engineRollback(slug, image string) (deployResult, error) {
+	if err := checkSlug(slug); err != nil {
+		return deployResult{}, err
+	}
+	prefix := imageRepo + slug + ":"
+	if !strings.HasPrefix(image, prefix) || !jobIDRe.MatchString(strings.TrimPrefix(image, prefix)) {
+		return deployResult{}, fmt.Errorf("image %s was not built by the native engine for %s", image, slug)
+	}
+	raw, err := os.ReadFile(filepath.Join(a.engineDir(slug), "spec.json"))
+	if err != nil {
+		return deployResult{}, errors.New("no previous deployment of this environment on this server")
+	}
+	var r runSpec
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return deployResult{}, err
+	}
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Id}}", image}, Timeout: 20 * time.Second}); err != nil {
+		return deployResult{}, fmt.Errorf("image %s no longer available (only the last %d are kept)", image, a.ecfg().KeepImages)
+	}
+	r.Image = image
+	return a.startJob(slug, newJobID(), image, func(j *job) error {
+		j.log("Retour à l'image %s", image)
+		return a.swap(j, slug, r)
+	}), nil
+}
+
+func (a *Agent) engineJob(slug, id string) (jobView, error) {
+	if err := checkSlug(slug); err != nil {
+		return jobView{}, err
+	}
+	if !jobIDRe.MatchString(id) {
+		return jobView{}, errors.New("invalid job id")
+	}
+	e := a.engine()
+	e.mu.Lock()
+	j := e.jobs[id]
+	e.mu.Unlock()
+	if j != nil && j.Slug == slug {
+		return j.view(), nil
+	}
+	raw, err := os.ReadFile(filepath.Join(a.engineDir(slug), "jobs", id+".json"))
+	if err != nil {
+		return jobView{}, fmt.Errorf("unknown job %s", id)
+	}
+	var v jobView
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return jobView{}, err
+	}
+	if v.Status == "queued" || v.Status == "running" { // the agent restarted during the job
+		v.Status = "failed"
+		v.Logs = append(v.Logs, "ERREUR : travail interrompu (agent redémarré) ; la version précédente reste en ligne.")
+	}
+	return v, nil
+}
+
+func (a *Agent) engineCancel(slug, id string) error {
+	if !jobIDRe.MatchString(id) {
+		return errors.New("invalid job id")
+	}
+	e := a.engine()
+	e.mu.Lock()
+	j := e.jobs[id]
+	e.mu.Unlock()
+	if j == nil || j.Slug != slug {
+		return nil
+	}
+	j.cancelOnce.Do(func() { close(j.cancel) })
+	return nil
+}
+
+// dbContainers lists this environment's own database containers (label filters only).
+func (a *Agent) dbContainers(slug string) []string {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelEnv + "=" + slug,
+		"--filter", "label=" + labelRole + "=db", "--format", "{{.Names}}"}, Timeout: 20 * time.Second})
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(out))
+}
+
+// engineAction: start, stop, restart or remove the environment (site container and its databases).
+func (a *Agent) engineAction(slug, action string) error {
+	if err := checkSlug(slug); err != nil {
+		return err
+	}
+	name := containerName(slug)
+	st, err := a.inspectContainer(name)
+	if err != nil {
+		return err
+	}
+	if st.Exists && (!st.Managed || st.Env != slug) {
+		return fmt.Errorf("isolation: container %s was not created by GSM for %s, it is left untouched", name, slug)
+	}
+	dbs := a.dbContainers(slug)
+	switch action {
+	case "start":
+		if !st.Exists {
+			return fmt.Errorf("no container for %s: deploy it first", slug)
+		}
+		for _, d := range dbs {
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"start", d}, Timeout: time.Minute})
+		}
+		_, err := a.must(Cmd{Name: "docker", Args: []string{"start", name}, Timeout: 2 * time.Minute})
+		return err
+	case "stop":
+		if st.Exists {
+			if _, err := a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "20", name}, Timeout: 2 * time.Minute}); err != nil {
+				return err
+			}
+		}
+		for _, d := range dbs {
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "30", d}, Timeout: 2 * time.Minute})
+		}
+		return nil
+	case "restart":
+		if !st.Exists {
+			return fmt.Errorf("no container for %s: deploy it first", slug)
+		}
+		for _, d := range dbs {
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"start", d}, Timeout: time.Minute})
+		}
+		_, err := a.must(Cmd{Name: "docker", Args: []string{"restart", "-t", "20", name}, Timeout: 2 * time.Minute})
+		return err
+	case "remove":
+		for _, n := range []string{name, name + "-next"} {
+			if s, _ := a.inspectContainer(n); s.Exists && s.Managed && s.Env == slug {
+				if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: 2 * time.Minute}); err != nil {
+					return err
+				}
+			}
+		}
+		for _, d := range dbs {
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", d}, Timeout: 2 * time.Minute})
+		}
+		if out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "ls", "--filter", "reference=" + imageRepo + slug, "--format", "{{.Repository}}:{{.Tag}}"}, Timeout: 30 * time.Second}); err == nil {
+			for _, img := range strings.Fields(string(out)) {
+				_, _ = a.must(Cmd{Name: "docker", Args: []string{"image", "rm", img}, Timeout: 2 * time.Minute})
+			}
+		}
+		vols := []string{a.volumeName(slug), dbVolume(slug, "redis"), dbVolume(slug, "postgresql")}
+		for _, v := range vols {
+			if a.labelOf("volume", v) == "true" {
+				_, _ = a.must(Cmd{Name: "docker", Args: []string{"volume", "rm", v}, Timeout: time.Minute})
+			}
+		}
+		if a.labelOf("network", privateNetwork(slug)) == "true" {
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
+		}
+		return os.RemoveAll(a.engineDir(slug))
+	}
+	return fmt.Errorf("unknown action %q", action)
+}
+
+// labelOf returns the gsm.managed label of a volume or network ("" when absent or missing).
+func (a *Agent) labelOf(kind, name string) string {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{kind, "inspect", "-f", `{{index .Labels "gsm.managed"}}`, name}, Timeout: 20 * time.Second})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (a *Agent) engineStatus(slug string) (string, error) {
+	if err := checkSlug(slug); err != nil {
+		return "", err
+	}
+	st, err := a.inspectContainer(containerName(slug))
+	if err != nil {
+		return "unknown", err
+	}
+	if !st.Exists || !st.Managed || st.Env != slug {
+		return "unknown", nil
+	}
+	switch st.Status {
+	case "running":
+		return "running", nil
+	case "exited", "created", "paused":
+		return "stopped", nil
+	case "restarting", "dead":
+		return "error", nil
+	}
+	return "unknown", nil
+}
+
+type dbResult struct {
+	Ref  string `json:"ref"`
+	Host string `json:"host"`
+}
+
+// engineDbCreate: one-click database (Redis/Valkey or PostgreSQL) on the environment's private
+// network, without any published port; only the environment reaches it.
+func (a *Agent) engineDbCreate(slug, kind, password string, memMb int) (dbResult, error) {
+	if err := checkSlug(slug); err != nil {
+		return dbResult{}, err
+	}
+	if kind != "redis" && kind != "postgresql" {
+		return dbResult{}, fmt.Errorf("unknown database kind %q", kind)
+	}
+	if !dbPassRe.MatchString(password) {
+		return dbResult{}, errors.New("invalid database password")
+	}
+	if memMb == 0 {
+		memMb = 256
+	}
+	if memMb < 32 || memMb > 16384 {
+		return dbResult{}, errors.New("invalid memory limit")
+	}
+	name := dbContainer(slug, kind)
+	st, err := a.inspectContainer(name)
+	if err != nil {
+		return dbResult{}, err
+	}
+	if st.Exists {
+		if !st.Managed || st.Env != slug {
+			return dbResult{}, fmt.Errorf("isolation: container %s was not created by GSM, it is left untouched", name)
+		}
+		return dbResult{Ref: name, Host: name}, nil
+	}
+	if err := a.ensureNetwork(privateNetwork(slug), slug, false); err != nil {
+		return dbResult{}, err
+	}
+	if err := a.ensureVolume(dbVolume(slug, kind), slug); err != nil {
+		return dbResult{}, err
+	}
+	vars := map[string]string{}
+	if kind == "redis" {
+		vars["REDIS_PASSWORD"] = password
+		vars["GSM_MAXMEMORY"] = strconv.Itoa(memMb*8/10) + "mb"
+	} else {
+		vars["POSTGRES_USER"], vars["POSTGRES_DB"], vars["POSTGRES_PASSWORD"] = "app", "app", password
+	}
+	envFile := filepath.Join(a.engineDirMust(slug), "db-"+kind+".env")
+	if err := writePrivate(envFile, keyValueFile(vars)); err != nil {
+		return dbResult{}, err
+	}
+	if _, err := a.must(Cmd{Name: "docker", Args: dbRunArgs(a.ecfg(), slug, kind, memMb, envFile), Timeout: 10 * time.Minute, Background: true}); err != nil {
+		return dbResult{}, err
+	}
+	return dbResult{Ref: name, Host: name}, nil
+}
+
+func (a *Agent) engineDbRemove(slug, kind string) error {
+	if err := checkSlug(slug); err != nil {
+		return err
+	}
+	if kind != "redis" && kind != "postgresql" {
+		return fmt.Errorf("unknown database kind %q", kind)
+	}
+	name := dbContainer(slug, kind)
+	st, err := a.inspectContainer(name)
+	if err != nil {
+		return err
+	}
+	if st.Exists {
+		if !st.Managed || st.Env != slug {
+			return fmt.Errorf("isolation: container %s was not created by GSM, it is left untouched", name)
+		}
+		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: 2 * time.Minute}); err != nil {
+			return err
+		}
+	}
+	if a.labelOf("volume", dbVolume(slug, kind)) == "true" {
+		_, _ = a.must(Cmd{Name: "docker", Args: []string{"volume", "rm", dbVolume(slug, kind)}, Timeout: time.Minute})
+	}
+	_ = os.Remove(filepath.Join(a.engineDir(slug), "db-"+kind+".env"))
+	return nil
+}
+
+type engineInfoResult struct {
+	Docker       string `json:"docker"`
+	ProxyMode    string `json:"proxyMode"`
+	ProxyRunning bool   `json:"proxyRunning"`
+	EdgeNetwork  string `json:"edgeNetwork"`
+	Builder      string `json:"builder"`
+	Sites        int    `json:"sites"`
+}
+
+// engineInfo: Docker reachable, proxy in place, number of native site containers.
+func (a *Agent) engineInfo() (engineInfoResult, error) {
+	c := a.ecfg()
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"version", "-f", "{{.Server.Version}}"}, Timeout: 20 * time.Second})
+	if err != nil {
+		return engineInfoResult{}, fmt.Errorf("Docker does not answer: %v", err)
+	}
+	res := engineInfoResult{Docker: strings.TrimSpace(string(out)), ProxyMode: c.ProxyMode, EdgeNetwork: c.EdgeNetwork, Builder: c.Builder}
+	if c.ProxyMode != "none" {
+		if o, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.State.Running}}", c.proxyContainer()}, Timeout: 20 * time.Second}); err == nil {
+			res.ProxyRunning = strings.TrimSpace(string(o)) == "true"
+		}
+	}
+	if o, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-q", "--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelRole + "=site"}, Timeout: 20 * time.Second}); err == nil {
+		res.Sites = len(strings.Fields(string(o)))
+	}
+	return res, nil
+}
+
+// pickContainer chooses the site container among those labelled gsm.env=<slug>: the native one
+// (gsm-<slug>) first, then any other site container (created by Coolify with the gsm.env label),
+// never a database, a terminal/SFTP session or a tool container; the -next container of a deployment
+// in progress only when nothing else runs.
+func pickContainer(out, slug string) string {
+	var other, next string
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		f := strings.Split(strings.TrimSpace(sc.Text()), "\t")
+		if f[0] == "" {
+			continue
+		}
+		for len(f) < 4 {
+			f = append(f, "")
+		}
+		id, name, role, session := f[0], f[1], f[2], f[3]
+		if session != "" || (role != "" && role != "site") {
+			continue
+		}
+		switch name {
+		case containerName(slug):
+			return id
+		case containerName(slug) + "-next":
+			next = id
+		default:
+			if other == "" {
+				other = id
+			}
+		}
+	}
+	if other != "" {
+		return other
+	}
+	return next
+}

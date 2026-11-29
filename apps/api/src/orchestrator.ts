@@ -1,6 +1,7 @@
 /**
  * The orchestrator is the only place that talks to the execution engine.
- * The core never imports Coolify directly, so the engine can be replaced (Docker API, Kubernetes…).
+ * The core never imports Coolify directly, so the engine can be replaced. Engines: native (Docker driven by
+ * the GSM agent, see orchestrator-native.ts — the default), coolify (optional connector), fake (simulation).
  */
 export interface DeploySpec {
   environmentSlug: string;
@@ -21,9 +22,15 @@ export interface DeploySpec {
   /** Engine-side server (and network destination) chosen by placement; null: the engine's default. */
   serverRef?: string | null;
   destinationRef?: string | null;
+  /** Port the application listens on inside the container (pack contract / PORT); engine default when absent. */
+  port?: number;
+  /** Where the environment's volume is mounted (first persistent path of the pack); engine default when absent. */
+  volumePath?: string;
 }
 
-export interface DeployHandle { resourceRef: string; deploymentRef: string }
+/** imageTag: image the engine actually built, when it differs from the spec's (native: gsm-site/<slug>:<job>);
+ *  recorded on the deployment so that a rollback can bring it back. */
+export interface DeployHandle { resourceRef: string; deploymentRef: string; imageTag?: string }
 export type EngineDeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export interface EngineDeployment { status: EngineDeploymentStatus; logs: string[]; commitSha?: string; commitMessage?: string }
 
@@ -43,7 +50,7 @@ export interface Orchestrator {
   ping(): Promise<{ ok: boolean; detail?: string }>;
   /** One-click database next to an environment (same project, server and network). Returns its engine reference
    *  and the host name the site reaches it by. */
-  createDatabase?(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number }): Promise<{ ref: string; host: string }>;
+  createDatabase?(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number; environmentSlug?: string }): Promise<{ ref: string; host: string }>;
   removeDatabase?(ref: string): Promise<void>;
   /** S3 storages already declared in the engine (credentials are not returned), to reuse them for GSM backups. */
   listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;

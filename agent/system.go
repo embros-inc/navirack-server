@@ -202,7 +202,7 @@ func (a *Agent) archiveLogs(day string) ([]logArchive, error) {
 		cmd  Cmd
 	}{
 		{"ssh", Cmd{Name: "journalctl", Args: []string{"--no-pager", "--utc", "-o", "short-iso", "-t", "sshd", "-t", "sshd-session", "--since", since, "--until", until}}},
-		{"proxy", Cmd{Name: "docker", Args: []string{"logs", "--since", d.Format(time.RFC3339), "--until", d.Add(24 * time.Hour).Format(time.RFC3339), "coolify-proxy"}}},
+		{"proxy", Cmd{Name: "docker", Args: []string{"logs", "--since", d.Format(time.RFC3339), "--until", d.Add(24 * time.Hour).Format(time.RFC3339), a.ecfg().proxyContainer()}}},
 		{"panel", Cmd{Name: "docker", Args: []string{"logs", "--since", d.Format(time.RFC3339), "--until", d.Add(24 * time.Hour).Format(time.RFC3339), "gsm-gsm-1"}}},
 	}
 	dir := filepath.Join(a.cfg.DataDir, "archives", d.Format("2006"), d.Format("01"))

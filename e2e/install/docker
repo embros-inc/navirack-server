@@ -7,7 +7,8 @@ S=${FAKE_STATE:?}; mkdir -p "$S"; chmod 777 "$S"; echo "docker $*" >> "$S/calls"
 PG=/usr/lib/postgresql/16/bin; PGP=${FAKE_PG_PORT:-5440}
 case "${1:-}" in
   info) exit 0 ;;
-  ps) [ "${FAKE_COOLIFY:-0}" = 1 ] && echo coolify; exit 0 ;;
+  ps) [ "${FAKE_COOLIFY:-0}" = 1 ] && printf 'coolify\ncoolify-proxy\n'; exit 0 ;;
+  inspect) exit 1 ;;   # no such container (gsm-proxy is created by the install)
   compose) shift ;;
   create) echo "fakecid$$"; exit 0 ;;
   cp) [ -n "${FAKE_AGENT_BIN:-}" ] && cp "$FAKE_AGENT_BIN" "$3"; exit 0 ;;

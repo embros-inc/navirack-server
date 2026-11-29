@@ -2,7 +2,7 @@
   "name": "gsm",
   "private": true,
   "version": "0.1.0",
-  "description": "Gestionnaire de sites mutualisé — shared-hosting control plane on top of Coolify",
+  "description": "Gestionnaire de sites mutualisé — shared-hosting control plane for Docker servers (native engine; Coolify optional)",
   "workspaces": ["apps/*"],
   "scripts": {
     "dev": "npm run dev -w apps/api & npm run dev -w apps/web",

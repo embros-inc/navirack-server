@@ -1,0 +1,430 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestSiteLabelsNativeProxy(t *testing.T) {
+	c := EngineConfig{}.withDefaults()
+	r := runSpec{Domains: []string{"boutique.ci", "www.boutique.ci", "boutique.localhost"}, Port: 8080,
+		Middlewares: middlewares{Labels: map[string]string{"traefik.http.middlewares.gsm-boutique-https.redirectscheme.scheme": "https"},
+			Chain: []string{"gsm-waf@file", "gsm-boutique-https", "gsm-boutique-hsts"}}}
+	l := siteLabels(c, "boutique", r)
+	want := map[string]string{
+		"gsm.managed": "true", "gsm.env": "boutique", "gsm.role": "site", "traefik.enable": "true",
+		"traefik.docker.network": "gsm-edge",
+		"traefik.http.services.gsm-boutique.loadbalancer.server.port":       "8080",
+		"traefik.http.routers.gsm-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
+		"traefik.http.routers.gsm-boutique-http.entrypoints":                "web",
+		"traefik.http.routers.gsm-boutique-http.middlewares":                "gsm-waf@file,gsm-boutique-https,gsm-boutique-hsts",
+		"traefik.http.routers.gsm-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
+		"traefik.http.routers.gsm-boutique-https.entrypoints":               "websecure",
+		"traefik.http.routers.gsm-boutique-https.tls":                       "true",
+		"traefik.http.routers.gsm-boutique-https.tls.certresolver":          "gsmle",
+		"traefik.http.routers.gsm-boutique-https.middlewares":               "gsm-waf@file,gsm-boutique-hsts",
+		"traefik.http.middlewares.gsm-boutique-https.redirectscheme.scheme": "https",
+	}
+	for k, v := range want {
+		if l[k] != v {
+			t.Errorf("%s = %q, want %q", k, l[k], v)
+		}
+	}
+}
+
+func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
+	c := EngineConfig{ProxyMode: "coolify"}.withDefaults()
+	l := siteLabels(c, "vitrine", runSpec{Domains: []string{"vitrine.ci"}, Port: 3000})
+	if l["traefik.docker.network"] != "coolify" || l["traefik.http.routers.gsm-vitrine-https.entrypoints"] != "https" ||
+		l["traefik.http.routers.gsm-vitrine-http.entrypoints"] != "http" || l["traefik.http.routers.gsm-vitrine-https.tls.certresolver"] != "letsencrypt" {
+		t.Fatalf("interconnection labels: %v", l)
+	}
+	if _, ok := l["traefik.http.routers.gsm-vitrine-http.middlewares"]; ok {
+		t.Fatal("no chain: no middlewares label")
+	}
+	if n := extraNetworks(c); len(n) != 2 || n[0] != "gsm-edge" || n[1] != "coolify" {
+		t.Fatalf("networks %v", n)
+	}
+	l = siteLabels(EngineConfig{}.withDefaults(), "vitrine", runSpec{Port: 3000})
+	if l["traefik.enable"] != "false" || l["traefik.http.routers.gsm-vitrine-http.rule"] != "" {
+		t.Fatalf("no domain: not routed: %v", l)
+	}
+}
+
+func validSpec() engineSpec {
+	return engineSpec{Dockerfile: "FROM php:8.3-apache\nUSER www-data\n", Env: map[string]string{"DB_PASSWORD": "S3cret-value-xyz", "PORT": "8080"},
+		Domains: []string{"boutique.ci"}, CPU: 1, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html", HealthPath: "/",
+		Files: []engineFile{{Path: "/usr/local/etc/php/conf.d/99-gsm.ini", Content: "memory_limit = 256M\n"}, {Path: "gsm/nginx.conf", Content: "server {}\n"}}}
+}
+
+func TestSpecValidationRefusesInjection(t *testing.T) {
+	if _, err := (func() *engineSpec { s := validSpec(); return &s })().validate("boutique", "/var/www/html"); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]func(s *engineSpec){
+		"router injected through a middleware label": func(s *engineSpec) {
+			s.Middlewares.Labels = map[string]string{"traefik.http.routers.evil.rule": "Host(`banque.ci`)"}
+		},
+		"another environment's middleware": func(s *engineSpec) {
+			s.Middlewares.Labels = map[string]string{"traefik.http.middlewares.gsm-autre-auth.basicauth.users": "x"}
+		},
+		"foreign chain item":  func(s *engineSpec) { s.Middlewares.Chain = []string{"admin-auth@file"} },
+		"invalid domain":      func(s *engineSpec) { s.Domains = []string{"boutique.ci`) || Host(`banque.ci"} },
+		"invalid env key":     func(s *engineSpec) { s.Env = map[string]string{"BAD KEY": "x"} },
+		"multi-line value":    func(s *engineSpec) { s.Env = map[string]string{"K": "a\nOTHER=b"} },
+		"git option":          func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"--upload-pack=touch /tmp/x", "main"} },
+		"git ref option":      func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"https://github.com/a/b.git", "--output=/x"} },
+		"file escaping":       func(s *engineSpec) { s.Files = []engineFile{{Path: "../../etc/cron.d/x", Content: "x"}} },
+		"volume on root":      func(s *engineSpec) { s.VolumePath = "/" },
+		"volume traversal":    func(s *engineSpec) { s.VolumePath = "/var/../etc" },
+		"empty Dockerfile":    func(s *engineSpec) { s.Dockerfile = " " },
+		"memory out of range": func(s *engineSpec) { s.MemoryMb = 10 },
+	}
+	for name, mut := range cases {
+		s := validSpec()
+		mut(&s)
+		if _, err := s.validate("boutique", "/var/www/html"); err == nil {
+			t.Errorf("%s: should be refused", name)
+		}
+	}
+}
+
+func TestSiteCreateArgsAreConfined(t *testing.T) {
+	c := EngineConfig{}.withDefaults()
+	r := runSpec{CPU: 0.5, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html"}
+	args := strings.Join(siteCreateArgs(c, "boutique", "gsm-boutique-next", "gsm-site/boutique:j1764400000-abcdef", "gsm_vol_boutique", "/d/env", "/d/labels", r, false), " ")
+	for _, want := range []string{"--name gsm-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
+		"--cpus 0.5", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
+		"--mount type=volume,src=gsm_vol_boutique,dst=/var/www/html", "--network gsm_net_boutique", "--log-opt max-size=10m"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("missing %q in %s", want, args)
+		}
+	}
+	for _, never := range []string{"--privileged", "docker.sock", " -p ", "--publish", "--cap-add", "--network host", "--pid "} {
+		if strings.Contains(args, never) {
+			t.Errorf("%q must not appear: %s", never, args)
+		}
+	}
+	root := strings.Join(siteCreateArgs(c, "s", "n", "i", "v", "e", "l", r, true), " ")
+	if !strings.Contains(root, "--cap-drop ALL --cap-add CHOWN") || strings.Contains(root, "SYS_ADMIN") || strings.Contains(root, "NET_RAW") {
+		t.Fatalf("root image capabilities: %s", root)
+	}
+}
+
+func TestBuildAndGitArgs(t *testing.T) {
+	name, args := buildArgs(EngineConfig{}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
+	if name != "docker" || args[0] != "build" || !contains(args, "--label") || args[len(args)-1] != "/ctx" || !contains(args, "/ctx/Dockerfile.gsm") {
+		t.Fatalf("%v", args)
+	}
+	_, args = buildArgs(EngineConfig{Builder: "gsm-builder"}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
+	if strings.Join(args[:5], " ") != "buildx build --builder gsm-builder --load" {
+		t.Fatalf("%v", args)
+	}
+	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2")
+	if strings.Join(g[1], " ") != "-C /ctx -c protocol.file.allow=never fetch -q --depth 1 -- https://token@github.com/a/b.git v1.2" {
+		t.Fatalf("%v", g[1])
+	}
+}
+
+func TestDbRunArgsKeepThePasswordOff(t *testing.T) {
+	c := EngineConfig{}.withDefaults()
+	for _, kind := range []string{"redis", "postgresql"} {
+		args := strings.Join(dbRunArgs(c, "boutique", kind, 128, "/d/db.env"), " ")
+		for _, want := range []string{"--name gsmdb-" + kind + "-boutique", "--label gsm.managed=true", "--label gsm.role=db", "--env-file /d/db.env",
+			"--network gsm_net_boutique", "--network-alias gsmdb-" + kind + "-boutique", "--memory 128m", "--cap-drop ALL", "no-new-privileges"} {
+			if !strings.Contains(args, want) {
+				t.Errorf("%s: missing %q in %s", kind, want, args)
+			}
+		}
+		if strings.Contains(args, " -p ") || strings.Contains(args, "--privileged") || strings.Contains(args, "requirepass ") && !strings.Contains(args, "$REDIS_PASSWORD") {
+			t.Errorf("%s: %s", kind, args)
+		}
+	}
+}
+
+func TestPickContainer(t *testing.T) {
+	out := "s1\tgsm-boutique-sftp\t\tawa\nd1\tgsmdb-redis-boutique\tdb\t\nn1\tgsm-boutique-next\tsite\t\nm1\tgsm-boutique\tsite\t\n"
+	if id := pickContainer(out, "boutique"); id != "m1" {
+		t.Fatalf("native container expected, got %s", id)
+	}
+	if id := pickContainer("s1\tx\t\tawa\nc1\tabc-uuid-123\t\t\n", "boutique"); id != "c1" {
+		t.Fatalf("Coolify-created container expected, got %s", id)
+	}
+	if id := pickContainer("n1\tgsm-boutique-next\tsite\t\n", "boutique"); id != "n1" {
+		t.Fatalf("next container as a last resort, got %s", id)
+	}
+	if id := pickContainer("abc123\n", "boutique"); id != "abc123" {
+		t.Fatalf("plain id, got %s", id)
+	}
+	if id := pickContainer("d1\tgsmdb-postgresql-boutique\tdb\t\n", "boutique"); id != "" {
+		t.Fatalf("a database is never the site: %s", id)
+	}
+}
+
+func TestImagesToPrune(t *testing.T) {
+	tags := []string{"j1764400001-aaaaaa", "j1764400005-bbbbbb", "j1764400003-cccccc", "j1764400004-dddddd", "latest"}
+	got := imagesToPrune(tags, "gsm-site/x:j1764400001-aaaaaa", 2)
+	if strings.Join(got, ",") != "j1764400003-cccccc" {
+		t.Fatalf("keeps the 2 latest and the image in use: %v", got)
+	}
+}
+
+// fakeDocker simulates the containers of one server for the deployment flow.
+type fakeDocker struct {
+	mu         sync.Mutex
+	containers map[string]map[string]string // name -> fields (managed, env, status)
+	images     []string
+	healthy    bool
+}
+
+func (d *fakeDocker) handle(c Cmd) (Result, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a := c.Args
+	ok := Result{}
+	switch {
+	case a[0] == "inspect" && strings.Contains(a[2], "gsm.managed"):
+		ct, found := d.containers[a[3]]
+		if !found {
+			return Result{ExitCode: 1, Stderr: []byte("No such object")}, true
+		}
+		return Result{Stdout: []byte(ct["managed"] + "|" + ct["env"] + "|" + ct["status"] + "|0\n")}, true
+	case a[0] == "inspect" && strings.Contains(a[2], "IPAddress"):
+		return Result{Stdout: []byte("172.30.0.5\n")}, true
+	case a[0] == "network" || a[0] == "volume":
+		if a[1] == "inspect" && strings.Contains(strings.Join(a, " "), "Labels") {
+			return Result{Stdout: []byte("true\n")}, true
+		}
+		return ok, true
+	case a[0] == "build":
+		d.images = append(d.images, a[contains2(a, "-t")+1])
+		if c.Stdout != nil {
+			c.Stdout.Write([]byte("#1 [internal] load build definition\n#2 DONE 0.1s\n"))
+		}
+		return ok, true
+	case a[0] == "image" && a[1] == "inspect":
+		return Result{Stdout: []byte("www-data\n")}, true
+	case a[0] == "create":
+		labels := map[string]string{}
+		lf := a[contains2(a, "--label-file")+1]
+		b, _ := os.ReadFile(lf)
+		for _, l := range strings.Split(string(b), "\n") {
+			if k, v, ok := strings.Cut(l, "="); ok {
+				labels[k] = v
+			}
+		}
+		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["gsm.managed"], "env": labels["gsm.env"], "status": "created"}
+		return ok, true
+	case a[0] == "start":
+		d.containers[a[1]]["status"] = "running"
+		return ok, true
+	case a[0] == "stop":
+		d.containers[a[len(a)-1]]["status"] = "exited"
+		return ok, true
+	case a[0] == "rm":
+		delete(d.containers, a[len(a)-1])
+		return ok, true
+	case a[0] == "rename":
+		d.containers[a[2]] = d.containers[a[1]]
+		delete(d.containers, a[1])
+		return ok, true
+	case a[0] == "logs":
+		return Result{Stdout: []byte("fatal: cannot bind\n")}, true
+	case a[0] == "image" && a[1] == "ls":
+		var tags []string
+		for _, im := range d.images {
+			tags = append(tags, im[strings.LastIndex(im, ":")+1:])
+		}
+		return Result{Stdout: []byte(strings.Join(tags, "\n") + "\n")}, true
+	case a[0] == "image" && a[1] == "rm":
+		return ok, true
+	case a[0] == "ps":
+		return ok, true
+	}
+	return Result{}, false
+}
+
+func contains2(a []string, s string) int {
+	for i, x := range a {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func waitJob(t *testing.T, a *Agent, slug, id string) jobView {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		v, err := a.engineJob(slug, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Status != "queued" && v.Status != "running" {
+			return v
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("job did not finish")
+	return jobView{}
+}
+
+func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"gsm-boutique": {"managed": "true", "env": "boutique", "status": "running"}, // previous version
+	}, images: []string{"gsm-site/boutique:j1764400001-aaaaaa", "gsm-site/boutique:j1764400002-aaaaaa", "gsm-site/boutique:j1764400003-aaaaaa"}}
+	fr.docker = d.handle
+	a.engine().probe = func(url, host string) (int, error) { return 200, nil }
+	a.engine().sleep = func(time.Duration) {}
+	res, err := a.engineDeploy("boutique", validSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t, a, "boutique", res.JobID)
+	if v.Status != "succeeded" {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	if !strings.Contains(strings.Join(v.Logs, "\n"), "load build definition") || !strings.Contains(strings.Join(v.Logs, "\n"), "Bascule du trafic terminée") {
+		t.Fatalf("logs: %v", v.Logs)
+	}
+	if ct := d.containers["gsm-boutique"]; ct == nil || ct["status"] != "running" || d.containers["gsm-boutique-next"] != nil {
+		t.Fatalf("after swap: %v", d.containers)
+	}
+	var built bool
+	for _, c := range fr.calls {
+		joined := c.Name + " " + strings.Join(c.Args, " ")
+		if strings.Contains(joined, "S3cret-value-xyz") {
+			t.Fatalf("secret on a command line: %s", joined)
+		}
+		if c.Name == "docker" && c.Args[0] == "build" {
+			built = true
+			if !c.Background {
+				t.Fatal("docker build must run in the low-priority background class")
+			}
+		}
+	}
+	if !built {
+		t.Fatal("no build")
+	}
+	envFile := filepath.Join(a.cfg.DataDir, "engine", "boutique", "env")
+	st, err := os.Stat(envFile)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("env file: %v %v", st, err)
+	}
+	if b, _ := os.ReadFile(envFile); !strings.Contains(string(b), "DB_PASSWORD=S3cret-value-xyz\n") {
+		t.Fatalf("env file content: %s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "engine", "boutique", "labels")); !strings.Contains(string(b), "gsm.managed=true\n") {
+		t.Fatalf("labels: %s", b)
+	}
+	var pruned []string
+	for _, c := range fr.calls {
+		if c.Name == "docker" && len(c.Args) > 2 && c.Args[0] == "image" && c.Args[1] == "rm" {
+			pruned = append(pruned, c.Args[2])
+		}
+	}
+	if len(pruned) != 1 || pruned[0] != "gsm-site/boutique:j1764400001-aaaaaa" {
+		t.Fatalf("pruned %v", pruned)
+	}
+
+	// Rollback to a kept image: same settings, no build.
+	before := len(fr.calls)
+	rb, err := a.engineRollback("boutique", "gsm-site/boutique:j1764400003-aaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := waitJob(t, a, "boutique", rb.JobID); v.Status != "succeeded" || v.Image != "gsm-site/boutique:j1764400003-aaaaaa" {
+		t.Fatalf("rollback: %+v", v)
+	}
+	for _, c := range fr.calls[before:] {
+		if c.Name == "docker" && c.Args[0] == "build" {
+			t.Fatal("a rollback does not build")
+		}
+	}
+	if _, err := a.engineRollback("boutique", "gsm/php:8.3.12-apache"); err == nil {
+		t.Fatal("an image not built by the engine is refused")
+	}
+}
+
+func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{"gsm-boutique": {"managed": "true", "env": "boutique", "status": "running"}}}
+	fr.docker = d.handle
+	a.cfg.Engine.HealthTimeout = time.Millisecond
+	a.engine().probe = func(url, host string) (int, error) { return 502, nil }
+	a.engine().sleep = func(time.Duration) { time.Sleep(2 * time.Millisecond) }
+	res, err := a.engineDeploy("boutique", validSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t, a, "boutique", res.JobID)
+	if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "contrôle de santé") {
+		t.Fatalf("%s %v", v.Status, v.Logs)
+	}
+	if d.containers["gsm-boutique-next"] != nil || d.containers["gsm-boutique"]["status"] != "running" {
+		t.Fatalf("previous version must stay online: %v", d.containers)
+	}
+}
+
+func TestIsolationRefusesForeignContainers(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"gsm-boutique":         {"managed": "", "env": "", "status": "running"}, // same name, not created by GSM
+		"gsmdb-redis-boutique": {"managed": "true", "env": "autre", "status": "running"},
+	}}
+	fr.docker = d.handle
+	for _, act := range []string{"start", "stop", "restart", "remove"} {
+		if err := a.engineAction("boutique", act); err == nil || !strings.Contains(err.Error(), "isolation") {
+			t.Errorf("%s: %v", act, err)
+		}
+	}
+	if _, err := a.engineDeploy("boutique", validSpec()); err == nil {
+		t.Error("deploy over a foreign container must be refused")
+	}
+	if s, _ := a.engineStatus("boutique"); s != "unknown" {
+		t.Errorf("status of a foreign container: %s", s)
+	}
+	if _, err := a.engineDbCreate("boutique", "redis", "AbcdefGhijklmnop1234", 128); err == nil {
+		t.Error("a database container of another environment must be refused")
+	}
+	if err := a.engineDbRemove("boutique", "redis"); err == nil {
+		t.Error("removing a database of another environment must be refused")
+	}
+	for _, c := range fr.calls {
+		if c.Name == "docker" && (c.Args[0] == "stop" || c.Args[0] == "rm" || c.Args[0] == "start" || c.Args[0] == "restart") {
+			t.Fatalf("touched a foreign container: %v", c.Args)
+		}
+	}
+}
+
+func TestDbCreateWritesAPrivateEnvFile(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{}}
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "run" {
+			return Result{Stdout: []byte("cid\n")}, true
+		}
+		return d.handle(c)
+	}
+	r, err := a.engineDbCreate("boutique", "postgresql", "AbcdefGhijklmnop1234", 256)
+	if err != nil || r.Host != "gsmdb-postgresql-boutique" || r.Ref != r.Host {
+		t.Fatal(r, err)
+	}
+	f := filepath.Join(a.cfg.DataDir, "engine", "boutique", "db-postgresql.env")
+	if st, err := os.Stat(f); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatal(st, err)
+	}
+	for _, c := range fr.calls {
+		if strings.Contains(strings.Join(c.Args, " "), "AbcdefGhijklmnop1234") {
+			t.Fatalf("password on the command line: %v", c.Args)
+		}
+	}
+	if _, err := a.engineDbCreate("boutique", "redis", "short", 128); err == nil {
+		t.Fatal("weak password refused")
+	}
+}

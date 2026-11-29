@@ -222,9 +222,10 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
             wafAvailable: ctx.cfg.wafAvailable,
             wordpress: (await ctx.db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0 }),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
+          port: Number(art.env.PORT) || pack.contract?.default_port, volumePath: pack.contract?.persistent_paths?.[0],
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
-    await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: imageTag });
+    await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: handle.imageTag ?? imageTag });
     let seen = 0;
     const deadline = Date.now() + 30 * 60_000;
     for (;;) {
