@@ -6,7 +6,7 @@ import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -53,8 +53,8 @@ export async function workOnce(ctx: Ctx): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued'
-        AND NOT EXISTS (SELECT 1 FROM operations r WHERE r.environment_id=o.environment_id AND r.status='running')
-        AND o.id = (SELECT MIN(id) FROM operations x WHERE x.environment_id=o.environment_id AND x.status='queued')
+        AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL)) AND r.status='running')
+        AND o.id = (SELECT MIN(id) FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL)) AND x.status='queued')
       ORDER BY o.id LIMIT 5`);
   let ran = 0;
   for (const op of rows) {
@@ -90,6 +90,10 @@ async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 }
 
 async function runOperation(ctx: Ctx, op: any) {
+  if (op.environment_id == null) {
+    if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
+    throw new Error(`opération de plateforme inconnue : ${op.kind}`);
+  }
   const env = await envRow(ctx, op.environment_id);
   switch (op.kind as OpKind) {
     case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
@@ -103,7 +107,8 @@ async function runOperation(ctx: Ctx, op: any) {
       return;
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
-    case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by);
+    case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null);
+    case 'restore-revert': return runRestoreRevert(ctx, env, op.payload.restoreId, op.requested_by);
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
     case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
@@ -234,7 +239,12 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'running' } });
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   try {
-    const r = await ctx.agent.backup(env.slug, db?.name ?? null);
+    const row = (await ctx.db.query(`SELECT target_id FROM backups WHERE id=$1`, [backupId])).rows[0];
+    const targetId = row?.target_id ?? env.backup_target_id ?? null;
+    const { targetSpec } = await import('./backups.js');
+    const target = await targetSpec(ctx, targetId);
+    await ctx.db.query(`UPDATE backups SET target_id=$2 WHERE id=$1`, [backupId, target?.id ?? null]);
+    const r = await ctx.agent.backup(env.slug, db?.name ?? null, target);
     await ctx.db.query(
       `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(),
               retain_until = COALESCE(retain_until, now() + ($4 || ' days')::interval) WHERE id=$1`,
@@ -248,16 +258,66 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   }
 }
 
-async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null) {
+async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null, platformRestoreId: number | null = null) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
-  // Safety net: snapshot the current state first (rule: no destructive action without a fresh backup).
-  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
-    [env.id, `Avant restauration de la sauvegarde #${backupId}`, by])).rows[0];
+  // A previous restore still to decide is kept: the new one starts from the current state.
+  await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
+  // Safety net: snapshot the current state first. It is what "revert" brings back.
+  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
+    [env.id, `Avant restauration de la sauvegarde #${backupId}`, by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
+  const { DECIDE_DAYS, targetSpec } = await import('./backups.js');
+  await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null);
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id } });
+  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await targetSpec(ctx, b.target_id));
+  const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before)
+                                  VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days') RETURNING id`, [env.id, backupId, pre.id, platformRestoreId])).rows[0];
+  ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId: r.id, status: 'to_decide' } });
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id } });
+}
+
+/** Undo a restore: the state restored is saved (in case), then the safety snapshot taken just before is restored. */
+async function runRestoreRevert(ctx: Ctx, env: any, restoreId: number, by: number | null) {
+  const r = (await ctx.db.query(`SELECT r.*, b.snapshot_ref, b.target_id FROM restores r JOIN backups b ON b.id=r.safety_backup_id WHERE r.id=$1 AND r.environment_id=$2`, [restoreId, env.id])).rows[0];
+  if (!r || r.status !== 'reverting') throw new Error('restauration introuvable ou déjà décidée');
+  try {
+    const keep = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
+      [env.id, `État restauré abandonné (restauration #${restoreId})`, by, r.target_id])).rows[0];
+    await runBackup(ctx, env, keep.id);
+    const { targetSpec } = await import('./backups.js');
+    const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await targetSpec(ctx, r.target_id));
+    await ctx.db.query(`UPDATE restores SET status='reverted', decided_at=now() WHERE id=$1`, [restoreId]);
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restore_reverted', details: { restoreId } });
+  } catch (e) {
+    await ctx.db.query(`UPDATE restores SET status='revert_failed' WHERE id=$1`, [restoreId]);
+    throw e;
+  } finally {
+    ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId } });
+  }
+}
+
+/** Platform backup: panel database first, then one backup per environment (they run in parallel across environments). */
+async function runPlatformBackup(ctx: Ctx, id: number, by: number | null) {
+  const p = (await ctx.db.query(`UPDATE platform_backups SET status='running' WHERE id=$1 AND status='queued' RETURNING *`, [id])).rows[0];
+  if (!p) return;
+  try {
+    const { targetSpec } = await import('./backups.js');
+    const panel = await ctx.agent.backupPanel(await targetSpec(ctx, p.target_id));
+    await ctx.db.query(`UPDATE platform_backups SET panel_ref=$2, panel_bytes=$3 WHERE id=$1`, [id, panel.snapshotRef, panel.sizeBytes]);
+    const envs = (await ctx.db.query(`SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL ORDER BY e.id`)).rows;
+    for (const e of envs) {
+      const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id, platform_backup_id) VALUES ($1,'platform',$2,$3,$4,$5) RETURNING id`,
+        [e.id, `Sauvegarde globale #${id}`, by, p.target_id, id])).rows[0];
+      await enqueue(ctx.db, e.id, 'backup', { backupId: b.id }, by);
+    }
+    if (!envs.length) await ctx.db.query(`UPDATE platform_backups SET status='succeeded', finished_at=now() WHERE id=$1`, [id]);
+    await audit(ctx.db, { actorId: by, action: 'backup.platform_started', details: { id, environments: envs.length } });
+  } catch (e) {
+    await ctx.db.query(`UPDATE platform_backups SET status='failed', error=$2, finished_at=now() WHERE id=$1`, [id, (e as Error).message.slice(0, 500)]);
+    throw e;
+  }
 }
 
 /**

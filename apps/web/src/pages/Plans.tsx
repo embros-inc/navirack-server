@@ -7,11 +7,11 @@ import { useMe } from '../me';
 
 const FIELDS: [string, string, 'int' | 'num' | 'text' | 'bool', string?][] = [
   ['name', 'Nom', 'text'], ['max_sites', 'Sites maximum', 'int'], ['cpu_limit', 'Processeur (cœurs)', 'num'], ['memory_mb', 'Mémoire par site (Mo)', 'int'],
-  ['disk_mb', 'Disque (Mo)', 'int'], ['php_memory_max', 'memory_limit PHP maximal', 'text', 'ex. 512M'], ['backup_retention_days', 'Rétention des sauvegardes (jours)', 'int'],
+  ['disk_mb', 'Disque (Mo)', 'int'], ['php_memory_max', 'memory_limit PHP maximal', 'text', 'ex. 512M'], ['backup_retention_days', 'Rétention des sauvegardes (jours)', 'int'], ['backups_per_day_max', 'Sauvegardes par jour (maximum)', 'int'],
   ['mail_per_hour', 'E-mails envoyés par heure (sites)', 'int'], ['mail_per_day', 'E-mails envoyés par jour (sites)', 'int'],
   ['mailboxes_max', 'Boîtes mail', 'int'], ['mailbox_quota_mb', 'Taille max. d\'une boîte (Mo)', 'int'], ['allow_sleep', 'Mise en veille automatique autorisée', 'bool'],
 ];
-const empty = { disabled_features: [] as string[], name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
+const empty = { disabled_features: [] as string[], name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, backups_per_day_max: 4, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
 
 export function PlansPage() {
@@ -42,7 +42,7 @@ export function PlansPage() {
               <dt className="text-stone-500">Mémoire / site</dt><dd className="tabular-nums">{go(p.memory_mb)}</dd>
               <dt className="text-stone-500">Disque</dt><dd className="tabular-nums">{go(p.disk_mb)}</dd>
               <dt className="text-stone-500">PHP memory_limit max.</dt><dd className="font-mono text-xs">{p.php_memory_max}</dd>
-              <dt className="text-stone-500">Sauvegardes</dt><dd className="tabular-nums">{p.backup_retention_days} j</dd>
+              <dt className="text-stone-500">Sauvegardes</dt><dd className="tabular-nums">{p.backups_per_day_max}/jour · {p.backup_retention_days} j</dd>
               <dt className="text-stone-500">Boîtes mail</dt><dd className="tabular-nums">{p.mailboxes_max} × {go(p.mailbox_quota_mb)}</dd>
               <dt className="text-stone-500">Envois des sites</dt><dd className="tabular-nums">{p.mail_per_hour}/h · {p.mail_per_day}/j</dd>
               <dt className="text-stone-500">Mise en veille</dt><dd>{p.allow_sleep ? 'oui' : 'non'}</dd>

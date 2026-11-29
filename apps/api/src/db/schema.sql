@@ -571,3 +571,63 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   sent_at         TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS webhook_deliveries_queue ON webhook_deliveries (status, next_at);
+
+-- v13: backup destinations, schedules, keep-or-revert restores, platform-wide backups
+CREATE TABLE IF NOT EXISTS backup_targets (
+  id                SERIAL PRIMARY KEY,
+  name              TEXT NOT NULL,
+  provider          TEXT NOT NULL CHECK (provider IN ('local','aws','r2','b2','wasabi','minio','other')),
+  endpoint          TEXT,
+  bucket            TEXT,
+  region            TEXT,
+  prefix            TEXT NOT NULL DEFAULT 'gsm',
+  access_key        TEXT,
+  secret_enc        TEXT,
+  repo_password_enc TEXT NOT NULL,
+  is_default        BOOLEAN NOT NULL DEFAULT FALSE,
+  last_check_at     TIMESTAMPTZ,
+  last_check_ok     BOOLEAN,
+  last_check_detail TEXT,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS backup_targets_one_default ON backup_targets (is_default) WHERE is_default;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS backups_per_day_max INTEGER NOT NULL DEFAULT 4;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_hours INTEGER[];
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_keep_last INTEGER;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_target_id INTEGER REFERENCES backup_targets(id) ON DELETE SET NULL;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS target_id INTEGER REFERENCES backup_targets(id) ON DELETE SET NULL;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS platform_backup_id INTEGER;
+ALTER TABLE backups DROP CONSTRAINT IF EXISTS backups_kind_check;
+ALTER TABLE backups ADD CONSTRAINT backups_kind_check CHECK (kind IN ('manual','scheduled','pre-change','evidence','platform'));
+CREATE TABLE IF NOT EXISTS platform_backups (
+  id             SERIAL PRIMARY KEY,
+  status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','partial','failed')),
+  target_id      INTEGER REFERENCES backup_targets(id) ON DELETE SET NULL,
+  note           TEXT,
+  panel_ref      TEXT,
+  panel_bytes    BIGINT,
+  error          TEXT,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at    TIMESTAMPTZ
+);
+-- A restore stays "to decide" until it is kept or reverted (automatically kept after the deadline).
+CREATE TABLE IF NOT EXISTS restores (
+  id                  SERIAL PRIMARY KEY,
+  environment_id      INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  backup_id           INTEGER REFERENCES backups(id) ON DELETE SET NULL,
+  safety_backup_id    INTEGER REFERENCES backups(id) ON DELETE SET NULL,
+  platform_restore_id INTEGER,
+  status              TEXT NOT NULL DEFAULT 'to_decide' CHECK (status IN ('to_decide','kept','reverting','reverted','revert_failed')),
+  decide_before       TIMESTAMPTZ NOT NULL,
+  decided_by          INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  decided_at          TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS restores_one_open ON restores (environment_id) WHERE status IN ('to_decide','reverting');
+CREATE TABLE IF NOT EXISTS platform_restores (
+  id                 SERIAL PRIMARY KEY,
+  platform_backup_id INTEGER REFERENCES platform_backups(id) ON DELETE SET NULL,
+  created_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);

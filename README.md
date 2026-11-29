@@ -17,7 +17,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Logs et disponibilité | Logs d'accès, d'erreurs et de l'application (filtre, téléchargement, secrets masqués) ; vérification de chaque site toutes les 5 minutes, alerte après 2 échecs puis au retour, disponibilité 24 h / 7 jours, temps de réponse, sites injoignables sur le tableau de bord |
 | Ressources | Processeur, mémoire et disque par environnement face aux limites du forfait, courbe sur 24 h, aucune consommation quand le site est arrêté, alerte disque à 90 % (une par jour), plus gros consommateurs pour l'équipe |
 | Bases de données | Export .sql.gz en un clic ; import .sql ou .sql.gz (50 Mo) contrôlé, précédé d'une sauvegarde, base remise en l'état si l'import échoue, confirmation écrite en production ; droit « base de données » requis |
-| Sauvegardes | Quotidiennes à heure choisie, rétention selon forfait, restauration précédée d'une sauvegarde de sécurité |
+| Sauvegardes | Chiffrées et dédupliquées (restic) vers le disque du serveur ou un stockage compatible S3 : Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO (test de connexion, destination par défaut ou par site, kit de reprise à garder hors du serveur). Planning de 1 à 24 sauvegardes par jour selon le forfait, heures au choix, conservation en jours ou en nombre (l'espace des sauvegardes expirées est libéré). Restauration en deux temps : l'état actuel est sauvegardé, puis « garder » ou « revenir à l'état d'avant » pendant 7 jours. Sauvegarde globale (base du panneau + tous les sites) et restauration de tous les sites avec la même décision groupée |
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
 | Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration, montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que) |
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
@@ -71,7 +71,7 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 122 tests d'intégration (PGlite en mémoire)
+npm test                        # 130 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -103,6 +103,8 @@ curl -fsSL <url-du-dépôt>/deploy/install.sh | sudo sh -s -- --admin-email moi@
 ```bash
 gsm status            # services, version, espace utilisé
 gsm backup            # export de la base (10 derniers gardés dans /var/lib/gsm/backups)
+gsm backup --all      # sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
+gsm restore-platform --kit <kit>   # serveur perdu : reconstruit le panneau puis restaure tous les sites (confirmation : RESTAURER)
 gsm update [version]  # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
 gsm restore <fichier> # confirmation demandée
 gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
@@ -197,9 +199,10 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 10. **Règles web** : noms des middlewares Traefik v3 et rattachement aux routeurs créés par Coolify (champ `custom_labels`).
 11. **Variantes d'image PHP** : construction des images OpenLiteSpeed, Nginx + PHP-FPM et Apache + mod_php (écoute sur `$PORT`, utilisateur non privilégié).
 12. **Mises à jour de sécurité du système** : `--security-updates` vérifié avec un `apt-get` simulé ; à valider sur Debian/Ubuntu réels et sur la famille Red Hat (dnf-automatic).
-13. **Transfert de site** : déplacement de la ressource vers le projet Coolify du nouveau client.
-14. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
-15. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+13. **Sauvegardes restic** : dépôts S3/R2 (`s3:https://<service>/<bucket>/<dossier>`), `forget --prune` des sauvegardes expirées, instantané du panneau (`gsm.dump` + `secrets.env`, étiquette `gsm-panel`) ; `gsm restore-platform` vérifié avec un restic simulé et un PostgreSQL réel ; restic à installer sur l'hôte.
+14. **Transfert de site** : déplacement de la ressource vers le projet Coolify du nouveau client.
+15. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
+16. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 

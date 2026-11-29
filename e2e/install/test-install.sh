@@ -127,6 +127,34 @@ install --version 0.2.0; rc=$?
 check "réinstallation : messagerie et son nom retrouvés sans les redonner" "[ $rc = 0 ] && grep -q 'GSM_MAIL=1' $GSM_HOME/stack.env && grep -q 'MAIL_HOSTNAME=mail.exemple.ci' $GSM_HOME/stack.env"
 gsm uninstall --purge --yes-delete-all-data --no-final-backup > $T/pm.out 2>&1
 check "suppression totale : les boîtes mail sont annoncées dans l'avertissement" "grep -q 'boîtes mail' $T/pm.out"
+step "11. Serveur perdu : reconstruction depuis le kit de reprise"
+install --version 0.2.0 --admin-email ancien@exemple.ci; rc=$?
+PWA=$(pw_from_output)
+login ancien@exemple.ci "$PWA"
+PLAN=$(api $B/api/plans | sed -n 's/^\[{"id":\([0-9]*\).*/\1/p')
+api -X POST "$B/api/clients" -d "{\"name\":\"Garage Bamba\",\"plan_id\":$PLAN,\"owner\":{\"name\":\"Moussa\",\"email\":\"moussa@bamba.ci\"}}" >/dev/null
+# Stub restic: the "repository" is a directory holding what the agent's panel snapshot contains.
+mkdir -p $T/repo && pg_dump -Fc -h localhost -p 5440 -U gsm gsm > $T/repo/gsm.dump && cp $GSM_DATA/secrets.env $T/repo/secrets.env
+cat > $T/bin/restic <<EOS
+#!/bin/sh
+[ "\$RESTIC_PASSWORD" = mot-de-passe-du-depot ] || { echo "wrong password" >&2; exit 1; }
+case "\$1" in snapshots) [ -s "\$RESTIC_REPOSITORY/gsm.dump" ] ;; dump) for a; do f=\$a; done; cat "\$RESTIC_REPOSITORY\$f" ;; *) exit 1 ;; esac
+EOS
+chmod +x $T/bin/restic
+printf 'GSM — kit de reprise\nRESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=mot-de-passe-du-depot\n' "$T/repo" > $T/kit.txt
+OLDKEY=$(grep '^APP_KEY=' $GSM_DATA/secrets.env)
+gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
+install --version 0.2.0 --admin-email nouveau@exemple.ci; rc=$?
+check "nouveau serveur installé (autres secrets, sans les données)" "[ $rc = 0 ] && ! grep -q \"$OLDKEY\" $GSM_DATA/secrets.env && ! login ancien@exemple.ci \"$PWA\""
+gsm restore-platform --kit $T/kit.txt < /dev/null > $T/rp0.out 2>&1; rc=$?
+check "sans confirmation : refus, rien remplacé" "[ $rc != 0 ] && login nouveau@exemple.ci \"$(pw_from_output)\""
+printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD=faux\n' "$T/repo" > $T/badkit.txt
+gsm restore-platform --kit $T/badkit.txt --yes > $T/rp1.out 2>&1; rc=$?
+check "kit incorrect : refus clair" "[ $rc != 0 ] && grep -q 'aucune sauvegarde du panneau' $T/rp1.out"
+gsm restore-platform --kit $T/kit.txt --yes > $T/rp2.out 2>&1; rc=$?
+check "reprise : panneau en ligne avec les anciens comptes, clients et clés" "[ $rc = 0 ] && curl -fs $B/healthz >/dev/null && grep -q \"$OLDKEY\" $GSM_DATA/secrets.env && login ancien@exemple.ci \"$PWA\" && api $B/api/clients | grep -q 'Garage Bamba'"
+check "reprise : secrets remplacés gardés à côté, restauration des sites tentée" "[ -f $GSM_DATA/secrets.env.avant-reprise ] && grep -q 'Sites non restaurés\\|Restauration des sites lancée' $T/rp2.out"
+
 [ -n "${KEEP:-}" ] || cleanup; [ -n "${STOP_AFTER:-}" ] || true
 
 printf '\n%s réussis, %s en échec\n' "$pass" "$fail"

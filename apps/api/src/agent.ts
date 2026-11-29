@@ -12,8 +12,16 @@ export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
-  backup(envSlug: string, dbName: string | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
-  restore(envSlug: string, snapshotRef: string, dbName: string | null): Promise<void>;
+  /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: gsm, env=<slug>). Target null: server default. */
+  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
+  /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
+  forget(snapshotRefs: string[], target?: TargetSpec | null): Promise<void>;
+  /** [P-1] `restic -r <repo> cat config` (or `init` when empty): credentials, bucket and repository password are valid. */
+  checkTarget(target: TargetSpec): Promise<{ ok: boolean; detail: string; initialized?: boolean }>;
+  /** [P-1] Panel: `pg_dump -Fc` of the panel database and $GSM_DATA/secrets.env, as one restic snapshot tagged gsm-panel
+   *  (files gsm.dump and secrets.env) — what `gsm restore-platform` needs to rebuild a lost server. */
+  backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
   /** `wp plugin|theme update <slug> --version=<v>` (or `install --force` for a same-version reinstall). */
@@ -77,6 +85,8 @@ export interface Agent {
 }
 
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
+
+import type { TargetSpec } from './lib/backup-targets.js';
 
 export interface SystemStatus {
   os: string; kernel: string; updates: number; security_updates: number;
@@ -158,6 +168,20 @@ export class FakeAgent implements Agent {
     const ref = `snap-${envSlug}-${Date.now().toString(36)}-${this.snapshots.size}`;
     this.snapshots.set(ref, envSlug);
     return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024 };
+  }
+  forgotten: string[] = [];
+  targetsChecked: TargetSpec[] = [];
+  failTarget = false;
+  async forget(refs: string[]) { for (const r of refs) { this.snapshots.delete(r); this.forgotten.push(r); } }
+  async checkTarget(t: TargetSpec) {
+    this.targetsChecked.push(t);
+    if (this.failTarget) return { ok: false, detail: 'Accès refusé (403) : vérifiez la clé et le bucket' };
+    return { ok: true, detail: `Dépôt ${t.repository} accessible (simulation)`, initialized: true };
+  }
+  async backupPanel() {
+    const ref = `snap-panel-${Date.now().toString(36)}-${this.snapshots.size}`;
+    this.snapshots.set(ref, '__panel__');
+    return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
   async restore(envSlug: string, snapshotRef: string) {
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error('instantané introuvable pour cet environnement');

@@ -520,30 +520,108 @@ function Access({ envId }: { envId: number }) {
 
 function Backups({ envId }: { envId: number }) {
   const can = useCan();
+  const me = useMe();
   const q = useQuery({ queryKey: ['env', envId, 'backups'], queryFn: () => get(`/environments/${envId}/backups`) });
+  const open = useQuery({ queryKey: ['env', envId, 'restore-open'], queryFn: () => get(`/environments/${envId}/restores/open`) });
   const toast = useToast();
-  const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
-  const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast('Restauration lancée (une sauvegarde de sécurité est faite avant)'); invalidateEnv(envId); }, onError: (e: any) => toast(e.message, 'error') });
-  useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) invalidateEnv(envId); }, [envId]);
+  const refresh = () => { invalidateEnv(envId); queryClient.invalidateQueries({ queryKey: ['env', envId, 'restore-open'] }); };
+  const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast('Restauration lancée : l\'état actuel est sauvegardé avant'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const decide = useMutation({ mutationFn: ({ id, action }: { id: number; action: 'keep' | 'revert' }) => post(`/restores/${id}/${action}`),
+    onSuccess: (_r, v) => { toast(v.action === 'keep' ? 'Restauration conservée' : 'Retour à l\'état d\'avant lancé'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) refresh(); }, [envId]);
   if (!q.data) return <Loading error={q.error} />;
-  const KIND: Record<string, string> = { manual: 'Manuelle', scheduled: 'Programmée', 'pre-change': 'Avant changement', evidence: 'Preuve (incident)' };
+  const KIND: Record<string, string> = { manual: 'Manuelle', scheduled: 'Programmée', 'pre-change': 'Avant changement', evidence: 'Preuve (incident)', platform: 'Globale' };
+  const r = open.data;
   return (
     <div className="space-y-4">
+      {r && (
+        <div role="status" className={`card flex flex-wrap items-center justify-between gap-3 border p-4 text-sm ${r.status === 'revert_failed' ? 'border-red-200 bg-red-50' : 'border-amber-200 bg-amber-50'}`}>
+          <div>
+            {r.status === 'to_decide' && <><b>Restauration à confirmer.</b> Le site est revenu à la sauvegarde du {fmtDate(r.backup_date)}. Vérifiez-le, puis gardez cet état ou revenez à celui d'avant. Sans décision, il est gardé le {fmtDate(r.decide_before)}.</>}
+            {r.status === 'reverting' && <><b>Retour à l'état d'avant en cours…</b></>}
+            {r.status === 'revert_failed' && <><b>Le retour en arrière a échoué.</b> La sauvegarde de sécurité reste disponible dans la liste ci-dessous.</>}
+          </div>
+          {r.status === 'to_decide' && can('backups.restore') && (
+            <div className="flex gap-2">
+              <button className="btn-ghost" disabled={decide.isPending} onClick={() => { if (confirm('Revenir à l\'état d\'avant la restauration ? L\'état restauré est sauvegardé au passage.')) decide.mutate({ id: r.id, action: 'revert' }); }}>Revenir à l'état d'avant</button>
+              <button className="btn-primary" disabled={decide.isPending} onClick={() => decide.mutate({ id: r.id, action: 'keep' })}>Garder</button>
+            </div>
+          )}
+        </div>
+      )}
+      <BackupSchedule envId={envId} canEdit={can('backups.restore')} staff={isStaff(me)} />
       <div className="flex justify-end">{can('backups.read') && <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button>}</div>
       {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Type</th><th className="th">Statut</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
           <tbody>{q.data.map((b: any) => (
             <tr key={b.id}>
-              <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind]}</td><td className="td"><Status task value={b.status} /></td>
+              <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.status} /></td>
               <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td text-right">{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel sera sauvegardé avant.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
+              <td className="td text-right">{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel est sauvegardé avant, et vous pourrez y revenir pendant 7 jours.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>
       )}
     </div>
+  );
+}
+
+const PER_DAY = [1, 2, 4, 6, 12, 24];
+const spread = (n: number, first = 2) => [...new Set(Array.from({ length: n }, (_, i) => (first + Math.round((i * 24) / n)) % 24))].sort((a, b) => a - b);
+
+function BackupSchedule({ envId, canEdit, staff }: { envId: number; canEdit: boolean; staff: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['env', envId, 'backup-settings'], queryFn: () => get(`/environments/${envId}/backup-settings`) });
+  const targets = useQuery({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets'), enabled: staff });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({ mutationFn: () => api('PUT', `/environments/${envId}/backup-settings`, { hours: f.hours, keep_last: f.keep_last, ...(staff ? { target_id: f.target_id ?? null } : {}) }),
+    onSuccess: (r: any) => { toast('Planning des sauvegardes enregistré'); setF(null); queryClient.setQueryData(['env', envId, 'backup-settings'], r); } });
+  if (!q.data) return null;
+  const v = f ?? q.data;
+  const edit = (patch: any) => setF({ ...v, ...patch });
+  const toggle = (h: number) => { const hs = v.hours.includes(h) ? v.hours.filter((x: number) => x !== h) : [...v.hours, h].sort((a: number, b: number) => a - b); if (hs.length && hs.length <= v.max_per_day) edit({ hours: hs }); };
+  const local = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  return (
+    <section className="card space-y-3 p-4 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">Planning</h3>
+        <span className="text-xs text-stone-500">{v.hours.length} sauvegarde(s) par jour · {v.keep_last ? `les ${v.keep_last} dernières gardées` : `gardées ${v.retention_days} jours`}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-stone-600">Par jour :</span>
+        {PER_DAY.filter((n) => n <= v.max_per_day).map((n) => (
+          <button key={n} type="button" disabled={!canEdit} onClick={() => edit({ hours: spread(n, v.hours[0] ?? 2) })}
+            className={`rounded-full border px-3 py-1 text-xs ${v.hours.length === n ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{n}</button>
+        ))}
+        {v.max_per_day < 24 && <span className="text-xs text-stone-400">(forfait : {v.max_per_day} au plus)</span>}
+      </div>
+      <div>
+        <div className="mb-1 text-xs text-stone-500">Heures (votre heure locale) — cliquez pour ajouter ou retirer</div>
+        <div className="grid grid-cols-8 gap-1 sm:grid-cols-12">{Array.from({ length: 24 }, (_, h) => (
+          <button key={h} type="button" disabled={!canEdit} aria-pressed={v.hours.includes(h)} onClick={() => toggle(h)}
+            className={`rounded px-1 py-1 text-xs tabular-nums ${v.hours.includes(h) ? 'bg-brand-600 text-white' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'}`}>{local(h)}</button>
+        ))}</div>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div><label className="label" htmlFor="keep-mode">Conservation</label>
+          <select id="keep-mode" className="input" disabled={!canEdit} value={v.keep_last ? 'count' : 'days'} onChange={(e) => edit({ keep_last: e.target.value === 'count' ? Math.max(v.hours.length * 7, 7) : null })}>
+            <option value="days">Selon le forfait ({v.retention_days} jours)</option><option value="count">Un nombre de sauvegardes</option>
+          </select></div>
+        {v.keep_last != null && <div><label className="label" htmlFor="keep-last">Garder les dernières</label><input id="keep-last" type="number" min={1} max={500} className="input" disabled={!canEdit} value={v.keep_last} onChange={(e) => edit({ keep_last: Number(e.target.value) || 1 })} /></div>}
+        {staff && targets.data && (
+          <div><label className="label" htmlFor="bk-target">Destination</label>
+            <select id="bk-target" className="input" value={v.target_id ?? ''} onChange={(e) => edit({ target_id: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">Destination par défaut</option>
+              {targets.data.targets.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select></div>
+        )}
+      </div>
+      <ErrorBox error={save.error} />
+      {f && canEdit && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>Enregistrer le planning</button><button className="btn-ghost" onClick={() => setF(null)}>Annuler</button></div>}
+    </section>
   );
 }
 

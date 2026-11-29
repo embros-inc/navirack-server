@@ -30,6 +30,7 @@ import { registerServer } from './routes/server.js';
 import { registerTokens } from './routes/tokens.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerWebhooks } from './routes/webhooks.js';
+import { registerBackups } from './routes/backups.js';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
@@ -106,6 +107,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerTokens(app, ctx);
   registerAnnouncements(app, ctx);
   registerWebhooks(app, ctx);
+  registerBackups(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

@@ -81,6 +81,63 @@ cmd_update() {
   die "mise à jour annulée, $prev rétablie."
 }
 
+# Platform-wide backup: local export of the panel database, then panel database + every site to the backup
+# destination (restic on the host, run by the panel's worker). Waits for the end.
+cmd_backup_all() {
+  cmd_backup
+  say "Sauvegarde globale (panneau + tous les sites) vers la destination par défaut…"
+  out=$(dc exec -T gsm node apps/api/dist/cli.js platform-backup --wait 2>&1) || { say "$out"; die "sauvegarde globale en échec"; }
+  say "$out"
+  case "$out" in *'"status":"succeeded"'*) ok "Sauvegarde globale terminée." ;; *'"status":"partial"'*) warn "Sauvegarde globale partielle : voir la page Sauvegardes." ;; *) die "sauvegarde globale en échec" ;; esac
+}
+
+# Rebuilds a lost server from the recovery kit: panel database and secrets from the latest panel snapshot,
+# then every site from the latest platform backup (each site keeps a safety backup: keep or revert in the panel).
+cmd_restore_platform() {
+  kit=
+  while [ $# -gt 0 ]; do
+    case "$1" in --kit) kit=${2:-}; shift ;; --yes) ASSUME_YES=1 ;; *) die "option inconnue : $1" ;; esac; shift
+  done
+  [ -f "$kit" ] || die "kit de reprise introuvable : gsm restore-platform --kit <fichier>"
+  command -v restic >/dev/null 2>&1 || die "restic est requis (Debian/Ubuntu : apt-get install restic)"
+  # Only the known variables are read from the kit (never executed).
+  while IFS='=' read -r k v; do
+    case "$k" in RESTIC_REPOSITORY|RESTIC_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_DEFAULT_REGION) export "$k=$v" ;; esac
+  done < "$kit"
+  [ -n "${RESTIC_REPOSITORY:-}" ] && [ -n "${RESTIC_PASSWORD:-}" ] || die "kit incomplet (RESTIC_REPOSITORY, RESTIC_PASSWORD)"
+  case "${AWS_SECRET_ACCESS_KEY:-}" in "<"*)
+    if [ -n "${GSM_S3_SECRET:-}" ]; then AWS_SECRET_ACCESS_KEY=$GSM_S3_SECRET
+    else [ -t 0 ] || die "clé secrète S3 requise : variable GSM_S3_SECRET"; printf 'Clé secrète du stockage : '; stty -echo 2>/dev/null; read -r AWS_SECRET_ACCESS_KEY; stty echo 2>/dev/null; echo; fi
+    export AWS_SECRET_ACCESS_KEY ;;
+  esac
+  restic snapshots --tag gsm-panel --latest 1 >/dev/null 2>&1 || die "aucune sauvegarde du panneau dans $RESTIC_REPOSITORY (kit ou clés incorrects ?)"
+  warn "Les données ACTUELLES du panneau de ce serveur vont être remplacées par la dernière sauvegarde globale."
+  if [ "${ASSUME_YES:-0}" != 1 ]; then
+    [ -t 0 ] || die "confirmation requise : relancez avec --yes (non interactif) ou dans un terminal."
+    printf 'Pour confirmer, tapez RESTAURER : '; read -r word || word=
+    [ "$word" = RESTAURER ] || { say "Annulé."; exit 1; }
+  fi
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  restic dump --tag gsm-panel latest /secrets.env > "$tmp/secrets.env" && [ -s "$tmp/secrets.env" ] || die "secrets illisibles dans la sauvegarde"
+  restic dump --tag gsm-panel latest /gsm.dump > "$tmp/gsm.dump" && [ -s "$tmp/gsm.dump" ] || die "base du panneau illisible dans la sauvegarde"
+  cmd_backup >/dev/null 2>&1 || true   # export of the data being replaced, just in case
+  dc stop gsm >/dev/null 2>&1 || true
+  cp "$GSM_DATA/secrets.env" "$GSM_DATA/secrets.env.avant-reprise"
+  pgpw=$(grep '^POSTGRES_PASSWORD=' "$tmp/secrets.env" | cut -d= -f2-)
+  dc exec -T postgres pg_restore --clean --if-exists --no-owner -U gsm -d gsm < "$tmp/gsm.dump" >/dev/null 2>"$tmp/restore.err" || { grep -v 'does not exist' "$tmp/restore.err" | head -5 >&2; }
+  # The restored secrets carry the former database password: align the database role on it.
+  [ -n "$pgpw" ] && printf "ALTER ROLE gsm PASSWORD '%s';\n" "$(printf %s "$pgpw" | sed "s/'/''/g")" | dc exec -T postgres psql -q -U gsm -d gsm >/dev/null
+  install -m 600 "$tmp/secrets.env" "$GSM_DATA/secrets.env"
+  dc up -d >/dev/null 2>&1
+  wait_healthy 120 || die "le panneau ne redémarre pas après la reprise (gsm logs) ; anciens secrets : $GSM_DATA/secrets.env.avant-reprise"
+  ok "Panneau restauré (comptes, clients, réglages, clés)."
+  out=$(dc exec -T gsm node apps/api/dist/cli.js restore-platform-sites 2>&1) || true
+  case "$out" in
+    *'"ok":true'*) ok "Restauration des sites lancée : $out"; say "Suivez-la et confirmez (garder ou revenir) sur la page Sauvegardes du panneau." ;;
+    *) warn "Sites non restaurés : $out" ;;
+  esac
+}
+
 cmd_uninstall() {
   mode=keep
   for a in "$@"; do
@@ -140,7 +197,8 @@ case "${1:-help}" in
   start) dc up -d; if wait_healthy 90; then ok "Démarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus)."; fi ;;
   stop) dc stop && ok "Arrêté (données intactes)." ;;
   restart) dc restart; if wait_healthy 90; then ok "Redémarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne redémarre pas (journaux ci-dessus)."; fi ;;
-  backup) cmd_backup ;;
+  backup) if [ "${2:-}" = --all ]; then cmd_backup_all; else cmd_backup; fi ;;
+  restore-platform) shift; cmd_restore_platform "$@" ;;
   restore) shift; cmd_restore "${1:-}" ;;
   update) shift; cmd_update "${1:-latest}" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
@@ -152,6 +210,8 @@ Usage : gsm <commande>
   logs [-f] [gsm|postgres]
   start | stop | restart
   backup                 export de la base dans $GSM_DATA/backups (10 derniers gardés)
+  backup --all           sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
+  restore-platform --kit <fichier>   reconstruit un serveur perdu depuis le kit de reprise (confirmation : RESTAURER)
   restore <fichier>      remplace les données par une sauvegarde (confirmation)
   update [version]       sauvegarde, mise à jour, retour automatique en cas d'échec
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)

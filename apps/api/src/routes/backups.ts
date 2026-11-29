@@ -1,0 +1,215 @@
+/** Backup destinations (staff), schedules per environment, keep-or-revert restores, platform-wide backups. */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { envFor, isStaff, requireStaff } from '../app-context.js';
+import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
+import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js';
+import { hoursOf, targetSpec } from '../services/backups.js';
+import { enqueue } from '../services/operations.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const id = z.coerce.number().int().positive();
+const pid = (req: FastifyRequest) => id.parse((req.params as { id: string }).id);
+const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, access_key, is_default, last_check_at, last_check_ok, last_check_detail, created_at`;
+
+export function registerBackups(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  // ------------------------------------------------------------------ destinations (staff)
+  app.get('/api/backup-targets', async (req) => {
+    requireStaff(me(req));
+    const rows = (await db.query(`SELECT ${TARGET_COLS}, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS backups
+                                    FROM backup_targets t ORDER BY id`)).rows;
+    return { providers: PROVIDERS, targets: rows.map((t: any) => ({ ...t, repository: repositoryOf(t), access_key: t.access_key ? `${t.access_key.slice(0, 4)}…` : null })) };
+  });
+  app.post('/api/backup-targets', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = targetSchema.parse(req.body);
+    const repoPassword = randomBytes(24).toString('base64url');
+    const s3 = b.provider !== 'local' ? b : null;
+    const first = (await db.query(`SELECT count(*)::int AS n FROM backup_targets`)).rows[0].n === 0;
+    const t = (await db.query(
+      `INSERT INTO backup_targets (name, provider, endpoint, bucket, region, prefix, access_key, secret_enc, repo_password_enc, is_default)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${TARGET_COLS}`,
+      [b.name, b.provider, s3?.endpoint ?? null, s3?.bucket ?? null, s3?.region ?? null, b.prefix, s3?.access_key ?? null,
+        s3 ? encryptSecret(ctx.cfg.appKey, s3.secret_key) : null, encryptSecret(ctx.cfg.appKey, repoPassword), first])).rows[0];
+    const check = await ctx.agent.checkTarget((await targetSpec(ctx, t.id))!).catch((e) => ({ ok: false, detail: (e as Error).message }));
+    await db.query(`UPDATE backup_targets SET last_check_at=now(), last_check_ok=$2, last_check_detail=$3 WHERE id=$1`, [t.id, check.ok, check.detail]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.target_created', details: { name: b.name, provider: b.provider, ok: check.ok } });
+    return { ...t, repository: repositoryOf(t), check, recovery_kit: recoveryKit(t, repoPassword) };
+  });
+  app.post('/api/backup-targets/:id/check', async (req) => {
+    const a = me(req); requireStaff(a);
+    const spec = await targetSpec(ctx, pid(req));
+    if (!spec) throw notFound('Destination');
+    const check = await ctx.agent.checkTarget(spec).catch((e) => ({ ok: false, detail: (e as Error).message }));
+    await db.query(`UPDATE backup_targets SET last_check_at=now(), last_check_ok=$2, last_check_detail=$3 WHERE id=$1`, [spec.id, check.ok, check.detail]);
+    return check;
+  });
+  app.post('/api/backup-targets/:id/default', async (req) => {
+    const a = me(req); requireStaff(a);
+    const tid = pid(req);
+    await db.tx(async (q) => {
+      if (!(await q.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [tid])).rows.length) throw notFound('Destination');
+      await q.query(`UPDATE backup_targets SET is_default=false WHERE is_default`);
+      await q.query(`UPDATE backup_targets SET is_default=true WHERE id=$1`, [tid]);
+    });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_default', details: { id: tid } });
+    return { ok: true };
+  });
+  // The recovery kit (repository + password) is what lets you restore on a brand-new server: keep it off this server.
+  app.get('/api/backup-targets/:id/recovery-kit', async (req, reply) => {
+    const a = me(req); requireStaff(a);
+    const t = (await db.query(`SELECT * FROM backup_targets WHERE id=$1`, [pid(req)])).rows[0];
+    if (!t) throw notFound('Destination');
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.recovery_kit_downloaded', details: { id: t.id, name: t.name } });
+    const { decryptSecret } = await import('../lib/core.js');
+    reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="gsm-kit-de-reprise-${t.id}.txt"`).header('cache-control', 'no-store');
+    return recoveryKit(t, decryptSecret(ctx.cfg.appKey, t.repo_password_enc));
+  });
+  app.delete('/api/backup-targets/:id', async (req) => {
+    const a = me(req); requireStaff(a);
+    const t = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+    if (!t) throw notFound('Destination');
+    if (t.used > 0) throw new HttpError(409, `${t.used} sauvegarde(s) utilisable(s) sont sur cette destination : choisissez-en une autre par défaut et attendez leur expiration`);
+    await db.query(`DELETE FROM backup_targets WHERE id=$1`, [t.id]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: t.name } });
+    return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ schedule per environment
+  const settings = async (env: any, a: Actor) => {
+    const plan = (await db.query(`SELECT p.backups_per_day_max, p.backup_retention_days FROM sites s JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE s.id=$1`, [env.site_id])).rows[0];
+    return { hours: hoursOf(env), keep_last: env.backup_keep_last, target_id: isStaff(a) ? env.backup_target_id : undefined,
+      max_per_day: isStaff(a) ? 24 : plan.backups_per_day_max, retention_days: plan.backup_retention_days };
+  };
+  app.get('/api/environments/:id/backup-settings', async (req) => {
+    const a = me(req);
+    return settings(await envFor(db, a, pid(req), 'backups.read'), a);
+  });
+  app.put('/api/environments/:id/backup-settings', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, pid(req), 'backups.restore');
+    const cur = await settings(env, a);
+    const b = z.object({
+      hours: z.array(z.number().int().min(0).max(23)).min(1).max(24).transform((h) => [...new Set(h)].sort((x, y) => x - y)),
+      keep_last: z.number().int().min(1).max(500).nullable(),
+      target_id: z.number().int().positive().nullable().optional(),
+    }).parse(req.body);
+    if (b.hours.length > cur.max_per_day) throw new HttpError(422, `Votre forfait permet ${cur.max_per_day} sauvegarde(s) par jour au plus`);
+    if (b.target_id !== undefined && !isStaff(a)) throw new HttpError(403, 'Seule l\'équipe choisit la destination des sauvegardes');
+    if (b.target_id && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [b.target_id])).rows.length) throw notFound('Destination');
+    await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END WHERE id=$1`,
+      [env.id, b.hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { hours: b.hours, keep_last: b.keep_last } });
+    return settings({ ...env, backup_hours: b.hours, backup_keep_last: b.keep_last, backup_target_id: b.target_id ?? env.backup_target_id }, a);
+  });
+
+  // ------------------------------------------------------------------ keep or revert a restore
+  app.get('/api/environments/:id/restores/open', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, pid(req), 'backups.read');
+    return (await db.query(`SELECT r.*, b.created_at AS backup_date, b.kind AS backup_kind FROM restores r LEFT JOIN backups b ON b.id=r.backup_id
+                              WHERE r.environment_id=$1 AND r.status IN ('to_decide','reverting','revert_failed') ORDER BY r.id DESC LIMIT 1`, [env.id])).rows[0] ?? null;
+  });
+  const decide = async (req: FastifyRequest, action: 'keep' | 'revert') => {
+    const a = me(req);
+    const r = (await db.query(`SELECT * FROM restores WHERE id=$1`, [pid(req)])).rows[0];
+    if (!r) throw notFound('Restauration');
+    const env = await envFor(db, a, r.environment_id, 'backups.restore');
+    if (r.status !== 'to_decide') throw new HttpError(409, 'Cette restauration a déjà été décidée');
+    if (action === 'keep') {
+      await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
+    } else {
+      await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]);
+      await enqueue(db, env.id, 'restore-revert', { restoreId: r.id }, a.id);
+    }
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: action === 'keep' ? 'backup.restore_kept' : 'backup.restore_revert_requested', details: { restoreId: r.id } });
+    return { ok: true };
+  };
+  app.post('/api/restores/:id/keep', (req) => decide(req, 'keep'));
+  app.post('/api/restores/:id/revert', (req) => decide(req, 'revert'));
+
+  // ------------------------------------------------------------------ platform-wide backups (staff)
+  app.get('/api/platform-backups', async (req) => {
+    requireStaff(me(req));
+    return (await db.query(`SELECT p.*, t.name AS target_name, u.name AS author,
+                                   (SELECT count(*)::int FROM backups b WHERE b.platform_backup_id=p.id) AS sites_total,
+                                   (SELECT count(*)::int FROM backups b WHERE b.platform_backup_id=p.id AND b.status='succeeded') AS sites_ok,
+                                   (SELECT COALESCE(sum(size_bytes),0)::bigint FROM backups b WHERE b.platform_backup_id=p.id) AS sites_bytes
+                              FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id LEFT JOIN users u ON u.id=p.created_by
+                             ORDER BY p.id DESC LIMIT 50`)).rows;
+  });
+  app.post('/api/platform-backups', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
+    if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new HttpError(409, 'Une sauvegarde globale est déjà en cours');
+    const target = b.target_id ?? (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
+    const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by) VALUES ($1,$2,$3) RETURNING *`, [b.note ?? null, target, a.id])).rows[0];
+    await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'platform-backup',$1,$2)`, [JSON.stringify({ platformBackupId: p.id }), a.id]);
+    const { nudgeWorker } = await import('../services/operations.js');
+    setTimeout(nudgeWorker, 50);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.platform_requested', details: { id: p.id } });
+    return p;
+  });
+  // Restores every site of a platform backup (each with its own safety backup); keep or revert them together.
+  app.post('/api/platform-backups/:id/restore', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = z.object({ confirm: z.literal('RESTAURER', { message: 'Saisissez RESTAURER pour confirmer' }) }).parse(req.body ?? {});
+    void b;
+    const p = (await db.query(`SELECT * FROM platform_backups WHERE id=$1`, [pid(req)])).rows[0];
+    if (!p) throw notFound('Sauvegarde globale');
+    if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, 'Cette sauvegarde globale n\'est pas terminée');
+    const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
+    if (!items.length) throw new HttpError(409, 'Aucune sauvegarde de site utilisable dans cet ensemble');
+    const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id, created_by) VALUES ($1,$2) RETURNING id`, [p.id, a.id])).rows[0];
+    for (const it of items) await enqueue(db, it.environment_id, 'restore', { backupId: it.id, platformRestoreId: pr.id }, a.id);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.platform_restore_requested', details: { platformBackupId: p.id, sites: items.length } });
+    return { platform_restore_id: pr.id, sites: items.length };
+  });
+  app.get('/api/platform-restores', async (req) => {
+    requireStaff(me(req));
+    return (await db.query(`SELECT pr.*, count(r.id)::int AS total,
+                                   count(r.id) FILTER (WHERE r.status='to_decide')::int AS to_decide,
+                                   count(r.id) FILTER (WHERE r.status IN ('reverting','reverted'))::int AS reverted,
+                                   min(r.decide_before) AS decide_before
+                              FROM platform_restores pr LEFT JOIN restores r ON r.platform_restore_id=pr.id
+                             GROUP BY pr.id ORDER BY pr.id DESC LIMIT 20`)).rows;
+  });
+  app.post('/api/platform-restores/:id/:action', async (req) => {
+    const a = me(req); requireStaff(a);
+    const action = z.enum(['keep', 'revert']).parse((req.params as any).action);
+    const list = (await db.query(`SELECT r.id, r.environment_id FROM restores r WHERE r.platform_restore_id=$1 AND r.status='to_decide'`, [pid(req)])).rows;
+    if (!list.length) throw new HttpError(409, 'Rien à décider pour cette restauration globale');
+    for (const r of list) {
+      if (action === 'keep') await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
+      else { await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]); await enqueue(db, r.environment_id, 'restore-revert', { restoreId: r.id }, a.id); }
+    }
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: action === 'keep' ? 'backup.platform_restore_kept' : 'backup.platform_restore_revert_requested', details: { id: pid(req), sites: list.length } });
+    return { ok: true, sites: list.length };
+  });
+}
+
+function recoveryKit(t: any, repoPassword: string) {
+  const repo = repositoryOf(t);
+  return [
+    'GSM — kit de reprise des sauvegardes',
+    '=====================================',
+    'Gardez ce fichier HORS du serveur (gestionnaire de mots de passe, coffre). Sans lui, les sauvegardes',
+    'chiffrées sont illisibles si le serveur est perdu.',
+    '',
+    `Destination : ${t.name} (${PROVIDERS[t.provider as keyof typeof PROVIDERS]?.label ?? t.provider})`,
+    `RESTIC_REPOSITORY=${repo}`,
+    `RESTIC_PASSWORD=${repoPassword}`,
+    ...(t.provider === 'local' ? [] : [`AWS_ACCESS_KEY_ID=${t.access_key}`, 'AWS_SECRET_ACCESS_KEY=<la clé secrète saisie à la création>', ...(t.region ? [`AWS_DEFAULT_REGION=${t.region}`] : [])]),
+    '',
+    'Sur un nouveau serveur : installez GSM, puis',
+    '  gsm restore-platform --kit <ce fichier>          (base du panneau + tous les sites, dernière sauvegarde globale)',
+    'ou, à la main avec restic :',
+    '  restic snapshots --tag gsm-panel                 (sauvegardes de la base du panneau)',
+    '  restic snapshots --tag gsm                       (sauvegardes des sites)',
+    '',
+  ].join('\n');
+}

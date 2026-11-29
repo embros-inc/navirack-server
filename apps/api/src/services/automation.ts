@@ -159,23 +159,21 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   const ran: string[] = [];
   // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
   if (await runDueJobs(ctx, now, { await: opts.awaitCron })) ran.push('cron');
-  // Daily backups at each environment's backup hour (server time), at most one per 20 h.
+  // Scheduled backups: each environment's hours (1 to 24 a day), one per hour slot.
   if (await due(ctx.db, 'backups', 5 * 60_000, now)) {
     ran.push('backups');
-    const { rows } = await ctx.db.query(
-      `SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-        WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND e.backup_hour = $1
-          AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.kind='scheduled' AND b.created_at > $2::timestamptz - interval '20 hours')`,
-      [now.getUTCHours(), now.toISOString()]);
-    for (const r of rows) {
-      const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note) VALUES ($1,'scheduled','Sauvegarde quotidienne') RETURNING id`, [r.id])).rows[0];
-      await enqueue(ctx.db, r.id, 'backup', { backupId: b.id }, null);
-    }
+    const { scheduleBackups } = await import('./backups.js');
+    await scheduleBackups(ctx, now, enqueue);
   }
-  // Retention: expire backups past their date (evidence backups are kept while an incident is open).
+  // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');
-    await ctx.db.query(`UPDATE backups SET status='expired' WHERE status='succeeded' AND kind <> 'evidence' AND retain_until < $1`, [now.toISOString()]);
+    const { applyRetention } = await import('./backups.js');
+    await applyRetention(ctx, now);
+  }
+  {
+    const { finalizePlatformBackups } = await import('./backups.js');
+    await finalizePlatformBackups(ctx);
   }
   // Reconciliation: the engine is the truth for container state.
   if (await due(ctx.db, 'reconcile', 5 * 60_000, now)) {
