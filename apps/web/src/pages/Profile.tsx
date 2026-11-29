@@ -111,7 +111,7 @@ function ApiTokens() {
   return (
     <section className="card mt-4 max-w-xl p-5">
       <h2 className="mb-1 font-semibold">Jetons d'API</h2>
-      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte.</p>
+      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte. Pour un agent IA compatible MCP : serveur <code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications).</p>
       {created && <div className="mb-3"><SecretOnce label={`Jeton « ${created.name} » — copiez-le maintenant`} value={created.token} /></div>}
       <form className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
         <input className="input" placeholder="Nom du jeton (ex. Script de suivi)" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label="Nom du jeton" />
