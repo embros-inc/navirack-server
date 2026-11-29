@@ -70,11 +70,14 @@ export function ServersPage() {
       <Modal open={open} onClose={() => setOpen(false)} title="Ajouter un serveur">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <div><label className="label" htmlFor="srv-name">Nom</label><input id="srv-name" className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></div>
-          <div><label className="label" htmlFor="srv-ref">Serveur Coolify correspondant</label>
-            <select id="srv-ref" className="input" value={f.orchestrator_ref} onChange={(e) => setF({ ...f, orchestrator_ref: e.target.value })}>
-              <option value="">Aucun (le moteur choisit)</option>
-              {(engine.data ?? []).filter((x: any) => !x.linked).map((x: any) => <option key={x.ref} value={x.ref}>{x.name}{x.ip ? ` (${x.ip})` : ''}</option>)}
-            </select></div>
+          {/* Only the Coolify connector lists engine-side servers; the native engine runs on each server's own agent. */}
+          {(engine.data ?? []).length > 0 && (
+            <div><label className="label" htmlFor="srv-ref">Serveur Coolify correspondant (connecteur Coolify)</label>
+              <select id="srv-ref" className="input" value={f.orchestrator_ref} onChange={(e) => setF({ ...f, orchestrator_ref: e.target.value })}>
+                <option value="">Aucun (le moteur choisit)</option>
+                {(engine.data ?? []).filter((x: any) => !x.linked).map((x: any) => <option key={x.ref} value={x.ref}>{x.name}{x.ip ? ` (${x.ip})` : ''}</option>)}
+              </select></div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div><label className="label" htmlFor="srv-sites">Environnements au plus</label><input id="srv-sites" type="number" min={1} className="input" value={f.capacity_sites} onChange={(e) => setF({ ...f, capacity_sites: e.target.value })} /></div>
             <div><label className="label" htmlFor="srv-mem">Mémoire réservable (Mo)</label><input id="srv-mem" type="number" min={256} className="input" value={f.capacity_memory_mb} onChange={(e) => setF({ ...f, capacity_memory_mb: e.target.value })} /></div>

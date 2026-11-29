@@ -41,6 +41,11 @@ type Args struct {
 	SyncTo      envRef                       `json:"syncTo"`
 	Files       bool                         `json:"files"`
 	Database    bool                         `json:"database"`
+	Engine      engineSpec                   `json:"engine"`
+	JobID       string                       `json:"jobId"`
+	Image       string                       `json:"image"`
+	Action      string                       `json:"action"`
+	MemoryMb    int                          `json:"memoryMb"`
 }
 
 const maxFile = 64 << 20
@@ -176,6 +181,25 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.deleteArchives(x.Names)
 	case "unblock":
 		return nil, a.unblock(x.DecisionID)
+	// Native engine (NativeOrchestrator).
+	case "engineDeploy":
+		return a.engineDeploy(x.EnvSlug, x.Engine)
+	case "engineRollback":
+		return a.engineRollback(x.EnvSlug, x.Image)
+	case "engineJob":
+		return a.engineJob(x.EnvSlug, x.JobID)
+	case "engineCancel":
+		return nil, a.engineCancel(x.EnvSlug, x.JobID)
+	case "engineAction":
+		return nil, a.engineAction(x.EnvSlug, x.Action)
+	case "engineStatus":
+		return a.engineStatus(x.EnvSlug)
+	case "engineDbCreate":
+		return a.engineDbCreate(x.EnvSlug, x.Kind, x.Password, x.MemoryMb)
+	case "engineDbRemove":
+		return nil, a.engineDbRemove(x.EnvSlug, x.Kind)
+	case "engineInfo":
+		return a.engineInfo()
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

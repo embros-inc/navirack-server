@@ -96,7 +96,44 @@ export interface Agent {
   archiveLogs(day: string): Promise<LogArchive[]>;
   deleteArchives(names: { day: string; name: string }[]): Promise<void>;
   unblock(decisionId: string): Promise<void>;
+
+  // Native engine (NativeOrchestrator): Docker on this server, without Coolify. Every container it creates carries
+  // gsm.managed=true and gsm.env=<slug>; the agent refuses any other container.
+  /** Builds the image (low priority) and swaps the site container gsm-<slug> in the background; returns the job. */
+  engineDeploy(envSlug: string, spec: EngineSpec): Promise<{ jobId: string; container: string; image: string }>;
+  /** Recreates the site container from a kept image (gsm-site/<slug>:<job>) with the stored settings. */
+  engineRollback(envSlug: string, image: string): Promise<{ jobId: string; container: string; image: string }>;
+  engineJob(envSlug: string, jobId: string): Promise<EngineJob>;
+  engineCancel(envSlug: string, jobId: string): Promise<void>;
+  /** start | stop | restart | remove (site container and the environment's databases). */
+  engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void>;
+  engineStatus(envSlug: string): Promise<'running' | 'stopped' | 'error' | 'unknown'>;
+  /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
+  engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
+  engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
+  /** Docker version, proxy mode (gsm: gsm-proxy; coolify: Coolify's proxy routes the sites) and state. */
+  engineInfo(): Promise<EngineInfo>;
 }
+
+export interface EngineSpec {
+  dockerfile: string;
+  /** Absolute path: copied to that path in the image; relative path (gsm/…): written into the build context. */
+  files: { path: string; content: string }[];
+  git: { repo: string; ref: string } | null;
+  /** Written to a 0600 env file by the agent, never put on a command line. */
+  env: Record<string, string>;
+  domains: string[];
+  cpu: number;
+  memoryMb: number;
+  port: number;
+  volumePath?: string;
+  healthPath?: string;
+  middlewares: { labels: Record<string, string>; chain: string[] };
+  sleepAfterMin: number;
+  runtimeTag: string;
+}
+export interface EngineJob { status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; logs: string[]; commitSha?: string; commitMessage?: string; image: string }
+export interface EngineInfo { docker: string; proxyMode: 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
 export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
 export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
@@ -375,6 +412,56 @@ export class FakeAgent implements Agent {
     let h = 0; for (const c of envSlug) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     const minute = Math.floor(Date.now() / 60_000);
     return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
+  }
+
+  // ---- native engine, simulated: same script as the fake orchestrator, image tags gsm-site/<slug>:<job>.
+  engine = new Map<string, { state: 'running' | 'stopped'; image?: string; spec?: EngineSpec }>();
+  engineJobs = new Map<string, { slug: string; polls: number; fail: boolean; cancelled: boolean; image: string; git: boolean; spec?: EngineSpec }>();
+  engineDbs = new Map<string, { kind: string; memoryMb: number }>();
+  /** Set to make the next native deployment fail (tests). */
+  failNextEngineDeploy = false;
+  private engineSeq = 0;
+  private newEngineJob(slug: string, image: string | null, spec?: EngineSpec) {
+    const jobId = `j${String(1764400000 + ++this.engineSeq).padStart(10, '0')}-${(this.engineSeq * 2654435).toString(16).slice(-6).padStart(6, '0')}`;
+    const img = image ?? `gsm-site/${slug}:${jobId}`;
+    const fail = this.failNextEngineDeploy; this.failNextEngineDeploy = false;
+    this.engineJobs.set(jobId, { slug, polls: 0, fail, cancelled: false, image: img, git: !!spec?.git, spec });
+    return { jobId, container: `gsm-${slug}`, image: img };
+  }
+  async engineDeploy(envSlug: string, spec: EngineSpec) {
+    if (Object.values(spec.env).some((v) => /[\n\r]/.test(v))) throw new Error('variable sur plusieurs lignes non prise en charge');
+    return this.newEngineJob(envSlug, null, spec);
+  }
+  async engineRollback(envSlug: string, image: string) {
+    if (!image.startsWith(`gsm-site/${envSlug}:`)) throw new Error(`image ${image} was not built by the native engine for ${envSlug}`);
+    return this.newEngineJob(envSlug, image, this.engine.get(envSlug)?.spec);
+  }
+  async engineJob(envSlug: string, jobId: string): Promise<EngineJob> {
+    const j = this.engineJobs.get(jobId);
+    if (!j || j.slug !== envSlug) throw new Error(`unknown job ${jobId}`);
+    if (j.cancelled) return { status: 'cancelled', logs: ['Annulé.'], image: j.image };
+    const script = ['Récupération du code…', 'Construction de l\'image (priorité basse)…', 'Démarrage du nouveau conteneur…', 'Contrôle de santé : réponse HTTP reçue', 'Bascule du trafic terminée'];
+    j.polls++;
+    const logs = script.slice(0, Math.min(j.polls, script.length));
+    if (j.fail && j.polls >= 3) return { status: 'failed', logs: [...logs, 'ERREUR : la construction a échoué (code 1)'], image: j.image };
+    if (logs.length < script.length) return { status: 'running', logs, image: j.image };
+    this.engine.set(envSlug, { state: 'running', image: j.image, spec: j.spec });
+    return { status: 'succeeded', logs, image: j.image, commitSha: j.git ? 'a1b2c3d4e5f6' : undefined, commitMessage: j.git ? 'Simulated commit' : undefined };
+  }
+  async engineCancel(_envSlug: string, jobId: string) { const j = this.engineJobs.get(jobId); if (j) j.cancelled = true; }
+  async engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove') {
+    const c = this.engine.get(envSlug);
+    if (action === 'remove') { this.engine.delete(envSlug); for (const k of [...this.engineDbs.keys()]) if (k.endsWith(`-${envSlug}`)) this.engineDbs.delete(k); return; }
+    if (!c) { if (action === 'stop') return; throw new Error(`no container for ${envSlug}: deploy it first`); }
+    c.state = action === 'stop' ? 'stopped' : 'running';
+  }
+  async engineStatus(envSlug: string) { return this.engine.get(envSlug)?.state ?? 'unknown'; }
+  async engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', _password: string, memoryMb: number) {
+    const ref = `gsmdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
+  }
+  async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`gsmdb-${kind}-${envSlug}`); }
+  async engineInfo(): Promise<EngineInfo> {
+    return { docker: 'simulation', proxyMode: 'gsm', proxyRunning: true, edgeNetwork: 'gsm-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
   }
 
   volumes = new Map<string, MemoryVolume>();

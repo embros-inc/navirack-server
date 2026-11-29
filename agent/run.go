@@ -19,7 +19,9 @@ type Cmd struct {
 	Args    []string
 	Env     []string // extra environment (KEY=value)
 	Stdin   io.Reader
-	Stdout  io.Writer // optional streaming destination (else captured)
+	Stdout  io.Writer       // optional streaming destination (else captured)
+	Stderr  io.Writer       // optional streaming destination of stderr (else captured)
+	Cancel  <-chan struct{} // closed to stop the command early (cancelled build)
 	Dir     string
 	Timeout time.Duration
 	// Background marks heavy, non-urgent work (backups, scans, compression): it runs at the lowest CPU
@@ -66,6 +68,15 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
 	defer cancel()
+	if c.Cancel != nil {
+		go func() {
+			select {
+			case <-c.Cancel:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	name, args := c.Name, c.Args
 	if c.Background {
 		name, args = background(c)
@@ -80,7 +91,11 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	} else {
 		cmd.Stdout = &out
 	}
-	cmd.Stderr = &errb
+	if c.Stderr != nil {
+		cmd.Stderr = c.Stderr
+	} else {
+		cmd.Stderr = &errb
+	}
 	err := cmd.Run()
 	res := Result{Stdout: out.Bytes(), Stderr: errb.Bytes()}
 	if cmd.ProcessState != nil {

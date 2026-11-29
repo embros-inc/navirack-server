@@ -1,6 +1,6 @@
 # GSM — Gestionnaire de sites mutualisé
 
-Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui s'appuie sur **Coolify** comme moteur de déploiement. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
+Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui fonctionne **seul sur tout serveur Linux avec Docker** : son moteur natif construit et lance les sites lui-même, et son propre proxy (Traefik) les publie en HTTPS. **Coolify : connecteur optionnel**, jamais requis ; GSM peut aussi tourner à côté de Coolify sans le gêner. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
 
 ## Principe n°1 : les sites d'abord
 
@@ -9,6 +9,7 @@ Aucune fonctionnalité ne doit ralentir les sites hébergés. Concrètement :
 - l'agent et tout ce qu'il lance ont une part réduite du processeur et du disque (`CPUWeight=20`, `IOWeight=20`) ;
 - **une seule opération lourde à la fois** sur la plateforme ; les opérations automatiques attendent (jusqu'à 2 h) tant que le serveur est chargé (processeur > 85 %, charge > 1,5 par cœur ou mémoire > 92 %) ;
 - les conteneurs d'outils (WP-CLI, terminal) sont plafonnés en processeur, en mémoire et en processus ;
+- les constructions d'images des sites (moteur natif) passent une par une par serveur, en priorité basse (`nice`/`ionice`) et, quand `docker buildx` est présent, dans un constructeur dédié à faible poids processeur et mémoire limitée (`gsm-builder`) ;
 - le panneau reste sous 250 Mo de mémoire.
 
 Une restauration, elle, garde la priorité normale : un site attend.
@@ -69,7 +70,10 @@ deploy/    Point d'entrée du conteneur, exemples SFTPGo et ContainerSSH
 
 Le panneau dialogue avec deux abstractions :
 
-- **Orchestrateur** (`ORCHESTRATOR=coolify|fake`) : crée, déploie, démarre et arrête les applications via l'API Coolify.
+- **Orchestrateur** (`ORCHESTRATOR=native|coolify|fake`) : crée, déploie, démarre et arrête les sites.
+  - `native` (par défaut à l'installation) : GSM pilote Docker lui-même sur chaque serveur, par son agent (voir « Moteur natif » ci-dessous). Aucune dépendance à Coolify.
+  - `coolify` : **connecteur optionnel**, les sites deviennent des applications Coolify (API Coolify).
+  - `fake` : simulation (développement, tests, démonstration).
 - **Agent serveur** (`agent/`, Go, bibliothèque standard uniquement, binaire de ~9 Mo, mémoire limitée à 96 Mo par systemd) : tourne sur l'hôte en root, écoute sur `/run/gsm/agent.sock` (monté seulement dans le conteneur du panneau, jeton `AGENT_TOKEN` exigé, aucun port réseau). Il exécute :
   - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
   - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
@@ -94,7 +98,22 @@ npm run seed -w apps/api        # plans par défaut + super-administrateur
 npm run dev                     # API :3001, interface :5173
 ```
 
-Tout fonctionne sans Coolify grâce à l'orchestrateur et à l'agent simulés (`ORCHESTRATOR=fake`).
+Tout fonctionne sans Coolify ni Docker grâce à l'orchestrateur et à l'agent simulés (`ORCHESTRATOR=fake`, ou `ORCHESTRATOR=native` avec l'agent simulé).
+
+## Moteur natif
+
+Le moteur natif (`apps/api/src/orchestrator-native.ts`, `agent/engine.go`) remplace Coolify sur n'importe quel serveur Linux avec Docker. Le panneau envoie chaque appel à l'agent du serveur qui héberge l'environnement (socket local, ou serveur secondaire relié au panneau).
+
+- **Déploiement** : l'agent prépare le contexte de construction (code récupéré par `git fetch --depth 1` de la référence demandée, ou fichiers seuls), construit l'image `gsm-site/<site>:<travail>` en tâche de fond (un travail à la fois par serveur, priorité basse), démarre le nouveau conteneur à côté de l'ancien, attend qu'il réponde en HTTP (sonde de l'agent depuis l'hôte, aucun outil requis dans l'image), puis retire l'ancien : le site reste en ligne pendant la bascule. En cas d'échec, l'ancienne version continue de servir. Journal de construction en direct dans le panneau.
+- **Conteneur du site** `gsm-<site>` : étiquettes `gsm.managed=true` et `gsm.env=<site>`, limites processeur et mémoire du forfait (sans swap), processus plafonnés, toutes les capacités Linux retirées (les images qui démarrent en root gardent seulement de quoi changer d'utilisateur), `no-new-privileges`, aucun port publié, jamais le socket Docker, journaux plafonnés, redémarrage automatique sauf arrêt depuis le panneau. Volume `gsm_vol_<site>` monté sur le dossier persistant du pack. Les variables passent par un fichier `0600` (jamais sur une ligne de commande), les étiquettes Traefik par un fichier également.
+- **Retour arrière** : vers l'une des 3 dernières images gardées (`AGENT_KEEP_IMAGES`), avec les mêmes réglages ; les plus anciennes sont supprimées.
+- **Bases en un clic** (Redis/Valkey, PostgreSQL) : conteneurs `gsmdb-<type>-<site>` sur le réseau privé de l'environnement (`gsm_net_<site>`), sans port publié ; mot de passe passé par fichier `0600`. Arrêtées et redémarrées avec le site.
+- **Réseaux** : `gsm_net_<site>` (privé : le site, ses bases, ses sessions SFTP/terminal) et `gsm-edge` (le proxy, les sites et la MariaDB partagée). Le réseau `gsm` du panneau et de sa base PostgreSQL n'est jamais rejoint par un site.
+- **Proxy GSM** `gsm-proxy` (Traefik v3, environ 50 Mo) : ports 80/443, certificats Let's Encrypt (défi HTTP-01), fournisseur Docker limité aux conteneurs `gsm.managed=true` du réseau `gsm-edge`, fournisseur de fichiers pour le pare-feu partagé `gsm-waf@file` et l'adresse du panneau. Système de fichiers en lecture seule, socket Docker en lecture seule, aucune capacité sauf l'écoute sur 80/443.
+- **Interconnexion avec Coolify** : si le proxy de Coolify tient déjà 80/443 sur le serveur, `gsm-proxy` n'est pas démarré ; les sites rejoignent aussi le réseau `coolify` et le Traefik de Coolify les route par leurs étiquettes (entrées `http`/`https`, résolveur `letsencrypt` [P-1]). Rien n'est modifié dans Coolify. Le choix est fait par `install.sh`, noté dans `install.json` et dans `agent.env` (`AGENT_PROXY_MODE=gsm|coolify|none`).
+- **Isolement** : le moteur ne touche qu'aux conteneurs, volumes et réseaux étiquetés `gsm.managed=true` pour l'environnement concerné. Un conteneur du même nom créé par quelqu'un d'autre (Coolify, l'hôte) est refusé par l'agent, et le panneau refuse toute référence qu'il n'a pas enregistrée (`apps/api/src/orchestrator-guard.ts`).
+- **Mise en veille automatique** : le réglage `sleep_after_min` est enregistré (étiquette `gsm.sleep-after-min`) mais aucun moteur ne met encore un site en veille ni ne le réveille à la première visite ; l'arrêt et le démarrage manuels fonctionnent. À faire : un réveil à la demande léger dans le proxy (de type Sablier), sans processus par site.
+- **Changer de moteur** : un environnement déployé par Coolify puis redéployé par le moteur natif repart en `gsm-<site>` ; l'application Coolify d'origine n'est pas supprimée (à retirer dans Coolify).
 
 Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
@@ -112,8 +131,9 @@ Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans C
 ```bash
 git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
 sudo sh deploy/install.sh --admin-email moi@exemple.ci
-# options : --domain panel.exemple.ci  --port 8090
-#           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker  --security-updates
+# options : --domain panel.exemple.ci  --port 8090  --acme-email moi@exemple.ci  --install-docker  --security-updates
+#           --no-proxy  (pas de proxy GSM sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
+#           --engine coolify --coolify-url http://<ip>:8000 --coolify-token <jeton>   (connecteur Coolify optionnel)
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 #           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
 #           --with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]   (DNS du serveur, PowerDNS)
@@ -121,14 +141,15 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 
 - **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
 - **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/gsm_deploy`, puis `gh repo deploy-key add gsm_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
-- **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Coolify vise Linux).
+- **Moteur** : natif par défaut (Docker piloté par GSM, sans Coolify). Le proxy GSM (`gsm-proxy`) est démarré si les ports 80/443 sont libres ; si le proxy de Coolify les tient, interconnexion (voir « Moteur natif ») ; si un autre programme les tient, les sites tournent sans être publiés (`gsm proxy start` une fois les ports libérés).
+- **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Linux et Docker requis).
 - **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
 - **DNS du serveur** (option) : `--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci` ajoute PowerDNS, publié sur le port 53 de l'adresse publique seulement (`--dns-ip`, détectée sinon). Les deux noms doivent pointer vers ce serveur (enregistrements « glue » chez le registraire). Sans cette option, la page DNS propose Cloudflare seulement.
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé. L'export, l'import, le répondeur et les filtres passent par un compte maître Stalwart (`STALWART_MASTER_USER`, mot de passe `STALWART_MASTER_PASSWORD` généré dans `secrets.env`) : le panneau n'a jamais besoin du mot de passe des boîtes.
 - **Webmail** (option, avec `--with-mail`) : `--with-webmail` ajoute SnappyMail sur `webmail.<mail-hostname>` via le proxy de Coolify (ou sur `127.0.0.1:8092` pour un autre proxy) et affiche le lien « Webmail » dans la page des boîtes. Choix de SnappyMail plutôt que Roundcube : il ne parle qu'IMAP/SMTP, n'a besoin d'aucune base de données (réglages en fichiers) et occupe environ 50 Mo au repos ; Roundcube demande une base (au minimum SQLite) et plus de mémoire. Démarré seulement avec cette option (profil Compose `webmail`).
-- **À côté de Coolify** : projet, réseau et ports séparés (aucun usage de 80/443/8000). Avec `--domain`, le panneau rejoint le proxy de Coolify et n'ouvre aucun port public.
+- **À côté de Coolify** : projet, réseaux et ports séparés (8000 jamais utilisé ; 80/443 laissés au proxy de Coolify s'il les tient). Avec `--domain`, le panneau est publié par le proxy qui sert les sites (GSM ou Coolify) et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
-- Sans `--coolify-url`/`--coolify-token`, le panneau démarre en **mode simulation** (rien n'est réellement déployé) : renseignez-les ensuite dans `/opt/gsm/gsm.env`, passez `ORCHESTRATOR=coolify`, puis `gsm restart`.
+- **Coolify : connecteur optionnel**. Pour déployer les sites par Coolify plutôt que par le moteur natif : `--engine coolify --coolify-url … --coolify-token …` (ou, après coup, `ORCHESTRATOR=coolify`, `COOLIFY_URL` et `COOLIFY_TOKEN` dans `/opt/gsm/gsm.env`, puis `gsm restart`). Le panneau ne reste en simulation que si l'agent serveur ne tourne pas (ou avec `ORCHESTRATOR=fake` d'une installation antérieure : passez `ORCHESTRATOR=native`).
 
 | Emplacement | Contenu | À la désinstallation |
 |---|---|---|
@@ -148,10 +169,11 @@ gsm restore <fichier> # confirmation demandée
 gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
 gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
                       # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
-gsm doctor            # Docker, Coolify, mémoire, disque
+gsm doctor            # Docker, moteur, proxy, mémoire, disque
+gsm proxy status      # proxy GSM des sites (start | restart | stop)
 ```
 
-Les sites déployés dans Coolify ne sont jamais touchés par la désinstallation.
+Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy GSM part avec les données : les sites ne sont plus publiés.
 
 ### Réinstallation et reprise
 
@@ -163,7 +185,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (46 vérifications : installation, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : installation, moteur natif et proxy GSM, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 
@@ -172,7 +194,7 @@ Tests de l'installation : `sh e2e/install/test-install.sh` (46 vérifications : 
 3. Attribuer un domaine au service `gsm` (port 3001).
 4. Au démarrage, le conteneur applique le schéma, crée le super-administrateur s'il n'existe pas, puis lance l'API et le worker. Au premier accès, le personnel doit activer la double authentification.
 
-En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères min.), `HOOK_SECRET`, `DATABASE_URL` ou `PUBLIC_URL` manque, ou si `ORCHESTRATOR=coolify` sans URL ni jeton.
+En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères min.), `HOOK_SECRET`, `DATABASE_URL` ou `PUBLIC_URL` manque, ou si `ORCHESTRATOR=coolify` sans URL ni jeton. Une valeur d'`ORCHESTRATOR` autre que `native`, `coolify` ou `fake` est refusée.
 
 > `APP_KEY` chiffre les secrets stockés (mots de passe de bases, secrets de webhooks). Ne jamais la changer après la mise en service et la sauvegarder hors du serveur.
 
@@ -184,8 +206,8 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `APP_KEY` | Clé de chiffrement des secrets (≥ 32 caractères) | obligatoire en production |
 | `HOOK_SECRET` | Secret partagé avec SFTPGo et ContainerSSH | obligatoire en production |
 | `PUBLIC_URL` | URL publique du panneau (liens dans les e-mails ; son nom d'hôte et son origine servent aux clés d'accès) | `http://localhost:5173` |
-| `ORCHESTRATOR` | `coolify` ou `fake` | `fake` |
-| `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API | — |
+| `ORCHESTRATOR` | `native` (moteur natif), `coolify` (connecteur optionnel) ou `fake` (simulation) | `fake` ; `native` écrit par `install.sh` |
+| `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API (connecteur Coolify) | — |
 | `COOLIFY_SERVER_UUID`, `COOLIFY_DESTINATION_UUID` | Serveur et réseau cibles des applications | — |
 | `SMTP_URL` | Ex. `smtps://user:pass@smtp.exemple.ci:465` ; sans valeur, les e-mails sont écrits dans le journal | — |
 | `MAIL_FROM` | Expéditeur des e-mails système | `GSM <notif@localhost>` |
@@ -214,6 +236,17 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
 | `PORT`, `HOST` | Écoute HTTP | `3001`, `0.0.0.0` |
 
+Réglages du moteur natif dans `agent.env` (écrits par `install.sh` sur chaque serveur) :
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `AGENT_PROXY_MODE` | `gsm` (proxy GSM), `coolify` (interconnexion avec le proxy de Coolify) ou `none` | `gsm` |
+| `AGENT_EDGE_NETWORK` | Réseau partagé par le proxy, les sites et la MariaDB | `gsm-edge` |
+| `AGENT_PROXY_ENTRY_HTTP`, `AGENT_PROXY_ENTRY_HTTPS`, `AGENT_PROXY_CERTRESOLVER` | Noms des entrées et du résolveur de certificats du proxy | `web`, `websecure`, `gsmle` ; `http`, `https`, `letsencrypt` en interconnexion [P-1] |
+| `AGENT_BUILDER` | Constructeur buildx à faible priorité (vide : constructeur de Docker) | `gsm-builder` si buildx est présent |
+| `AGENT_KEEP_IMAGES` | Images gardées par environnement pour les retours arrière | `3` |
+| `AGENT_REDIS_IMAGE`, `AGENT_POSTGRES_IMAGE` | Images des bases en un clic | `valkey/valkey:8-alpine`, `postgres:17-alpine` |
+
 ### Passerelles SFTP et SSH
 
 Le panneau est la seule source de vérité : à chaque connexion, la passerelle l'interroge.
@@ -233,8 +266,9 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 
 ## Preuves à faire sur un serveur réel (P-1)
 
-Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
+Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur un serveur réel (et, pour le connecteur, sur une instance Coolify réelle) avant l'ouverture aux clients :
 
+0. **Moteur natif** (`agent/engine.go`, testé avec un Docker simulé) : construction (`docker build` / `docker buildx build --builder gsm-builder --load`, options du constructeur `cpu-shares`, `memory`, `default-load`), bascule sans coupure (Traefik sert les deux conteneurs pendant le recouvrement), sonde HTTP depuis l'hôte vers l'adresse du conteneur sur `gsm-edge`, fichiers `--env-file`/`--label-file`, `docker network connect` des réseaux supplémentaires, bases Valkey (utilisateur et script de démarrage, `docker-entrypoint.sh`) et PostgreSQL, propriétaire des volumes neufs pour les packs Node/Python/Go/Java (`/app/storage`), mode Git des packs PHP et statique (le volume couvre le dossier servi : il n'est rempli depuis l'image qu'au premier déploiement), `gsm-proxy` (Traefik v3 : contraintes du fournisseur Docker, défi HTTP-01, adresse e-mail facultative, système de fichiers en lecture seule, dossier des plugins), interconnexion avec le proxy de Coolify (entrées `http`/`https`, résolveur `letsencrypt`, `exposedByDefault`).
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
 Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Coolify et son API, proxy et HTTP/3, agent, restic, journald, CrowdSec, ClamAV, MariaDB et ses réseaux, étiquettes et volumes des sites, image WP-CLI, DNS et HTTPS du panneau). Il écrit un rapport sans aucun secret dans `/var/lib/gsm/validation-*.txt` : envoyez-le pour analyse.
 
@@ -243,7 +277,7 @@ Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Co
    - l'image `wordpress:cli` (`AGENT_WPCLI_IMAGE`) ;
    - l'accès des sites à la MariaDB partagée (réseau) ;
    - la construction de l'étape Go de l'image (`golang:1.24-alpine`).
-3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
+3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy GSM ou celui de Coolify : non implémentée, ni avec le moteur natif ni avec Coolify (voir « Moteur natif »).
 4. **WAF et prévention d'intrusion** : CrowdSec sur l'hôte lisant les logs Traefik et SSH, lecture et levée des blocages par l'agent (`cscli decisions list -o json`, `cscli decisions delete --id`).
 5. **Quotas disque** par environnement.
 6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.

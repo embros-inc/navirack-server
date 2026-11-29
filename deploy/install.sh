@@ -1,15 +1,20 @@
 #!/bin/sh
-# Installation du gestionnaire de sites mutualisé (GSM), à côté de Coolify ou seul.
+# Installation du gestionnaire de sites mutualisé (GSM) sur tout serveur Linux avec Docker, seul ou à côté de Coolify.
 #   curl -fsSL <url>/install.sh | sudo sh
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
-#                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
+#                      [--acme-email moi@exemple.ci]   (Let's Encrypt du proxy GSM ; par défaut l'e-mail de l'administrateur)
+#                      [--no-proxy]   (pas de proxy GSM sur 80/443 : les sites ne sont pas publiés par GSM)
+#                      [--no-builder] (constructions avec le constructeur de Docker, sans le constructeur à faible priorité)
+#                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]   (connecteur Coolify optionnel ;
+#                       par défaut, moteur natif : GSM pilote Docker lui-même, sans Coolify)
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
 #                      [--with-webmail]   (webmail SnappyMail sur webmail.<mail-hostname>, avec --with-mail, via le proxy de Coolify)
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
 #                      [--security-updates]
-#   Serveur secondaire (agent seul, relié au panneau) : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
+#   Serveur secondaire (agent seul, relié au panneau) : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb] [--no-proxy] [--acme-email …]
+#   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
 
@@ -20,6 +25,9 @@ GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publié
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
+ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
+EDGE_NET=gsm-edge                                  # network shared by the proxy and the sites (never the panel's own "gsm" network)
+PROXY_IMAGE=${GSM_PROXY_IMAGE:-traefik:v3}        # [P-1] pin a tested v3 minor on a real server
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -39,6 +47,10 @@ while [ $# -gt 0 ]; do
     --no-build) NO_BUILD=1 ;;
     --coolify-url) COOLIFY_URL=$2; shift ;;
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
+    --engine) ENGINE=$2; shift ;;
+    --acme-email) ACME_EMAIL=$2; shift ;;
+    --no-proxy) WITH_PROXY=0 ;;
+    --no-builder) WITH_BUILDER=0 ;;
     --with-mail) WITH_MAIL=1 ;;
     --with-webmail) WITH_WEBMAIL=1 ;;
     --no-mariadb) WITH_MARIADB=0 ;;
@@ -51,11 +63,21 @@ while [ $# -gt 0 ]; do
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
 done
+
+case "${ENGINE:-native}" in
+  native) ;;
+  coolify) [ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ] || die "--engine coolify demande --coolify-url et --coolify-token" ;;
+  *) die "--engine attend native ou coolify" ;;
+esac
+if [ -z "$ENGINE" ] && [ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ]; then
+  warn "Identifiants Coolify enregistrés comme connecteur ; moteur natif retenu. Pour déployer les sites par Coolify : --engine coolify."
+fi
+ENGINE=${ENGINE:-native}
 
 # ------------------------------------------------------------------ source : dépôt cloné → image construite ici
 SRC_DIR=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || echo /nonexistent)
@@ -112,13 +134,13 @@ command -v curl >/dev/null 2>&1 || die "curl est requis."
 
 [ "${SECURITY_UPDATES:-0}" = 1 ] && enable_security_updates
 
-# Host tools used by the agent: restic (backups), zstd (log archives), ClamAV on request.
+# Host tools used by the agent: restic (backups), zstd (log archives), git (sources of the native engine), ClamAV on request.
 install_host_tools() {
-  want="restic zstd"; [ "$WITH_AV" = 1 ] && want="$want clamav"
+  want="restic zstd git"; [ "$WITH_AV" = 1 ] && want="$want clamav"
   missing=; for t in $want; do b=$t; [ "$t" = clamav ] && b=clamscan; command -v "$b" >/dev/null 2>&1 || missing="$missing $t"; done
   [ -z "$missing" ] && return 0
   case "$OS_FAMILY" in
-    debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes et archives en dépendent." ;;
+    debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
     rhel) dnf install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible (activez EPEL pour restic)." ;;
     *) warn "Installez à la main :$missing" ;;
   esac
@@ -127,6 +149,162 @@ install_host_tools() {
   return 0
 }
 install_host_tools
+
+# Listening sockets read from /proc (no dependency on ss or netstat): state 0A = LISTEN, port in hex.
+# GSM_TEST_BUSY_PORTS simulates busy ports in the install tests only.
+port_busy() {
+  [ "${GSM_TEST:-0}" = 1 ] && case " ${GSM_TEST_BUSY_PORTS:-} " in *" $1 "*) return 0 ;; esac
+  hex=$(printf '%04X' "$1"); cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }'
+}
+
+# ------------------------------------------------------------------ moteur natif : réseau des sites, proxy GSM, constructeur
+# Proxy choice, per server (recorded in install.json and agent.env):
+#   gsm     : 80/443 free → GSM's own Traefik (gsm-proxy, Let's Encrypt HTTP-01) routes the gsm.managed=true containers;
+#   coolify : Coolify's proxy already owns 80/443 → gsm-proxy is not started, the sites also join the "coolify"
+#             network and Coolify's Traefik routes them by their labels (interconnection, nothing changed in Coolify);
+#   none    : --no-proxy, or 80/443 held by another program → the sites run but are not published by GSM.
+coolify_proxy_running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify-proxy; }
+gsm_proxy_exists() { docker ps -a --filter label=gsm.role=proxy --format '{{.Names}}' 2>/dev/null | grep -qx gsm-proxy; }
+decide_proxy() {
+  PROXY_MODE=gsm
+  if [ "$WITH_PROXY" = 0 ]; then PROXY_MODE=none; return 0; fi
+  if port_busy 80 || port_busy 443; then
+    if gsm_proxy_exists; then PROXY_MODE=gsm                    # our own proxy (reinstallation)
+    elif coolify_proxy_running; then PROXY_MODE=coolify
+      ok "Ports 80/443 tenus par le proxy de Coolify : interconnexion (les sites passent par son Traefik, Coolify n'est pas modifié)."
+    else PROXY_MODE=none
+      warn "Ports 80/443 déjà utilisés par un autre programme : proxy GSM non démarré. Les sites tourneront sans être publiés ;"
+      warn "libérez ces ports puis lancez « gsm proxy start »."
+    fi
+  fi
+  return 0
+}
+ensure_edge_network() {
+  docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label gsm.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
+}
+# Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
+# file provider for the shared middlewares (gsm-waf@file, written by « gsm waf-setup ») and the panel's route.
+write_proxy_config() {
+  mkdir -p "$GSM_DATA/proxy/dynamic" "$GSM_DATA/proxy/acme" "$GSM_DATA/proxy/plugins"
+  chmod 700 "$GSM_DATA/proxy/acme"
+  [ -f "$GSM_DATA/proxy/plugins.yml" ] || : > "$GSM_DATA/proxy/plugins.yml"
+  case "$ACME_EMAIL" in *[!A-Za-z0-9._%+@-]*) die "--acme-email invalide : $ACME_EMAIL" ;; esac
+  cat > "$GSM_DATA/proxy/traefik.yml" <<EOT
+# Managed by GSM (install.sh, gsm proxy). Static configuration of gsm-proxy. [P-1] checked against Traefik v3 documentation only.
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+providers:
+  docker:
+    exposedByDefault: false
+    network: $EDGE_NET
+    constraints: "Label(\`gsm.managed\`,\`true\`)"
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+certificatesResolvers:
+  gsmle:
+    acme:
+      email: "$ACME_EMAIL"
+      storage: /acme/acme.json
+      httpChallenge:
+        entryPoint: web
+api:
+  dashboard: false
+ping: {}
+log:
+  level: WARN
+accessLog: {}
+$(cat "$GSM_DATA/proxy/plugins.yml")
+EOT
+}
+# The panel's own address through gsm-proxy (when --domain is given and GSM's proxy serves this server).
+write_panel_route() {
+  [ -n "$1" ] || { rm -f "$GSM_DATA/proxy/dynamic/gsm-panel.yml"; return 0; }
+  cat > "$GSM_DATA/proxy/dynamic/gsm-panel.yml" <<EOT
+# Managed by GSM (install.sh): the panel, reached on the "gsm" network.
+http:
+  routers:
+    gsm-panel:
+      rule: "Host(\`$1\`)"
+      entryPoints: [websecure]
+      service: gsm-panel
+      tls:
+        certResolver: gsmle
+    gsm-panel-http:
+      rule: "Host(\`$1\`)"
+      entryPoints: [web]
+      middlewares: [gsm-panel-https]
+      service: gsm-panel
+  middlewares:
+    gsm-panel-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    gsm-panel:
+      loadBalancer:
+        servers:
+          - url: "http://gsm:3001"
+EOT
+}
+# gsm-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
+# The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by « gsm proxy start|restart » and « gsm waf-setup ».
+start_proxy() {
+  write_proxy_config
+  cat > "$GSM_DATA/proxy/run.sh" <<EOR
+#!/bin/sh
+# Managed by GSM (install.sh): (re)starts GSM's reverse proxy. Only a gsm-proxy created by GSM is ever replaced.
+set -eu
+if docker inspect gsm-proxy >/dev/null 2>&1; then
+  [ "\$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy)" = proxy ] || { echo "gsm-proxy existe sans avoir été créé par GSM : non touché" >&2; exit 1; }
+  docker rm -f gsm-proxy >/dev/null
+fi
+docker run -d --name gsm-proxy --restart unless-stopped \\
+  --label gsm.managed=true --label gsm.role=proxy --label managed-by=gsm \\
+  --network "$EDGE_NET" -p 80:80 -p 443:443 \\
+  --memory 160m --memory-swap 160m --cpus 1 --pids-limit 256 \\
+  --read-only --tmpfs /tmp:size=16m --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \\
+  --log-opt max-size=20m --log-opt max-file=5 \\
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \\
+  -v "$GSM_DATA/proxy/traefik.yml:/etc/traefik/traefik.yml:ro" \\
+  -v "$GSM_DATA/proxy/dynamic:/etc/traefik/dynamic:ro" \\
+  -v "$GSM_DATA/proxy/acme:/acme" -v "$GSM_DATA/proxy/plugins:/plugins-storage" \\
+  "$PROXY_IMAGE" >/dev/null
+# The panel's route needs the panel's network (main server only).
+if docker network inspect gsm >/dev/null 2>&1; then docker network connect gsm gsm-proxy >/dev/null 2>&1 || true; fi
+EOR
+  chmod 700 "$GSM_DATA/proxy/run.sh"
+  sh "$GSM_DATA/proxy/run.sh" || die "démarrage du proxy GSM (gsm-proxy) impossible"
+  ok "Proxy GSM démarré (gsm-proxy, ports 80/443, certificats Let's Encrypt)."
+}
+# Low-priority builder for the sites' images (rule: a build never slows the hosted sites). [P-1] driver options
+# checked against the buildx documentation only; the builder runs BuildKit in its own container.
+setup_builder() {
+  BUILDER=
+  [ "$WITH_BUILDER" = 1 ] || return 0
+  docker buildx version >/dev/null 2>&1 || { warn "docker buildx absent : constructions avec le constructeur de Docker (priorité basse du client seulement)."; return 0; }
+  if ! docker buildx inspect gsm-builder >/dev/null 2>&1; then
+    docker buildx create --name gsm-builder --driver docker-container \
+      --driver-opt "cpu-shares=128,memory=2g,memory-swap=2g,default-load=true" >/dev/null 2>&1 \
+      || { warn "constructeur gsm-builder non créé : constructions avec le constructeur de Docker."; return 0; }
+  fi
+  BUILDER=gsm-builder
+  ok "Constructeur des sites : gsm-builder (faible priorité processeur, mémoire limitée à 2 Go)."
+}
+# Native-engine settings of the agent on this server (appended to agent.env).
+engine_env() {
+  printf 'AGENT_PROXY_MODE=%s\nAGENT_EDGE_NETWORK=%s\nAGENT_BUILDER=%s\n' "$PROXY_MODE" "$EDGE_NET" "${BUILDER:-}"
+}
+setup_native_engine() {
+  ensure_edge_network
+  decide_proxy
+  [ "$PROXY_MODE" = gsm ] && start_proxy
+  setup_builder
+  return 0
+}
 
 # ------------------------------------------------------------------ serveur secondaire : agent seul, relié au panneau
 # The agent calls the panel (outbound HTTPS only, nothing to open here). The token comes from the
@@ -147,6 +325,9 @@ if [ -n "$JOIN_URL" ]; then
   umask 077
   [ -f "$GSM_DATA/secrets.env" ] || printf 'AGENT_REPO_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\n' "$(rand 40)" "$(rand 32)" > "$GSM_DATA/secrets.env"
   sec() { sed -n "s/^$1=//p" "$GSM_DATA/secrets.env"; }
+  umask 022
+  setup_native_engine
+  umask 077
   cat > "$GSM_DATA/agent.env" <<EOJ
 AGENT_PANEL_URL=$JOIN_URL
 AGENT_PANEL_TOKEN=$JOIN_TOKEN
@@ -154,12 +335,13 @@ AGENT_REPO_PASSWORD=$(sec AGENT_REPO_PASSWORD)
 GSM_DATA=$GSM_DATA
 AGENT_MARIADB_CONTAINER=gsm-mariadb
 AGENT_MARIADB_ROOT_PASSWORD=$(sec MARIADB_ROOT_PASSWORD)
+$(engine_env)
 EOJ
   printf 'MARIADB_ROOT_PASSWORD=%s\nMARIADB_AUTO_UPGRADE=1\n' "$(sec MARIADB_ROOT_PASSWORD)" > "$GSM_DATA/mariadb.env"
   umask 022
   if [ "$WITH_MARIADB" = 1 ] && ! docker ps -a --format '{{.Names}}' | grep -qx gsm-mariadb; then
-    # Same settings as stack.mariadb.yml; on Coolify's network so that the sites of this server reach it [P-1].
-    net=; docker network inspect coolify >/dev/null 2>&1 && net="--network coolify"
+    # Same settings as stack.mariadb.yml; on the sites' network so that the sites of this server reach it [P-1].
+    net="--network $EDGE_NET"
     mkdir -p "$GSM_DATA/mariadb"
     docker run -d --name gsm-mariadb --restart unless-stopped --memory 512m $net --env-file "$GSM_DATA/mariadb.env" \
       -v "$GSM_DATA/mariadb:/var/lib/mysql" mariadb:11.4 --innodb-buffer-pool-size=128M --max-connections=150 --performance-schema=OFF \
@@ -194,9 +376,9 @@ EOU
   else
     warn "systemd absent : démarrez l'agent avec « set -a; . $GSM_DATA/agent.env; $GSM_AGENT_BIN »."
   fi
-  printf '{ "role": "secondary", "panel": "%s", "joined_at": "%s", "mariadb": %s }\n' "$JOIN_URL" "$(date -u +%FT%TZ)" "$([ "$WITH_MARIADB" = 1 ] && echo true || echo false)" > "$GSM_DATA/install.json"
+  printf '{ "role": "secondary", "panel": "%s", "joined_at": "%s", "mariadb": %s, "proxy": "%s" }\n' "$JOIN_URL" "$(date -u +%FT%TZ)" "$([ "$WITH_MARIADB" = 1 ] && echo true || echo false)" "$PROXY_MODE" > "$GSM_DATA/install.json"
   say ""
-  ok "Serveur secondaire prêt. Pour le retirer : systemctl disable --now gsm-agent; docker rm -f gsm-mariadb (les données restent dans $GSM_DATA)."
+  ok "Serveur secondaire prêt (proxy : $PROXY_MODE). Pour le retirer : systemctl disable --now gsm-agent; docker rm -f gsm-mariadb gsm-proxy (les données restent dans $GSM_DATA)."
   exit 0
 fi
 
@@ -204,10 +386,6 @@ COOLIFY=0
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify || [ -d /data/coolify/source ]; then
   COOLIFY=1; ok "Coolify détecté : installation côte à côte (réseau, ports et données séparés)."
 fi
-if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then BIND=127.0.0.1; fi   # published by Coolify's proxy, not on a public port
-
-# Listening sockets read from /proc (no dependency on ss or netstat): state 0A = LISTEN, port in hex.
-port_busy() { hex=$(printf '%04X' "$1"); cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }'; }
 EXISTING=0; [ -f "$GSM_DATA/install.json" ] && EXISTING=1
 if [ "$EXISTING" = 1 ]; then
   prev_port=$(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$GSM_DATA/install.json")
@@ -218,7 +396,16 @@ if [ "$EXISTING" = 1 ]; then
   grep -q '"dns": *true' "$GSM_DATA/install.json" && WITH_DNS=1
   [ -z "$NAMESERVERS" ] && NAMESERVERS=$(sed -n 's/.*"nameservers": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
   [ -z "$DNS_IP" ] && DNS_IP=$(sed -n 's/.*"dns_ip": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
+  grep -q '"proxy": *"none"' "$GSM_DATA/install.json" && WITH_PROXY=0
 fi
+# Who publishes the panel's domain and the sites: GSM's proxy, Coolify's (interconnection), or nobody.
+if [ "$ENGINE" = coolify ]; then
+  PROXY_MODE=none; [ "$COOLIFY" = 1 ] && PROXY_MODE=coolify        # the Coolify connector: Coolify routes its applications
+else
+  decide_proxy
+fi
+if [ -n "$DOMAIN" ] && [ "$PROXY_MODE" != none ]; then BIND=127.0.0.1; fi   # published by a proxy, not on a public port
+[ -z "$ACME_EMAIL" ] && ACME_EMAIL=$ADMIN_EMAIL
 if [ "$WITH_DNS" = 1 ]; then
   [ -n "$NAMESERVERS" ] || die "--with-dns demande --nameservers ns1.exemple.ci,ns2.exemple.ci (noms qui pointent vers ce serveur)"
   [ -n "$DNS_IP" ] || DNS_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
@@ -289,6 +476,9 @@ GSM_PORT=$PORT
 GSM_BIND=$BIND
 GSM_DOMAIN=$DOMAIN
 GSM_COOLIFY=$COOLIFY
+GSM_ENGINE=$ENGINE
+GSM_PROXY=$PROXY_MODE
+GSM_EDGE_NET=$EDGE_NET
 GSM_MAIL=$WITH_MAIL
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 COMPOSE_PROFILES=$([ "$WITH_WEBMAIL" = 1 ] && echo webmail)
@@ -299,7 +489,7 @@ done
 # Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
 [ -f "$GSM_HOME/gsm.env" ] || cat > "$GSM_HOME/gsm.env" <<EOF
 PUBLIC_URL=$PUBLIC_URL
-ORCHESTRATOR=$([ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ] && echo coolify || echo fake)
+ORCHESTRATOR=$ENGINE
 COOLIFY_URL=$COOLIFY_URL
 COOLIFY_TOKEN=$COOLIFY_TOKEN
 SMTP_URL=
@@ -328,7 +518,7 @@ fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
        if [ "$WITH_MARIADB" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
        if [ "$WITH_DNS" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
-       if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
+       if [ "$PROXY_MODE" = coolify ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
 if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
 else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
@@ -337,6 +527,9 @@ else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : ut
 GSM_AGENT_BIN=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
 SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
 AGENT_OK=0
+# Sites' network (also joined by the shared MariaDB) and, for the native engine, the low-priority builder.
+ensure_edge_network
+BUILDER=; [ "$ENGINE" = native ] && setup_builder
 install_agent() {
   cid=$(docker create "$GSM_IMAGE:$VERSION" 2>/dev/null) || { warn "Agent : image introuvable, agent non installé."; return 0; }
   mkdir -p "$(dirname "$GSM_AGENT_BIN")"
@@ -354,6 +547,7 @@ GSM_DATA=$GSM_DATA
 AGENT_PANEL_POSTGRES=gsm-postgres-1
 AGENT_MARIADB_CONTAINER=gsm-mariadb
 AGENT_MARIADB_ROOT_PASSWORD=$(sec MARIADB_ROOT_PASSWORD)
+$(engine_env)
 EOA
   umask 022
   mkdir -p "$SYSTEMD_DIR"
@@ -404,6 +598,8 @@ i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
 done
 health=$(curl -fsS "http://127.0.0.1:$PORT/healthz")
 ok "Panneau en ligne : $health"
+# GSM's own proxy: after the panel, so that it can join the panel's network for the panel's own domain.
+if [ "$PROXY_MODE" = gsm ]; then write_panel_route "$DOMAIN"; start_proxy; fi
 
 # ------------------------------------------------------------------ messagerie : rôle en lecture seule pour Stalwart
 if [ "$WITH_MAIL" = 1 ]; then
@@ -433,12 +629,18 @@ cat > "$GSM_DATA/install.json" <<EOF
   "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME",
   "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME", "webmail": $([ "$WITH_WEBMAIL" = 1 ] && echo true || echo false),
   "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false),
-  "dns": $([ "$WITH_DNS" = 1 ] && echo true || echo false), "nameservers": "$NAMESERVERS", "dns_ip": "$DNS_IP" }
+  "dns": $([ "$WITH_DNS" = 1 ] && echo true || echo false), "nameservers": "$NAMESERVERS", "dns_ip": "$DNS_IP",
+  "engine": "$ENGINE", "proxy": "$PROXY_MODE" }
 EOF
 
 say ""
 ok "Installation terminée."
-say "  Adresse      : ${DOMAIN:+https://$DOMAIN  (via le proxy de Coolify)  }http://$BIND:$PORT"
+via=; case "$PROXY_MODE" in gsm) via="(via le proxy GSM)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
+say "  Adresse      : ${DOMAIN:+https://$DOMAIN  $via  }http://$BIND:$PORT"
+case "$ENGINE" in
+  native) say "  Moteur       : natif (Docker piloté par GSM, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
+  coolify) say "  Moteur       : connecteur Coolify ($COOLIFY_URL)" ;;
+esac
 if [ -n "$ADMIN_PASSWORD" ]; then
   say "  Administrateur : $ADMIN_EMAIL"
   say "  Mot de passe   : $ADMIN_PASSWORD   (affiché une seule fois — la double authentification sera demandée)"
@@ -446,9 +648,12 @@ else
   say "  Reprise des données : comptes et configuration inchangés (version $appv, schéma $schema)."
 fi
 if grep -q '^ORCHESTRATOR=fake' "$GSM_HOME/gsm.env"; then
-  warn "  Mode simulation : aucun site n'est réellement déployé tant que Coolify n'est pas relié."
-  warn "  Renseignez COOLIFY_URL et COOLIFY_TOKEN dans $GSM_HOME/gsm.env, mettez ORCHESTRATOR=coolify, puis « gsm restart »."
+  warn "  Mode simulation (ORCHESTRATOR=fake, installation antérieure) : aucun site n'est réellement déployé."
+  warn "  Mettez ORCHESTRATOR=native dans $GSM_HOME/gsm.env (moteur natif, sans Coolify), puis « gsm restart »."
+elif [ "$AGENT_OK" != 1 ]; then
+  warn "  Agent serveur arrêté : tant que gsm-agent ne tourne pas, le panneau reste en simulation (systemctl status gsm-agent)."
 fi
+[ "$ENGINE" = native ] && [ "$PROXY_MODE" = none ] && warn "  Aucun proxy sur 80/443 : les sites tournent mais ne sont pas publiés (« gsm proxy start » une fois les ports libres)."
 if [ "$WITH_MAIL" = 1 ]; then
   say "  Messagerie   : $MAIL_HOSTNAME — annuaire SQL de Stalwart (administration locale : http://127.0.0.1:8091) :"
   say "     base PostgreSQL « gsm » sur l'hôte « postgres », utilisateur gsm_mail_ro (mot de passe : MAIL_RO_PASSWORD dans $GSM_DATA/secrets.env)"

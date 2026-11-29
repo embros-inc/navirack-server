@@ -1,6 +1,7 @@
 /**
- * Databases next to an environment, created as Coolify one-click resources in the client's project, on
- * the environment's server, without public port. Their address goes into a variable of the environment
+ * Databases next to an environment, created by the engine on the environment's server without public port:
+ * native engine, a container on the environment's private network; Coolify connector, a one-click resource
+ * in the client's project. Their address goes into a variable of the environment
  * (REDIS_URL, DATABASE_URL) and the environment is redeployed. Only the environment it was created for
  * gets its address.
  */
@@ -43,7 +44,7 @@ export function registerServices(app: FastifyInstance, ctx: Ctx) {
     let created: { ref: string; host: string };
     try {
       created = await ctx.orch.createDatabase({ kind: b.kind, projectRef: env.project_ref, serverRef: server?.orchestrator_ref ?? null, destinationRef: server?.destination_ref ?? null,
-        name: `gsm-${env.slug}-${b.kind}`.slice(0, 60), password, memoryMb: k.memoryMb });
+        name: `gsm-${env.slug}-${b.kind}`.slice(0, 60), password, memoryMb: k.memoryMb, environmentSlug: env.slug });
     } catch (e) { throw new HttpError(502, (e as Error).message); }
     await db.query(`INSERT INTO coolify_services (environment_id, kind, orchestrator_ref, env_var, created_by) VALUES ($1,$2,$3,$4,$5)`, [env.id, b.kind, created.ref, k.envVar, a.id]);
     await db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify({ [k.envVar]: k.url(created.host, password) })]);

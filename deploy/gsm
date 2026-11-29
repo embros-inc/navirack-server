@@ -18,7 +18,9 @@ dc() {
   if [ "${GSM_MAIL:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
   if [ "${GSM_MARIADB:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
   if [ "${GSM_DNS:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
-  if [ "${GSM_COOLIFY:-0}" = 1 ] && [ -n "${GSM_DOMAIN:-}" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
+  if [ -n "${GSM_DOMAIN:-}" ] && { [ "${GSM_PROXY:-}" = coolify ] || { [ -z "${GSM_PROXY:-}" ] && [ "${GSM_COOLIFY:-0}" = 1 ]; }; }; then
+    set -- -f "$GSM_HOME/stack.coolify.yml" "$@"   # panel published by Coolify's proxy (interconnection)
+  fi
   docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
 }
 
@@ -46,6 +48,27 @@ cmd_status() {
   if [ -n "$h" ]; then ok "Panneau en ligne : $h"; else warn "Le panneau ne répond pas sur le port $GSM_PORT."; fi
   say "Données : $GSM_DATA ($(du -sh "$GSM_DATA" 2>/dev/null | cut -f1))"
   say "Version : $GSM_VERSION   Adresse : ${GSM_DOMAIN:+https://$GSM_DOMAIN }http://${GSM_BIND}:${GSM_PORT}"
+  say "Moteur : ${GSM_ENGINE:-coolify (installation antérieure)}   Proxy des sites : ${GSM_PROXY:-coolify}"
+  [ "${GSM_PROXY:-}" = gsm ] && { docker ps --filter name=^gsm-proxy$ --format 'gsm-proxy : {{.Status}}' | grep . || warn "gsm-proxy arrêté : gsm proxy start"; }
+  return 0
+}
+
+# GSM's own reverse proxy (Traefik, ports 80/443), started by install.sh when the ports were free.
+cmd_proxy() {
+  run="$GSM_DATA/proxy/run.sh"
+  case "${1:-status}" in
+    start|restart)
+      [ "${GSM_PROXY:-}" = coolify ] && die "interconnexion : les sites passent par le proxy de Coolify, gsm-proxy n'est pas utilisé sur ce serveur."
+      [ -f "$run" ] || die "proxy GSM non configuré sur ce serveur ($run absent) : relancez install.sh une fois les ports 80/443 libres."
+      sh "$run" && set_env GSM_PROXY gsm && ok "Proxy GSM (re)démarré." ;;
+    stop)
+      [ "$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy 2>/dev/null)" = proxy ] || die "aucun gsm-proxy créé par GSM ici"
+      docker stop gsm-proxy >/dev/null && warn "Proxy GSM arrêté : les sites ne sont plus publiés." ;;
+    status)
+      say "Mode : ${GSM_PROXY:-coolify}"
+      docker ps -a --filter label=gsm.role=proxy --format '{{.Names}} : {{.Status}} ({{.Image}})' ;;
+    *) die "usage : gsm proxy [status|start|restart|stop]" ;;
+  esac
 }
 
 cmd_backup() {
@@ -182,12 +205,20 @@ cmd_validate() {
   line "GSM — rapport de validation du $(date -u +%FT%TZ) — version $GSM_VERSION"
   line "Système : $( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr) · noyau $(uname -r) · $(nproc 2>/dev/null) processeur(s) · $(free -m 2>/dev/null | awk '/^Mem:/ {print $2 " Mo"}')"
   line ""
-  line "== Docker et Coolify"
+  line "== Docker, moteur et proxy"
   if docker info >/dev/null 2>&1; then res OK "Docker" "$(docker version -f '{{.Server.Version}}' 2>/dev/null)"; else res ÉCHEC "Docker" "ne répond pas"; fi
   docker compose version >/dev/null 2>&1 && res OK "Docker Compose" "$(docker compose version --short 2>/dev/null)" || res ÉCHEC "Docker Compose v2" "absent"
-  if docker ps --format '{{.Names}}' | grep -qx coolify; then res OK "Coolify détecté" "$(docker inspect -f '{{.Config.Image}}' coolify 2>/dev/null)"; else res ATTENTION "Coolify" "conteneur « coolify » introuvable"; fi
+  res OK "Moteur" "${GSM_ENGINE:-coolify} · proxy des sites : ${GSM_PROXY:-coolify}"
+  docker network inspect "${GSM_EDGE_NET:-gsm-edge}" >/dev/null 2>&1 && res OK "Réseau des sites" "${GSM_EDGE_NET:-gsm-edge}" || res ÉCHEC "Réseau des sites" "${GSM_EDGE_NET:-gsm-edge} absent (relancez install.sh)"
+  if [ "${GSM_PROXY:-}" = gsm ]; then
+    st=$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' gsm-proxy 2>/dev/null || echo "absent")
+    case "$st" in true*) res OK "Proxy GSM (gsm-proxy)" "${st#true }" ;; *) res ÉCHEC "Proxy GSM (gsm-proxy)" "$st — gsm proxy start" ;; esac
+    c=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1/ || echo 000); res ATTENTION "Port 80 local" "HTTP $c (404 attendu sans domaine connu)"
+  fi
+  docker buildx inspect gsm-builder >/dev/null 2>&1 && res OK "Constructeur à faible priorité" "gsm-builder" || res ATTENTION "Constructeur à faible priorité" "absent : les constructions passent par le constructeur de Docker"
+  if docker ps --format '{{.Names}}' | grep -qx coolify; then res OK "Coolify détecté (cohabitation)" "$(docker inspect -f '{{.Config.Image}}' coolify 2>/dev/null)"; else res OK "Coolify" "absent (non requis)"; fi
   proxy=$(docker ps --format '{{.Names}}' | grep -E '^coolify-proxy$' || true)
-  if [ -n "$proxy" ]; then res OK "Proxy de Coolify" "$(docker inspect -f '{{.Config.Image}}' "$proxy")"; else res ATTENTION "Proxy de Coolify" "conteneur coolify-proxy introuvable (HTTPS des sites)"; fi
+  if [ -n "$proxy" ]; then res OK "Proxy de Coolify" "$(docker inspect -f '{{.Config.Image}}' "$proxy")"; elif [ "${GSM_PROXY:-}" = coolify ]; then res ÉCHEC "Proxy de Coolify" "coolify-proxy introuvable alors que l'interconnexion est choisie (HTTPS des sites)"; fi
   if [ -n "$proxy" ]; then
     docker inspect -f '{{json .Config.Cmd}} {{json .Args}}' "$proxy" 2>/dev/null | grep -q 'http3' && res OK "HTTP/3 activé dans le proxy" || res ATTENTION "HTTP/3" "non activé dans la configuration du proxy"
   fi
@@ -199,7 +230,8 @@ cmd_validate() {
       keys="champs : $(grep -o '"[a-z_]*":' "$GSM_DATA/.validate-$ep.json" 2>/dev/null | sort -u | head -25 | tr -d '":' | tr '\n' ' ')";rm -f "$GSM_DATA/.validate-$ep.json"
       case "$out" in 2*) res OK "API Coolify /api/v1/$ep" "HTTP $out · $keys" ;; *) res ÉCHEC "API Coolify /api/v1/$ep" "HTTP $out · $keys" ;; esac
     done
-  else res ATTENTION "API Coolify" "COOLIFY_URL / COOLIFY_TOKEN absents de $GSM_HOME/gsm.env (mode simulation)"; fi
+  elif [ "${GSM_ENGINE:-}" = coolify ]; then res ÉCHEC "API Coolify" "COOLIFY_URL / COOLIFY_TOKEN absents de $GSM_HOME/gsm.env alors que le moteur est Coolify"
+  else res OK "Connecteur Coolify" "non configuré (optionnel)"; fi
   line ""
   line "== Panneau et agent"
   h=$(health || true); [ -n "$h" ] && res OK "Panneau" "$h" || res ÉCHEC "Panneau" "ne répond pas sur le port $GSM_PORT"
@@ -213,6 +245,7 @@ cmd_validate() {
     rp=$(sed -n 's/^AGENT_REPO_PASSWORD=//p' "$GSM_DATA/secrets.env")
     ct=$(acall "{\"method\":\"checkTarget\",\"args\":{\"target\":{\"provider\":\"local\",\"repository\":\"$GSM_DATA/backups/restic/default\",\"repoPassword\":\"$rp\"}}}")
     case "$ct" in *'"ok":true'*) res OK "Agent : dépôt restic local" "$(printf %s "$ct" | sed -n 's/.*"detail":"\([^"]*\)".*/\1/p')" ;; *) res ÉCHEC "Agent : dépôt restic local" "$ct" ;; esac
+    ei=$(acall '{"method":"engineInfo"}'); case "$ei" in *'"ok":true'*) res OK "Agent : moteur natif" "$(printf %s "$ei" | cut -c1-200)" ;; *) res ÉCHEC "Agent : moteur natif" "$ei" ;; esac
     iv=$(acall '{"method":"intrusions"}'); case "$iv" in *'"result":['*) res OK "Agent : CrowdSec" "décisions lues" ;; *'"ok":true'*) res ATTENTION "CrowdSec" "non installé (prévention d'intrusion absente)" ;; *) res ÉCHEC "Agent : CrowdSec" "$iv" ;; esac
   else res ÉCHEC "Agent serveur" "socket /run/gsm/agent.sock absent (systemctl status gsm-agent)"; fi
   for t in restic zstd clamscan cscli; do
@@ -226,7 +259,8 @@ cmd_validate() {
     docker exec -e MYSQL_PWD="$pw" gsm-mariadb mariadb -uroot -e 'SELECT VERSION()' >/dev/null 2>&1 && res OK "MariaDB partagée" "$(docker exec -e MYSQL_PWD="$pw" gsm-mariadb mariadb -uroot -N -e 'SELECT VERSION()' 2>/dev/null)" || res ÉCHEC "MariaDB partagée" "connexion root impossible"
     nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' gsm-mariadb); res ATTENTION "MariaDB : réseaux" "$nets — les conteneurs des sites doivent pouvoir la joindre"
   else res ATTENTION "MariaDB partagée" "absente (--no-mariadb ?)"; fi
-  n=$(docker ps --filter label=gsm.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs de sites étiquetés gsm.env" "$n" || res ATTENTION "Conteneurs de sites étiquetés gsm.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
+  n=$(docker ps --filter label=gsm.managed=true --filter label=gsm.role=site -q | wc -l); res OK "Sites du moteur natif en marche" "$n"
+  n=$(docker ps --filter label=gsm.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs étiquetés gsm.env" "$n" || res ATTENTION "Conteneurs étiquetés gsm.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
   v=$(docker volume ls -q | grep -c '^gsm_vol_' || true); res ATTENTION "Volumes gsm_vol_<site>" "$v trouvé(s) — comparer avec les noms de volumes créés par Coolify (docker volume ls)"
   docker image inspect wordpress:cli >/dev/null 2>&1 && res OK "Image WP-CLI" "wordpress:cli présente" || res ATTENTION "Image WP-CLI" "wordpress:cli non téléchargée (docker pull wordpress:cli)"
   if [ "${GSM_DNS:-0}" = 1 ]; then
@@ -268,14 +302,19 @@ cmd_tools_build() {
 }
 
 # Application firewall: CrowdSec AppSec (virtual patching of known CVEs + generic attack rules) checked
-# by the CrowdSec plugin of Coolify's proxy, through ONE shared middleware (gsm-waf@file) that sites opt into
+# by the CrowdSec plugin of the sites' proxy (gsm-proxy, or Coolify's in interconnection), through ONE shared middleware (gsm-waf@file) that sites opt into
 # (on by default for WordPress). Fails open: if AppSec is down, sites keep answering. [P-1] on a real server.
 cmd_waf_setup() {
   command -v cscli >/dev/null 2>&1 || die "CrowdSec n'est pas installé sur ce serveur (cscli introuvable). Installez-le d'abord (paquet crowdsec)."
-  dyn=${GSM_PROXY_DYNAMIC:-/data/coolify/proxy/dynamic}
+  # GSM's proxy: its own file provider; interconnection: Coolify's dynamic configuration directory.
+  if [ "${GSM_PROXY:-}" = gsm ] && [ -z "${GSM_WAF_PLUGIN_VERSION:-}" ]; then
+    die "précisez la version publiée du plugin CrowdSec pour Traefik : GSM_WAF_PLUGIN_VERSION=vX.Y.Z gsm waf-setup"
+  fi
+  if [ "${GSM_PROXY:-}" = gsm ]; then dyn=${GSM_PROXY_DYNAMIC:-$GSM_DATA/proxy/dynamic}; net=${GSM_EDGE_NET:-gsm-edge}
+  else dyn=${GSM_PROXY_DYNAMIC:-/data/coolify/proxy/dynamic}; net=coolify; fi
   [ -d "$dyn" ] || die "dossier de configuration dynamique du proxy introuvable : $dyn (variable GSM_PROXY_DYNAMIC)"
-  gw=$(docker network inspect coolify -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)
-  [ -n "$gw" ] || die "réseau Docker « coolify » introuvable : le proxy doit pouvoir joindre CrowdSec sur l'hôte"
+  gw=$(docker network inspect "$net" -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)
+  [ -n "$gw" ] || die "réseau Docker « $net » introuvable : le proxy doit pouvoir joindre CrowdSec sur l'hôte"
   cscli collections install crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules >/dev/null || die "installation des règles AppSec impossible"
   mkdir -p /etc/crowdsec/acquis.d
   cat > /etc/crowdsec/acquis.d/gsm-appsec.yaml <<EOA
@@ -309,6 +348,19 @@ EOW
   sed -i '/^GSM_WAF=/d' "$GSM_HOME/gsm.env"; echo "GSM_WAF=on" >> "$GSM_HOME/gsm.env"
   dc up -d gsm >/dev/null 2>&1 || warn "relancez le panneau : gsm restart"
   ok "Pare-feu applicatif prêt : middleware gsm-waf, règles de patch virtuel et génériques, mode « laisser passer » si AppSec ne répond pas."
+  if [ "${GSM_PROXY:-}" = gsm ]; then
+    # GSM's proxy: declare the plugin in its static configuration, then restart it. [P-1] plugin version to pin.
+    cat > "$GSM_DATA/proxy/plugins.yml" <<EOP
+experimental:
+  plugins:
+    bouncer:
+      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      version: $GSM_WAF_PLUGIN_VERSION
+EOP
+    grep -q '^experimental:' "$GSM_DATA/proxy/traefik.yml" || cat "$GSM_DATA/proxy/plugins.yml" >> "$GSM_DATA/proxy/traefik.yml"
+    sh "$GSM_DATA/proxy/run.sh" && ok "Plugin CrowdSec déclaré dans gsm-proxy (redémarré). Redéployez les sites concernés."
+    return 0
+  fi
   say "Étape restante dans Coolify (GSM ne modifie pas le proxy de Coolify) : déclarer le plugin dans la configuration de son proxy :"
   say "  --experimental.plugins.bouncer.modulename=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"
   say "  --experimental.plugins.bouncer.version=<dernière version publiée>"
@@ -327,7 +379,7 @@ cmd_uninstall() {
       *) die "option inconnue : $a" ;;
     esac
   done
-  say "Les sites déployés dans Coolify ne sont pas concernés : seul le panneau est retiré."
+  say "Les sites ne sont pas concernés : leurs conteneurs (gsm-<site>, ou applications Coolify) et leurs volumes restent en place ; seul le panneau est retiré."
   if [ "$mode" = keep ]; then
     say "Désinstallation en conservant les données ($GSM_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
@@ -356,6 +408,8 @@ cmd_uninstall() {
     else rm -f "$final"; warn "Export final impossible (base arrêtée ?)."; fi
   fi
   dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
+  # GSM's proxy reads its configuration from the data folder: it goes with it (the sites are no longer published).
+  [ "$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy 2>/dev/null)" = proxy ] && docker rm -f gsm-proxy >/dev/null 2>&1 && warn "Proxy GSM retiré : les sites ne sont plus publiés."
   stop_agent
   rm -rf "$GSM_DATA" "$GSM_HOME"; rm -f "$GSM_BIN"
   ok "Panneau et données supprimés."
@@ -364,6 +418,8 @@ cmd_uninstall() {
 cmd_doctor() {
   docker info >/dev/null 2>&1 && ok "Docker opérationnel" || warn "Docker ne répond pas"
   docker compose version >/dev/null 2>&1 && ok "Docker Compose v2" || warn "Docker Compose v2 absent"
+  ok "Moteur : ${GSM_ENGINE:-coolify} · proxy des sites : ${GSM_PROXY:-coolify}"
+  [ "${GSM_PROXY:-}" = gsm ] && { docker ps --format '{{.Names}}' | grep -qx gsm-proxy && ok "Proxy GSM en marche" || warn "Proxy GSM arrêté : gsm proxy start"; }
   [ "${GSM_COOLIFY:-0}" = 1 ] && ok "Coolify détecté : cohabitation (réseau et ports séparés)"
   health >/dev/null && ok "Panneau en ligne" || warn "Panneau injoignable sur $GSM_PORT"
   if [ -S /run/gsm/agent.sock ]; then ok "Agent serveur actif ($(${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent} -version 2>/dev/null))"; else warn "Agent serveur arrêté : systemctl status gsm-agent"; fi
@@ -387,6 +443,7 @@ case "${1:-help}" in
   validate) cmd_validate ;;
   tools-build) shift; cmd_tools_build "$@" ;;
   waf-setup) cmd_waf_setup ;;
+  proxy) shift; cmd_proxy "$@" ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
   *) cat <<EOF
 Usage : gsm <commande>
@@ -401,10 +458,11 @@ Usage : gsm <commande>
                          (installé depuis le dépôt : git pull + reconstruction de l'image)
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
-  doctor                 vérifications (Docker, Coolify, mémoire, disque)
+  doctor                 vérifications (Docker, moteur, proxy, mémoire, disque)
+  proxy [status|start|restart|stop]   proxy GSM des sites (Traefik sur 80/443)
   tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
   waf-setup              pare-feu applicatif (CrowdSec AppSec, patch virtuel) pour les sites
-  validate               rapport complet sur un serveur réel (Coolify, agent, restic, MariaDB, DNS) à envoyer pour analyse
+  validate               rapport complet sur un serveur réel (moteur, proxy, agent, restic, MariaDB, DNS, Coolify s'il est là) à envoyer pour analyse
 EOF
   ;;
 esac

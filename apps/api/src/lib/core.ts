@@ -6,7 +6,8 @@ import type { Queryable } from '../db/index.js';
 export interface Config {
   databaseUrl: string;
   appKey: Buffer;            // 32 bytes, encrypts secrets at rest
-  orchestrator: 'fake' | 'coolify';
+  /** native: Docker driven by the GSM agent (install default); coolify: optional connector; fake: simulation. */
+  orchestrator: 'fake' | 'coolify' | 'native';
   coolifyUrl?: string;
   coolifyToken?: string;
   hookSecret: string;        // shared secret for SFTPGo / ContainerSSH webhooks
@@ -47,6 +48,7 @@ export function loadConfig(env = process.env): Config {
     if (env.APP_KEY!.length < 32) throw new Error('APP_KEY must be at least 32 characters');
     if (env.ORCHESTRATOR === 'coolify' && (!env.COOLIFY_URL || !env.COOLIFY_TOKEN)) throw new Error('COOLIFY_URL and COOLIFY_TOKEN are required when ORCHESTRATOR=coolify');
   }
+  if (env.ORCHESTRATOR && !['fake', 'coolify', 'native'].includes(env.ORCHESTRATOR)) throw new Error(`ORCHESTRATOR must be native, coolify or fake (got ${env.ORCHESTRATOR})`);
   const key = env.APP_KEY ?? 'dev-only-insecure-key-change-me!!';
   return {
     databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/gsm',

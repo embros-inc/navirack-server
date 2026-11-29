@@ -36,6 +36,8 @@ check "DNS du serveur : PowerDNS publié sur l'adresse publique seulement, clé 
 check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
 check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"
+check "moteur natif par défaut (sans Coolify), plus de mode simulation annoncé pour lui" "grep -q '^ORCHESTRATOR=native' $GSM_HOME/gsm.env && grep -q 'GSM_ENGINE=native' $GSM_HOME/stack.env && ! grep -q 'aucun site n.est réellement déployé' $T/install.out"
+check "80/443 libres : proxy GSM démarré (réseau des sites, configuration Traefik limitée à gsm.managed=true), choix noté" "grep -q 'docker network inspect gsm-edge' $FAKE_STATE/calls && grep -q 'docker run -d --name gsm-proxy' $FAKE_STATE/calls && grep -q 'gsm.managed' $GSM_DATA/proxy/traefik.yml && grep -q 'AGENT_PROXY_MODE=gsm' $GSM_DATA/agent.env && grep -q '\"proxy\": \"gsm\"' $GSM_DATA/install.json"
 check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
 PW=$(pw_from_output)
 check "mot de passe administrateur affiché une fois" "[ -n \"$PW\" ]"
@@ -132,8 +134,10 @@ python3 -m http.server 8097 --bind 127.0.0.1 >/dev/null 2>&1 & HP=$!; sleep 1
 sh "$ROOT/deploy/install.sh" --port 8097 --version 0.2.0 --yes > $T/busy.out 2>&1; rc=$?
 check "port occupé détecté avant toute installation" "[ $rc != 0 ] && grep -q 'déjà utilisé' $T/busy.out && [ ! -d $GSM_HOME ]"
 kill $HP
-FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
+: > $FAKE_STATE/calls
+GSM_TEST_BUSY_PORTS="80 443" FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
 check "avec un domaine : publié par le proxy Coolify, port local seulement" "[ $rc = 0 ] && grep -q 'GSM_BIND=127.0.0.1' $GSM_HOME/stack.env && grep -q 'stack.coolify.yml' $FAKE_STATE/calls"
+check "80/443 tenus par le proxy de Coolify : interconnexion, pas de gsm-proxy" "grep -q 'GSM_PROXY=coolify' $GSM_HOME/stack.env && grep -q 'AGENT_PROXY_MODE=coolify' $GSM_DATA/agent.env && ! grep -q 'name gsm-proxy' $FAKE_STATE/calls"
 
 step "10. Messagerie complète (--with-mail)"
 gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
