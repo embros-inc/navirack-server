@@ -4,6 +4,8 @@ import { ApiError, api, get, post, queryClient } from '../api';
 import { useQuery } from '@tanstack/react-query';
 import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
 import { hasFeature, useMe } from '../me';
+import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
+import { passkeyError } from './Login';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
   const me = useMe();
@@ -18,10 +20,10 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
   return (
     <>
       <PageHeader title="Mon profil" subtitle={`${me.name} · ${me.email}`} />
-      {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification est obligatoire avant de continuer.</p>}
+      {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification (application d'authentification ou clé d'accès) est obligatoire avant de continuer.</p>}
       <section className="card max-w-xl p-5">
         <h2 className="mb-1 font-semibold">Double authentification</h2>
-        {me.totp ? <p className="text-sm text-emerald-700">Active. Un code vous est demandé à chaque connexion.</p> : !setup ? (
+        {me.totp ? <p className="text-sm text-emerald-700">Active. Un code (ou une clé d'accès) vous est demandé à chaque connexion par mot de passe ou par code e-mail.</p> : !setup ? (
           <>
             <p className="mb-3 text-sm text-stone-600">Utilisez une application comme Google Authenticator, Microsoft Authenticator ou Aegis.</p>
             <button className="btn-primary" onClick={() => start.mutate()} disabled={start.isPending}>Configurer</button>
@@ -33,12 +35,13 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
             <img src={setup.qr} alt="QR code de configuration" className="h-44 w-44 rounded border border-stone-200" />
             <p className="text-xs text-stone-500">Ou saisissez la clé : <code className="font-mono">{setup.secret}</code></p>
             <label className="label" htmlFor="totp">2. Saisissez le code à 6 chiffres affiché</label>
-            <input id="totp" className="input w-40 font-mono tracking-widest" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} required />
+            <input id="totp" className="input w-40 font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
             <ErrorBox error={enable.error} />
             <button className="btn-primary" disabled={enable.isPending || code.length !== 6}>Activer</button>
           </form>
         )}
       </section>
+      <Passkeys />
       {!forced && !me.impersonatorId && <PasswordForm />}
       {!forced && <NotificationPrefs />}
       {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
@@ -135,6 +138,59 @@ function ApiTokens() {
           </li>
         ))}</ul>
       ) : <p className="text-sm text-stone-500">Aucun jeton.</p>}
+    </section>
+  );
+}
+
+function Passkeys() {
+  const me = useMe();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['passkeys'], queryFn: () => get('/me/passkeys') });
+  const methods = useQuery<any>({ queryKey: ['auth-methods'], queryFn: () => get('/auth/methods'), staleTime: 60_000 });
+  const [name, setName] = useState('');
+  const supported = browserSupportsWebAuthn();
+  const wrongOrigin = methods.data && methods.data.passkeyOrigin !== location.origin;
+  const refresh = () => { queryClient.invalidateQueries({ queryKey: ['passkeys'] }); queryClient.invalidateQueries({ queryKey: ['me'] }); };
+  const add = useMutation({
+    mutationFn: async () => {
+      const options = await post('/me/passkeys/register/options');
+      let response;
+      try { response = await startRegistration({ optionsJSON: options }); } catch (e) { throw passkeyError(e); }
+      return post('/me/passkeys/register/verify', { name, response });
+    },
+    onSuccess: () => { toast('Clé d\'accès ajoutée'); setName(''); refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api('DELETE', `/me/passkeys/${id}`),
+    onSuccess: () => { toast('Clé d\'accès supprimée'); refresh(); },
+  });
+  return (
+    <section className="card mt-4 max-w-xl p-5">
+      <h2 className="mb-1 font-semibold">Clés d'accès</h2>
+      <p className="mb-3 text-sm text-stone-600">Connectez-vous sans mot de passe avec l'empreinte, le visage ou le code de votre appareil, ou avec une clé de sécurité. Une clé d'accès vaut aussi second facteur : dès qu'elle est enregistrée, la connexion par mot de passe ou par code e-mail la demande (ou le code de l'application).</p>
+      {me.impersonatorId ? <p className="text-sm text-stone-500">Indisponible pendant une connexion « en tant que ».</p>
+        : !supported ? <p className="text-sm text-stone-500">Ce navigateur ne prend pas en charge les clés d'accès.</p>
+        : wrongOrigin ? <p className="text-sm text-stone-500">Les clés d'accès s'enregistrent et s'utilisent uniquement à l'adresse {methods.data.passkeyOrigin}.</p>
+        : (
+          <form className="mb-4 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
+            <div className="min-w-0 flex-1"><label className="label" htmlFor="passkey-name">Nom de la clé</label>
+              <input id="passkey-name" className="input" placeholder="ex. Ordinateur du bureau" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} /></div>
+            <button className="btn-primary" disabled={add.isPending}>{add.isPending ? 'En attente de l\'appareil…' : 'Ajouter une clé d\'accès'}</button>
+          </form>
+        )}
+      <ErrorBox error={add.error ?? remove.error} />
+      {q.data?.length ? (
+        <ul className="divide-y divide-stone-100 text-sm" aria-label="Clés d'accès enregistrées">{q.data.map((p: any) => (
+          <li key={p.id} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0">
+              <div className="font-medium">{p.name}{p.backed_up && <span className="ml-2 rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-600">synchronisée</span>}</div>
+              <div className="text-xs text-stone-500">Ajoutée le {fmtDate(p.created_at)} · {p.last_used_at ? `utilisée le ${fmtDate(p.last_used_at)}` : 'jamais utilisée'}</div>
+            </div>
+            {!me.impersonatorId && <button className="btn-ghost text-red-700" aria-label={`Supprimer la clé « ${p.name} »`} disabled={remove.isPending}
+              onClick={() => { if (confirm(`Supprimer la clé d'accès « ${p.name} » ? Pensez aussi à la retirer de l'appareil ou du gestionnaire de mots de passe.`)) remove.mutate(p.id); }}>Supprimer</button>}
+          </li>
+        ))}</ul>
+      ) : <p className="text-sm text-stone-500">Aucune clé d'accès.</p>}
     </section>
   );
 }

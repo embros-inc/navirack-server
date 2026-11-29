@@ -5,6 +5,8 @@ export interface Me {
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null; impersonatorId: number | null;
   client: { id: number; name: string; status: string; is_reseller?: boolean; parent_id?: number | null } | null;
   totp?: boolean; require2fa?: boolean;
+  /** Has a second factor: TOTP or a passkey. */
+  mfa?: boolean;
   /** Features included in the client's plan (every feature for staff). */
   features?: string[];
   edition?: 'self-hosted' | 'cloud';

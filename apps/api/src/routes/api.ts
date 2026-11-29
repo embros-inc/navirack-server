@@ -15,6 +15,7 @@ import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
 import { placeEnvironment } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
+import { rpFor } from '../services/passkeys.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -84,8 +85,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
       if (!req.actor) throw new HttpError(401, 'Jeton d\'API invalide ou expiré');
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
-      if (/^\/api\/(auth\/|me\/(password|2fa|tokens)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
-      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
       if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD' && req.url.split('?')[0] !== '/api/mcp') throw new HttpError(403, 'Ce jeton est en lecture seule');
       await gateFeature(req);
@@ -93,18 +94,19 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     }
     req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
     await gateFeature(req);
-    // Staff without a second factor may only enroll one (compliance control B1).
+    // Staff without a second factor (TOTP or passkey) may only enroll one (compliance control B1).
     const a = req.actor;
-    if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp && !a.impersonatorId && req.url.startsWith('/api/')
-        && !/^\/api\/(me|auth\/logout|me\/2fa\/(setup|enable))(\?|$)/.test(req.url)) {
+    if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa && !a.impersonatorId && req.url.startsWith('/api/')
+        && !/^\/api\/(me|auth\/logout|me\/2fa\/(setup|enable)|me\/passkeys(\/register\/(options|verify))?)(\?|$)/.test(req.url)) {
       throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
     }
   });
 
   // ------------------------------------------------------------------ auth
   app.post('/api/auth/login', async (req, reply) => {
-    const body = parse(z.object({ email: z.string().email(), password: z.string().min(1), code: z.string().optional() }), req.body);
-    const { token, user } = await login(db, body.email, body.password, req.ip, ctx.cfg.sessionTtlHours, body.code);
+    if (!ctx.cfg.authPassword) throw new HttpError(403, 'La connexion par mot de passe est désactivée : utilisez un code par e-mail ou une clé d\'accès');
+    const body = parse(z.object({ email: z.string().email(), password: z.string().min(1), code: z.string().optional(), passkey: z.any().optional() }), req.body);
+    const { token, user } = await login(db, rpFor(ctx.cfg), body.email, body.password, req.ip, ctx.cfg.sessionTtlHours, { code: body.code, passkey: body.passkey });
     setCookie(reply, token, ctx.cfg.sessionTtlHours);
     return { id: user.id, name: user.name, role: user.role };
   });
@@ -120,7 +122,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
     const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
-    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
+    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
   });
 
   // Public: the login page shows the branding of the host name it is served on.

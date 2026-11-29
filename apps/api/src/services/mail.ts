@@ -22,7 +22,8 @@ export function smtpMailer(url: string, from: string): Mailer {
 
 type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; critical?: boolean };
 
-// Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body.
+// Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body, except the
+// one-time sign-in codes of NO_IN_APP_COPY below (short-lived, masked in the outbox once sent).
 export const TEMPLATES: Record<string, TemplateFn> = {
   'account.password_reset': (v) => ({ subject: 'Votre mot de passe a été réinitialisé', text: `Bonjour ${v.name},\n\nVotre mot de passe a été réinitialisé par un administrateur de votre compte. Il vous communiquera le nouveau mot de passe par un autre canal.\nSi vous n'êtes pas à l'origine de cette demande, contactez-le.\n`, critical: true }),
   'mail.blocked': (v) => ({ subject: `Envois d'e-mails bloqués : ${v.site}`, text: `Bonjour,\n\nLe site ${v.site} (${v.environment}) a dépassé son quota de ${v.limit} e-mails par jour. Par précaution, ses envois sont bloqués : c'est souvent le signe d'un formulaire détourné ou d'un site compromis.\nNotre équipe vérifie et vous recontacte. Vous pouvez lancer une analyse de sécurité depuis l'onglet « Sécurité ».\n`, critical: true }),
@@ -38,6 +39,8 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'site.up': (v) => ({ subject: `Site de nouveau en ligne — ${v.domain}`, text: `Bonjour,\n\n${v.site} (${v.environment}) répond de nouveau à l'adresse https://${v.domain}/.\n` }),
   'cron.failed': (v) => ({ subject: `Tâche planifiée en échec : ${v.job}`, text: `Bonjour,\n\nLa tâche « ${v.job} » de ${v.site} (${v.environment}) a échoué (code ${v.exitCode}).\nConsultez sa sortie dans l'onglet « Tâches planifiées ». Vous ne serez pas relancé tant qu'elle reste en échec.\n`, critical: false }),
   'account.invitation': (v) => ({ subject: 'Votre accès au gestionnaire de sites', text: `Bonjour ${v.name},\n\nUn compte a été créé pour vous. Définissez votre mot de passe avec ce lien (valable 48 h) :\n${v.link}\n`, critical: true }),
+  'account.login_code': (v) => ({ subject: 'Votre code de connexion', text: `Bonjour ${v.name},\n\nVotre code de connexion : ${v.code}\n\nIl est valable 10 minutes et ne sert qu'une fois. Ne le communiquez à personne : notre équipe ne vous le demandera jamais.\nSi vous n'avez pas demandé ce code, ignorez ce message : sans lui, personne ne peut se connecter à votre place.\n`, critical: true }),
+  'account.passkey_added': (v) => ({ subject: 'Nouvelle clé d\'accès sur votre compte', text: `Bonjour ${v.name},\n\nUne clé d'accès « ${v.passkey} » a été ajoutée à votre compte depuis ${v.ip}.\nSi ce n'est pas vous, supprimez-la depuis la page « Mon profil » et changez votre mot de passe.\n`, critical: true }),
   'account.new_login': (v) => ({ subject: 'Nouvelle connexion à votre compte', text: `Connexion depuis ${v.ip} le ${v.at}.\nSi ce n'est pas vous, changez votre mot de passe immédiatement.`, critical: true }),
   'deployment.failed': (v) => ({ subject: `Échec du déploiement #${v.number} — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} a échoué. Le site continue de fonctionner sur la version précédente.\n\nJournal : ${v.link}`, critical: true }),
   'deployment.succeeded': (v) => ({ subject: `Déploiement #${v.number} réussi — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} est en ligne.\n${v.link}` }),
@@ -61,6 +64,14 @@ export function familyOf(template: string): string {
 }
 
 /**
+ * No in-app copy of invitations, password resets and sign-in codes: they concern someone not (yet) logged in,
+ * and a sign-in code must only ever reach the mailbox.
+ */
+const NO_IN_APP_COPY = ['account.invitation', 'account.password_reset', 'account.login_code'];
+/** Mails carrying a one-time secret: their body is masked in the outbox once delivered. */
+const MASK_AFTER_SEND = ['account.login_code'];
+
+/**
  * Queues a mail and, when the address belongs to a user, an in-app notification.
  * A user may opt out of e-mails of non-locked families; critical alerts still reach them in the panel.
  */
@@ -70,8 +81,7 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
   const m = t(vars);
   const family = familyOf(template);
   const user = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
-  // No in-app copy of invitations or password resets: they concern someone not (yet) logged in.
-  if (user && !['account.invitation', 'account.password_reset'].includes(template)) {
+  if (user && !NO_IN_APP_COPY.includes(template)) {
     await q.query(`INSERT INTO notifications (user_id, family, title, body, critical) VALUES ($1,$2,$3,$4,$5)`, [user.id, family, m.subject, m.text.slice(0, 2000), !!m.critical]);
   }
   if (user && !FAMILIES[family].locked) {
@@ -88,7 +98,8 @@ export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20): Pro
   for (const m of rows) {
     try {
       await mailer.send({ to: m.to_address, subject: m.subject, text: m.body });
-      await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1 WHERE id=$1`, [m.id]);
+      await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1,
+                       body=CASE WHEN template = ANY($2::text[]) THEN '[contenu masqué après envoi : code à usage unique]' ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND]);
     } catch (e) {
       await q.query(`UPDATE mail_outbox SET attempts=attempts+1, error=$2, status=CASE WHEN attempts+1>=5 THEN 'failed' ELSE 'queued' END WHERE id=$1`, [m.id, String((e as Error).message).slice(0, 500)]);
     }

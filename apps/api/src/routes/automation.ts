@@ -40,7 +40,8 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/me/2fa/disable', async (req) => {
     const a = me(req);
     const { password } = z.object({ password: z.string() }).parse(req.body);
-    if (ctx.cfg.requireStaff2fa && a.role !== 'client') throw new HttpError(403, 'Obligatoire pour le personnel');
+    // Staff keep a second factor: TOTP can only be turned off when a passkey remains.
+    if (ctx.cfg.requireStaff2fa && a.role !== 'client' && !(await db.query(`SELECT 1 FROM passkeys WHERE user_id=$1 LIMIT 1`, [a.id])).rows.length) throw new HttpError(403, 'Obligatoire pour le personnel');
     const u = (await db.query(`SELECT password_hash FROM users WHERE id=$1`, [a.id])).rows[0];
     if (!(await verifyPassword(u.password_hash, password))) throw new HttpError(401, 'Mot de passe incorrect');
     await db.query(`UPDATE users SET totp_secret=NULL, totp_confirmed=FALSE, totp_last_step=NULL WHERE id=$1`, [a.id]);
