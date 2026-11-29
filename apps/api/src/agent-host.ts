@@ -53,6 +53,8 @@ export class HostAgent implements Agent {
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backup', { envSlug, dbName: dbName ?? '', target: target ?? null }); }
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null) { return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null }); }
   forget(refs: string[], target?: TargetSpec | null) { return this.call<void>('forget', { refs, target: target ?? null }); }
+  snapshotList(snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<FileEntry[]>('snapshotList', { snapshotRef, path, target: target ?? null }, 300_000); }
+  restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<void>('restorePath', { envSlug, snapshotRef, path, target: target ?? null }, 3 * 3600_000); }
   checkTarget(target: TargetSpec) { return this.call<{ ok: boolean; detail: string; initialized?: boolean }>('checkTarget', { target }, 300_000); }
   backupPanel(target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backupPanel', { target: target ?? null }); }
   wpInventory(envSlug: string) { return this.call<WpComponent[]>('wpInventory', { envSlug }); }

@@ -17,6 +17,10 @@ export interface Agent {
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
   forget(snapshotRefs: string[], target?: TargetSpec | null): Promise<void>;
+  /** One directory of a backup (direct children): `restic ls --json <ref> <dir>`. */
+  snapshotList(snapshotRef: string, path: string, target?: TargetSpec | null): Promise<FileEntry[]>;
+  /** Puts one file or folder of a backup back in place; the rest of the site is untouched. */
+  restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> cat config` (or `init` when empty): credentials, bucket and repository password are valid. */
   checkTarget(target: TargetSpec): Promise<{ ok: boolean; detail: string; initialized?: boolean }>;
   /** [P-1] Panel: `pg_dump -Fc` of the panel database and $GSM_DATA/secrets.env, as one restic snapshot tagged gsm-panel
@@ -186,6 +190,20 @@ export class FakeAgent implements Agent {
   forgotten: string[] = [];
   targetsChecked: TargetSpec[] = [];
   failTarget = false;
+  pathRestores: { env: string; ref: string; path: string }[] = [];
+  async snapshotList(ref: string, path: string): Promise<FileEntry[]> {
+    if (!this.snapshots.has(ref)) throw new Error('instantané introuvable');
+    const v = this.vol(this.snapshots.get(ref)!);
+    const dir = path === '/' ? '' : path.replace(/\/+$/, '');
+    return [...v.nodes.keys()].filter((p) => p !== '/' && p.slice(0, p.lastIndexOf('/')) === dir)
+      .map((p) => ({ name: p.slice(p.lastIndexOf('/') + 1), type: v.get(p)!.type, size: v.get(p)!.data.length, mtime: v.get(p)!.mtime.toISOString() }) as FileEntry)
+      .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+  }
+  async restorePath(envSlug: string, ref: string, path: string) {
+    if (this.snapshots.get(ref) !== envSlug) throw new Error('instantané introuvable pour cet environnement');
+    if (path === '/' || path.includes('..')) throw new Error('chemin invalide');
+    this.pathRestores.push({ env: envSlug, ref, path });
+  }
   async forget(refs: string[]) { for (const r of refs) { this.snapshots.delete(r); this.forgotten.push(r); } }
   async checkTarget(t: TargetSpec) {
     this.targetsChecked.push(t);

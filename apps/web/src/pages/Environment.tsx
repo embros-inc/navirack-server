@@ -13,6 +13,7 @@ import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
+import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 
@@ -536,6 +537,7 @@ function Backups({ envId }: { envId: number }) {
   const toast = useToast();
   const refresh = () => { invalidateEnv(envId); queryClient.invalidateQueries({ queryKey: ['env', envId, 'restore-open'] }); };
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast('Sauvegarde lancée'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const [browse, setBrowse] = useState<number | null>(null);
   const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast('Restauration lancée : l\'état actuel est sauvegardé avant'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const decide = useMutation({ mutationFn: ({ id, action }: { id: number; action: 'keep' | 'revert' }) => post(`/restores/${id}/${action}`),
     onSuccess: (_r, v) => { toast(v.action === 'keep' ? 'Restauration conservée' : 'Retour à l\'état d\'avant lancé'); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
@@ -570,11 +572,12 @@ function Backups({ envId }: { envId: number }) {
               <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.status} /></td>
               <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td text-right">{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel est sauvegardé avant, et vous pourrez y revenir pendant 7 jours.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
+              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm('Restaurer cette sauvegarde ? L\'état actuel est sauvegardé avant, et vous pourrez y revenir pendant 7 jours.')) restore.mutate(b.id); }}>Restaurer</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>
       )}
+      <BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} />
     </div>
   );
 }

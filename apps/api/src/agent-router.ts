@@ -11,7 +11,7 @@ import type { AgentHub } from './services/agent-hub.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
-  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite']);
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'restorePath']);
 const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'importDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
@@ -48,11 +48,15 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
       if (typeof prop !== 'string' || typeof v !== 'function') return v;
-      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget') return v.bind(target);
+      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
       return async (...args: any[]) => {
         if (!(await hasRemote())) return v.apply(target, args);
         if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0])) as any)[prop](...args);
         if (BY_DB.has(prop)) return (agentFor(await serverOfDb(args[0])) as any)[prop](...args);
+        if (prop === 'snapshotList') {
+          const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM backups b JOIN environments e ON e.id=b.environment_id JOIN servers s ON s.id=e.server_id WHERE b.snapshot_ref=$1`, [args[0]])).rows[0];
+          return (agentFor(r) as any).snapshotList(...args);
+        }
         if (prop === 'syncEnvironment') {
           const [a, b] = [await serverOfEnv(args[0].slug), await serverOfEnv(args[1].slug)];
           if ((a?.id ?? null) !== (b?.id ?? null)) throw new Error('copie entre environnements de serveurs différents non prise en charge');

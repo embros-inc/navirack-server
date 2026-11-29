@@ -7,7 +7,7 @@ import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -136,6 +136,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'import': return runImport(ctx, env, op);
+    case 'restore-path': return runRestorePath(ctx, env, op.payload as { backupId: number; path: string }, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -302,6 +303,18 @@ async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | nul
                                   VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days') RETURNING id`, [env.id, backupId, pre.id, platformRestoreId])).rows[0];
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId: r.id, status: 'to_decide' } });
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id } });
+}
+
+/** Self-service restore of one file or folder: the current state is backed up first (incremental, cheap), then only that path is put back. */
+async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: string }, by: number | null) {
+  const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [p.backupId, env.id])).rows[0];
+  if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
+  const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
+    [env.id, `Avant restauration de ${p.path.slice(0, 150)}`, by, b.target_id])).rows[0];
+  await runBackup(ctx, env, pre.id);
+  const { targetSpec } = await import('./backups.js');
+  await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await targetSpec(ctx, b.target_id));
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: p.path, safetyBackupId: pre.id } });
 }
 
 /** Undo a restore: the state restored is saved (in case), then the safety snapshot taken just before is restored. */

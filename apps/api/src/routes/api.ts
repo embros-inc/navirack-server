@@ -625,6 +625,31 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     return { operationId: op.id };
   });
 
+  // Browse a backup and restore one file or folder from it.
+  const pathField = z.string().max(1024).regex(/^\/[^\0]*$/, 'Chemin commençant par /').refine((p) => !p.split('/').includes('..'), 'Chemin invalide');
+  app.get('/api/backups/:id/files', async (req) => {
+    const a = me(req);
+    const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!b) throw notFound('Sauvegarde');
+    await envFor(db, a, b.environment_id, 'backups.read');
+    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
+    const q = parse(z.object({ path: pathField.default('/') }), req.query);
+    const { targetSpec } = await import('../services/backups.js');
+    try { return { path: q.path, entries: await ctx.agent.snapshotList(b.snapshot_ref, q.path, await targetSpec(ctx, b.target_id)) }; }
+    catch (e) { throw new HttpError(502, `Lecture de la sauvegarde impossible : ${(e as Error).message}`); }
+  });
+  app.post('/api/backups/:id/restore-path', async (req) => {
+    const a = me(req);
+    const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!b) throw notFound('Sauvegarde');
+    const env = await envFor(db, a, b.environment_id, 'backups.restore');
+    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
+    const body = parse(z.object({ path: pathField.refine((p) => p !== '/', 'Pour tout le site, utilisez la restauration complète') }), req.body);
+    const op = await enqueue(db, env.id, 'restore-path', { backupId: b.id, path: body.path }, a.id);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.path_restore_requested', details: { id: b.id, path: body.path } });
+    return { operationId: op.id };
+  });
+
   // ------------------------------------------------------------------ operations (for live status widgets)
   app.get('/api/environments/:id/operations', async (req) => {
     const a = me(req);
