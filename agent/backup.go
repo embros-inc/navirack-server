@@ -43,7 +43,8 @@ func (a *Agent) resticEnv(t *Target) []string {
 }
 
 func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
-	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout})
+	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
+	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: len(args) == 0 || args[0] != "restore"})
 }
 
 func (a *Agent) target(t *Target) (*Target, error) {
@@ -269,7 +270,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "db", "--stdin", "--stdin-filename", "gsm.dump"},
+	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "db", "--stdin", "--stdin-filename", "gsm.dump"}, Background: true,
 		Env: a.resticEnv(tg), Stdin: bytes.NewReader(dump.Bytes()), Timeout: time.Hour})
 	if err != nil {
 		return snapshotResult{}, err
@@ -278,7 +279,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"},
+	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"}, Background: true,
 		Env: a.resticEnv(tg), Stdin: bytes.NewReader(secrets), Timeout: 10 * time.Minute})
 	if err != nil {
 		return snapshotResult{}, err

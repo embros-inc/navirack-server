@@ -2,6 +2,17 @@
 
 Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui s'appuie sur **Coolify** comme moteur de déploiement. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
 
+## Principe n°1 : les sites d'abord
+
+Aucune fonctionnalité ne doit ralentir les sites hébergés. Concrètement :
+- les travaux lourds (sauvegardes, analyses antimalware, compression des journaux) tournent au plus bas niveau de priorité processeur et disque (`nice 19`, `ionice` classe « idle ») ;
+- l'agent et tout ce qu'il lance ont une part réduite du processeur et du disque (`CPUWeight=20`, `IOWeight=20`) ;
+- **une seule opération lourde à la fois** sur la plateforme ; les opérations automatiques attendent (jusqu'à 2 h) tant que le serveur est chargé (processeur > 85 %, charge > 1,5 par cœur ou mémoire > 92 %) ;
+- les conteneurs d'outils (WP-CLI, terminal) sont plafonnés en processeur, en mémoire et en processus ;
+- le panneau reste sous 250 Mo de mémoire.
+
+Une restauration, elle, garde la priorité normale : un site attend.
+
 ## Fonctionnalités
 
 | Domaine | Ce qui est livré |

@@ -177,7 +177,11 @@ ExecStart=$GSM_AGENT_BIN
 Restart=always
 RestartSec=5
 MemoryMax=96M
-Nice=5
+# The sites come first: the agent and everything it starts (backups, scans, archives) get a small
+# share of CPU and disk when the machine is busy.
+Nice=10
+CPUWeight=20
+IOWeight=20
 
 [Install]
 WantedBy=multi-user.target
@@ -349,7 +353,11 @@ ExecStart=$GSM_AGENT_BIN
 Restart=always
 RestartSec=3
 MemoryMax=96M
-Nice=5
+# The sites come first: the agent and everything it starts (backups, scans, archives) get a small
+# share of CPU and disk when the machine is busy.
+Nice=10
+CPUWeight=20
+IOWeight=20
 
 [Install]
 WantedBy=multi-user.target

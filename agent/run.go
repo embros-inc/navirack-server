@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,30 @@ type Cmd struct {
 	Stdout  io.Writer // optional streaming destination (else captured)
 	Dir     string
 	Timeout time.Duration
+	// Background marks heavy, non-urgent work (backups, scans, compression): it runs at the lowest CPU
+	// priority and in the idle I/O class, so the hosted sites keep the machine first.
+	Background bool
+}
+
+var lowPrio struct {
+	once         sync.Once
+	nice, ionice string
+}
+
+// background wraps a command with nice/ionice when they exist on the host.
+func background(c Cmd) (string, []string) {
+	lowPrio.once.Do(func() {
+		lowPrio.nice, _ = exec.LookPath("nice")
+		lowPrio.ionice, _ = exec.LookPath("ionice")
+	})
+	name, args := c.Name, c.Args
+	if lowPrio.ionice != "" {
+		name, args = lowPrio.ionice, append([]string{"-c", "3", name}, args...)
+	}
+	if lowPrio.nice != "" {
+		name, args = lowPrio.nice, append([]string{"-n", "19", name}, args...)
+	}
+	return name, args
 }
 
 type Result struct {
@@ -41,7 +66,11 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	name, args := c.Name, c.Args
+	if c.Background {
+		name, args = background(c)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Dir = c.Dir
 	cmd.Stdin = c.Stdin

@@ -373,3 +373,22 @@ func TestHTTPAuthAndDispatch(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestBackgroundWrapsWithNiceAndIonice(t *testing.T) {
+	name, args := background(Cmd{Name: "restic", Args: []string{"backup", "/x"}})
+	if _, err := exec.LookPath("nice"); err == nil && !strings.HasSuffix(name, "nice") {
+		t.Fatalf("nice not used: %s %v", name, args)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.HasSuffix(joined, "restic backup /x") {
+		t.Fatalf("command lost: %s", joined)
+	}
+	if _, err := exec.LookPath("ionice"); err == nil && !strings.Contains(joined, "-c 3 restic") {
+		t.Fatalf("idle I/O class missing: %s", joined)
+	}
+	// Real run through the wrapper still works.
+	r, err := execRunner{}.Run(Cmd{Name: "echo", Args: []string{"ok"}, Background: true})
+	if err != nil || strings.TrimSpace(string(r.Stdout)) != "ok" {
+		t.Fatalf("%v %q", err, r.Stdout)
+	}
+}
