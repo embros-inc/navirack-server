@@ -168,6 +168,77 @@ cmd_restore_platform() {
   esac
 }
 
+# Checks on the real server everything that cannot be proven elsewhere; writes a report to send back.
+cmd_validate() {
+  report="$GSM_DATA/validation-$(date +%Y%m%d-%H%M%S).txt"
+  okc=0 warnc=0 failc=0
+  line() { printf '%s\n' "$*" | tee -a "$report"; }
+  res() { # res OK|ATTENTION|ÉCHEC "check" "detail"
+    case "$1" in OK) okc=$((okc + 1)) ;; ATTENTION) warnc=$((warnc + 1)) ;; *) failc=$((failc + 1)) ;; esac
+    line "[$1] $2${3:+ — $3}"
+  }
+  : > "$report"; chmod 600 "$report"
+  line "GSM — rapport de validation du $(date -u +%FT%TZ) — version $GSM_VERSION"
+  line "Système : $( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr) · noyau $(uname -r) · $(nproc 2>/dev/null) processeur(s) · $(free -m 2>/dev/null | awk '/^Mem:/ {print $2 " Mo"}')"
+  line ""
+  line "== Docker et Coolify"
+  if docker info >/dev/null 2>&1; then res OK "Docker" "$(docker version -f '{{.Server.Version}}' 2>/dev/null)"; else res ÉCHEC "Docker" "ne répond pas"; fi
+  docker compose version >/dev/null 2>&1 && res OK "Docker Compose" "$(docker compose version --short 2>/dev/null)" || res ÉCHEC "Docker Compose v2" "absent"
+  if docker ps --format '{{.Names}}' | grep -qx coolify; then res OK "Coolify détecté" "$(docker inspect -f '{{.Config.Image}}' coolify 2>/dev/null)"; else res ATTENTION "Coolify" "conteneur « coolify » introuvable"; fi
+  proxy=$(docker ps --format '{{.Names}}' | grep -E '^coolify-proxy$' || true)
+  if [ -n "$proxy" ]; then res OK "Proxy de Coolify" "$(docker inspect -f '{{.Config.Image}}' "$proxy")"; else res ATTENTION "Proxy de Coolify" "conteneur coolify-proxy introuvable (HTTPS des sites)"; fi
+  if [ -n "$proxy" ]; then
+    docker inspect -f '{{json .Config.Cmd}} {{json .Args}}' "$proxy" 2>/dev/null | grep -q 'http3' && res OK "HTTP/3 activé dans le proxy" || res ATTENTION "HTTP/3" "non activé dans la configuration du proxy"
+  fi
+  url=$(sed -n 's/^COOLIFY_URL=//p' "$GSM_HOME/gsm.env"); tok=$(sed -n 's/^COOLIFY_TOKEN=//p' "$GSM_HOME/gsm.env")
+  if [ -n "$url" ] && [ -n "$tok" ]; then
+    for ep in version servers projects applications; do
+      out=$(curl -s -m 15 -o "$GSM_DATA/.validate-$ep.json" -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'Accept: application/json' "$url/api/v1/$ep" || echo 000)
+      # Field names only: values (webhook secrets, env) never go into the report.
+      keys="champs : $(grep -o '"[a-z_]*":' "$GSM_DATA/.validate-$ep.json" 2>/dev/null | sort -u | head -25 | tr -d '":' | tr '\n' ' ')";rm -f "$GSM_DATA/.validate-$ep.json"
+      case "$out" in 2*) res OK "API Coolify /api/v1/$ep" "HTTP $out · $keys" ;; *) res ÉCHEC "API Coolify /api/v1/$ep" "HTTP $out · $keys" ;; esac
+    done
+  else res ATTENTION "API Coolify" "COOLIFY_URL / COOLIFY_TOKEN absents de $GSM_HOME/gsm.env (mode simulation)"; fi
+  line ""
+  line "== Panneau et agent"
+  h=$(health || true); [ -n "$h" ] && res OK "Panneau" "$h" || res ÉCHEC "Panneau" "ne répond pas sur le port $GSM_PORT"
+  atok=$(sed -n 's/^AGENT_TOKEN=//p' "$GSM_DATA/secrets.env")
+  acall() { curl -s -m 120 --unix-socket /run/gsm/agent.sock -H "Authorization: Bearer $atok" -H 'Content-Type: application/json' -d "$1" http://agent/v1/call; }
+  if [ -S /run/gsm/agent.sock ]; then
+    res OK "Agent serveur" "$(curl -s --unix-socket /run/gsm/agent.sock http://agent/v1/health)"
+    st=$(acall '{"method":"systemStatus"}'); case "$st" in *'"ok":true'*) res OK "Agent : état du système" "$(printf %s "$st" | cut -c1-200)" ;; *) res ÉCHEC "Agent : état du système" "$st" ;; esac
+    since=$(date -u -d '-1 hour' +%FT%TZ 2>/dev/null || date -u +%FT%TZ)
+    ev=$(acall "{\"method\":\"hostAuthEvents\",\"args\":{\"since\":\"$since\"}}"); case "$ev" in *'"ok":true'*) res OK "Agent : événements SSH (journald)" "$(printf %s "$ev" | grep -o '"kind"' | wc -l) événement(s) sur 1 h" ;; *) res ÉCHEC "Agent : événements SSH" "$ev" ;; esac
+    rp=$(sed -n 's/^AGENT_REPO_PASSWORD=//p' "$GSM_DATA/secrets.env")
+    ct=$(acall "{\"method\":\"checkTarget\",\"args\":{\"target\":{\"provider\":\"local\",\"repository\":\"$GSM_DATA/backups/restic/default\",\"repoPassword\":\"$rp\"}}}")
+    case "$ct" in *'"ok":true'*) res OK "Agent : dépôt restic local" "$(printf %s "$ct" | sed -n 's/.*"detail":"\([^"]*\)".*/\1/p')" ;; *) res ÉCHEC "Agent : dépôt restic local" "$ct" ;; esac
+    iv=$(acall '{"method":"intrusions"}'); case "$iv" in *'"result":['*) res OK "Agent : CrowdSec" "décisions lues" ;; *'"ok":true'*) res ATTENTION "CrowdSec" "non installé (prévention d'intrusion absente)" ;; *) res ÉCHEC "Agent : CrowdSec" "$iv" ;; esac
+  else res ÉCHEC "Agent serveur" "socket /run/gsm/agent.sock absent (systemctl status gsm-agent)"; fi
+  for t in restic zstd clamscan cscli; do
+    if command -v $t >/dev/null 2>&1; then res OK "Outil $t" "$($t --version 2>/dev/null | head -1 || $t version 2>/dev/null | head -1)"
+    else case $t in clamscan|cscli) res ATTENTION "Outil $t" "absent (antivirus / prévention d'intrusion)" ;; *) res ÉCHEC "Outil $t" "absent" ;; esac; fi
+  done
+  line ""
+  line "== Bases et conventions des sites"
+  if docker ps --format '{{.Names}}' | grep -qx gsm-mariadb; then
+    pw=$(sed -n 's/^MARIADB_ROOT_PASSWORD=//p' "$GSM_DATA/secrets.env")
+    docker exec -e MYSQL_PWD="$pw" gsm-mariadb mariadb -uroot -e 'SELECT VERSION()' >/dev/null 2>&1 && res OK "MariaDB partagée" "$(docker exec -e MYSQL_PWD="$pw" gsm-mariadb mariadb -uroot -N -e 'SELECT VERSION()' 2>/dev/null)" || res ÉCHEC "MariaDB partagée" "connexion root impossible"
+    nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' gsm-mariadb); res ATTENTION "MariaDB : réseaux" "$nets — les conteneurs des sites doivent pouvoir la joindre"
+  else res ATTENTION "MariaDB partagée" "absente (--no-mariadb ?)"; fi
+  n=$(docker ps --filter label=gsm.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs de sites étiquetés gsm.env" "$n" || res ATTENTION "Conteneurs de sites étiquetés gsm.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
+  v=$(docker volume ls -q | grep -c '^gsm_vol_' || true); res ATTENTION "Volumes gsm_vol_<site>" "$v trouvé(s) — comparer avec les noms de volumes créés par Coolify (docker volume ls)"
+  docker image inspect wordpress:cli >/dev/null 2>&1 && res OK "Image WP-CLI" "wordpress:cli présente" || res ATTENTION "Image WP-CLI" "wordpress:cli non téléchargée (docker pull wordpress:cli)"
+  line ""
+  line "== Réseau"
+  if [ -n "${GSM_DOMAIN:-}" ]; then
+    ip=$(getent hosts "$GSM_DOMAIN" | awk '{print $1}' | head -1); [ -n "$ip" ] && res OK "DNS de $GSM_DOMAIN" "$ip" || res ÉCHEC "DNS de $GSM_DOMAIN" "ne résout pas"
+    c=$(curl -s -o /dev/null -m 15 -w '%{http_code} %{http_version}' "https://$GSM_DOMAIN/healthz" || echo "000"); case "$c" in 200*) res OK "HTTPS du panneau" "$c" ;; *) res ÉCHEC "HTTPS du panneau" "$c" ;; esac
+  fi
+  line ""
+  line "Résumé : $okc OK, $warnc à vérifier, $failc en échec."
+  ok "Rapport : $report (aucun secret n'y figure ; envoyez-le pour analyse)."
+}
+
 cmd_uninstall() {
   mode=keep
   for a in "$@"; do
@@ -237,6 +308,7 @@ case "${1:-help}" in
   update) shift; cmd_update "${1:-latest}" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   doctor) cmd_doctor ;;
+  validate) cmd_validate ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
   *) cat <<EOF
 Usage : gsm <commande>
@@ -252,6 +324,7 @@ Usage : gsm <commande>
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
   doctor                 vérifications (Docker, Coolify, mémoire, disque)
+  validate               rapport complet sur un serveur réel (Coolify, agent, restic, MariaDB, DNS) à envoyer pour analyse
 EOF
   ;;
 esac

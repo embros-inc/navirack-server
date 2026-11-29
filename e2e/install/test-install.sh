@@ -41,6 +41,8 @@ check "mot de passe administrateur affiché une fois" "[ -n \"$PW\" ]"
 check "connexion de l'administrateur" "login ops@exemple.ci $PW"
 check "commande gsm installée" "[ -x $GSM_BIN ]"
 check "secrets à part, lisibles par root seul" "[ \"\$(stat -c %a $GSM_DATA/secrets.env)\" = 600 ] && grep -q '^APP_KEY=' $GSM_DATA/secrets.env"
+$GSM_BIN validate > $T/validate.out 2>&1; R=$(ls $GSM_DATA/validation-*.txt 2>/dev/null | head -1)
+check "gsm validate : rapport privé (600), sections et résumé, aucun secret" "[ -n \"$R\" ] && [ \"\$(stat -c %a $R)\" = 600 ] && grep -q '== Panneau et agent' $R && grep -q '^\[OK\] Panneau' $R && grep -q '^Résumé : ' $R && ! grep -qF \"\$(sed -n 's/^AGENT_TOKEN=//p' $GSM_DATA/secrets.env)\" $R && ! grep -qF \"\$(sed -n 's/^APP_KEY=//p' $GSM_DATA/secrets.env)\" $R"
 check "Coolify non touché (aucun appel sur ses conteneurs ni son réseau)" "! grep -E 'coolify' $FAKE_STATE/calls | grep -vq 'ps --format'"
 
 step "2. Données de travail"

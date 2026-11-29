@@ -208,6 +208,8 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
+Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Coolify et son API, proxy et HTTP/3, agent, restic, journald, CrowdSec, ClamAV, MariaDB et ses réseaux, étiquettes et volumes des sites, image WP-CLI, DNS et HTTPS du panneau). Il écrit un rapport sans aucun secret dans `/var/lib/gsm/validation-*.txt` : envoyez-le pour analyse.
+
 2. **Agent serveur sur un hôte réel** : écrit et testé ici (restic réel, Docker réel pour volumes, étiquettes, statistiques, journaux ; fichiers et quarantaine réels ; commandes WP-CLI, MariaDB, ClamAV, journald, CrowdSec vérifiées par leur ligne de commande). À valider :
    - les conventions avec Coolify : nom des volumes (`AGENT_VOLUME_PATTERN`, `gsm_vol_{slug}` par défaut), étiquette `gsm.env` sur les conteneurs des sites, racine web (`AGENT_WEBROOT`) ;
    - l'image `wordpress:cli` (`AGENT_WPCLI_IMAGE`) ;
