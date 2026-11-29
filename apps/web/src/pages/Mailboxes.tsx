@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert, Copy, Inbox, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Copy, ExternalLink, Inbox, Plus, Trash2 } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, Tabs, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { Gauge } from './Mail';
+import { MailboxTools } from './MailboxTools';
 
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
 
@@ -68,6 +69,7 @@ export function MailDomainPage() {
   const [newBox, setNewBox] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
   const [del, setDel] = useState<any>(null);
+  const [tools, setTools] = useState<any>(null);
   const [delDomain, setDelDomain] = useState(false);
   const [alias, setAlias] = useState<{ local: string; ids: number[] } | null>(null);
   const create = useMutation({ mutationFn: (b: any) => post(`/mail/domains/${id}/mailboxes`, b), onSuccess: (r: any) => { toast(`${r.address} créée`); setNewBox(null); inv(); } });
@@ -99,7 +101,10 @@ export function MailDomainPage() {
 
       {tab === 'boxes' && (
         <div className="space-y-3">
-          <p className="text-xs text-stone-500">{d.limits.used} boîte(s) sur {d.limits.mailboxes} incluses dans le forfait · jusqu'à {go(d.limits.quota_mb)} par boîte.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-stone-500">{d.limits.used} boîte(s) sur {d.limits.mailboxes} incluses dans le forfait · jusqu'à {go(d.limits.quota_mb)} par boîte.</p>
+            {d.server.webmail && <a className="btn-ghost text-sm" href={d.server.webmail} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />Webmail</a>}
+          </div>
           {d.mailboxes.length === 0 ? <Empty>Aucune boîte. Créez par exemple contact@{d.domain}.</Empty> : (
             <div className="card divide-y divide-stone-100">
               {d.mailboxes.map((m: any) => (
@@ -110,6 +115,7 @@ export function MailDomainPage() {
                   </div>
                   <div className="w-48">{m.used_mb !== null ? <Gauge label="Espace" used={m.used_mb} max={m.quota_mb} /> : <span className="text-xs text-stone-500">{go(m.quota_mb)}</span>}</div>
                   <div className="flex flex-wrap gap-1 text-xs">
+                    <button className="btn-ghost" onClick={() => setTools(m)} aria-label={`Gérer ${m.address} : export, import, répondeur, filtres, antispam`}>Gérer</button>
                     <button className="btn-ghost" onClick={() => setEdit({ ...m, password: '' })}>Modifier</button>
                     <button className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={`Supprimer ${m.address}`} onClick={() => setDel(m)}><Trash2 className="h-4 w-4" /></button>
                   </div>
@@ -188,6 +194,8 @@ export function MailDomainPage() {
           <DangerZone title="Supprimer le domaine de messagerie" text="Toutes les boîtes, leurs messages et les alias de ce domaine sont supprimés définitivement." action="Supprimer le domaine" onClick={() => setDelDomain(true)} />
         </div>
       )}
+
+      <MailboxTools mailbox={tools} onClose={() => setTools(null)} />
 
       <Modal open={!!newBox} onClose={() => setNewBox(null)} title="Nouvelle boîte mail">
         {newBox && (

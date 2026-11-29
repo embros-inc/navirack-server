@@ -1,3 +1,5 @@
+import { ImapMailboxSession, MemoryMailboxSession, MemoryStore, type MailboxSession } from './lib/mailstore.js';
+
 /**
  * Mail server driver. Accounts, passwords and aliases are read by the server from the panel's SQL views;
  * what the server does NOT take from SQL (domains, DKIM keys, catch-all, quotas, stored data) goes through here.
@@ -13,7 +15,14 @@ export interface MailServer {
   /** Deletes the stored messages of an account (after its row is gone). */
   purgeAccount(address: string): Promise<void>;
   ping(): Promise<{ ok: boolean; detail?: string }>;
+  /** Opens the messages of a hosted mailbox with the panel's own credential (never the user's password). */
+  openMailbox(address: string): Promise<MailboxSession>;
+  /** Installs (or removes, with null) the account's panel-managed Sieve script and makes it the active one. */
+  setSieve(address: string, script: string | null): Promise<void>;
 }
+
+/** Name of the Sieve script managed by the panel (autoresponder, filters, antispam). */
+export const SIEVE_NAME = 'gsm-panel';
 
 export class FakeMailServer implements MailServer {
   readonly name = 'fake';
@@ -28,6 +37,12 @@ export class FakeMailServer implements MailServer {
   async usage(addresses: string[]) { return Object.fromEntries(addresses.map((a) => [a, this.used.get(a) ?? 0])); }
   async purgeAccount(address: string) { this.purged.push(address); this.quotas.delete(address); }
   async ping() { return { ok: true, detail: 'simulation' }; }
+  /** In-memory messages per address, so export and import can be exercised without a server. */
+  stores = new Map<string, MemoryStore>();
+  sieve = new Map<string, string>();
+  store(address: string) { let s = this.stores.get(address); if (!s) this.stores.set(address, (s = new MemoryStore())); return s; }
+  async openMailbox(address: string) { return new MemoryMailboxSession(this.store(address)); }
+  async setSieve(address: string, script: string | null) { if (script) this.sieve.set(address, script); else this.sieve.delete(address); }
 }
 
 /**
@@ -35,9 +50,74 @@ export class FakeMailServer implements MailServer {
  * quotas, and as configuring catch-all on the domain; the endpoint paths and payloads below must be checked
  * against the API of the deployed Stalwart version before production use.
  */
+export interface StalwartMaster {
+  /** Account holding the "impersonate" permission (no second factor, regular password, not an app password). */
+  user: string;
+  password: string;
+  imapHost: string;
+  imapPort: number;
+  /** TLS server name expected on the IMAP certificate (MAIL_HOSTNAME), when the host is an internal name. */
+  servername?: string;
+}
+
 export class StalwartMailServer implements MailServer {
   readonly name = 'stalwart';
-  constructor(private url: string, private token: string) {}
+  constructor(private url: string, private token: string, private master?: StalwartMaster) {}
+  private requireMaster() {
+    if (!this.master) throw new Error('Compte maître Stalwart non configuré (STALWART_MASTER_USER, STALWART_MASTER_PASSWORD)');
+    return this.master;
+  }
+  /**
+   * [P-1] Master-user login: Stalwart documents impersonation as signing in with the composite user name
+   * "<target>%<impersonator>" and the impersonator's own password (IMAP LOGIN, SASL PLAIN, HTTP Basic). The
+   * impersonator needs the "impersonate" and "authenticate" permissions, cannot use two-factor authentication
+   * or an app password, and the target must not be suspended. To verify on the deployed version, including
+   * for accounts that never signed in (a 0.16 issue reported with migrations was fixed upstream in May 2026).
+   */
+  private login(address: string) { const m = this.requireMaster(); return { user: `${address}%${m.user}`, pass: m.password }; }
+  async openMailbox(address: string): Promise<MailboxSession> {
+    const m = this.requireMaster();
+    const l = this.login(address);
+    return ImapMailboxSession.connect({ host: m.imapHost, port: m.imapPort, tls: m.imapPort === 993, login: l.user, password: l.pass, servername: m.servername });
+  }
+  /**
+   * [P-1] Sieve scripts through JMAP for Sieve (RFC 9661, capability urn:ietf:params:jmap:sieve), authenticated
+   * as the account with the master login over HTTP Basic: the script is uploaded as a blob, then created or
+   * updated with SieveScript/set and activated on success. The server's own VacationResponse object is not
+   * used: enabling it would replace the active script, so the autoresponder lives in the panel's script.
+   */
+  async setSieve(address: string, script: string | null) {
+    const l = this.login(address);
+    const base = this.url.replace(/\/$/, '');
+    const auth = `Basic ${Buffer.from(`${l.user}:${l.pass}`).toString('base64')}`;
+    const sr = await fetch(`${base}/.well-known/jmap`, { headers: { authorization: auth } });
+    if (!sr.ok) throw new Error(`Stalwart JMAP session: HTTP ${sr.status}`);
+    const session = await sr.json() as { apiUrl: string; uploadUrl: string; primaryAccounts: Record<string, string> };
+    const accountId = session.primaryAccounts['urn:ietf:params:jmap:sieve'];
+    if (!accountId) throw new Error('JMAP for Sieve non disponible sur ce serveur');
+    const using = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:sieve'];
+    const call = async (methodCalls: unknown[]) => {
+      const r = await fetch(session.apiUrl, { method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' }, body: JSON.stringify({ using, methodCalls }) });
+      if (!r.ok) throw new Error(`Stalwart JMAP: HTTP ${r.status}`);
+      return (await r.json() as { methodResponses: [string, any, string][] }).methodResponses;
+    };
+    const found = await call([['SieveScript/query', { accountId, filter: { name: SIEVE_NAME } }, 'q']]);
+    const existing: string | undefined = found[0]?.[1]?.ids?.[0];
+    if (!script) {
+      if (existing) await call([['SieveScript/set', { accountId, onSuccessDeactivateScript: true }, 'd'], ['SieveScript/set', { accountId, destroy: [existing] }, 'x']]);
+      return;
+    }
+    const up = await fetch(session.uploadUrl.replace('{accountId}', encodeURIComponent(accountId)), { method: 'POST', headers: { authorization: auth, 'content-type': 'application/sieve' }, body: script });
+    if (!up.ok) throw new Error(`Stalwart JMAP upload: HTTP ${up.status}`);
+    const { blobId } = await up.json() as { blobId: string };
+    const set = existing
+      ? { accountId, update: { [existing]: { blobId } }, onSuccessActivateScript: existing }
+      : { accountId, create: { s: { name: SIEVE_NAME, blobId } }, onSuccessActivateScript: '#s' };
+    const res = await call([['SieveScript/set', set, 's']]);
+    const r = res[0]?.[1] ?? {};
+    const err = r.notCreated?.s ?? (existing ? r.notUpdated?.[existing] : undefined) ?? (res[0]?.[0] === 'error' ? r : undefined);
+    if (err) throw new Error(`Script Sieve refusé : ${err.description ?? err.type ?? 'erreur'}`);
+  }
   private async call(method: string, path: string, body?: unknown) {
     const r = await fetch(`${this.url.replace(/\/$/, '')}${path}`, {
       method, headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,

@@ -885,3 +885,46 @@ CREATE TABLE IF NOT EXISTS sso_tokens (
   used_ip     TEXT
 );
 CREATE INDEX IF NOT EXISTS sso_tokens_expires ON sso_tokens (expires_at);
+
+-- v24: mailbox export / import jobs, autoresponder, filters and antispam per mailbox.
+-- Settings of the panel-managed Sieve script (the script itself is rebuilt from them and pushed to the server).
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS autoresponder JSONB;
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS filters JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS antispam JSONB;
+ALTER TABLE mailboxes ADD COLUMN IF NOT EXISTS sieve_updated_at TIMESTAMPTZ;
+-- Background mail jobs, one running at a time for the mail server. options never holds a secret: the IMAP
+-- password of an import is in secret_enc (encrypted with the app key) only while the job is queued or running.
+CREATE TABLE IF NOT EXISTS mail_jobs (
+  id           SERIAL PRIMARY KEY,
+  mailbox_id   INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+  client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL CHECK (kind IN ('export','import_imap','import_file')),
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
+  options      JSONB NOT NULL DEFAULT '{}',
+  secret_enc   TEXT,
+  progress     JSONB NOT NULL DEFAULT '{}',
+  report       JSONB,
+  error        TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at   TIMESTAMPTZ,
+  heartbeat_at TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_jobs_queue ON mail_jobs (status, id);
+CREATE INDEX IF NOT EXISTS mail_jobs_mailbox ON mail_jobs (mailbox_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_jobs_one_running ON mail_jobs ((true)) WHERE status = 'running';
+-- Files produced by an export: downloadable once, for 24 hours, then deleted from disk.
+CREATE TABLE IF NOT EXISTS mail_export_files (
+  id            SERIAL PRIMARY KEY,
+  job_id        INTEGER NOT NULL REFERENCES mail_jobs(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL CHECK (kind IN ('mail','attachments')),
+  filename      TEXT NOT NULL,
+  path          TEXT NOT NULL,
+  size_bytes    BIGINT NOT NULL DEFAULT 0,
+  expires_at    TIMESTAMPTZ NOT NULL,
+  downloading   BOOLEAN NOT NULL DEFAULT FALSE,
+  downloaded_at TIMESTAMPTZ,
+  deleted_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_export_files_job ON mail_export_files (job_id);

@@ -4,6 +4,7 @@
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
+#                      [--with-webmail]   (webmail SnappyMail sur webmail.<mail-hostname>, avec --with-mail, via le proxy de Coolify)
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
@@ -18,7 +19,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
     --coolify-url) COOLIFY_URL=$2; shift ;;
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
     --with-mail) WITH_MAIL=1 ;;
+    --with-webmail) WITH_WEBMAIL=1 ;;
     --no-mariadb) WITH_MARIADB=0 ;;
     --with-antivirus) WITH_AV=1 ;;
     --with-dns) WITH_DNS=1 ;;
@@ -49,7 +51,7 @@ while [ $# -gt 0 ]; do
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -235,6 +237,11 @@ if [ "$WITH_MAIL" = 1 ]; then
   warn "l'adresse IP de ce serveur sera publique. Un serveur dédié à la messagerie est recommandé."
   warn "Vérifiez aussi que votre hébergeur autorise le port 25 sortant et configurez le PTR (DNS inverse) sur $MAIL_HOSTNAME."
 fi
+if [ "$EXISTING" = 1 ] && grep -q '"webmail": *true' "$GSM_DATA/install.json"; then WITH_WEBMAIL=1; fi
+if [ "$WITH_WEBMAIL" = 1 ]; then
+  [ "$WITH_MAIL" = 1 ] || die "--with-webmail demande --with-mail."
+  docker network inspect coolify >/dev/null 2>&1 || warn "Webmail : réseau « coolify » absent ; publiez 127.0.0.1:8092 avec votre propre proxy (webmail.$MAIL_HOSTNAME)."
+fi
 
 # ------------------------------------------------------------------ fichiers du programme
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
@@ -284,8 +291,9 @@ GSM_DOMAIN=$DOMAIN
 GSM_COOLIFY=$COOLIFY
 GSM_MAIL=$WITH_MAIL
 MAIL_HOSTNAME=$MAIL_HOSTNAME
+COMPOSE_PROFILES=$([ "$WITH_WEBMAIL" = 1 ] && echo webmail)
 EOF
-for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD PDNS_API_KEY; do   # added by later versions
+for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD PDNS_API_KEY STALWART_MASTER_PASSWORD; do   # added by later versions
   grep -q "^$k=" "$GSM_DATA/secrets.env" || echo "$k=$(rand 40)" >> "$GSM_DATA/secrets.env"
 done
 # Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
@@ -299,6 +307,14 @@ MAIL_FROM=
 DNS_TARGET=$( [ -n "$DNS_IP" ] && echo "$DNS_IP" )
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
+
+# Mail tools (export / import / Sieve) use a Stalwart master account; webmail link shown in the panel.
+if [ "$WITH_MAIL" = 1 ]; then
+  mkdir -p "$GSM_DATA/mail-work" "$GSM_DATA/webmail"
+  { chown 1000:1000 "$GSM_DATA/mail-work" && chmod 700 "$GSM_DATA/mail-work"; } 2>/dev/null || true   # the panel runs as "node" (uid 1000) in its image
+  grep -q '^STALWART_MASTER_USER=' "$GSM_HOME/gsm.env" || echo "STALWART_MASTER_USER=gsm-master" >> "$GSM_HOME/gsm.env"
+  if [ "$WITH_WEBMAIL" = 1 ] && ! grep -q '^MAIL_WEBMAIL_URL=' "$GSM_HOME/gsm.env"; then echo "MAIL_WEBMAIL_URL=https://webmail.$MAIL_HOSTNAME" >> "$GSM_HOME/gsm.env"; fi
+fi
 
 # ------------------------------------------------------------------ démarrage
 export GSM_HOME GSM_BIN
@@ -415,7 +431,7 @@ first=$(sed -n 's/.*"installed_at": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json
 cat > "$GSM_DATA/install.json" <<EOF
 { "version": "$appv", "schema": ${schema:-0}, "installed_at": "${first:-$(date -u +%FT%TZ)}", "updated_at": "$(date -u +%FT%TZ)",
   "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME",
-  "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME",
+  "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME", "webmail": $([ "$WITH_WEBMAIL" = 1 ] && echo true || echo false),
   "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false),
   "dns": $([ "$WITH_DNS" = 1 ] && echo true || echo false), "nameservers": "$NAMESERVERS", "dns_ip": "$DNS_IP" }
 EOF
@@ -441,5 +457,8 @@ if [ "$WITH_MAIL" = 1 ]; then
   say '     queryMemberOf     : SELECT member_of FROM gsm_mail_group_members WHERE name = $1'
   say '     queryEmailAliases : SELECT address FROM gsm_mail_emails WHERE name = $1'
   say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $GSM_HOME/gsm.env et « gsm restart »."
+  say "     Export, import, répondeur et filtres : créez dans Stalwart le compte gsm-master avec la permission"
+  say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $GSM_DATA/secrets.env."
+  [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
 say "  Commandes    : gsm status | gsm update | gsm backup | gsm uninstall [--purge]"
