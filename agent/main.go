@@ -1,0 +1,164 @@
+// gsm-agent — host agent of the shared hosting manager (GSM).
+//
+// Runs on the host as root (systemd), listens on a unix socket that is mounted into the panel
+// container only, and executes the host-side work the panel asks for: backups (restic), files of
+// the site volumes, databases, WP-CLI, malware scans, logs, resource usage, system state, SSH
+// events and daily log archives. No network port, no third-party Go dependency.
+package main
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var version = "0.1.0"
+
+// Config is read from the environment (systemd EnvironmentFile=/var/lib/gsm/agent.env).
+type Config struct {
+	Socket         string // unix socket path
+	Token          string // shared secret with the panel (AGENT_TOKEN)
+	DataDir        string // /var/lib/gsm
+	VolumePattern  string // docker volume holding a site's files, {slug} replaced
+	ContainerLabel string // label carrying the environment slug on site containers
+	WebRoot        string // web root inside site containers
+	WPCLIImage     string // image providing WP-CLI
+	MariaDB        string // shared MariaDB container
+	MariaDBRootPW  string
+	PanelPostgres  string // panel database container
+	DefaultRepoPW  string // password of the default local restic repository
+	QuarantineKey  []byte // 32 bytes, AES-256-GCM
+	SiteUID        int
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func loadConfig() (*Config, error) {
+	c := &Config{
+		Socket:         env("AGENT_SOCKET", "/run/gsm/agent.sock"),
+		Token:          os.Getenv("AGENT_TOKEN"),
+		DataDir:        env("GSM_DATA", "/var/lib/gsm"),
+		VolumePattern:  env("AGENT_VOLUME_PATTERN", "gsm_vol_{slug}"),
+		ContainerLabel: env("AGENT_CONTAINER_LABEL", "gsm.env"),
+		WebRoot:        env("AGENT_WEBROOT", "/var/www/html"),
+		WPCLIImage:     env("AGENT_WPCLI_IMAGE", "wordpress:cli"),
+		MariaDB:        env("AGENT_MARIADB_CONTAINER", "gsm-mariadb"),
+		MariaDBRootPW:  os.Getenv("AGENT_MARIADB_ROOT_PASSWORD"),
+		PanelPostgres:  env("AGENT_PANEL_POSTGRES", "gsm-postgres-1"),
+		DefaultRepoPW:  os.Getenv("AGENT_REPO_PASSWORD"),
+		SiteUID:        33,
+	}
+	if len(c.Token) < 24 {
+		return nil, errors.New("AGENT_TOKEN missing or shorter than 24 characters")
+	}
+	if k := os.Getenv("AGENT_QUARANTINE_KEY"); k != "" {
+		c.QuarantineKey = deriveKey(k)
+	} else {
+		c.QuarantineKey = deriveKey(c.Token + ":quarantine")
+	}
+	return c, nil
+}
+
+// Agent bundles the configuration and the command runner (replaced in tests).
+type Agent struct {
+	cfg *Config
+	run Runner
+}
+
+type call struct {
+	Method string          `json:"method"`
+	Args   json.RawMessage `json:"args"`
+}
+
+type reply struct {
+	OK     bool        `json:"ok"`
+	Result interface{} `json:"result,omitempty"`
+	Error  string      `json:"error,omitempty"`
+}
+
+func (a *Agent) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, reply{OK: true, Result: map[string]string{"version": version}})
+	})
+	mux.HandleFunc("/v1/call", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, reply{Error: "POST only"})
+			return
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(a.cfg.Token)) != 1 {
+			writeJSON(w, 401, reply{Error: "invalid token"})
+			return
+		}
+		var c call
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<20)).Decode(&c); err != nil {
+			writeJSON(w, 400, reply{Error: "invalid request: " + err.Error()})
+			return
+		}
+		started := time.Now()
+		res, err := a.dispatch(c.Method, c.Args)
+		if err != nil {
+			log.Printf("%s failed in %s: %v", c.Method, time.Since(started).Round(time.Millisecond), err)
+			writeJSON(w, 200, reply{Error: err.Error()})
+			return
+		}
+		writeJSON(w, 200, reply{OK: true, Result: res})
+	})
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, code int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func main() {
+	showVersion := flag.Bool("version", false, "print the version")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &Agent{cfg: cfg, run: execRunner{}}
+	_ = os.MkdirAll(filepath.Dir(cfg.Socket), 0o755)
+	_ = os.Remove(cfg.Socket)
+	ln, err := net.Listen("unix", cfg.Socket)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// The panel container's user must reach the socket; the token still protects every call.
+	_ = os.Chmod(cfg.Socket, 0o666)
+	srv := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+		<-ch
+		_ = srv.Close()
+	}()
+	log.Printf("gsm-agent %s listening on %s", version, cfg.Socket)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}

@@ -16,6 +16,7 @@ ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 
 dc() {
   if [ "${GSM_MAIL:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
+  if [ "${GSM_MARIADB:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
   if [ "${GSM_COOLIFY:-0}" = 1 ] && [ -n "${GSM_DOMAIN:-}" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
   docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
 }
@@ -65,6 +66,24 @@ cmd_restore() {
   wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : gsm logs"
 }
 
+# Replaces the host agent binary with the one shipped in the current image, then restarts it.
+refresh_agent() {
+  bin=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
+  [ -x "$bin" ] || return 0
+  cid=$(docker create "$GSM_IMAGE:$GSM_VERSION" 2>/dev/null) || return 0
+  if { docker cp "$cid:/app/bin/gsm-agent" "$bin.new" >/dev/null 2>&1 || true; } && [ -s "$bin.new" ]; then
+    install -m 755 "$bin.new" "$bin"
+    command -v systemctl >/dev/null 2>&1 && systemctl restart gsm-agent 2>/dev/null && ok "Agent serveur mis à jour ($($bin -version))."
+  fi
+  rm -f "$bin.new"; docker rm "$cid" >/dev/null 2>&1 || true
+}
+
+stop_agent() {
+  command -v systemctl >/dev/null 2>&1 && systemctl disable --now gsm-agent >/dev/null 2>&1 || true
+  rm -f "${GSM_SYSTEMD_DIR:-/etc/systemd/system}/gsm-agent.service" "${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}"
+  command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$GSM_VERSION
@@ -76,7 +95,7 @@ cmd_update() {
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
     say "Construction de l'image $GSM_IMAGE:$target…"
     docker build -q -t "$GSM_IMAGE:$target" "$GSM_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
-    for f in stack.yml stack.coolify.yml stack.mail.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
+    for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
     install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
   fi
   say "Mise à jour $prev → $target"
@@ -84,7 +103,7 @@ cmd_update() {
   set_env GSM_VERSION "$target"; GSM_VERSION=$target
   [ -n "${GSM_SOURCE_DIR:-}" ] || dc pull gsm || warn "Téléchargement impossible ; tentative avec l'image locale."
   dc up -d
-  if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then ok "Mise à jour terminée ($(health))."; return 0; fi
+  if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then refresh_agent; ok "Mise à jour terminée ($(health))."; return 0; fi
   warn "La nouvelle version ne démarre pas : retour à $prev et restauration de la sauvegarde."
   set_env GSM_VERSION "$prev"; GSM_VERSION=$prev
   dc up -d
@@ -121,7 +140,7 @@ cmd_restore_platform() {
     else [ -t 0 ] || die "clé secrète S3 requise : variable GSM_S3_SECRET"; printf 'Clé secrète du stockage : '; stty -echo 2>/dev/null; read -r AWS_SECRET_ACCESS_KEY; stty echo 2>/dev/null; echo; fi
     export AWS_SECRET_ACCESS_KEY ;;
   esac
-  restic snapshots --tag gsm-panel --latest 1 >/dev/null 2>&1 || die "aucune sauvegarde du panneau dans $RESTIC_REPOSITORY (kit ou clés incorrects ?)"
+  restic snapshots --tag gsm-panel,db --latest 1 >/dev/null 2>&1 || die "aucune sauvegarde du panneau dans $RESTIC_REPOSITORY (kit ou clés incorrects ?)"
   warn "Les données ACTUELLES du panneau de ce serveur vont être remplacées par la dernière sauvegarde globale."
   if [ "${ASSUME_YES:-0}" != 1 ]; then
     [ -t 0 ] || die "confirmation requise : relancez avec --yes (non interactif) ou dans un terminal."
@@ -129,8 +148,8 @@ cmd_restore_platform() {
     [ "$word" = RESTAURER ] || { say "Annulé."; exit 1; }
   fi
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  restic dump --tag gsm-panel latest /secrets.env > "$tmp/secrets.env" && [ -s "$tmp/secrets.env" ] || die "secrets illisibles dans la sauvegarde"
-  restic dump --tag gsm-panel latest /gsm.dump > "$tmp/gsm.dump" && [ -s "$tmp/gsm.dump" ] || die "base du panneau illisible dans la sauvegarde"
+  restic dump --tag gsm-panel,secrets latest /secrets.env > "$tmp/secrets.env" && [ -s "$tmp/secrets.env" ] || die "secrets illisibles dans la sauvegarde"
+  restic dump --tag gsm-panel,db latest /gsm.dump > "$tmp/gsm.dump" && [ -s "$tmp/gsm.dump" ] || die "base du panneau illisible dans la sauvegarde"
   cmd_backup >/dev/null 2>&1 || true   # export of the data being replaced, just in case
   dc stop gsm >/dev/null 2>&1 || true
   cp "$GSM_DATA/secrets.env" "$GSM_DATA/secrets.env.avant-reprise"
@@ -166,6 +185,7 @@ cmd_uninstall() {
     say "Désinstallation en conservant les données ($GSM_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
     dc down --remove-orphans --rmi all >/dev/null 2>&1 || dc down --remove-orphans
+    stop_agent
     rm -rf "$GSM_HOME"; rm -f "$GSM_BIN"
     ok "Panneau désinstallé. Données conservées dans $GSM_DATA."
     say "Pour reprendre : relancez install.sh (même dossier de données) — tout redémarre à l'identique."
@@ -189,6 +209,7 @@ cmd_uninstall() {
     else rm -f "$final"; warn "Export final impossible (base arrêtée ?)."; fi
   fi
   dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
+  stop_agent
   rm -rf "$GSM_DATA" "$GSM_HOME"; rm -f "$GSM_BIN"
   ok "Panneau et données supprimés."
 }
@@ -198,6 +219,8 @@ cmd_doctor() {
   docker compose version >/dev/null 2>&1 && ok "Docker Compose v2" || warn "Docker Compose v2 absent"
   [ "${GSM_COOLIFY:-0}" = 1 ] && ok "Coolify détecté : cohabitation (réseau et ports séparés)"
   health >/dev/null && ok "Panneau en ligne" || warn "Panneau injoignable sur $GSM_PORT"
+  if [ -S /run/gsm/agent.sock ]; then ok "Agent serveur actif ($(${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent} -version 2>/dev/null))"; else warn "Agent serveur arrêté : systemctl status gsm-agent"; fi
+  for t in restic zstd; do command -v $t >/dev/null 2>&1 && ok "$t présent" || warn "$t absent (sauvegardes / archives)"; done
   free -m 2>/dev/null | awk '/^Mem:/ {print "Mémoire disponible : " $7 " Mo"}'
   df -h "$GSM_DATA" 2>/dev/null | awk 'NR==2 {print "Disque (données) : " $4 " libres"}'
 }

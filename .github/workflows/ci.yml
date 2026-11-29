@@ -16,9 +16,20 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - run: sudo apt-get update && sudo apt-get install -y restic
+      - run: cd agent && go vet ./... && test -z "$(gofmt -l .)"
+      # restic tests run for real; the Docker integration test needs GSM_AGENT_DOCKER=1 and a local image.
+      - run: cd agent && go test ./...
   image:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, agent]
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t gsm:ci .

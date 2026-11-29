@@ -5,6 +5,7 @@
 #                      [--coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
+#                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--security-updates]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
@@ -15,7 +16,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-}
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -36,11 +37,13 @@ while [ $# -gt 0 ]; do
     --coolify-url) COOLIFY_URL=$2; shift ;;
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
     --with-mail) WITH_MAIL=1 ;;
+    --no-mariadb) WITH_MARIADB=0 ;;
+    --with-antivirus) WITH_AV=1 ;;
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -101,6 +104,22 @@ command -v curl >/dev/null 2>&1 || die "curl est requis."
 
 [ "${SECURITY_UPDATES:-0}" = 1 ] && enable_security_updates
 
+# Host tools used by the agent: restic (backups), zstd (log archives), ClamAV on request.
+install_host_tools() {
+  want="restic zstd"; [ "$WITH_AV" = 1 ] && want="$want clamav"
+  missing=; for t in $want; do b=$t; [ "$t" = clamav ] && b=clamscan; command -v "$b" >/dev/null 2>&1 || missing="$missing $t"; done
+  [ -z "$missing" ] && return 0
+  case "$OS_FAMILY" in
+    debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes et archives en dépendent." ;;
+    rhel) dnf install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible (activez EPEL pour restic)." ;;
+    *) warn "Installez à la main :$missing" ;;
+  esac
+  for t in $missing; do b=$t; [ "$t" = clamav ] && b=clamscan; command -v "$b" >/dev/null 2>&1 && ok "Outil installé : $t"; done
+  [ "$WITH_AV" = 1 ] && command -v freshclam >/dev/null 2>&1 && (freshclam >/dev/null 2>&1 &)
+  return 0
+}
+install_host_tools
+
 COOLIFY=0
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify || [ -d /data/coolify/source ]; then
   COOLIFY=1; ok "Coolify détecté : installation côte à côte (réseau, ports et données séparés)."
@@ -115,6 +134,7 @@ if [ "$EXISTING" = 1 ]; then
   prev_domain=$(sed -n 's/.*"domain": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
   [ "$PORT" = 8090 ] && [ -n "$prev_port" ] && PORT=$prev_port
   [ -z "$DOMAIN" ] && DOMAIN=$prev_domain
+  grep -q '"mariadb": *false' "$GSM_DATA/install.json" && WITH_MARIADB=0
 fi
 if [ -f "$GSM_HOME/stack.env" ]; then die "GSM est déjà installé dans $GSM_HOME. Utilisez « gsm update » ou « gsm uninstall »."; fi
 port_busy "$PORT" && die "le port $PORT est déjà utilisé. Choisissez-en un autre : --port 8091"
@@ -133,7 +153,7 @@ fi
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml stack.mail.yml mail-directory.sql gsm; do
+for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml mail-directory.sql gsm; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
@@ -151,6 +171,9 @@ APP_KEY=$(rand 48)
 HOOK_SECRET=$(rand 40)
 POSTGRES_PASSWORD=$(rand 32)
 MAIL_RO_PASSWORD=$(rand 32)
+AGENT_TOKEN=$(rand 48)
+AGENT_REPO_PASSWORD=$(rand 40)
+MARIADB_ROOT_PASSWORD=$(rand 32)
 EOF
   umask 022
 fi
@@ -162,6 +185,7 @@ GSM_DATA=$GSM_DATA
 GSM_IMAGE=$GSM_IMAGE
 GSM_SOURCE_DIR=$( [ "$BUILD" = 1 ] && echo "$SRC_DIR" )
 GSM_VERSION=$VERSION
+GSM_MARIADB=$WITH_MARIADB
 GSM_PORT=$PORT
 GSM_BIND=$BIND
 GSM_DOMAIN=$DOMAIN
@@ -169,7 +193,9 @@ GSM_COOLIFY=$COOLIFY
 GSM_MAIL=$WITH_MAIL
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
-grep -q '^MAIL_RO_PASSWORD=' "$GSM_DATA/secrets.env" || echo "MAIL_RO_PASSWORD=$(rand 32)" >> "$GSM_DATA/secrets.env"   # older installs
+for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD; do   # added by later versions
+  grep -q "^$k=" "$GSM_DATA/secrets.env" || echo "$k=$(rand 40)" >> "$GSM_DATA/secrets.env"
+done
 # Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
 [ -f "$GSM_HOME/gsm.env" ] || cat > "$GSM_HOME/gsm.env" <<EOF
 PUBLIC_URL=$PUBLIC_URL
@@ -192,10 +218,66 @@ else
   say "Téléchargement et démarrage (image $GSM_IMAGE:$VERSION)…"
 fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
+       if [ "$WITH_MARIADB" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
        if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
 if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
 else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
+
+# ------------------------------------------------------------------ agent serveur (service systemd, socket local)
+GSM_AGENT_BIN=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
+SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
+AGENT_OK=0
+install_agent() {
+  cid=$(docker create "$GSM_IMAGE:$VERSION" 2>/dev/null) || { warn "Agent : image introuvable, agent non installé."; return 0; }
+  mkdir -p "$(dirname "$GSM_AGENT_BIN")"
+  docker cp "$cid:/app/bin/gsm-agent" "$GSM_AGENT_BIN.new" >/dev/null 2>&1 || true
+  docker rm "$cid" >/dev/null 2>&1 || true
+  [ -s "$GSM_AGENT_BIN.new" ] || { rm -f "$GSM_AGENT_BIN.new"; warn "Agent : binaire absent de l'image, agent non installé (fonctions serveur en simulation)."; return 0; }
+  install -m 755 "$GSM_AGENT_BIN.new" "$GSM_AGENT_BIN"; rm -f "$GSM_AGENT_BIN.new"
+  sec() { sed -n "s/^$1=//p" "$GSM_DATA/secrets.env"; }
+  umask 077
+  cat > "$GSM_DATA/agent.env" <<EOA
+AGENT_SOCKET=/run/gsm/agent.sock
+AGENT_TOKEN=$(sec AGENT_TOKEN)
+AGENT_REPO_PASSWORD=$(sec AGENT_REPO_PASSWORD)
+GSM_DATA=$GSM_DATA
+AGENT_PANEL_POSTGRES=gsm-postgres-1
+AGENT_MARIADB_CONTAINER=gsm-mariadb
+AGENT_MARIADB_ROOT_PASSWORD=$(sec MARIADB_ROOT_PASSWORD)
+EOA
+  umask 022
+  mkdir -p "$SYSTEMD_DIR"
+  cat > "$SYSTEMD_DIR/gsm-agent.service" <<EOU
+[Unit]
+Description=GSM host agent (backups, files, WP-CLI, monitoring)
+After=docker.service
+Wants=docker.service
+
+[Service]
+EnvironmentFile=$GSM_DATA/agent.env
+ExecStart=$GSM_AGENT_BIN
+Restart=always
+RestartSec=3
+MemoryMax=96M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+EOU
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload && systemctl enable --now gsm-agent >/dev/null 2>&1 && systemctl restart gsm-agent
+    i=0; while [ $i -lt 20 ] && [ ! -S /run/gsm/agent.sock ]; do i=$((i + 1)); sleep 0.5; done
+    if [ -S /run/gsm/agent.sock ]; then AGENT_OK=1; ok "Agent serveur démarré ($($GSM_AGENT_BIN -version))."; else warn "Agent : le service ne démarre pas (journalctl -u gsm-agent)."; fi
+  else
+    warn "Agent installé ($GSM_AGENT_BIN) mais systemd absent : démarrez-le avec « set -a; . $GSM_DATA/agent.env; $GSM_AGENT_BIN »."
+  fi
+}
+install_agent
+# The panel uses the real agent only when it is running; otherwise it stays in simulation.
+sed -i '/^AGENT_SOCKET=/d' "$GSM_HOME/gsm.env"
+[ "$AGENT_OK" = 1 ] && echo "AGENT_SOCKET=/run/gsm/agent.sock" >> "$GSM_HOME/gsm.env"
+[ "$WITH_MARIADB" = 1 ] && mkdir -p "$GSM_DATA/mariadb"
 dc up -d
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « gsm start »."; }
@@ -230,7 +312,8 @@ first=$(sed -n 's/.*"installed_at": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json
 cat > "$GSM_DATA/install.json" <<EOF
 { "version": "$appv", "schema": ${schema:-0}, "installed_at": "${first:-$(date -u +%FT%TZ)}", "updated_at": "$(date -u +%FT%TZ)",
   "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME",
-  "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME" }
+  "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME",
+  "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false) }
 EOF
 
 say ""

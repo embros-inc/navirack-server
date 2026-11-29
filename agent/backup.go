@@ -1,0 +1,291 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Target is the backup destination sent by the panel (restic repository + credentials).
+type Target struct {
+	ID           int    `json:"id"`
+	Provider     string `json:"provider"`
+	Repository   string `json:"repository"`
+	RepoPassword string `json:"repoPassword"`
+	AccessKey    string `json:"accessKey"`
+	SecretKey    string `json:"secretKey"`
+	Region       string `json:"region"`
+}
+
+func (a *Agent) defaultTarget() (*Target, error) {
+	if a.cfg.DefaultRepoPW == "" {
+		return nil, errors.New("no backup destination: AGENT_REPO_PASSWORD is not set for the local repository")
+	}
+	return &Target{Provider: "local", Repository: filepath.Join(a.cfg.DataDir, "backups", "restic", "default"), RepoPassword: a.cfg.DefaultRepoPW}, nil
+}
+
+func (a *Agent) resticEnv(t *Target) []string {
+	env := []string{"RESTIC_REPOSITORY=" + t.Repository, "RESTIC_PASSWORD=" + t.RepoPassword,
+		"RESTIC_CACHE_DIR=" + filepath.Join(a.cfg.DataDir, "agent", "restic-cache")}
+	if t.AccessKey != "" {
+		env = append(env, "AWS_ACCESS_KEY_ID="+t.AccessKey, "AWS_SECRET_ACCESS_KEY="+t.SecretKey)
+	}
+	if t.Region != "" {
+		env = append(env, "AWS_DEFAULT_REGION="+t.Region)
+	}
+	return env
+}
+
+func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout})
+}
+
+func (a *Agent) target(t *Target) (*Target, error) {
+	if t == nil || t.Repository == "" {
+		d, err := a.defaultTarget()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := a.ensureRepo(d); err != nil {
+			return nil, err
+		}
+		return d, nil
+	}
+	return t, nil
+}
+
+type checkResult struct {
+	OK          bool   `json:"ok"`
+	Detail      string `json:"detail"`
+	Initialized bool   `json:"initialized,omitempty"`
+}
+
+// ensureRepo opens the repository, creating it when the location is empty.
+func (a *Agent) ensureRepo(t *Target) (bool, error) {
+	r, err := a.run.Run(Cmd{Name: "restic", Args: []string{"cat", "config"}, Env: a.resticEnv(t), Timeout: 2 * time.Minute})
+	if err != nil {
+		return false, err
+	}
+	if r.ExitCode == 0 {
+		return false, nil
+	}
+	msg := string(r.Stderr)
+	if strings.Contains(msg, "Is there a repository") || strings.Contains(msg, "unable to open config file") || strings.Contains(msg, "repository does not exist") {
+		if t.Provider == "local" {
+			_ = os.MkdirAll(filepath.Dir(t.Repository), 0o700)
+		}
+		if _, err := a.restic(t, 2*time.Minute, "init"); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("%s", strings.TrimSpace(msg))
+}
+
+func (a *Agent) checkTarget(t Target) checkResult {
+	created, err := a.ensureRepo(&t)
+	if err != nil {
+		return checkResult{OK: false, Detail: err.Error()}
+	}
+	if created {
+		return checkResult{OK: true, Detail: "Dépôt créé et accessible : " + t.Repository, Initialized: true}
+	}
+	return checkResult{OK: true, Detail: "Dépôt accessible : " + t.Repository}
+}
+
+type snapshotResult struct {
+	SnapshotRef string `json:"snapshotRef"`
+	SizeBytes   int64  `json:"sizeBytes"`
+}
+
+func parseSummary(out []byte) (snapshotResult, error) {
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 1<<20), 1<<24)
+	for sc.Scan() {
+		var m struct {
+			MessageType     string `json:"message_type"`
+			SnapshotID      string `json:"snapshot_id"`
+			TotalBytes      int64  `json:"total_bytes_processed"`
+			DataAddedPacked int64  `json:"data_added_packed"`
+		}
+		if json.Unmarshal(sc.Bytes(), &m) == nil && m.MessageType == "summary" && m.SnapshotID != "" {
+			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes}, nil
+		}
+	}
+	return snapshotResult{}, errors.New("restic did not report a snapshot")
+}
+
+func (a *Agent) stagingDir(name string) (string, error) {
+	d := filepath.Join(a.cfg.DataDir, "agent", "staging", name)
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		return "", err
+	}
+	return d, nil
+}
+
+// backup saves the environment volume and, when there is one, a dump of its database.
+func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, error) {
+	vol, err := a.volumePath(slug)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	tg, err := a.target(t)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	paths := []string{vol}
+	if dbName != "" {
+		st, err := a.stagingDir(slug)
+		if err != nil {
+			return snapshotResult{}, err
+		}
+		dump := filepath.Join(st, "db.sql")
+		if err := a.dumpToFile(dbName, dump); err != nil {
+			return snapshotResult{}, err
+		}
+		defer os.Remove(dump)
+		paths = append(paths, dump)
+	}
+	args := append([]string{"backup", "--json", "--host", "gsm", "--tag", "gsm", "--tag", "env=" + slug}, paths...)
+	out, err := a.restic(tg, 6*time.Hour, args...)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	return parseSummary(out)
+}
+
+type snapshotInfo struct {
+	ID    string   `json:"id"`
+	Paths []string `json:"paths"`
+	Tags  []string `json:"tags"`
+}
+
+func (a *Agent) snapshot(tg *Target, ref string) (snapshotInfo, error) {
+	out, err := a.restic(tg, 2*time.Minute, "snapshots", "--json", ref)
+	if err != nil {
+		return snapshotInfo{}, err
+	}
+	var list []snapshotInfo
+	if err := json.Unmarshal(out, &list); err != nil || len(list) == 0 {
+		return snapshotInfo{}, fmt.Errorf("snapshot %s not found", ref)
+	}
+	return list[0], nil
+}
+
+// restore puts the snapshot back in place of the current files (and database), on the same or a
+// new server: files are restored aside first, then swapped in.
+func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
+	if !regexpHex.MatchString(ref) {
+		return errors.New("invalid snapshot reference")
+	}
+	vol, err := a.volumePath(slug)
+	if err != nil {
+		return err
+	}
+	tg, err := a.target(t)
+	if err != nil {
+		return err
+	}
+	snap, err := a.snapshot(tg, ref)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "agent"), "restore-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if _, err := a.restic(tg, 6*time.Hour, "restore", ref, "--target", tmp); err != nil {
+		return err
+	}
+	var filesSrc, dumpSrc string
+	for _, p := range snap.Paths {
+		if strings.HasSuffix(p, "/db.sql") {
+			dumpSrc = filepath.Join(tmp, p)
+		} else {
+			filesSrc = filepath.Join(tmp, p)
+		}
+	}
+	if filesSrc == "" {
+		return errors.New("snapshot without site files")
+	}
+	if err := emptyDir(vol, nil); err != nil {
+		return err
+	}
+	if err := copyTree(filesSrc, vol, nil); err != nil {
+		return err
+	}
+	if dbName != "" && dumpSrc != "" {
+		f, err := os.Open(dumpSrc)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := a.importStream(dbName, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Agent) forget(refs []string, t *Target) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	for _, r := range refs {
+		if !regexpHex.MatchString(r) {
+			return fmt.Errorf("invalid snapshot reference %q", r)
+		}
+	}
+	tg, err := a.target(t)
+	if err != nil {
+		return err
+	}
+	_, err = a.restic(tg, 3*time.Hour, append([]string{"forget", "--prune"}, refs...)...)
+	return err
+}
+
+// backupPanel saves the panel database and its secrets as two snapshots tagged gsm-panel
+// (+ db / secrets): `restic dump --tag gsm-panel,secrets latest /secrets.env` reads them back.
+func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
+	tg, err := a.target(t)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	var dump bytes.Buffer
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", "gsm", "gsm"}, Stdout: &dump, Timeout: time.Hour}); err != nil {
+		return snapshotResult{}, err
+	}
+	if dump.Len() == 0 {
+		return snapshotResult{}, errors.New("empty panel database dump")
+	}
+	secrets, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "secrets.env"))
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "db", "--stdin", "--stdin-filename", "gsm.dump"},
+		Env: a.resticEnv(tg), Stdin: bytes.NewReader(dump.Bytes()), Timeout: time.Hour})
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	sdb, err := parseSummary(db)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"},
+		Env: a.resticEnv(tg), Stdin: bytes.NewReader(secrets), Timeout: 10 * time.Minute})
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	ssec, err := parseSummary(sec)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	return snapshotResult{SnapshotRef: sdb.SnapshotRef + "+" + ssec.SnapshotRef, SizeBytes: sdb.SizeBytes + ssec.SizeBytes}, nil
+}

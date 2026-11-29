@@ -1,0 +1,174 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Args are the named parameters of every method (the panel's Agent interface).
+type Args struct {
+	EnvSlug     string                       `json:"envSlug"`
+	Name        string                       `json:"name"`
+	User        string                       `json:"user"`
+	Password    string                       `json:"password"`
+	DBName      string                       `json:"dbName"`
+	SnapshotRef string                       `json:"snapshotRef"`
+	Refs        []string                     `json:"refs"`
+	Target      *Target                      `json:"target"`
+	Type        string                       `json:"type"`
+	Slug        string                       `json:"slug"`
+	Version     string                       `json:"version"`
+	Path        string                       `json:"path"`
+	From        string                       `json:"from"`
+	To          string                       `json:"to"`
+	Data        []byte                       `json:"data"`
+	StorageRef  string                       `json:"storageRef"`
+	Command     string                       `json:"command"`
+	TimeoutS    int                          `json:"timeoutS"`
+	Kind        string                       `json:"kind"`
+	Lines       int                          `json:"lines"`
+	On          *bool                        `json:"on"`
+	Active      bool                         `json:"active"`
+	Login       string                       `json:"login"`
+	Spec        appSpec                      `json:"spec"`
+	Since       string                       `json:"since"`
+	Day         string                       `json:"day"`
+	Names       []struct{ Day, Name string } `json:"names"`
+	DecisionID  string                       `json:"decisionId"`
+	SyncFrom    envRef                       `json:"syncFrom"`
+	SyncTo      envRef                       `json:"syncTo"`
+	Files       bool                         `json:"files"`
+	Database    bool                         `json:"database"`
+}
+
+const maxFile = 64 << 20
+
+func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
+	var x Args
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+	}
+	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }
+	switch method {
+	case "createDatabase":
+		return nil, a.createDatabase(x.Name, x.User, x.Password)
+	case "dropDatabase":
+		return nil, a.dropDatabase(x.Name, x.User)
+	case "backup":
+		return a.backup(x.EnvSlug, x.DBName, x.Target)
+	case "restore":
+		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target)
+	case "forget":
+		return nil, a.forget(x.Refs, x.Target)
+	case "checkTarget":
+		if x.Target == nil {
+			return nil, fmt.Errorf("target required")
+		}
+		return a.checkTarget(*x.Target), nil
+	case "backupPanel":
+		return a.backupPanel(x.Target)
+	case "wpInventory":
+		return a.wpInventory(x.EnvSlug)
+	case "wpUpdate":
+		return nil, a.wpUpdate(x.EnvSlug, x.Type, x.Slug, x.Version)
+	case "wpRepairCore":
+		return nil, a.wpRepairCore(x.EnvSlug)
+	case "scanMalware":
+		return a.scanMalware(x.EnvSlug)
+	case "quarantine":
+		return a.quarantine(x.EnvSlug, x.Path)
+	case "restoreQuarantined":
+		return nil, a.restoreQuarantined(x.EnvSlug, x.StorageRef, x.Path)
+	case "healthCheck":
+		return a.healthCheck(x.EnvSlug)
+	case "fsList":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return fsList(v, x.Path)
+	case "fsRead":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return fsRead(v, x.Path, maxFile)
+	case "fsWrite":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fsWrite(v, x.Path, x.Data, a.cfg.SiteUID)
+	case "fsMkdir":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fsMkdir(v, x.Path, a.cfg.SiteUID)
+	case "fsRename":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fsRename(v, x.From, x.To)
+	case "fsDelete":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fsDelete(v, x.Path)
+	case "fsStat":
+		v, err := vol()
+		if err != nil {
+			return nil, err
+		}
+		return fsStat(v, x.Path)
+	case "exec":
+		return a.execIn(x.EnvSlug, x.Command, x.TimeoutS)
+	case "syncEnvironment":
+		return nil, a.syncEnvironment(x.SyncFrom, x.SyncTo, x.Files, x.Database)
+	case "wpSearchReplace":
+		return a.wpSearchReplace(x.EnvSlug, x.From, x.To)
+	case "usage":
+		return a.usage(x.EnvSlug)
+	case "dumpDatabase":
+		return a.dumpDatabase(x.DBName)
+	case "importDatabase":
+		return nil, a.importStream(x.DBName, bytesReader(x.Data))
+	case "logs":
+		return a.logs(x.EnvSlug, x.Kind, x.Lines)
+	case "wpAvailableUpdates":
+		return a.wpAvailableUpdates(x.EnvSlug)
+	case "wpMaintenance":
+		return a.wpMaintenance(x.EnvSlug, x.On)
+	case "wpSetPluginActive":
+		return nil, a.wpSetPluginActive(x.EnvSlug, x.Slug, x.Active)
+	case "wpAdmins":
+		return a.wpAdmins(x.EnvSlug)
+	case "wpSetPassword":
+		return nil, a.wpSetPassword(x.EnvSlug, x.Login, x.Password)
+	case "installApp":
+		v, err := a.installApp(x.EnvSlug, x.Spec)
+		return map[string]string{"version": v}, err
+	case "systemStatus":
+		return a.systemStatus()
+	case "intrusions":
+		return a.intrusions()
+	case "hostAuthEvents":
+		t, err := time.Parse(time.RFC3339, x.Since)
+		if err != nil {
+			return nil, fmt.Errorf("invalid since")
+		}
+		return a.hostAuthEvents(t)
+	case "archiveLogs":
+		return a.archiveLogs(x.Day)
+	case "deleteArchives":
+		return nil, a.deleteArchives(x.Names)
+	case "unblock":
+		return nil, a.unblock(x.DecisionID)
+	}
+	return nil, fmt.Errorf("unknown method %q", method)
+}

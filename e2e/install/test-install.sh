@@ -19,12 +19,18 @@ install() { sh "$ROOT/deploy/install.sh" --port $PORT --yes "$@" > "$T/install.o
 pw_from_output() { sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\).*/\1/p' "$T/install.out"; }
 cleanup() { [ -d "$T" ] && cp "$T"/*.out /tmp/keep/ 2>/dev/null; [ -f "$GSM_HOME/stack.env" ] && gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1; pkill -f "apps/api/dist/server.js" 2>/dev/null; su postgres -s /bin/sh -c "/usr/lib/postgresql/16/bin/pg_ctl -D $GSM_DATA/postgres -m fast stop" >/dev/null 2>&1; rm -rf "$T"; mkdir -p "$T/bin" "$T/final"; }
 cleanup; [ -n "${STOP_AFTER:-}" ] || true
+# Host agent: real Go binary (built here when Go is available), installed into the test tree.
+export GSM_AGENT_BIN=$T/agent/gsm-agent GSM_SYSTEMD_DIR=$T/systemd
+if command -v go >/dev/null 2>&1; then (cd "$ROOT/agent" && CGO_ENABLED=0 go build -o /tmp/gsm-agent-test . ) && export FAKE_AGENT_BIN=/tmp/gsm-agent-test; fi
 
 step "1. Installation neuve (version 0.1.0, Coolify présent)"
 mkdir -p $T/etc && printf 'ID=debian\nVERSION_ID="13"\n' > $T/etc/os-release
 printf '#!/bin/sh\necho "$@" >> %s/apt-calls\n' "$T" > $T/bin/apt-get && chmod +x $T/bin/apt-get
 GSM_ETC=$T/etc FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci --security-updates; rc=$?
 check "install.sh se termine sans erreur" "[ $rc = 0 ]"
+check "agent serveur extrait de l'image : binaire, réglages privés (600) avec le jeton du panneau, service systemd" "[ -x $GSM_AGENT_BIN ] && $GSM_AGENT_BIN -version | grep -q '^[0-9]' && [ \"\$(stat -c %a $GSM_DATA/agent.env)\" = 600 ] && grep -q \"^AGENT_TOKEN=\$(sed -n 's/^AGENT_TOKEN=//p' $GSM_DATA/secrets.env)\$\" $GSM_DATA/agent.env && grep -q 'ExecStart=$GSM_AGENT_BIN' $GSM_SYSTEMD_DIR/gsm-agent.service"
+check "agent non démarré (pas de systemd ici) : le panneau reste en simulation" "! grep -q '^AGENT_SOCKET=' $GSM_HOME/gsm.env && grep -q '\"agent\": false' $GSM_DATA/install.json"
+check "base MariaDB partagée prévue pour les sites" "grep -q 'stack.mariadb.yml' $FAKE_STATE/calls && grep -q 'GSM_MARIADB=1' $GSM_HOME/stack.env && grep -q '^MARIADB_ROOT_PASSWORD=' $GSM_DATA/secrets.env"
 check "lancé depuis le dépôt : image construite sur le serveur, source retenue pour les mises à jour" "grep -q 'docker build -q -t gsm-local:0.1.0' $FAKE_STATE/calls && grep -q 'GSM_IMAGE=gsm-local' $GSM_HOME/stack.env && grep -q 'GSM_SOURCE_DIR=$ROOT' $GSM_HOME/stack.env"
 check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
@@ -56,6 +62,7 @@ check "réponse « non » : rien n'est fait" "[ $rc != 0 ] && [ -f $GSM_HOME/sta
 echo o | gsm uninstall > $T/u1.out 2>&1; rc=$?
 check "réponse « oui » : désinstallé" "[ $rc = 0 ]"
 check "programmes et commande retirés" "[ ! -d $GSM_HOME ] && [ ! -e $GSM_BIN ]"
+check "agent retiré (binaire, service), ses réglages gardés avec les données" "[ ! -e $GSM_AGENT_BIN ] && [ ! -e $GSM_SYSTEMD_DIR/gsm-agent.service ] && [ -f $GSM_DATA/agent.env ]"
 check "panneau arrêté" "! curl -fs $B/healthz >/dev/null"
 check "données conservées (base, secrets, sauvegardes)" "[ -f $GSM_DATA/postgres/PG_VERSION ] && [ -f $GSM_DATA/secrets.env ] && ls $GSM_DATA/backups/*.sql.gz >/dev/null"
 KEY_BEFORE=$(grep APP_KEY $GSM_DATA/secrets.env)

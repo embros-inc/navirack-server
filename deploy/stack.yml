@@ -11,6 +11,8 @@ services:
     environment:
       DATABASE_URL: postgres://gsm:${POSTGRES_PASSWORD}@postgres:5432/gsm
       GSM_VERSION: ${GSM_VERSION}
+    volumes:
+      - /run/gsm:/run/gsm          # socket of the host agent (gsm-agent), nothing else from the host
     ports:
       - "${GSM_BIND}:${GSM_PORT}:3001"
     depends_on:

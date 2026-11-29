@@ -1,0 +1,229 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
+
+func checkSlug(s string) error {
+	if !slugRe.MatchString(s) {
+		return fmt.Errorf("invalid environment slug %q", s)
+	}
+	return nil
+}
+
+func (a *Agent) volumeName(slug string) string {
+	return strings.ReplaceAll(a.cfg.VolumePattern, "{slug}", slug)
+}
+
+// volumePath returns the host directory of an environment's volume.
+func (a *Agent) volumePath(slug string) (string, error) {
+	if err := checkSlug(slug); err != nil {
+		return "", err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "inspect", "-f", "{{.Mountpoint}}", a.volumeName(slug)}, Timeout: 20 * time.Second})
+	if err != nil {
+		return "", fmt.Errorf("volume of %s not found: %w", slug, err)
+	}
+	p := strings.TrimSpace(string(out))
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("volume of %s has no mount point", slug)
+	}
+	return p, nil
+}
+
+// container returns the id of the running site container of an environment.
+func (a *Agent) container(slug string) (string, error) {
+	if err := checkSlug(slug); err != nil {
+		return "", err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-q", "--filter", "label=" + a.cfg.ContainerLabel + "=" + slug}, Timeout: 20 * time.Second})
+	if err != nil {
+		return "", err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return "", fmt.Errorf("no running container for %s", slug)
+	}
+	return ids[0], nil
+}
+
+// toolRun starts a short-lived container sharing the site container's volumes and network (so it
+// sees the same files and reaches the same database), as the site user, with resource limits.
+func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...string) ([]byte, error) {
+	cid, err := a.container(slug)
+	if err != nil {
+		return nil, err
+	}
+	if image == "" {
+		out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.Config.Image}}", cid}, Timeout: 20 * time.Second})
+		if err != nil {
+			return nil, err
+		}
+		image = strings.TrimSpace(string(out))
+	}
+	base := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid,
+		"--user", strconv.Itoa(a.cfg.SiteUID), "-w", a.cfg.WebRoot,
+		"--memory", "512m", "--cpus", "1", "--pids-limit", "256",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--label", "managed-by=gsm-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
+	return a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
+}
+
+// wp runs WP-CLI against the environment.
+func (a *Agent) wp(slug string, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.toolRun(slug, a.cfg.WPCLIImage, timeout, append([]string{"wp", "--path=" + a.cfg.WebRoot}, args...)...)
+}
+
+type usageResult struct {
+	CPUPct float64 `json:"cpuPct"`
+	MemMb  float64 `json:"memMb"`
+	DiskMb float64 `json:"diskMb"`
+}
+
+func (a *Agent) usage(slug string) (usageResult, error) {
+	var u usageResult
+	if cid, err := a.container(slug); err == nil {
+		out, err := a.must(Cmd{Name: "docker", Args: []string{"stats", "--no-stream", "--format", "{{json .}}", cid}, Timeout: 30 * time.Second})
+		if err == nil {
+			var s struct{ CPUPerc, MemUsage string }
+			if json.Unmarshal([]byte(strings.TrimSpace(string(out))), &s) == nil {
+				u.CPUPct = parsePercent(s.CPUPerc)
+				u.MemMb = parseMem(strings.TrimSpace(strings.Split(s.MemUsage, "/")[0]))
+			}
+		}
+	}
+	if p, err := a.volumePath(slug); err == nil {
+		if out, err := a.must(Cmd{Name: "du", Args: []string{"-sb", p}, Timeout: 2 * time.Minute}); err == nil {
+			if f := strings.Fields(string(out)); len(f) > 0 {
+				b, _ := strconv.ParseFloat(f[0], 64)
+				u.DiskMb = round1(b / 1048576)
+			}
+		}
+	}
+	return u, nil
+}
+
+func parsePercent(s string) float64 {
+	v, _ := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(s), "%"), 64)
+	return round1(v)
+}
+
+// parseMem converts docker's "123.4MiB" / "1.2GiB" / "512KiB" into MiB.
+func parseMem(s string) float64 {
+	units := []struct {
+		suf string
+		mul float64
+	}{{"GiB", 1024}, {"MiB", 1}, {"KiB", 1.0 / 1024}, {"GB", 1000 * 1000 * 1000 / 1048576.0}, {"MB", 1000 * 1000 / 1048576.0}, {"kB", 1000 / 1048576.0}, {"B", 1 / 1048576.0}}
+	for _, u := range units {
+		if strings.HasSuffix(s, u.suf) {
+			v, _ := strconv.ParseFloat(strings.TrimSuffix(s, u.suf), 64)
+			return round1(v * u.mul)
+		}
+	}
+	return 0
+}
+
+func round1(v float64) float64 { return float64(int64(v*10+0.5)) / 10 }
+
+// logs returns the last lines of a site's logs. Access and error logs are read from the usual
+// locations inside the container; the application output comes from docker logs.
+func (a *Agent) logs(slug, kind string, lines int) ([]string, error) {
+	if lines <= 0 || lines > 5000 {
+		lines = 200
+	}
+	cid, err := a.container(slug)
+	if err != nil {
+		return nil, err
+	}
+	n := strconv.Itoa(lines)
+	if kind == "app" {
+		r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", n, cid}, Timeout: 30 * time.Second})
+		if err != nil {
+			return nil, err
+		}
+		return splitLines(string(r.Stdout) + string(r.Stderr)), nil
+	}
+	paths := map[string][]string{
+		"access": {"/usr/local/lsws/logs/access.log", "/var/log/nginx/access.log", "/var/log/apache2/access.log"},
+		"error":  {"/usr/local/lsws/logs/error.log", "/var/log/nginx/error.log", "/var/log/apache2/error.log"},
+	}[kind]
+	if paths == nil {
+		return nil, fmt.Errorf("unknown log kind %q", kind)
+	}
+	script := "for f in " + strings.Join(paths, " ") + "; do [ -s \"$f\" ] && exec tail -n " + n + " \"$f\"; done; exit 3"
+	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"exec", cid, "sh", "-c", script}, Timeout: 30 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	if r.ExitCode != 0 { // official images log to stdout/stderr
+		r, err = a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", n, cid}, Timeout: 30 * time.Second})
+		if err != nil {
+			return nil, err
+		}
+		if kind == "error" {
+			return splitLines(string(r.Stderr)), nil
+		}
+		return splitLines(string(r.Stdout)), nil
+	}
+	return splitLines(string(r.Stdout)), nil
+}
+
+func splitLines(s string) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return []string{}
+	}
+	return strings.Split(s, "\n")
+}
+
+func (a *Agent) healthCheck(slug string) (bool, error) {
+	cid, err := a.container(slug)
+	if err != nil {
+		return false, nil
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", cid}, Timeout: 20 * time.Second})
+	if err != nil {
+		return false, nil
+	}
+	f := strings.Fields(string(out))
+	return len(f) > 0 && f[0] == "true" && (len(f) == 1 || f[1] == "healthy" || f[1] == "starting"), nil
+}
+
+type execResult struct {
+	ExitCode int    `json:"exitCode"`
+	Output   string `json:"output"`
+}
+
+func (a *Agent) execIn(slug, command string, timeoutS int) (execResult, error) {
+	if timeoutS <= 0 || timeoutS > 3600 {
+		timeoutS = 300
+	}
+	cid, err := a.container(slug)
+	if err != nil {
+		return execResult{}, err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.Config.Image}}", cid}, Timeout: 20 * time.Second})
+	if err != nil {
+		return execResult{}, err
+	}
+	image := strings.TrimSpace(string(out))
+	args := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
+		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--pids-limit", "256", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--label", "managed-by=gsm-agent", image, "sh", "-c", command}
+	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second})
+	output := string(r.Stdout) + string(r.Stderr)
+	if len(output) > 256<<10 {
+		output = output[len(output)-256<<10:]
+	}
+	if err != nil {
+		return execResult{ExitCode: 124, Output: output + "\n" + err.Error()}, nil
+	}
+	return execResult{ExitCode: r.ExitCode, Output: output}, nil
+}

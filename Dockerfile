@@ -1,4 +1,10 @@
 # Gestionnaire de sites mutualisé (GSM) — API + interface web dans une seule image.
+# Host agent (Go, standard library only): shipped inside the image, installed on the host by install.sh.
+FROM golang:1.24-alpine AS agent
+WORKDIR /src
+COPY agent/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gsm-agent .
+
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -21,6 +27,7 @@ COPY --from=build /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY --from=build /app/packs ./packs
+COPY --from=agent /out/gsm-agent /app/bin/gsm-agent
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /data && chown node:node /data
 USER node

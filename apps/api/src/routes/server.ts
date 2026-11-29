@@ -6,6 +6,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireStaff } from '../app-context.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { HttpError } from '../lib/core.js';
+import { HostAgent } from '../agent-host.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const startedAt = Date.now();
@@ -33,6 +34,9 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
                                      (SELECT count(*)::int FROM mailboxes) AS mailboxes, pg_database_size(current_database())::bigint AS db_bytes`);
     const [orch, mail] = await Promise.all([ctx.orch.ping().catch((e) => ({ ok: false, detail: (e as Error).message })), ctx.mailServer.ping().catch((e) => ({ ok: false, detail: (e as Error).message }))]);
     const system = await ctx.agent.systemStatus().catch(() => null);
+    const agentState = ctx.agent instanceof HostAgent
+      ? await ctx.agent.health().then((h) => ({ ok: true, detail: `gsm-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
+      : { ok: true, detail: 'simulation (agent non installé)' };
     const mem = process.memoryUsage();
     return {
       host: { hostname: os.hostname(), cpus: os.cpus().length, load: os.loadavg().map((x) => Math.round(x * 100) / 100), mem_total_mb: Math.round(os.totalmem() / 1048576),
@@ -42,7 +46,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       queue, outbox, scheduler, system,
       services: [
         { name: 'Moteur de déploiement', driver: ctx.orch.name, ...orch },
-        { name: 'Agent serveur', driver: ctx.agent.name, ok: true, detail: ctx.agent.name === 'fake' ? 'simulation' : undefined },
+        { name: 'Agent serveur', driver: ctx.agent.name, ...agentState },
         { name: 'Serveur de messagerie', driver: ctx.mailServer.name, ...mail },
         { name: 'Envoi des e-mails du panneau', driver: ctx.cfg.smtpUrl ? 'smtp' : 'journal', ok: Number(outbox.failed) === 0, detail: ctx.cfg.smtpUrl ? `${outbox.failed} échec(s)` : 'SMTP_URL non configuré : e-mails écrits dans le journal' },
       ],

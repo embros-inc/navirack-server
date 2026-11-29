@@ -53,7 +53,15 @@ deploy/    Point d'entrée du conteneur, exemples SFTPGo et ContainerSSH
 Le panneau dialogue avec deux abstractions :
 
 - **Orchestrateur** (`ORCHESTRATOR=coolify|fake`) : crée, déploie, démarre et arrête les applications via l'API Coolify.
-- **Agent** : sauvegardes, bases de données, WP-CLI, analyse antimalware et quarantaine sur le serveur. Seule une implémentation simulée existe pour l'instant (voir « Preuves P-1 »).
+- **Agent serveur** (`agent/`, Go, bibliothèque standard uniquement, binaire de ~9 Mo, mémoire limitée à 96 Mo par systemd) : tourne sur l'hôte en root, écoute sur `/run/gsm/agent.sock` (monté seulement dans le conteneur du panneau, jeton `AGENT_TOKEN` exigé, aucun port réseau). Il exécute :
+  - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
+  - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
+  - WP-CLI dans un conteneur d'outils qui partage les volumes et le réseau du site (non-root, sans capacités, secrets passés par l'entrée standard) ;
+  - ClamAV et quarantaine chiffrée (AES-256-GCM) ;
+  - `docker stats` et `docker logs` ;
+  - état du système (apt/dnf), événements SSH (journald), archives zstd, CrowdSec.
+
+  L'agent est livré dans l'image du panneau et installé par `install.sh` (service `gsm-agent`). Sans lui, le panneau reste en simulation.
 
 Base de données : PostgreSQL en production ; PGlite (Postgres embarqué) en développement et pour les tests (`DATABASE_URL=pglite:./.data/gsm` ou `pglite:memory`).
 
@@ -75,7 +83,8 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 139 tests d'intégration (PGlite en mémoire)
+npm test                        # 139 tests (+ 4 avec l'agent réel : GSM_AGENT_BIN=…)
+cd agent && go test ./...       # agent : 11 tests (restic réel ; Docker réel avec GSM_AGENT_DOCKER=1) d'intégration (PGlite en mémoire)
 npm run build
 ```
 
@@ -89,6 +98,7 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090
 #           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker  --security-updates
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
+#           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
 ```
 
 - **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
@@ -198,7 +208,11 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur une instance Coolify réelle avant l'ouverture aux clients :
 
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-2. **Agent serveur** : seule l'implémentation simulée existe. À écrire : restic (sauvegardes chiffrées), création de bases MariaDB/PostgreSQL, WP-CLI (inventaire, mises à jour, réparation du cœur), analyse ClamAV et signatures, quarantaine, opérations du gestionnaire de fichiers (résolution sous la racine du volume, refus des liens symboliques sortants), exécution des tâches planifiées dans un conteneur d'outils (non-root, durée limitée), copie entre environnements (rsync, export/import de base, `wp search-replace`), mesures de ressources (`docker stats`, `du`), export et import de base (`mysqldump`, `mysql`), lecture des logs du site, état du système hôte (paquets, redémarrage), événements SSH de l'hôte (journald ou auth.log/secure), archives quotidiennes des journaux compressées en zstd, commandes WP-CLI de la boîte à outils WordPress et de l'installation en un clic (`wp core download`, `wp config create`, `wp core install`).
+2. **Agent serveur sur un hôte réel** : écrit et testé ici (restic réel, Docker réel pour volumes, étiquettes, statistiques, journaux ; fichiers et quarantaine réels ; commandes WP-CLI, MariaDB, ClamAV, journald, CrowdSec vérifiées par leur ligne de commande). À valider :
+   - les conventions avec Coolify : nom des volumes (`AGENT_VOLUME_PATTERN`, `gsm_vol_{slug}` par défaut), étiquette `gsm.env` sur les conteneurs des sites, racine web (`AGENT_WEBROOT`) ;
+   - l'image `wordpress:cli` (`AGENT_WPCLI_IMAGE`) ;
+   - l'accès des sites à la MariaDB partagée (réseau) ;
+   - la construction de l'étape Go de l'image (`golang:1.24-alpine`).
 3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy de Coolify.
 4. **WAF et prévention d'intrusion** : CrowdSec sur l'hôte lisant les logs Traefik et SSH, lecture et levée des blocages par l'agent (`cscli decisions list -o json`, `cscli decisions delete --id`).
 5. **Quotas disque** par environnement.

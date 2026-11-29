@@ -9,6 +9,8 @@ case "${1:-}" in
   info) exit 0 ;;
   ps) [ "${FAKE_COOLIFY:-0}" = 1 ] && echo coolify; exit 0 ;;
   compose) shift ;;
+  create) echo "fakecid$$"; exit 0 ;;
+  cp) [ -n "${FAKE_AGENT_BIN:-}" ] && cp "$FAKE_AGENT_BIN" "$3"; exit 0 ;;
   *) exit 0 ;;
 esac
 [ "${1:-}" = version ] && { echo "Docker Compose version v2.30.0 (simulé)"; exit 0; }

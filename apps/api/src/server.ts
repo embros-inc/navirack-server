@@ -31,6 +31,7 @@ import { registerTokens } from './routes/tokens.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
+import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
@@ -70,7 +71,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   const ctx: Ctx = {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch,
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
-    agent: opts.agent ?? new FakeAgent({ demo: true }),
+    // Real host agent when its socket is configured; otherwise the simulated one (demo data).
+    agent: opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })),
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,

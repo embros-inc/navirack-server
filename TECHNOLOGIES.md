@@ -9,7 +9,8 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 
 | Technologie | Version | Rôle |
 |---|---|---|
-| TypeScript | 7 | Tout le code (API et interface) |
+| TypeScript | 7 | API et interface |
+| Go | 1.22+ (bibliothèque standard seulement) | Agent serveur `gsm-agent` sur l'hôte |
 | Node.js | ≥ 22 (image : 24, bookworm-slim) | Exécution de l'API et des commandes de maintenance |
 | npm (workspaces) | — | Dépendances : `apps/api`, `apps/web`, un seul fichier de verrouillage |
 | Shell POSIX (`sh`) | — | Installeur `deploy/install.sh`, commande `gsm` |
@@ -55,6 +56,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | Technologie | Version | Rôle |
 |---|---|---|
 | PostgreSQL | 17 (image `postgres:17-alpine`) | Base du panneau, réglée pour la légèreté (192 Mo au plus) |
+| MariaDB | 11.4 (image `mariadb:11.4`) | Bases des sites (une base et un utilisateur par environnement), 512 Mo au plus, désactivable (`--no-mariadb`) |
 | Vues SQL + rôle en lecture seule | — | Annuaire des boîtes mail lu par Stalwart (`deploy/mail-directory.sql`) |
 
 ## 5. Infrastructure et déploiement
@@ -84,7 +86,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 
 | Service | Statut | Rôle |
 |---|---|---|
-| restic | P-1 | Sauvegardes chiffrées et dédupliquées ; dépôts locaux ou S3 |
+| restic | en place (agent, testé avec restic 0.18 réel) | Sauvegardes chiffrées et dédupliquées ; dépôts locaux ou S3 |
 | Stockages S3 : Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO | P-1 | Destinations de sauvegarde |
 | WP-CLI | P-1 | Inventaire WordPress, mises à jour, maintenance, installation en un clic |
 | Wordfence Intelligence (flux de vulnérabilités) | en place | Failles WordPress, priorités P0–P3 |

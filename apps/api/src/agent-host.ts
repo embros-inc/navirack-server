@@ -1,0 +1,86 @@
+/**
+ * Real agent driver: calls gsm-agent (Go, on the host) through its unix socket, mounted into the
+ * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
+ */
+import http from 'node:http';
+import type { Agent, AppInstallSpec, Detection, FileEntry, HostAuthEvent, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
+import type { TargetSpec } from './lib/backup-targets.js';
+
+export class HostAgent implements Agent {
+  readonly name = 'host';
+  constructor(private socketPath: string, private token: string) {}
+
+  /** Raw call; throws with the agent's message on failure. */
+  call<T>(method: string, args: Record<string, unknown> = {}, timeoutMs = 6 * 3600_000): Promise<T> {
+    const body = JSON.stringify({ method, args });
+    return new Promise((resolve, reject) => {
+      const req = http.request({ socketPath: this.socketPath, path: '/v1/call', method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${this.token}` } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const r = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (res.statusCode === 401) return reject(new Error('agent : jeton refusé (AGENT_TOKEN)'));
+            if (!r.ok) return reject(new Error(`agent : ${r.error}`));
+            resolve((r.result ?? null) as T);
+          } catch (e) { reject(new Error(`agent : réponse illisible (${(e as Error).message})`)); }
+        });
+      });
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(`agent : délai dépassé (${method})`)));
+      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.end(body);
+    });
+  }
+
+  health(): Promise<{ version: string }> {
+    return new Promise((resolve, reject) => {
+      http.get({ socketPath: this.socketPath, path: '/v1/health' }, (res) => {
+        let d = ''; res.on('data', (c) => (d += c)); res.on('end', () => { try { resolve(JSON.parse(d).result); } catch (e) { reject(e); } });
+      }).on('error', reject);
+    });
+  }
+
+  createDatabase(name: string, user: string, password: string) { return this.call<void>('createDatabase', { name, user, password }); }
+  dropDatabase(name: string, user: string) { return this.call<void>('dropDatabase', { name, user }); }
+  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backup', { envSlug, dbName: dbName ?? '', target: target ?? null }); }
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null) { return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null }); }
+  forget(refs: string[], target?: TargetSpec | null) { return this.call<void>('forget', { refs, target: target ?? null }); }
+  checkTarget(target: TargetSpec) { return this.call<{ ok: boolean; detail: string; initialized?: boolean }>('checkTarget', { target }, 300_000); }
+  backupPanel(target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backupPanel', { target: target ?? null }); }
+  wpInventory(envSlug: string) { return this.call<WpComponent[]>('wpInventory', { envSlug }); }
+  wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) { return this.call<void>('wpUpdate', { envSlug, type, slug, version }); }
+  wpRepairCore(envSlug: string) { return this.call<void>('wpRepairCore', { envSlug }); }
+  scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }); }
+  quarantine(envSlug: string, path: string) { return this.call<string>('quarantine', { envSlug, path }); }
+  restoreQuarantined(envSlug: string, storageRef: string, path: string) { return this.call<void>('restoreQuarantined', { envSlug, storageRef, path }); }
+  healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 60_000); }
+  fsList(envSlug: string, path: string) { return this.call<FileEntry[]>('fsList', { envSlug, path }, 60_000); }
+  async fsRead(envSlug: string, path: string) { return Buffer.from(await this.call<string>('fsRead', { envSlug, path }, 120_000), 'base64'); }
+  fsWrite(envSlug: string, path: string, data: Buffer) { return this.call<void>('fsWrite', { envSlug, path, data: data.toString('base64') }, 120_000); }
+  fsMkdir(envSlug: string, path: string) { return this.call<void>('fsMkdir', { envSlug, path }, 60_000); }
+  fsRename(envSlug: string, from: string, to: string) { return this.call<void>('fsRename', { envSlug, from, to }, 60_000); }
+  fsDelete(envSlug: string, path: string) { return this.call<void>('fsDelete', { envSlug, path }, 300_000); }
+  fsStat(envSlug: string, path: string) { return this.call<FileEntry | null>('fsStat', { envSlug, path }, 60_000); }
+  exec(envSlug: string, command: string, timeoutS: number) { return this.call<{ exitCode: number; output: string }>('exec', { envSlug, command, timeoutS }, (timeoutS + 60) * 1000); }
+  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }) {
+    return this.call<void>('syncEnvironment', { syncFrom: { slug: from.slug, db: from.db ?? '' }, syncTo: { slug: to.slug, db: to.db ?? '' }, files: what.files, database: what.database });
+  }
+  wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
+  usage(envSlug: string) { return this.call<{ cpuPct: number; memMb: number; diskMb: number }>('usage', { envSlug }, 180_000); }
+  async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
+  importDatabase(dbName: string, data: Buffer) { return this.call<void>('importDatabase', { dbName, data: data.toString('base64') }); }
+  logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
+  wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }
+  wpMaintenance(envSlug: string, on?: boolean) { return this.call<boolean>('wpMaintenance', on === undefined ? { envSlug } : { envSlug, on }); }
+  wpSetPluginActive(envSlug: string, slug: string, active: boolean) { return this.call<void>('wpSetPluginActive', { envSlug, slug, active }); }
+  wpAdmins(envSlug: string) { return this.call<{ login: string; email: string }[]>('wpAdmins', { envSlug }); }
+  wpSetPassword(envSlug: string, login: string, password: string) { return this.call<void>('wpSetPassword', { envSlug, login, password }); }
+  installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
+  systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
+  intrusions() { return this.call<IntrusionDecision[] | null>('intrusions', {}, 60_000); }
+  hostAuthEvents(since: Date) { return this.call<HostAuthEvent[] | null>('hostAuthEvents', { since: since.toISOString().replace(/\.\d{3}Z$/, 'Z') }, 180_000); }
+  archiveLogs(day: string) { return this.call<LogArchive[]>('archiveLogs', { day }); }
+  deleteArchives(names: { day: string; name: string }[]) { return this.call<void>('deleteArchives', { names }); }
+  unblock(decisionId: string) { return this.call<void>('unblock', { decisionId }, 60_000); }
+}
