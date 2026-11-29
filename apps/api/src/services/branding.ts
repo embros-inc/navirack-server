@@ -3,27 +3,25 @@ import type { Queryable } from '../db/index.js';
 export interface Branding { product_name: string; logo: string | null; primary_color: string | null; support_email: string | null; support_url: string | null; owner: 'default' | 'platform' | 'reseller' }
 
 const DEFAULT: Branding = { product_name: 'GSM', logo: null, primary_color: null, support_email: null, support_url: null, owner: 'default' };
-const pick = (r: any, owner: Branding['owner']): Branding => ({ product_name: r.product_name, logo: r.logo, primary_color: r.primary_color, support_email: r.support_email, support_url: r.support_url, owner });
-
-async function platform(q: Queryable): Promise<Branding> {
-  const r = (await q.query(`SELECT * FROM brandings WHERE client_id IS NULL`)).rows[0];
-  return r ? pick(r, 'platform') : DEFAULT;
-}
+type Resolver = (q: Queryable, who: { clientId: number | null; host?: string }) => Promise<Branding | null>;
+let resolver: Resolver | null = null;
 
 /**
- * Branding seen by a client: its reseller's (or its own when it is the reseller), else the platform's.
- * Staff and anonymous visitors see the platform's, unless the host name belongs to a reseller.
+ * Brand resolution hook. The core has no white label of its own: without an extension module everyone sees the
+ * default brand. The "Hébergeurs" module installs a resolver (platform and reseller brands). Process-wide, like the
+ * mail queue that uses it; reset when the app that installed it closes.
  */
+export function setBrandingResolver(fn: Resolver | null) { resolver = fn; }
+
+/** Brand seen by a client (clientId), or on a host name for anonymous visitors and staff. Never throws. */
 export async function brandingFor(q: Queryable, clientId: number | null, host?: string): Promise<Branding> {
-  if (clientId) {
-    const r = (await q.query(`SELECT b.* FROM clients c JOIN brandings b ON b.client_id = CASE WHEN c.is_reseller THEN c.id ELSE c.parent_id END WHERE c.id=$1`, [clientId])).rows[0];
-    if (r) return pick(r, 'reseller');
-  } else if (host) {
-    const h = host.toLowerCase().replace(/:\d+$/, '');
-    const r = (await q.query(`SELECT * FROM brandings WHERE client_id IS NOT NULL AND $1 = ANY(hostnames)`, [h])).rows[0];
-    if (r) return pick(r, 'reseller');
+  if (!resolver) return DEFAULT;
+  try {
+    return (await resolver(q, { clientId, host })) ?? DEFAULT;
+  } catch {
+    // A failing extension must never break sign-in or mail delivery.
+    return DEFAULT;
   }
-  return platform(q);
 }
 
 /** Footer appended to every platform mail, in the recipient's branding. */

@@ -35,6 +35,8 @@ export interface Ctx {
   };
   /** Calls waiting for, or running on, the agents of secondary servers. */
   hub: import('./services/agent-hub.js').AgentHub;
+  /** Installed licence and loaded extension module (set by setupExtensions at start-up). */
+  extensions?: import('./extensions/loader.js').ExtensionsRuntime;
 }
 
 export type Role = 'superadmin' | 'technician' | 'client';

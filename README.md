@@ -51,13 +51,29 @@ Une restauration, elle, garde la priorité normale : un site attend.
 | Boîtes mail | Domaines de messagerie (clé DKIM générée, enregistrements DNS à copier et vérifiés : MX, SPF fusionné, DKIM, DMARC, autoconfiguration), boîtes (mot de passe, taille, suspension, espace utilisé), alias et listes de diffusion, adresse attrape-tout, suppression confirmée par l'adresse ; limites par forfait. Serveur Stalwart (option `--with-mail`) lisant les comptes dans des vues SQL via un rôle en lecture seule. **Vos données restent à vous** : export d'une boîte en tâche de fond (ZIP avec chaque dossier et chaque message en .eml, pièces jointes comprises, un fichier mbox par dossier pour Thunderbird ou Apple Mail, inventaire `manifest.json` ; en option un second ZIP des seules pièces jointes, sans doublons), lien de téléchargement valable 24 h et une seule fois, puis fichier effacé ; import depuis un autre serveur IMAP (dossiers et indicateurs copiés, reprise sans doublon par Message-ID + taille, mot de passe gardé chiffré pendant la tâche puis effacé, jamais journalisé ; serveurs des réseaux privés refusés) ou depuis un fichier .zip de .eml ou .mbox (envoi direct limité en taille, ou fichier déposé par SFTP dans un site), avec progression, rapport et erreurs. Répondeur (objet, message, dates), filtres simples (expéditeur ou objet contient → dossier, suppression, transfert) et antispam par boîte (sensibilité, expéditeurs acceptés ou refusés) appliqués par un script Sieve géré par le panneau. Webmail SnappyMail en option (`--with-webmail`, sur `webmail.<nom du serveur de messagerie>`). Une seule tâche de messagerie à la fois, message par message, sans processus permanent |
 | E-mails des sites | Identifiants SMTP par environnement injectés en variables, quotas horaire et journalier par forfait (en destinataires), blocage automatique et alerte en cas de pic, refus de l'usurpation d'expéditeur, capture hors production, journal sans contenu (30 jours), vérification SPF/DKIM/DMARC |
 | Pare-feu applicatif (WAF) | CrowdSec AppSec vérifié par le proxy : règles de patch virtuel des failles publiées et règles génériques (injections, XSS…). Une seule instance partagée, sans processus par site ; actif d'office pour WordPress, au choix pour les autres applications (règles web) ; laisse passer si le pare-feu ne répond pas. Installation : `gsm waf-setup` |
-| Revendeurs et marque blanche | L'équipe fait d'un client un revendeur (forfaits qu'il peut vendre, quotas de clients et de sites). Le revendeur crée ses clients, retire des fonctionnalités, change leur forfait, les suspend et se connecte « en tant que » eux (journalisé). Un client n'a jamais une fonctionnalité absente du forfait de son revendeur. Marque par revendeur ou pour la plateforme : nom, logo, couleur (contraste vérifié), contact du support, noms d'hôte du panneau ; appliquée à l'interface, à la page de connexion et aux e-mails |
-| Facturation (WHMCS) | API de provisionnement `/api/provisioning/…` pour les logiciels de facturation (jeton de l'équipe, ou du propriétaire d'un revendeur limité à ses propres clients) : création idempotente sur la référence du service (forfait, premier site), suspension, réactivation, résiliation douce (sauvegarde finale, données gardées N jours, suppression définitive par l'équipe seulement), changement de forfait refusé sous l'usage, relevé d'usage (disque, sites, boîtes mail), lien de connexion directe à usage unique (60 s, propriétaire du compte uniquement, jamais un compte de l'équipe, journalisé). Module serveur WHMCS fourni : `integrations/whmcs` ; Blesta et HostBill pourront utiliser la même API. [P-1] module à valider sur une vraie installation WHMCS |
+| Multi-clients | Données par client, accès et permissions par site, étanchéité entre clients (404). Le modèle de données sait représenter des sous-clients (`clients.parent_id`) : leurs droits et quotas sont toujours appliqués, mais la création et la gestion de revendeurs relèvent du module Hébergeurs (voir « Édition libre et module Hébergeurs ») |
 | Import de sites | Sauvegarde complète cPanel ou archive d'un site WordPress, PHP ou statique (.tar, .tar.gz, .zip), déposée par SFTP ou donnée par un lien https : extraction sûre, fichiers remplacés, base importée, WordPress rebranché sur sa nouvelle base et sa nouvelle adresse ; sauvegarde avant, restauration automatique en cas d'échec, rapport |
 | DNS | Connexion Cloudflare avec le compte de chaque client (jeton d'API vérifié, chiffré, jamais réaffiché) : zones, enregistrements (A, AAAA, CNAME, MX, TXT, CAA, SRV, NS, proxy Cloudflare), « pointer ce site vers le serveur », options de sécurité par zone (chiffrement complet ou strict, HTTPS forcé, TLS minimal, niveau de sécurité dont le mode « sous attaque », contrôle du navigateur), vidage du cache. Ou DNS faisant autorité sur le serveur (PowerDNS, option `--with-dns`) pour ceux qui ne veulent pas de Cloudflare |
 | Modules | Services séparés (n'importe quel langage) installés par le super-admin depuis leur adresse : événements signés, contrôles avant création de site, déploiement ou écriture de fichier (refus possible ; mode d'échec « laisser passer » ou « refuser »), compte de service pour l'API, lien vers leurs écrans. Exemple fourni : `modules/upload-guard` (refuse les portes dérobées PHP). Voir `modules/README.md` |
 | Navigation | Recherche rapide Ctrl+K / ⌘K (sites, environnements, domaines, clients, pages ; sans accents, au clavier), interface adaptée au téléphone, mises à jour en direct |
 | IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
+
+## Édition libre et module Hébergeurs
+
+**Le cœur (gsm-server) est libre et gratuit**, pour les particuliers comme pour les agences : tout ce qui est décrit dans ce document (sites, technologies, sauvegardes, sécurité, messagerie, DNS, plusieurs serveurs, modules externes…) fonctionne sans licence ni limite. Le code est destiné à être publié sous licence AGPL-3.0.
+
+Le **module Hébergeurs** est un module privé, payant, pensé pour les sociétés d'hébergement. Il est facturé **par serveur et par mois** et activé par une **clé de licence signée**. Il ajoute :
+- **revendeurs** : l'équipe fait d'un client un revendeur (forfaits qu'il peut vendre, quotas de clients et de sites) ; le revendeur crée et gère ses propres clients, et se connecte « en tant que » eux (journalisé) ;
+- **marque blanche** : nom, logo, couleur, contact du support et noms d'hôte du panneau, pour la plateforme ou par revendeur, appliqués à l'interface, à la page de connexion et aux e-mails ;
+- **provisionnement depuis la facturation** : API `/api/provisioning/…` (création idempotente, suspension, résiliation douce, changement de forfait, relevé d'usage, liens de connexion directe à usage unique) et module serveur WHMCS.
+
+Sans le module, ces écrans et ces routes n'existent pas : le panneau affiche la marque GSM par défaut et fonctionne normalement.
+
+**Chargement.** Au démarrage, le panneau cherche le module dans `GSM_PRO_DIR` (par défaut `/opt/gsm-pro`, monté en lecture seule). Il ne le charge que si une licence valide de la même édition est installée ; le module s'enregistre alors dans le processus du panneau par une interface stable et documentée (`apps/api/src/extensions/types.ts` côté API, `apps/web/src/extension-host.ts` côté interface). Les pages du module ne font pas partie de l'interface libre : le navigateur les charge à la demande depuis le panneau lui-même (`/api/extensions/…`, même origine, sans `eval`).
+
+**Licences.** Une licence est un petit fichier JSON signé (Ed25519) : titulaire, édition, nombre de serveurs autorisés, fonctions, dates d'émission et d'échéance. Elle est vérifiée hors ligne avec une clé publique intégrée au panneau (`apps/api/src/extensions/licence-keys.ts`) ; aucune clé privée ne se trouve dans ce dépôt. Installation : `gsm licence install <fichier>` (ou la page « Licence » de l'administration, réservée au super-admin) ; état : `gsm licence status`. Le module s'ajoute avec `install.sh --pro <archive> [--licence <fichier>]` ou `gsm pro install <archive>`.
+
+**Une licence échue ou dépassée n'arrête ni ne ralentit jamais un site.** Pendant 14 jours (après l'échéance, ou après le premier constat d'un nombre de serveurs supérieur à la licence), tout continue avec un avertissement ; ensuite, seules les actions d'administration du module (écritures) sont refusées, avec un message clair. La consultation, la marque blanche déjà en place, les connexions et tout le reste du panneau continuent de fonctionner.
 
 ## Architecture
 
@@ -208,6 +224,7 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 #           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
 #           --with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]   (DNS du serveur, PowerDNS)
+#           --pro gsm-pro-<version>.tar.gz [--licence <fichier>]   (module Hébergeurs sous licence, facultatif)
 ```
 
 - **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
@@ -227,6 +244,7 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 | `/opt/gsm` | fichiers de la pile, réglages (`gsm.env`) | retiré |
 | `/usr/local/bin/gsm` | commande d'administration | retirée |
 | `/var/lib/gsm` | base de données, **secrets** (`secrets.env`), sauvegardes, `install.json` | conservé, sauf `--purge` |
+| `/opt/gsm-pro` | module Hébergeurs, s'il est installé (lecture seule pour le panneau) | conservé (`gsm pro remove` pour le retirer) |
 
 ### Commande `gsm`
 
@@ -242,6 +260,9 @@ gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPR
                       # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
 gsm doctor            # Docker, moteur, proxy, mémoire, disque
 gsm proxy status      # proxy GSM des sites (start | restart | stop)
+gsm licence status    # licence du module Hébergeurs : état, serveurs utilisés / autorisés, échéance
+gsm licence install <fichier>      # installe une licence (lue par le panneau sur l'entrée standard), puis redémarre le panneau
+gsm pro install <archive>          # ajoute ou met à jour le module Hébergeurs ; gsm pro remove pour le retirer
 ```
 
 Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy GSM part avec les données : les sites ne sont plus publiés.
@@ -287,6 +308,8 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `AUTH_EMAIL_CODE` | `on` / `off` : connexion par code envoyé par e-mail | `on` |
 | `AUTH_PASSWORD` | `on` / `off` : connexion par mot de passe (`off` la refuse ; restent le code e-mail et les clés d'accès) | `on` |
 | `SESSION_TTL_HOURS` | Durée des sessions | `12` |
+| `GSM_PRO_DIR` | Dossier du module Hébergeurs (chargé seulement avec une licence valide) | `/opt/gsm-pro` |
+| `GSM_LICENCE_FILE` | Fichier de licence installé au démarrage s'il diffère de celui enregistré (déploiement comme ressource Coolify) | — |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Premier super-administrateur (créé une seule fois) | — |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |
 | `WORDFENCE_API_KEY` | Active la synchronisation de la base de vulnérabilités | désactivé |

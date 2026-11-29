@@ -13,6 +13,8 @@
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
 #                      [--security-updates]
+#                      [--pro <gsm-pro-x.y.z.tar.gz|dossier> [--licence <fichier>]]   (module Hébergeurs sous licence : revendeurs,
+#                       marque blanche, provisionnement WHMCS ; facultatif, le panneau fonctionne sans)
 #   Serveur secondaire (agent seul, relié au panneau) : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb] [--no-proxy] [--acme-email …]
 #   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
@@ -26,6 +28,7 @@ GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/de
 VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
+PRO_SRC= LICENCE_FILE= GSM_PRO_HOST_DIR=${GSM_PRO_HOST_DIR:-/opt/gsm-pro}
 EDGE_NET=gsm-edge                                  # network shared by the proxy and the sites (never the panel's own "gsm" network)
 PROXY_IMAGE=${GSM_PROXY_IMAGE:-traefik:v3}        # [P-1] pin a tested v3 minor on a real server
 
@@ -62,8 +65,10 @@ while [ $# -gt 0 ]; do
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
+    --pro) PRO_SRC=$2; shift ;;
+    --licence) LICENCE_FILE=$2; shift ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -463,13 +468,42 @@ fi
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql gsm; do
+for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql gsm; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
 install -m 755 "$GSM_HOME/gsm" "$GSM_BIN"
 # Terminal tool images are built from tools/ (gsm tools-build).
 [ -d "$here/../tools" ] && { rm -rf "$GSM_HOME/tools"; cp -r "$here/../tools" "$GSM_HOME/tools"; }
+
+# ------------------------------------------------------------------ module Hébergeurs (facultatif, sous licence)
+# Unpacked on the host, owned by root and read-only for the panel (stack.pro.yml). Same code as « gsm pro install ».
+install_pro() { # install_pro <tarball|dir> <dest>
+  src=$1 dest=$2 tmp="$2.new"
+  rm -rf "$tmp"; mkdir -p "$tmp"
+  if [ -d "$src" ]; then cp -R "$src/." "$tmp/"
+  else tar -xzf "$src" -C "$tmp" --no-same-owner --no-same-permissions || { rm -rf "$tmp"; die "archive du module illisible : $src"; }; fi
+  # A tarball may hold one top folder: use it as the module root.
+  if [ ! -f "$tmp/package.json" ]; then
+    for d in "$tmp"/*/; do
+      if [ -f "${d}package.json" ]; then mv "$d" "$tmp.x"; rm -rf "$tmp"; mv "$tmp.x" "$tmp"; break; fi
+    done
+  fi
+  if ! grep -q '"gsm"' "$tmp/package.json" 2>/dev/null || [ ! -f "$tmp/dist/server/index.js" ]; then rm -rf "$tmp"; die "$src n'est pas un module GSM construit (package.json « gsm » et dist/server/index.js attendus)"; fi
+  chown -R 0:0 "$tmp"; chmod -R u+rwX,go+rX,go-w "$tmp"
+  rm -rf "$dest.old"
+  if [ -d "$dest" ]; then mv "$dest" "$dest.old"; fi
+  mv "$tmp" "$dest"; rm -rf "$dest.old"
+}
+PRO=0
+if [ -n "$PRO_SRC" ]; then
+  [ -e "$PRO_SRC" ] || die "module introuvable : $PRO_SRC"
+  install_pro "$PRO_SRC" "$GSM_PRO_HOST_DIR"; PRO=1
+  ok "Module Hébergeurs installé dans $GSM_PRO_HOST_DIR (chargé par le panneau avec une licence valide)."
+elif [ -f "$GSM_PRO_HOST_DIR/package.json" ]; then
+  PRO=1   # reinstall / resume: keep the module already there
+fi
+[ -z "$LICENCE_FILE" ] || [ -r "$LICENCE_FILE" ] || die "fichier de licence illisible : $LICENCE_FILE"
 
 # ------------------------------------------------------------------ secrets (créés une fois, conservés pour toujours)
 if [ -f "$GSM_DATA/secrets.env" ]; then
@@ -509,6 +543,8 @@ GSM_ENGINE=$ENGINE
 GSM_PROXY=$PROXY_MODE
 GSM_EDGE_NET=$EDGE_NET
 GSM_MAIL=$WITH_MAIL
+GSM_PRO=$PRO
+GSM_PRO_HOST_DIR=$GSM_PRO_HOST_DIR
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 COMPOSE_PROFILES=$([ "$WITH_WEBMAIL" = 1 ] && echo webmail)
 EOF
@@ -545,6 +581,7 @@ else
   say "Téléchargement et démarrage (image $GSM_IMAGE:$VERSION)…"
 fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
+       if [ "$PRO" = 1 ]; then set -- -f "$GSM_HOME/stack.pro.yml" "$@"; fi
        if [ "$WITH_MARIADB" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
        if [ "$WITH_DNS" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
        if [ "$PROXY_MODE" = coolify ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
@@ -652,6 +689,20 @@ if [ "$EXISTING" = 0 ]; then
   dc exec -T -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$ADMIN_PASSWORD" gsm node apps/api/dist/seed.js >/dev/null
 fi
 
+# Licence of the module: read on stdin by the panel (never on a command line), then a restart loads the module.
+if [ -n "$LICENCE_FILE" ]; then
+  out=$(dc exec -T gsm node apps/api/dist/cli.js licence-install < "$LICENCE_FILE" 2>&1) || true
+  case "$out" in
+    *'"ok":true'*)
+      ok "Licence installée."
+      if [ "$PRO" = 1 ]; then   # the module is loaded at start-up only
+        dc restart gsm >/dev/null
+        i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 || [ $i -ge 90 ]; do i=$((i + 1)); sleep 1; done
+      fi ;;
+    *) warn "Licence refusée : $(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p') — « gsm licence install <fichier> » une fois corrigée." ;;
+  esac
+fi
+
 schema=$(printf '%s' "$health" | sed -n 's/.*"schema":\([0-9]*\).*/\1/p')
 appv=$(printf '%s' "$health" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 first=$(sed -n 's/.*"installed_at": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json" 2>/dev/null || true)
@@ -697,4 +748,5 @@ if [ "$WITH_MAIL" = 1 ]; then
   say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $GSM_DATA/secrets.env."
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
+if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($GSM_PRO_HOST_DIR) — état de la licence : gsm licence status"; fi
 say "  Commandes    : gsm status | gsm update | gsm backup | gsm uninstall [--purge]"

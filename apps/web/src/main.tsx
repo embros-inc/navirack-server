@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { HardDrive, Network, ExternalLink, Puzzle, Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -13,6 +13,7 @@ import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveI
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
 import { BrandMark, useBranding } from './components/Brand';
+import { ExtensionPage, ExtensionsProvider, NAV_ICONS, useExtensionNav, useExtensions } from './extensions';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 const DashboardPage = page(() => import('./pages/Dashboard'), 'DashboardPage');
@@ -29,7 +30,7 @@ const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
-const ResellerPage = page(() => import('./pages/Reseller'), 'ResellerPage');
+const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
 const ServersPage = page(() => import('./pages/Servers'), 'ServersPage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
@@ -62,6 +63,10 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
+  const extMain = useExtensionNav('main');
+  const extAdmin = useExtensionNav('admin');
+  const lic = useExtensions().answer?.licence;
+  const extLink = (n: { path: string; label: string; icon: string | null }) => { const I = (n.icon && NAV_ICONS[n.icon]) || Puzzle; return <NavLink key={n.path} to={n.path} className={link}><I className={ICON} />{n.label}</NavLink>; };
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-white/10 font-medium text-white' : 'text-stone-300 hover:bg-white/5 hover:text-white'}`;
@@ -88,7 +93,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
-        {!isStaff(me) && me.clientRole === 'owner' && me.client?.is_reseller && !me.impersonatorId && <NavLink to="/reseller" className={link}><Store className={ICON} />Espace revendeur</NavLink>}
+        {extMain.map(extLink)}
       </nav>
       {isStaff(me) && (
         <>
@@ -105,6 +110,8 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
             <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
+            {extAdmin.map(extLink)}
+            {lic && (lic.state !== 'none' || lic.module_present) && <NavLink to="/licence" className={link}><BadgeCheck className={ICON} />Licence</NavLink>}
             {modMenu.data?.map((m: any) => <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className={link({ isActive: false })}><ExternalLink className={ICON} />{m.label}</a>)}
           </nav>
         </>
@@ -147,6 +154,9 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <main className="min-w-0 flex-1">
         <AnnouncementBanner />
+        {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
+          <div role="status" className={`px-4 py-2 text-sm lg:px-8 ${lic.state === 'grace' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-900'}`}>{lic.message} <a className="underline" href="/licence">Voir la licence</a></div>
+        )}
         {me.impersonatorId && (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">
             <span>Vous agissez en tant que <b>{me.name}</b> ({me.client?.name}). Toutes vos actions sont journalisées.</span>
@@ -175,6 +185,7 @@ function App() {
       <Route path="/signaler" element={<Suspense fallback={null}><PublicAbusePage /></Suspense>} />
       <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
+          <ExtensionsProvider>
           <Shell me={meQ.data}>
             <Routes>
               <Route path="/" element={<DashboardPage />} />
@@ -191,7 +202,7 @@ function App() {
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
-              <Route path="/reseller" element={<ResellerPage />} />
+              <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
@@ -202,9 +213,10 @@ function App() {
               <Route path="/mail/:id" element={<MailDomainPage />} />
               <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
               <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />
-              <Route path="*" element={<div className="card p-8 text-center text-sm text-stone-600">Page introuvable. <a className="text-brand-700 underline" href="/">Retour au tableau de bord</a></div>} />
+              <Route path="*" element={<ExtensionPage fallback={<div className="card p-8 text-center text-sm text-stone-600">Page introuvable. <a className="text-brand-700 underline" href="/">Retour au tableau de bord</a></div>} />} />
             </Routes>
           </Shell>
+          </ExtensionsProvider>
         </MeCtx.Provider>
       )} />
     </Routes>
