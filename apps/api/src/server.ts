@@ -14,6 +14,14 @@ import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerApi } from './routes/api.js';
 import { registerResellers } from './routes/resellers.js';
 import { registerImports } from './routes/imports.js';
+import { registerModules } from './routes/modules.js';
+import { registerDns } from './routes/dns.js';
+import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
+
+function demoDns(): Ctx['dns'] {
+  const cf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
+  return { cloudflare: (t: string) => (t.length >= 20 ? cf : new FakeDns('cloudflare', [], false)), local: new FakeDns('local'), target: process.env.DNS_TARGET ?? '203.0.113.10' };
+}
 import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
@@ -55,6 +63,8 @@ export interface BuildOptions {
   mailResolver?: MailResolver;
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  moduleFetch?: typeof fetch;
+  dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
   terminalDemo?: boolean;
 }
@@ -80,6 +90,14 @@ export async function buildApp(opts: BuildOptions = {}) {
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
     httpChecker: opts.httpChecker,
+    moduleFetch: opts.moduleFetch,
+    // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
+    dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
+      cloudflare: (token: string) => new CloudflareDns(token),
+      local: process.env.PDNS_URL && process.env.PDNS_API_KEY
+        ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.GSM_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
+      target: process.env.DNS_TARGET ?? null,
+    }),
   };
   ctx.bus.setMaxListeners(1000);
 
@@ -128,6 +146,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerTerminal(app, ctx);
   registerResellers(app, ctx);
   registerImports(app, ctx);
+  registerModules(app, ctx);
+  registerDns(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

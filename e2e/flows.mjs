@@ -373,6 +373,32 @@ try {
     await r.click('button:has-text("Revenir à mon compte")'); await r.waitForURL('**/reseller'); await r.waitForSelector('h1:has-text("Espace revendeur")');
     await ctxR.close(); }
   ok('revendeur : activé par la plateforme, crée un client sans SSH, marque appliquée (couleur trop claire refusée), connexion en tant que client puis retour');
+  step = 'modules';
+  { const { createModule } = await import('../modules/upload-guard/server.mjs');
+    let mod = createModule('x'); await new Promise((r) => mod.listen(8099, '127.0.0.1', r));
+    await page.goto(B + '/modules'); await page.fill('#mod-url', 'http://127.0.0.1:8099'); await page.click('button:has-text("Installer")');
+    await page.waitForSelector('text=Secret de signature'); const secret = (await page.locator('main code').first().innerText()).trim();
+    await new Promise((r) => mod.close(r)); mod = createModule(secret); await new Promise((r) => mod.listen(8099, '127.0.0.1', r));
+    await page.click('li:has-text("Garde des envois") >> label:has-text("Activé") >> input'); await toast('Module mis à jour'); await page.waitForSelector('li:has-text("Garde des envois") >> input[type=checkbox]:checked');
+    await page.waitForSelector('nav a:has-text("Garde des envois")'); await shot('modules');
+    const r = await page.request.put(B + '/api/environments/1/files/content', { data: { path: '/porte.php', content: '<?php system($_GET["c"]);' } });
+    if (r.status() !== 403 || !(await r.text()).includes('porte dérobée')) throw new Error('web shell not refused: ' + r.status());
+    await page.goto(B + '/environments/1/files'); await page.waitForSelector('main');
+    await new Promise((r) => mod.close(r)); }
+  ok('module : installé depuis son adresse, secret montré une fois, activé, porte dérobée refusée, lien dans le menu');
+  step = 'dns';
+  await page.goto(B + '/dns'); await page.fill('#cf-label', 'Cloudflare Kouadio'); await page.fill('#cf-token', 'jeton-cloudflare-de-demonstration');
+  await page.click('button:has-text("Connecter")'); await toast('Compte Cloudflare connecté');
+  await page.click('.fixed li:has-text("boulangerie-kouadio.ci") >> button:has-text("Ajouter")'); await toast('Zone ajoutée'); await page.click('.fixed [aria-label=Fermer]');
+  await page.click('a:has-text("boulangerie-kouadio.ci")'); await page.waitForSelector('h1:has-text("boulangerie-kouadio.ci")');
+  await page.selectOption('#r-type', 'MX'); await page.fill('#r-name', '@'); await page.fill('#r-content', 'mail.boulangerie-kouadio.ci'); await page.click('form button:has-text("Ajouter")'); await toast('Enregistrement ajouté');
+  await page.selectOption('#pt-env', { label: 'Site vitrine — production' }); await page.click('button:has-text("Pointer")'); await page.waitForSelector('td:has-text("203.0.113.10")');
+  await page.selectOption('select[aria-label="Niveau de sécurité"]', 'under_attack'); await toast('Réglage appliqué');
+  if (await page.locator('select[aria-label="Chiffrement jusqu\'au serveur"] option[value=flexible]').count()) throw new Error('flexible SSL offered');
+  await shot('dns-zone');
+  await page.goto(B + '/dns'); await page.fill('#loc-name', 'atelier-yao.ci'); await page.click('button:has-text("Créer la zone")'); await toast('Zone créée sur le DNS du serveur');
+  await page.waitForSelector('td:has-text("DNS du serveur")'); await shot('dns');
+  ok('DNS : compte Cloudflare connecté, zone liée, MX ajouté, site pointé vers le serveur, mode « sous attaque », zone sur le DNS du serveur');
 } catch (e) { issues.push(`[${step}] FAILED ${e.message.split('\n')[0]}`); await shot('failure'); }
 console.log(issues.length ? issues.join('\n') : 'ALL FLOWS OK');
 await browser.close();

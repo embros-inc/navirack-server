@@ -3,6 +3,7 @@ import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
 import { planOf } from '../app-context.js';
 import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
+import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
@@ -23,6 +24,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
   trigger: string; authorId: number | null; gitRef?: string | null; rollbackOf?: number | null; imageTag?: string | null;
   commitSha?: string | null; commitMessage?: string | null;
 }) {
+  await beforeHook(ctx, 'before:deploy', { environment_id: envId, trigger: opts.trigger, git_ref: opts.gitRef ?? null, commit_sha: opts.commitSha ?? null, rollback_of: opts.rollbackOf ?? null, actor_id: opts.authorId });
   return ctx.db.tx(async (q) => {
     const env = (await q.query(`SELECT * FROM environments WHERE id=$1 FOR UPDATE`, [envId])).rows[0];
     if (env.deploy_frozen) throw new HttpError(409, 'Déploiements gelés pendant un incident de sécurité ou un nettoyage');

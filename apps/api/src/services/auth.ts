@@ -26,7 +26,7 @@ export async function createSession(q: Queryable, userId: number, ip: string | n
 
 export async function login(q: Queryable, email: string, password: string, ip: string | null, ttlHours: number, code?: string) {
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
-  const ok = user && !user.disabled && (await verifyPassword(user.password_hash, password));
+  const ok = user && !user.disabled && !user.is_service && (await verifyPassword(user.password_hash, password));
   if (!ok) {
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.login_failed', details: { email }, ip });
     throw new HttpError(401, 'Identifiants invalides');
@@ -72,5 +72,5 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }
   return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
-    totp: !!u.totp_confirmed, token: { id: u.token_id, readOnly: u.read_only } };
+    totp: !!u.totp_confirmed, token: { id: u.token_id, readOnly: u.read_only }, service: !!u.is_service };
 }

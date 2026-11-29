@@ -1,0 +1,205 @@
+/**
+ * DNS providers. Cloudflare: each client (or the platform) connects its own account with an API token;
+ * besides records, its zones expose security settings. Local: an authoritative PowerDNS on the server,
+ * for those who keep their DNS on their hosting (their domain's NS point to the platform's name servers).
+ * Both behind one interface; records are always read live from the provider (never copied here).
+ */
+import { z } from 'zod';
+
+export const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'CAA', 'SRV', 'NS'] as const;
+export type RecordType = (typeof RECORD_TYPES)[number];
+export interface DnsRecord { id: string; type: RecordType; name: string; content: string; ttl: number; priority?: number | null; proxied?: boolean | null }
+export interface DnsZone { ref: string; name: string; status: string; nameServers: string[] }
+export type RecordInput = Omit<DnsRecord, 'id'>;
+
+/** Cloudflare zone security settings offered in the panel (PATCH /zones/{id}/settings/{setting}, body {"value": …}). */
+export const CF_SETTINGS = {
+  ssl: ['off', 'flexible', 'full', 'strict'],
+  always_use_https: ['on', 'off'],
+  min_tls_version: ['1.0', '1.1', '1.2', '1.3'],
+  security_level: ['off', 'essentially_off', 'low', 'medium', 'high', 'under_attack'],
+  browser_check: ['on', 'off'],
+  automatic_https_rewrites: ['on', 'off'],
+} as const;
+export type CfSetting = keyof typeof CF_SETTINGS;
+
+export interface DnsProvider {
+  readonly kind: 'cloudflare' | 'local';
+  /** Credentials valid; a short description of the account. */
+  verify(): Promise<{ ok: boolean; detail: string }>;
+  listZones(): Promise<DnsZone[]>;
+  createZone?(name: string): Promise<DnsZone>;
+  deleteZone?(ref: string): Promise<void>;
+  listRecords(zone: DnsZone): Promise<DnsRecord[]>;
+  createRecord(zone: DnsZone, r: RecordInput): Promise<DnsRecord>;
+  updateRecord(zone: DnsZone, id: string, r: RecordInput): Promise<DnsRecord>;
+  deleteRecord(zone: DnsZone, id: string): Promise<void>;
+  getSettings?(zone: DnsZone): Promise<Partial<Record<CfSetting, string>>>;
+  setSetting?(zone: DnsZone, setting: CfSetting, value: string): Promise<void>;
+  purgeCache?(zone: DnsZone): Promise<void>;
+}
+
+const host = /^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.?$/i;
+/** Validates a record against its zone; names are returned fully qualified, without trailing dot. */
+export function normalizeRecord(zoneName: string, r: unknown): RecordInput {
+  const b = z.object({
+    type: z.enum(RECORD_TYPES), name: z.string().trim().toLowerCase().max(253), content: z.string().trim().min(1).max(2048),
+    ttl: z.number().int().min(1).max(86400).default(3600), priority: z.number().int().min(0).max(65535).nullable().optional(), proxied: z.boolean().nullable().optional(),
+  }).parse(r);
+  const zone = zoneName.toLowerCase().replace(/\.$/, '');
+  let name = b.name.replace(/\.$/, '');
+  if (name === '@' || name === '') name = zone;
+  else if (name !== zone && !name.endsWith(`.${zone}`)) name = `${name}.${zone}`;
+  if (!host.test(name)) throw new z.ZodError([{ code: 'custom', path: ['name'], message: 'Nom invalide', input: b.name }]);
+  const bad = (m: string) => new z.ZodError([{ code: 'custom', path: ['content'], message: m, input: b.content }]);
+  if (b.type === 'A' && !/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(b.content)) throw bad('Adresse IPv4 attendue');
+  if (b.type === 'AAAA' && !(/^[0-9a-f:]+$/i.test(b.content) && b.content.includes(':'))) throw bad('Adresse IPv6 attendue');
+  if (['CNAME', 'NS'].includes(b.type) && !host.test(b.content)) throw bad('Nom d\'hôte attendu');
+  if (b.type === 'MX' && (!host.test(b.content) || b.priority == null)) throw bad('Serveur de messagerie et priorité attendus');
+  if (b.type === 'CNAME' && name === zone) throw bad('Pas de CNAME à la racine du domaine : utilisez A/AAAA');
+  return { type: b.type, name, content: b.content.replace(/\.$/, b.type === 'TXT' || b.type === 'CAA' ? '.' : ''), ttl: b.ttl,
+    priority: b.type === 'MX' || b.type === 'SRV' ? b.priority ?? 10 : null, proxied: b.proxied ?? null };
+}
+
+// ------------------------------------------------------------------ Cloudflare (API v4)
+export class CloudflareDns implements DnsProvider {
+  readonly kind = 'cloudflare';
+  constructor(private token: string, private fetcher: typeof fetch = fetch, private base = 'https://api.cloudflare.com/client/v4') {}
+  private async call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+    const r = await this.fetcher(`${this.base}${path}`, { method, signal: AbortSignal.timeout(15_000),
+      headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok || j.success === false) throw new Error(`Cloudflare : ${(j.errors ?? []).map((e: any) => e.message).join(' ; ') || `HTTP ${r.status}`}`);
+    return j.result as T;
+  }
+  async verify() {
+    try { const r = await this.call<{ status: string }>('GET', '/user/tokens/verify'); return { ok: r.status === 'active', detail: `jeton ${r.status}` }; }
+    catch (e) { return { ok: false, detail: (e as Error).message }; }
+  }
+  async listZones() {
+    const out: DnsZone[] = [];
+    for (let page = 1; page < 50; page++) {
+      const list = await this.call<any[]>('GET', `/zones?per_page=50&page=${page}`);
+      out.push(...list.map((z) => ({ ref: z.id, name: z.name, status: z.status, nameServers: z.name_servers ?? [] })));
+      if (list.length < 50) break;
+    }
+    return out;
+  }
+  private rec = (r: any): DnsRecord => ({ id: r.id, type: r.type, name: r.name, content: r.content, ttl: r.ttl, priority: r.priority ?? null, proxied: r.proxied ?? null });
+  private body = (r: RecordInput) => ({ type: r.type, name: r.name, content: r.content, ttl: r.proxied ? 1 : r.ttl, ...(r.priority != null ? { priority: r.priority } : {}),
+    ...(['A', 'AAAA', 'CNAME'].includes(r.type) ? { proxied: !!r.proxied } : {}) });
+  async listRecords(zone: DnsZone) {
+    const out: DnsRecord[] = [];
+    for (let page = 1; page < 100; page++) {
+      const list = await this.call<any[]>('GET', `/zones/${zone.ref}/dns_records?per_page=100&page=${page}`);
+      out.push(...list.map(this.rec));
+      if (list.length < 100) break;
+    }
+    return out;
+  }
+  async createRecord(zone: DnsZone, r: RecordInput) { return this.rec(await this.call('POST', `/zones/${zone.ref}/dns_records`, this.body(r))); }
+  async updateRecord(zone: DnsZone, id: string, r: RecordInput) { return this.rec(await this.call('PUT', `/zones/${zone.ref}/dns_records/${encodeURIComponent(id)}`, this.body(r))); }
+  async deleteRecord(zone: DnsZone, id: string) { await this.call('DELETE', `/zones/${zone.ref}/dns_records/${encodeURIComponent(id)}`); }
+  async getSettings(zone: DnsZone) {
+    const all = await this.call<{ id: string; value: unknown }[]>('GET', `/zones/${zone.ref}/settings`);
+    return Object.fromEntries(all.filter((s) => s.id in CF_SETTINGS).map((s) => [s.id, String(s.value)])) as Partial<Record<CfSetting, string>>;
+  }
+  async setSetting(zone: DnsZone, setting: CfSetting, value: string) { await this.call('PATCH', `/zones/${zone.ref}/settings/${setting}`, { value }); }
+  async purgeCache(zone: DnsZone) { await this.call('POST', `/zones/${zone.ref}/purge_cache`, { purge_everything: true }); }
+}
+
+// ------------------------------------------------------------------ local: PowerDNS authoritative (HTTP API)
+const dot = (n: string) => (n.endsWith('.') ? n : `${n}.`);
+const undot = (n: string) => n.replace(/\.$/, '');
+export class PowerDns implements DnsProvider {
+  readonly kind = 'local';
+  constructor(private url: string, private apiKey: string, private nameServers: string[], private fetcher: typeof fetch = fetch) {}
+  private async call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+    const r = await this.fetcher(`${this.url.replace(/\/$/, '')}/api/v1/servers/localhost${path}`, { method, signal: AbortSignal.timeout(10_000),
+      headers: { 'x-api-key': this.apiKey, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await r.text();
+    if (!r.ok) { let m = text; try { m = JSON.parse(text).error ?? text; } catch { /* plain text */ } throw new Error(`DNS local : ${m || `HTTP ${r.status}`}`); }
+    return (text ? JSON.parse(text) : null) as T;
+  }
+  async verify() {
+    try { const s = await this.call<any>('GET', ''); return { ok: true, detail: `PowerDNS ${s.version ?? ''}`.trim() }; }
+    catch (e) { return { ok: false, detail: (e as Error).message }; }
+  }
+  async listZones() { return (await this.call<any[]>('GET', '/zones')).map((z) => ({ ref: z.id, name: undot(z.name), status: 'active', nameServers: this.nameServers })); }
+  async createZone(name: string) {
+    const z = await this.call<any>('POST', '/zones', { name: dot(name), kind: 'Native', nameservers: this.nameServers.map(dot) });
+    return { ref: z.id, name: undot(z.name), status: 'active', nameServers: this.nameServers };
+  }
+  async deleteZone(ref: string) { await this.call('DELETE', `/zones/${encodeURIComponent(ref)}`); }
+  private static id = (type: string, name: string, content: string) => Buffer.from(JSON.stringify([type, name, content])).toString('base64url');
+  private static parseId(id: string): [string, string, string] { return JSON.parse(Buffer.from(id, 'base64url').toString('utf8')); }
+  private wire(r: RecordInput) {
+    let c = r.content;
+    if (['CNAME', 'NS', 'MX', 'SRV'].includes(r.type)) c = dot(c);
+    if (r.type === 'TXT' && !c.startsWith('"')) c = `"${c.replace(/"/g, '\\"')}"`;
+    if (r.type === 'MX' || r.type === 'SRV') c = `${r.priority ?? 10} ${c}`;
+    return c;
+  }
+  async listRecords(zone: DnsZone) {
+    const z = await this.call<any>('GET', `/zones/${encodeURIComponent(zone.ref)}`);
+    const out: DnsRecord[] = [];
+    for (const rr of z.rrsets ?? []) {
+      if (!RECORD_TYPES.includes(rr.type)) continue;
+      for (const rec of rr.records) {
+        let content = rec.content as string, priority: number | null = null;
+        if (rr.type === 'MX' || rr.type === 'SRV') { const i = content.indexOf(' '); priority = Number(content.slice(0, i)); content = content.slice(i + 1); }
+        if (rr.type === 'TXT') content = content.replace(/^"|"$/g, '').replace(/\\"/g, '"');
+        out.push({ id: PowerDns.id(rr.type, undot(rr.name), rec.content), type: rr.type, name: undot(rr.name), content: ['CNAME', 'NS', 'MX', 'SRV'].includes(rr.type) ? undot(content) : content, ttl: rr.ttl, priority, proxied: null });
+      }
+    }
+    return out;
+  }
+  private async rrset(zone: DnsZone, name: string, type: string) {
+    const z = await this.call<any>('GET', `/zones/${encodeURIComponent(zone.ref)}`);
+    return (z.rrsets ?? []).find((x: any) => undot(x.name) === name && x.type === type) as { ttl: number; records: { content: string; disabled: boolean }[] } | undefined;
+  }
+  private async replace(zone: DnsZone, name: string, type: string, ttl: number, contents: string[]) {
+    await this.call('PATCH', `/zones/${encodeURIComponent(zone.ref)}`, { rrsets: [contents.length
+      ? { name: dot(name), type, ttl, changetype: 'REPLACE', records: contents.map((content) => ({ content, disabled: false })) }
+      : { name: dot(name), type, changetype: 'DELETE' }] });
+  }
+  async createRecord(zone: DnsZone, r: RecordInput) {
+    const cur = await this.rrset(zone, r.name, r.type);
+    const c = this.wire(r);
+    if (r.type === 'CNAME' && cur?.records.length) throw new Error('un CNAME existe déjà pour ce nom');
+    await this.replace(zone, r.name, r.type, r.ttl, [...(cur?.records.map((x) => x.content) ?? []).filter((x) => x !== c), c]);
+    return { ...r, id: PowerDns.id(r.type, r.name, c) };
+  }
+  async updateRecord(zone: DnsZone, id: string, r: RecordInput) {
+    await this.deleteRecord(zone, id);
+    return this.createRecord(zone, r);
+  }
+  async deleteRecord(zone: DnsZone, id: string) {
+    const [type, name, content] = PowerDns.parseId(id);
+    const cur = await this.rrset(zone, name, type);
+    if (!cur) return;
+    await this.replace(zone, name, type, cur.ttl, cur.records.map((x) => x.content).filter((x) => x !== content));
+  }
+}
+
+// ------------------------------------------------------------------ simulation (tests, demo)
+export class FakeDns implements DnsProvider {
+  zones = new Map<string, { zone: DnsZone; records: DnsRecord[]; settings: Record<string, string> }>();
+  purged: string[] = [];
+  private seq = 0;
+  constructor(readonly kind: 'cloudflare' | 'local' = 'cloudflare', zones: string[] = [], private valid = true) {
+    for (const n of zones) this.zones.set(`z-${n}`, { zone: { ref: `z-${n}`, name: n, status: 'active', nameServers: kind === 'cloudflare' ? ['ada.ns.cloudflare.com', 'bob.ns.cloudflare.com'] : ['ns1.gsm.test', 'ns2.gsm.test'] }, records: [], settings: { ssl: 'full', always_use_https: 'off', min_tls_version: '1.0', security_level: 'medium', browser_check: 'on', automatic_https_rewrites: 'off' } });
+  }
+  async verify() { return this.valid ? { ok: true, detail: 'jeton active (simulation)' } : { ok: false, detail: 'Cloudflare : Invalid API Token' }; }
+  async listZones() { return [...this.zones.values()].map((z) => z.zone); }
+  async createZone(name: string) { const z = { ref: `z-${name}`, name, status: 'active', nameServers: ['ns1.gsm.test', 'ns2.gsm.test'] }; this.zones.set(z.ref, { zone: z, records: [], settings: {} }); return z; }
+  async deleteZone(ref: string) { this.zones.delete(ref); }
+  private z(zone: DnsZone) { const x = this.zones.get(zone.ref); if (!x) throw new Error('zone inconnue'); return x; }
+  async listRecords(zone: DnsZone) { return [...this.z(zone).records]; }
+  async createRecord(zone: DnsZone, r: RecordInput) { const rec = { ...r, id: `r${++this.seq}` }; this.z(zone).records.push(rec); return rec; }
+  async updateRecord(zone: DnsZone, id: string, r: RecordInput) { const x = this.z(zone); const i = x.records.findIndex((y) => y.id === id); if (i < 0) throw new Error('enregistrement inconnu'); x.records[i] = { ...r, id }; return x.records[i]; }
+  async deleteRecord(zone: DnsZone, id: string) { const x = this.z(zone); x.records = x.records.filter((y) => y.id !== id); }
+  async getSettings(zone: DnsZone) { return { ...this.z(zone).settings }; }
+  async setSetting(zone: DnsZone, s: CfSetting, v: string) { this.z(zone).settings[s] = v; }
+  async purgeCache(zone: DnsZone) { this.purged.push(zone.name); }
+}

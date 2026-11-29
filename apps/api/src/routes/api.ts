@@ -11,6 +11,7 @@ import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
+import { beforeHook } from '../services/modules.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -80,7 +81,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       if (!req.actor) throw new HttpError(401, 'Jeton d\'API invalide ou expiré');
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
       if (/^\/api\/(auth\/|me\/(password|2fa|tokens)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
-      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
       if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'Ce jeton est en lecture seule');
       await gateFeature(req);
       return;
@@ -323,6 +324,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!pack) throw new HttpError(422, 'Technologie inconnue');
     if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
     if (!isStaff(a)) { if (b.mode === 'git') await requireFeature(db, b.client_id, 'git'); if (b.app) await requireFeature(db, b.client_id, 'wordpress'); }
+    await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
     if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
     if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
     const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];

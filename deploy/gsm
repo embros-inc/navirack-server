@@ -17,6 +17,7 @@ ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 dc() {
   if [ "${GSM_MAIL:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
   if [ "${GSM_MARIADB:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
+  if [ "${GSM_DNS:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
   if [ "${GSM_COOLIFY:-0}" = 1 ] && [ -n "${GSM_DOMAIN:-}" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
   docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"
 }
@@ -95,7 +96,7 @@ cmd_update() {
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
     say "Construction de l'image $GSM_IMAGE:$target…"
     docker build -q -t "$GSM_IMAGE:$target" "$GSM_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
-    for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
+    for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
     install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
   fi
   say "Mise à jour $prev → $target"
@@ -228,6 +229,14 @@ cmd_validate() {
   n=$(docker ps --filter label=gsm.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs de sites étiquetés gsm.env" "$n" || res ATTENTION "Conteneurs de sites étiquetés gsm.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
   v=$(docker volume ls -q | grep -c '^gsm_vol_' || true); res ATTENTION "Volumes gsm_vol_<site>" "$v trouvé(s) — comparer avec les noms de volumes créés par Coolify (docker volume ls)"
   docker image inspect wordpress:cli >/dev/null 2>&1 && res OK "Image WP-CLI" "wordpress:cli présente" || res ATTENTION "Image WP-CLI" "wordpress:cli non téléchargée (docker pull wordpress:cli)"
+  if [ "${GSM_DNS:-0}" = 1 ]; then
+    docker ps --format '{{.Names}}' | grep -qx gsm-pdns && res OK "DNS du serveur (PowerDNS)" "publié sur ${GSM_DNS_IP:-?}:53" || res ÉCHEC "DNS du serveur" "conteneur gsm-pdns arrêté"
+    ns=$(sed -n 's/^GSM_NAMESERVERS=//p' "$GSM_HOME/gsm.env")
+    for n in $(printf '%s' "$ns" | tr ',' ' '); do
+      ip=$(getent hosts "$n" | awk '{print $1}' | head -1)
+      [ "$ip" = "${GSM_DNS_IP:-}" ] && res OK "Serveur de noms $n" "$ip" || res ATTENTION "Serveur de noms $n" "résout vers ${ip:-rien}, attendu ${GSM_DNS_IP:-?} (enregistrement glue chez le registraire)"
+    done
+  fi
   line ""
   line "== Réseau"
   if [ -n "${GSM_DOMAIN:-}" ]; then

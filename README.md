@@ -38,6 +38,10 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
 | Boîtes mail | Domaines de messagerie (clé DKIM générée, enregistrements DNS à copier et vérifiés : MX, SPF fusionné, DKIM, DMARC, autoconfiguration), boîtes (mot de passe, taille, suspension, espace utilisé), alias et listes de diffusion, adresse attrape-tout, suppression confirmée par l'adresse ; limites par forfait. Serveur Stalwart (option `--with-mail`) lisant les comptes dans des vues SQL via un rôle en lecture seule |
 | E-mails des sites | Identifiants SMTP par environnement injectés en variables, quotas horaire et journalier par forfait (en destinataires), blocage automatique et alerte en cas de pic, refus de l'usurpation d'expéditeur, capture hors production, journal sans contenu (30 jours), vérification SPF/DKIM/DMARC |
+| Revendeurs et marque blanche | L'équipe fait d'un client un revendeur (forfaits qu'il peut vendre, quotas de clients et de sites). Le revendeur crée ses clients, retire des fonctionnalités, change leur forfait, les suspend et se connecte « en tant que » eux (journalisé). Un client n'a jamais une fonctionnalité absente du forfait de son revendeur. Marque par revendeur ou pour la plateforme : nom, logo, couleur (contraste vérifié), contact du support, noms d'hôte du panneau ; appliquée à l'interface, à la page de connexion et aux e-mails |
+| Import de sites | Sauvegarde complète cPanel ou archive d'un site WordPress, PHP ou statique (.tar, .tar.gz, .zip), déposée par SFTP ou donnée par un lien https : extraction sûre, fichiers remplacés, base importée, WordPress rebranché sur sa nouvelle base et sa nouvelle adresse ; sauvegarde avant, restauration automatique en cas d'échec, rapport |
+| DNS | Connexion Cloudflare avec le compte de chaque client (jeton d'API vérifié, chiffré, jamais réaffiché) : zones, enregistrements (A, AAAA, CNAME, MX, TXT, CAA, SRV, NS, proxy Cloudflare), « pointer ce site vers le serveur », options de sécurité par zone (chiffrement complet ou strict, HTTPS forcé, TLS minimal, niveau de sécurité dont le mode « sous attaque », contrôle du navigateur), vidage du cache. Ou DNS faisant autorité sur le serveur (PowerDNS, option `--with-dns`) pour ceux qui ne veulent pas de Cloudflare |
+| Modules | Services séparés (n'importe quel langage) installés par le super-admin depuis leur adresse : événements signés, contrôles avant création de site, déploiement ou écriture de fichier (refus possible ; mode d'échec « laisser passer » ou « refuser »), compte de service pour l'API, lien vers leurs écrans. Exemple fourni : `modules/upload-guard` (refuse les portes dérobées PHP). Voir `modules/README.md` |
 | Navigation | Recherche rapide Ctrl+K / ⌘K (sites, environnements, domaines, clients, pages ; sans accents, au clavier), interface adaptée au téléphone, mises à jour en direct |
 | IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
 
@@ -99,12 +103,14 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 #           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker  --security-updates
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 #           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
+#           --with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]   (DNS du serveur, PowerDNS)
 ```
 
 - **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
 - **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/gsm_deploy`, puis `gh repo deploy-key add gsm_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
 - **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Coolify vise Linux).
 - **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
+- **DNS du serveur** (option) : `--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci` ajoute PowerDNS, publié sur le port 53 de l'adresse publique seulement (`--dns-ip`, détectée sinon). Les deux noms doivent pointer vers ce serveur (enregistrements « glue » chez le registraire). Sans cette option, la page DNS propose Cloudflare seulement.
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé.
 - **À côté de Coolify** : projet, réseau et ports séparés (aucun usage de 80/443/8000). Avec `--domain`, le panneau rejoint le proxy de Coolify et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
@@ -230,6 +236,9 @@ Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Co
 15. **Terminal web** : passerelle ContainerSSH joignable depuis le conteneur du panneau, webhooks `pubkey` et `config` pour les utilisateurs `t-<session>`, images d'outils `gsm/tools-<techno>:<version>`.
 16. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
 17. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+18. **DNS** : appels Cloudflare (zones, enregistrements, réglages `PATCH /zones/{id}/settings/{réglage}` vérifiés sur la documentation officielle le 29/11/2026) à essayer avec un vrai jeton ; PowerDNS : nom de l'image, variable `PDNS_AUTH_API_KEY`, publication du port 53 à côté d'un résolveur local.
+19. **Import cPanel** : extraction et détection testées sur des archives construites ici ; à valider sur une vraie sauvegarde complète cPanel (arborescence `homedir/`, `mysql/`).
+20. **Modules** : appels du panneau vers un module sur le réseau `gsm` (nom du conteneur comme adresse).
 
 ## Sécurité
 

@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Network, ExternalLink, Puzzle, Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -30,6 +30,9 @@ const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const ResellerPage = page(() => import('./pages/Reseller'), 'ResellerPage');
+const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
+const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
+const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
@@ -56,6 +59,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
+  const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
@@ -79,6 +83,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
+ {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
@@ -97,6 +102,8 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             <NavLink to="/compliance" className={link}><Scale className={ICON} />Conformité</NavLink>
             <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
+            <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
+            {modMenu.data?.map((m: any) => <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className={link({ isActive: false })}><ExternalLink className={ICON} />{m.label}</a>)}
           </nav>
         </>
       )}
@@ -183,6 +190,9 @@ function App() {
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/reseller" element={<ResellerPage />} />
+ <Route path="/dns" element={<DnsPage />} />
+              <Route path="/dns/:id" element={<DnsZonePage />} />
+              <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />

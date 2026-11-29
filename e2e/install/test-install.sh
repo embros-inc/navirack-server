@@ -26,12 +26,13 @@ if command -v go >/dev/null 2>&1; then (cd "$ROOT/agent" && CGO_ENABLED=0 go bui
 step "1. Installation neuve (version 0.1.0, Coolify présent)"
 mkdir -p $T/etc && printf 'ID=debian\nVERSION_ID="13"\n' > $T/etc/os-release
 printf '#!/bin/sh\necho "$@" >> %s/apt-calls\n' "$T" > $T/bin/apt-get && chmod +x $T/bin/apt-get
-GSM_ETC=$T/etc FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci --security-updates; rc=$?
+GSM_ETC=$T/etc FAKE_COOLIFY=1 install --version 0.1.0 --admin-email ops@exemple.ci --security-updates --with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci --dns-ip 203.0.113.10; rc=$?
 check "install.sh se termine sans erreur" "[ $rc = 0 ]"
 check "agent serveur extrait de l'image : binaire, réglages privés (600) avec le jeton du panneau, service systemd" "[ -x $GSM_AGENT_BIN ] && $GSM_AGENT_BIN -version | grep -q '^[0-9]' && [ \"\$(stat -c %a $GSM_DATA/agent.env)\" = 600 ] && grep -q \"^AGENT_TOKEN=\$(sed -n 's/^AGENT_TOKEN=//p' $GSM_DATA/secrets.env)\$\" $GSM_DATA/agent.env && grep -q 'ExecStart=$GSM_AGENT_BIN' $GSM_SYSTEMD_DIR/gsm-agent.service"
 check "agent non démarré (pas de systemd ici) : le panneau reste en simulation" "! grep -q '^AGENT_SOCKET=' $GSM_HOME/gsm.env && grep -q '\"agent\": false' $GSM_DATA/install.json"
 check "base MariaDB partagée prévue pour les sites" "grep -q 'stack.mariadb.yml' $FAKE_STATE/calls && grep -q 'GSM_MARIADB=1' $GSM_HOME/stack.env && grep -q '^MARIADB_ROOT_PASSWORD=' $GSM_DATA/secrets.env"
 check "lancé depuis le dépôt : image construite sur le serveur, source retenue pour les mises à jour" "grep -q 'docker build -q -t gsm-local:0.1.0' $FAKE_STATE/calls && grep -q 'GSM_IMAGE=gsm-local' $GSM_HOME/stack.env && grep -q 'GSM_SOURCE_DIR=$ROOT' $GSM_HOME/stack.env"
+check "DNS du serveur : PowerDNS publié sur l'adresse publique seulement, clé d'API secrète, serveurs de noms transmis au panneau" "grep -q 'stack.dns.yml' $FAKE_STATE/calls && grep -q 'GSM_DNS_IP=203.0.113.10' $GSM_HOME/stack.env && grep -q '^PDNS_API_KEY=' $GSM_DATA/secrets.env && grep -q 'GSM_NAMESERVERS=ns1.exemple.ci,ns2.exemple.ci' $GSM_HOME/gsm.env && grep -q 'DNS_TARGET=203.0.113.10' $GSM_HOME/gsm.env && grep -q '\"dns\": true' $GSM_DATA/install.json"
 check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
 check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"

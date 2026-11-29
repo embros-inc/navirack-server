@@ -8,7 +8,9 @@ import { posix } from 'node:path';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
+import { createHash } from 'node:crypto';
 import { audit, HttpError } from '../lib/core.js';
+import { beforeHook } from '../services/modules.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -30,6 +32,10 @@ const isText = (b: Buffer) => !b.subarray(0, 8000).includes(0);
 
 export function registerFiles(app: FastifyInstance, ctx: Ctx) {
   const { db, agent } = ctx;
+  // Security modules see what is about to be written (content up to 1 MB) and may refuse it.
+  const fileHook = (env: any, path: string, data: Buffer, actorId: number) => beforeHook(ctx, 'before:file.write', {
+    environment_id: env.id, client_id: env.client_id, path, size: data.length, sha256: createHash('sha256').update(data).digest('hex'),
+    content_base64: data.length <= 1024 * 1024 ? data.toString('base64') : null, actor_id: actorId });
 
   /** Agent errors become 404/422 instead of 500. */
   async function run<T>(fn: () => Promise<T>): Promise<T> {
@@ -78,6 +84,7 @@ export function registerFiles(app: FastifyInstance, ctx: Ctx) {
     if (st?.type === 'dir') throw new HttpError(422, `${b.path} est un dossier`);
     // Optimistic lock: refuse to overwrite a file changed by someone else (SFTP, deploy) since it was opened.
     if (st && b.expectedMtime && st.mtime !== b.expectedMtime) throw new HttpError(409, 'Le fichier a été modifié entre-temps (SFTP, déploiement ou autre utilisateur). Rechargez-le avant d\'enregistrer.');
+    await fileHook(env, b.path, Buffer.from(b.content, 'utf8'), a.id);
     await run(() => agent.fsWrite(env.slug, b.path, Buffer.from(b.content, 'utf8')));
     await log(a, env, st ? 'edit' : 'create', { path: b.path, bytes: Buffer.byteLength(b.content) }, req.ip);
     return { ok: true, ...(await agent.fsStat(env.slug, b.path)) };
@@ -118,6 +125,7 @@ export function registerFiles(app: FastifyInstance, ctx: Ctx) {
     const st = await run(() => agent.fsStat(env.slug, path));
     if (st && !b.overwrite) throw new HttpError(409, `${b.name} existe déjà`);
     if (st?.type === 'dir') throw new HttpError(422, `${path} est un dossier`);
+    await fileHook(env, path, data, a.id);
     await run(() => agent.fsWrite(env.slug, path, data));
     await log(a, env, 'upload', { path, bytes: data.length }, req.ip);
     return { ok: true, path };

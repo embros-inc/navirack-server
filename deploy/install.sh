@@ -6,6 +6,7 @@
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
+#                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
 #                      [--security-updates]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
@@ -16,7 +17,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP=
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -39,11 +40,14 @@ while [ $# -gt 0 ]; do
     --with-mail) WITH_MAIL=1 ;;
     --no-mariadb) WITH_MARIADB=0 ;;
     --with-antivirus) WITH_AV=1 ;;
+    --with-dns) WITH_DNS=1 ;;
+    --nameservers) NAMESERVERS=$2; shift ;;
+    --dns-ip) DNS_IP=$2; shift ;;
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -135,6 +139,15 @@ if [ "$EXISTING" = 1 ]; then
   [ "$PORT" = 8090 ] && [ -n "$prev_port" ] && PORT=$prev_port
   [ -z "$DOMAIN" ] && DOMAIN=$prev_domain
   grep -q '"mariadb": *false' "$GSM_DATA/install.json" && WITH_MARIADB=0
+  grep -q '"dns": *true' "$GSM_DATA/install.json" && WITH_DNS=1
+  [ -z "$NAMESERVERS" ] && NAMESERVERS=$(sed -n 's/.*"nameservers": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
+  [ -z "$DNS_IP" ] && DNS_IP=$(sed -n 's/.*"dns_ip": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
+fi
+if [ "$WITH_DNS" = 1 ]; then
+  [ -n "$NAMESERVERS" ] || die "--with-dns demande --nameservers ns1.exemple.ci,ns2.exemple.ci (noms qui pointent vers ce serveur)"
+  [ -n "$DNS_IP" ] || DNS_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$DNS_IP" ] || die "adresse publique introuvable : précisez --dns-ip"
+  port_busy 53 && warn "Le port 53 est déjà ouvert sur une adresse de ce serveur (souvent le résolveur local) : le DNS sera publié sur $DNS_IP uniquement."
 fi
 if [ -f "$GSM_HOME/stack.env" ]; then die "GSM est déjà installé dans $GSM_HOME. Utilisez « gsm update » ou « gsm uninstall »."; fi
 port_busy "$PORT" && die "le port $PORT est déjà utilisé. Choisissez-en un autre : --port 8091"
@@ -153,7 +166,7 @@ fi
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml mail-directory.sql gsm; do
+for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql gsm; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
@@ -174,6 +187,7 @@ MAIL_RO_PASSWORD=$(rand 32)
 AGENT_TOKEN=$(rand 48)
 AGENT_REPO_PASSWORD=$(rand 40)
 MARIADB_ROOT_PASSWORD=$(rand 32)
+PDNS_API_KEY=$(rand 40)
 EOF
   umask 022
 fi
@@ -186,6 +200,8 @@ GSM_IMAGE=$GSM_IMAGE
 GSM_SOURCE_DIR=$( [ "$BUILD" = 1 ] && echo "$SRC_DIR" )
 GSM_VERSION=$VERSION
 GSM_MARIADB=$WITH_MARIADB
+GSM_DNS=$WITH_DNS
+GSM_DNS_IP=$DNS_IP
 GSM_PORT=$PORT
 GSM_BIND=$BIND
 GSM_DOMAIN=$DOMAIN
@@ -193,7 +209,7 @@ GSM_COOLIFY=$COOLIFY
 GSM_MAIL=$WITH_MAIL
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
-for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD; do   # added by later versions
+for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD PDNS_API_KEY; do   # added by later versions
   grep -q "^$k=" "$GSM_DATA/secrets.env" || echo "$k=$(rand 40)" >> "$GSM_DATA/secrets.env"
 done
 # Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
@@ -204,7 +220,7 @@ COOLIFY_URL=$COOLIFY_URL
 COOLIFY_TOKEN=$COOLIFY_TOKEN
 SMTP_URL=
 MAIL_FROM=
-DNS_TARGET=
+DNS_TARGET=$( [ -n "$DNS_IP" ] && echo "$DNS_IP" )
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
 
@@ -219,6 +235,7 @@ else
 fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
        if [ "$WITH_MARIADB" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
+       if [ "$WITH_DNS" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
        if [ "$COOLIFY" = 1 ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
 if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
@@ -278,6 +295,12 @@ install_agent
 sed -i '/^AGENT_SOCKET=/d' "$GSM_HOME/gsm.env"
 [ "$AGENT_OK" = 1 ] && echo "AGENT_SOCKET=/run/gsm/agent.sock" >> "$GSM_HOME/gsm.env"
 [ "$WITH_MARIADB" = 1 ] && mkdir -p "$GSM_DATA/mariadb"
+# Local DNS: the panel reaches its API on the gsm network; the name servers are shown to clients.
+sed -i '/^PDNS_URL=/d; /^GSM_NAMESERVERS=/d' "$GSM_HOME/gsm.env"
+if [ "$WITH_DNS" = 1 ]; then
+  mkdir -p "$GSM_DATA/pdns"
+  printf 'PDNS_URL=http://gsm-pdns:8081\nGSM_NAMESERVERS=%s\n' "$NAMESERVERS" >> "$GSM_HOME/gsm.env"
+fi
 dc up -d
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « gsm start »."; }
@@ -313,7 +336,8 @@ cat > "$GSM_DATA/install.json" <<EOF
 { "version": "$appv", "schema": ${schema:-0}, "installed_at": "${first:-$(date -u +%FT%TZ)}", "updated_at": "$(date -u +%FT%TZ)",
   "port": $PORT, "domain": "$DOMAIN", "coolify": $([ "$COOLIFY" = 1 ] && echo true || echo false), "home": "$GSM_HOME",
   "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME",
-  "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false) }
+  "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false),
+  "dns": $([ "$WITH_DNS" = 1 ] && echo true || echo false), "nameservers": "$NAMESERVERS", "dns_ip": "$DNS_IP" }
 EOF
 
 say ""

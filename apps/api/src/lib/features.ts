@@ -14,6 +14,7 @@ export const FEATURES = {
   web_rules: 'Règles web (redirections, protection)',
   api_tokens: "Jetons d'API",
   webhooks: 'Webhooks sortants',
+  dns: 'Gestion DNS (Cloudflare ou DNS du serveur)',
 } as const;
 export type Feature = keyof typeof FEATURES;
 export const FEATURE_KEYS = Object.keys(FEATURES) as Feature[];
@@ -29,6 +30,7 @@ const RULES: [RegExp, string | null, Feature][] = [
   [/^\/api\/environments\/\d+\/sync/, null, 'sync'],
   [/^\/api\/environments\/\d+\/web-rules/, 'PUT', 'web_rules'],
   [/^\/api\/me\/tokens/, 'POST', 'api_tokens'],
+  [/^\/api\/dns(\/|$)/, null, 'dns'],
 ];
 
 /** Feature needed by a request, judged on its method and path (body-dependent cases are checked in the routes). */

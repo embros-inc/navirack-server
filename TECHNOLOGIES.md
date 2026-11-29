@@ -56,6 +56,8 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | Technologie | Version | Rôle |
 |---|---|---|
 | PostgreSQL | 17 (image `postgres:17-alpine`) | Base du panneau, réglée pour la légèreté (192 Mo au plus) |
+| PowerDNS Authoritative | 4.9 (image `powerdns/pdns-auth-49`, [P-1]) | DNS faisant autorité sur le serveur, option `--with-dns` ; piloté par son API HTTP |
+| API Cloudflare | v4 | DNS et réglages de sécurité des zones, avec le jeton de chaque client |
 | MariaDB | 11.4 (image `mariadb:11.4`) | Bases des sites (une base et un utilisateur par environnement), 512 Mo au plus, désactivable (`--no-mariadb`) |
 | Vues SQL + rôle en lecture seule | — | Annuaire des boîtes mail lu par Stalwart (`deploy/mail-directory.sql`) |
 

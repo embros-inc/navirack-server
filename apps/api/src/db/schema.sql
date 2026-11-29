@@ -741,3 +741,49 @@ CREATE TABLE IF NOT EXISTS site_imports (
   finished_at      TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS site_imports_env ON site_imports (environment_id, created_at DESC);
+
+-- v18: modules. A module is a separate service (any language, usually a container next to the panel):
+-- it receives the platform events (signed), may veto some actions before they happen (before-hooks),
+-- may call the API with its own service account, and may add a link to its own screens.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_service BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS modules (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  version       TEXT NOT NULL,
+  description   TEXT,
+  base_url      TEXT NOT NULL,
+  manifest      JSONB NOT NULL,
+  enabled       BOOLEAN NOT NULL DEFAULT FALSE,
+  fail_mode     TEXT NOT NULL DEFAULT 'open' CHECK (fail_mode IN ('open','closed')),
+  secret_enc    TEXT NOT NULL,
+  webhook_id    INTEGER REFERENCES webhooks(id) ON DELETE SET NULL,
+  user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  last_error    TEXT,
+  last_error_at TIMESTAMPTZ,
+  installed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- v19: DNS. Cloudflare accounts connected by each client (or the platform) with an API token, and zones
+-- managed either on Cloudflare or on the local authoritative DNS (PowerDNS). Records stay at the provider.
+CREATE TABLE IF NOT EXISTS dns_accounts (
+  id                SERIAL PRIMARY KEY,
+  client_id         INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  provider          TEXT NOT NULL CHECK (provider IN ('cloudflare')),
+  label             TEXT NOT NULL,
+  credentials_enc   TEXT NOT NULL,
+  last_check_ok     BOOLEAN,
+  last_check_detail TEXT,
+  created_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS dns_zones (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  provider     TEXT NOT NULL CHECK (provider IN ('cloudflare','local')),
+  account_id   INTEGER REFERENCES dns_accounts(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL UNIQUE,
+  provider_ref TEXT NOT NULL,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((provider = 'cloudflare') = (account_id IS NOT NULL))
+);

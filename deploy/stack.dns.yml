@@ -1,0 +1,19 @@
+# Local authoritative DNS (PowerDNS), installed with --with-dns. Serves the zones created in the panel
+# (page DNS) for clients who do not use Cloudflare; their domains' NS records point to GSM_NAMESERVERS.
+# Port 53 is published on the server's public address only (GSM_DNS_IP), so a local resolver listening
+# on 127.0.0.53 (systemd-resolved) is left alone. The HTTP API (8081) stays on the gsm network.
+# [P-1] Image name and its environment variables to confirm on a real server.
+services:
+  pdns:
+    image: powerdns/pdns-auth-49:latest
+    container_name: gsm-pdns
+    restart: unless-stopped
+    environment:
+      PDNS_AUTH_API_KEY: ${PDNS_API_KEY}
+    volumes:
+      - ${GSM_DATA}/pdns:/var/lib/powerdns
+    ports:
+      - "${GSM_DNS_IP}:53:53/udp"
+      - "${GSM_DNS_IP}:53:53/tcp"
+    mem_limit: 128m
+    networks: [gsm]

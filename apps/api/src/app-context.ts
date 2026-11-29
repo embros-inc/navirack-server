@@ -24,6 +24,10 @@ export interface Ctx {
   pollMs: number;
   /** SSH gateway reached by the web terminal (ContainerSSH, or the development demo gateway). */
   terminalTarget?: { host: string; port: number; fingerprint?: string } | null;
+  /** DNS providers: a Cloudflare client per account token, and the local PowerDNS when configured. */
+  dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
+  /** HTTP client for module before-hooks (tests inject one). */
+  moduleFetch?: typeof fetch;
 }
 
 export type Role = 'superadmin' | 'technician' | 'client';
@@ -33,6 +37,8 @@ export interface Actor {
   impersonatorId: number | null; ip: string | null; totp?: boolean;
   /** Set when the request is authenticated with a personal API token. */
   token?: { id: number; readOnly: boolean };
+  /** Service account of a module (API token only, never a panel session). */
+  service?: boolean;
 }
 
 export const PERMISSIONS = [
