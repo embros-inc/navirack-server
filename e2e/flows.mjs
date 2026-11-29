@@ -353,26 +353,12 @@ try {
   await page.click('button:has-text("Importer")'); await toast('Import lancé');
   await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
-  step = 'reseller';
-  { const rc = await (await page.request.post(B + '/api/clients', { data: { name: 'Agence Digitale Yao', plan_id: 1, owner: { name: 'Yao Agence', email: 'yao@agence.ci' } } })).json();
-    await page.goto(B + `/clients/${rc.client.id}`); await page.check('text=Ce client peut revendre');
-    await page.locator('section[aria-labelledby=rs-h] fieldset input').first().check(); await page.fill('#rs-c', '5');
-    await page.click('section[aria-labelledby=rs-h] button:has-text("Enregistrer")'); await toast('Réglages revendeur enregistrés'); await shot('reseller-settings');
-    const ctxR = await browser.newContext({ viewport: { width: 1400, height: 900 } }); const r = await ctxR.newPage();
-    r.on('pageerror', (e) => issues.push(`[${step}] JS ${e.message}`)); r.on('dialog', (d) => d.accept(d.type() === 'prompt' ? 'Motif de test' : undefined));
-    await r.goto(B + '/login'); await r.fill('#email', 'yao@agence.ci'); await r.fill('#pw', rc.initialPassword); await r.click('button:has-text("Se connecter")'); await r.waitForSelector('main');
-    await r.click('a:has-text("Espace revendeur")'); await r.waitForSelector('h1:has-text("Espace revendeur")');
-    await r.click('button:has-text("Nouveau client")'); await r.fill('#rc-name', 'Pressing Akwaba'); await r.selectOption('#rc-plan', { index: 1 });
-    await r.fill('#rc-on', 'Akissi'); await r.fill('#rc-oe', 'akissi@akwaba.ci'); await r.uncheck('.fixed label:has-text("Accès SSH") >> input');
-    await r.click('.fixed button:has-text("Créer")'); await r.waitForSelector('text=Mot de passe initial'); await r.waitForSelector('td:has-text("sans Accès SSH")');
-    await r.fill('#br-name', 'Yao Cloud'); await r.fill('#br-color', '#fde047'); await r.click('button:has-text("Enregistrer la marque")'); await r.waitForSelector('text=trop claire');
-    await r.fill('#br-color', '#7c2d12'); await r.fill('#br-mail', 'support@yao.ci'); await r.click('button:has-text("Enregistrer la marque")');
-    await r.waitForSelector('text=Marque enregistrée'); await r.waitForSelector('aside >> text=Yao Cloud'); await r.screenshot({ path: '/home/claude/e2e/flow-reseller.png', fullPage: true });
-    await r.click('tr:has-text("Pressing Akwaba") >> button:has-text("Se connecter en tant que")'); await r.waitForSelector('text=Vous agissez en tant que');
-    await r.waitForSelector('aside >> text=Yao Cloud'); if (await r.locator('a:has-text("Espace revendeur")').count()) throw new Error('reseller console shown while connected as client');
-    await r.click('button:has-text("Revenir à mon compte")'); await r.waitForURL('**/reseller'); await r.waitForSelector('h1:has-text("Espace revendeur")');
-    await ctxR.close(); }
-  ok('revendeur : activé par la plateforme, crée un client sans SSH, marque appliquée (couleur trop claire refusée), connexion en tant que client puis retour');
+  // Private "Hébergeurs" module (resellers, white label): its flow lives in the module (gsm-pro/e2e), run only when
+  // the panel under test has the module and a test licence.
+  if (process.env.GSM_PRO_E2E) {
+    const { resellerFlow } = await import(process.env.GSM_PRO_E2E);
+    await resellerFlow({ page, browser, B, toast, shot, issues, ok, setStep: (s) => { step = s; } });
+  }
   step = 'modules';
   { const { createModule } = await import('../modules/upload-guard/server.mjs');
     let mod = createModule('x'); await new Promise((r) => mod.listen(8099, '127.0.0.1', r));

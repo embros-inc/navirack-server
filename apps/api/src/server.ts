@@ -15,8 +15,7 @@ import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
-import { registerResellers } from './routes/resellers.js';
-import { registerProvisioning } from './routes/provisioning.js';
+import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
@@ -81,6 +80,8 @@ export interface BuildOptions {
   dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
   terminalDemo?: boolean;
+  /** Extension module discovery and licence keys (tests point to a built module and a throwaway key). */
+  extensions?: ExtensionOptions;
 }
 
 /** Master (impersonation) account used by the panel to read and fill hosted mailboxes. [P-1] */
@@ -171,12 +172,10 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWordpress(app, ctx);
   registerServer(app, ctx);
   registerTokens(app, ctx);
-  registerProvisioning(app, ctx);
   registerAnnouncements(app, ctx);
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
-  registerResellers(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
@@ -184,6 +183,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServices(app, ctx);
   registerExports(app, ctx);
   registerMcp(app, ctx);
+  // Private modules (e.g. "Hébergeurs"): loaded only when present and licensed; the core works the same without.
+  ctx.extensions = await setupExtensions(app, ctx, opts.extensions);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

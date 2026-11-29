@@ -2,6 +2,8 @@
  * Maintenance commands run inside the panel container by the `gsm` script (no HTTP session needed):
  *   node dist/cli.js platform-backup [--wait]     queue a platform-wide backup (the running panel's worker executes it)
  *   node dist/cli.js restore-platform-sites       restore every site of the latest complete platform backup
+ *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
+ *   node dist/cli.js licence-status               state of the installed licence
  * Output: one JSON line, exit code 0 on success.
  */
 import type { Db } from './db/index.js';
@@ -25,6 +27,18 @@ export async function restorePlatformSites(db: Db) {
   return { platformBackupId: p.id as number, platformRestoreId: pr.id as number, sites: items.length };
 }
 
+async function readStdin(max = 16 * 1024): Promise<string> {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const c of process.stdin) { n += (c as Buffer).length; if (n > max) throw new Error('fichier de licence trop volumineux'); chunks.push(c as Buffer); }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+const licenceSummary = (s: import('./extensions/licence.js').LicenceStatus) => ({
+  state: s.state, message: s.message, error: s.error ?? null, servers_used: s.servers_used, grace_until: s.grace_until,
+  licence: s.licence ? { id: s.licence.id, licensee: s.licence.licensee, edition: s.licence.edition, max_servers: s.licence.max_servers, features: s.licence.features, expires_at: s.licence.expires_at } : null,
+});
+
 if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) {
   const { loadConfig } = await import('./lib/core.js');
   const { openDb, migrate } = await import('./db/index.js');
@@ -43,10 +57,26 @@ if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) 
       }
       console.log(JSON.stringify({ ok: !['failed'].includes(status), id, status }));
       process.exitCode = status === 'failed' ? 1 : 0;
+    } else if (cmd === 'licence-install' || cmd === 'licence-status') {
+      const { LicenceManager } = await import('./extensions/licence.js');
+      const { LICENCE_PUBLIC_KEYS } = await import('./extensions/licence-keys.js');
+      const { audit } = await import('./lib/core.js');
+      const m = new LicenceManager(db, LICENCE_PUBLIC_KEYS);
+      if (cmd === 'licence-install') {
+        const r = await m.install(await readStdin());
+        if (!r.ok) { console.log(JSON.stringify({ ok: false, error: r.error })); process.exitCode = 1; }
+        else {
+          const l = r.status.licence!;
+          await audit(db, { action: 'licence.installed', details: { id: l.id, licensee: l.licensee, edition: l.edition, max_servers: l.max_servers, expires_at: l.expires_at, via: 'cli' } });
+          console.log(JSON.stringify({ ok: true, ...licenceSummary(r.status) }));
+        }
+      } else {
+        console.log(JSON.stringify({ ok: true, ...licenceSummary(await m.status()) }));
+      }
     } else if (cmd === 'restore-platform-sites') {
       console.log(JSON.stringify({ ok: true, ...(await restorePlatformSites(db)) }));
     } else {
-      console.error('commandes : platform-backup [--wait] | restore-platform-sites');
+      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status');
       process.exitCode = 2;
     }
   } catch (e) {

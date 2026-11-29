@@ -18,6 +18,7 @@ dc() {
   if [ "${GSM_MAIL:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; fi
   if [ "${GSM_MARIADB:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
   if [ "${GSM_DNS:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
+  if [ "${GSM_PRO:-0}" = 1 ]; then set -- -f "$GSM_HOME/stack.pro.yml" "$@"; fi   # private module mounted read-only
   if [ -n "${GSM_DOMAIN:-}" ] && { [ "${GSM_PROXY:-}" = coolify ] || { [ -z "${GSM_PROXY:-}" ] && [ "${GSM_COOLIFY:-0}" = 1 ]; }; }; then
     set -- -f "$GSM_HOME/stack.coolify.yml" "$@"   # panel published by Coolify's proxy (interconnection)
   fi
@@ -120,7 +121,7 @@ cmd_update() {
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
     say "Construction de l'image $GSM_IMAGE:$target…"
     docker build -q -t "$GSM_IMAGE:$target" "$GSM_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
-    for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
+    for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
     install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
   fi
   say "Mise à jour $prev → $target"
@@ -429,6 +430,71 @@ cmd_doctor() {
   df -h "$GSM_DATA" 2>/dev/null | awk 'NR==2 {print "Disque (données) : " $4 " libres"}'
 }
 
+# ------------------------------------------------------------------ module Hébergeurs et licence
+json_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9][0-9]*\).*/\1/p" | head -n 1; }   # number
+json_str() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p" | head -n 1; }          # string (no quotes inside)
+
+cmd_licence() {
+  case "${1:-status}" in
+    install)
+      f=${2:-}; [ -n "$f" ] || die "usage : gsm licence install <fichier>"
+      [ -r "$f" ] || die "fichier illisible : $f"
+      [ "$(wc -c < "$f")" -le 16384 ] || die "fichier de licence trop volumineux"
+      # Read on stdin by the panel: the licence never appears on a command line or in the environment.
+      out=$(dc exec -T gsm node apps/api/dist/cli.js licence-install < "$f" 2>&1) || true
+      case "$out" in
+        *'"ok":true'*) ok "Licence installée : $(json_str "$out" licensee), $(json_field "$out" max_servers) serveur(s), échéance $(json_str "$out" expires_at)." ;;
+        *) die "licence refusée : $(json_str "$out" error)" ;;
+      esac
+      if [ "${GSM_PRO:-0}" = 1 ]; then
+        say "Redémarrage du panneau pour charger le module (les sites ne sont pas interrompus)…"
+        dc restart gsm >/dev/null
+        if wait_healthy 90; then ok "Module Hébergeurs actif."; else die "le panneau ne redémarre pas : gsm logs gsm"; fi
+      else
+        warn "Module Hébergeurs absent de ce serveur : gsm pro install <archive> pour l'ajouter."
+      fi ;;
+    status)
+      out=$(dc exec -T gsm node apps/api/dist/cli.js licence-status 2>&1) || die "$out"
+      st=$(json_str "$out" state)
+      case "$st" in
+        none) say "Aucune licence installée (édition libre)." ;;
+        valid) ok "Licence valide : $(json_str "$out" licensee), $(json_field "$out" servers_used)/$(json_field "$out" max_servers) serveur(s), échéance $(json_str "$out" expires_at)." ;;
+        *) warn "Licence : $st — $(json_str "$out" message)" ;;
+      esac
+      say "Module : $([ "${GSM_PRO:-0}" = 1 ] && echo "installé (${GSM_PRO_HOST_DIR:-/opt/gsm-pro})" || echo absent)" ;;
+    *) die "usage : gsm licence [status|install <fichier>]" ;;
+  esac
+}
+
+cmd_pro() {
+  dest=${GSM_PRO_HOST_DIR:-/opt/gsm-pro}
+  case "${1:-}" in
+    install)
+      src=${2:-}; [ -n "$src" ] && [ -e "$src" ] || die "usage : gsm pro install <gsm-pro-x.y.z.tar.gz|dossier>"
+      [ "$(id -u)" = 0 ] || die "à lancer en root (le module appartient à root, en lecture seule pour le panneau)"
+      [ -f "$GSM_HOME/stack.pro.yml" ] || die "$GSM_HOME/stack.pro.yml absent : mettez d'abord GSM à jour (gsm update)"
+      tmp="$dest.new"; rm -rf "$tmp"; mkdir -p "$tmp"
+      if [ -d "$src" ]; then cp -R "$src/." "$tmp/"; else tar -xzf "$src" -C "$tmp" --no-same-owner --no-same-permissions || { rm -rf "$tmp"; die "archive illisible"; }; fi
+      if [ ! -f "$tmp/package.json" ]; then for d in "$tmp"/*/; do if [ -f "${d}package.json" ]; then mv "$d" "$tmp.x"; rm -rf "$tmp"; mv "$tmp.x" "$tmp"; break; fi; done; fi
+      if ! grep -q '"gsm"' "$tmp/package.json" 2>/dev/null || [ ! -f "$tmp/dist/server/index.js" ]; then rm -rf "$tmp"; die "$src n'est pas un module GSM construit"; fi
+      chown -R 0:0 "$tmp"; chmod -R u+rwX,go+rX,go-w "$tmp"
+      rm -rf "$dest.old"; if [ -d "$dest" ]; then mv "$dest" "$dest.old"; fi; mv "$tmp" "$dest"
+      set_env GSM_PRO 1; set_env GSM_PRO_HOST_DIR "$dest"; GSM_PRO=1
+      dc up -d gsm >/dev/null
+      if wait_healthy 90; then rm -rf "$dest.old"; ok "Module installé dans $dest. État de la licence : gsm licence status"
+      else
+        warn "le panneau ne démarre pas avec ce module : retour à la version précédente."
+        rm -rf "$dest"; if [ -d "$dest.old" ]; then mv "$dest.old" "$dest"; else set_env GSM_PRO 0; GSM_PRO=0; fi
+        dc up -d gsm >/dev/null; die "module refusé (gsm logs gsm)"
+      fi ;;
+    remove)
+      set_env GSM_PRO 0; GSM_PRO=0
+      dc up -d gsm >/dev/null; wait_healthy 90 || true
+      rm -rf "$dest"; ok "Module retiré : le panneau fonctionne en édition libre (données des revendeurs conservées en base)." ;;
+    *) die "usage : gsm pro install <archive|dossier> | gsm pro remove" ;;
+  esac
+}
+
 case "${1:-help}" in
   status) cmd_status ;;
   logs) shift; dc logs --tail 200 "$@" ;;
@@ -445,6 +511,8 @@ case "${1:-help}" in
   tools-build) shift; cmd_tools_build "$@" ;;
   waf-setup) cmd_waf_setup ;;
   proxy) shift; cmd_proxy "$@" ;;
+  licence|license) shift; cmd_licence "$@" ;;
+  pro) shift; cmd_pro "$@" ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
   *) cat <<EOF
 Usage : gsm <commande>
@@ -463,6 +531,8 @@ Usage : gsm <commande>
   proxy [status|start|restart|stop]   proxy GSM des sites (Traefik sur 80/443)
   tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
   waf-setup              pare-feu applicatif (CrowdSec AppSec, patch virtuel) pour les sites
+  licence [status|install <fichier>]   licence du module Hébergeurs (état, serveurs utilisés / autorisés, échéance)
+  pro install <archive> | pro remove   ajoute ou retire le module Hébergeurs (revendeurs, marque blanche, WHMCS)
   validate               rapport complet sur un serveur réel (moteur, proxy, agent, restic, MariaDB, DNS, Coolify s'il est là) à envoyer pour analyse
 EOF
   ;;

@@ -80,7 +80,7 @@ export const siteBody = z.object({
   }).optional(),
 });
 
-/** Creates a site and its production environment with every panel check (also used by the provisioning API). */
+/** Creates a site and its production environment with every panel check (also offered to extension modules, see extensions/types.ts). */
 export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>) {
   const { db } = ctx;
   if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();

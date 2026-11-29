@@ -4,43 +4,8 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
-import { BrandingForm } from './Reseller';
+import { ExtensionSlot } from '../extensions';
 import { ExportsPanel } from '../components/Exports';
-
-/** Staff: makes a client a reseller, with the plans it may sell and its quotas. */
-function ResellerSettings({ clientId }: { clientId: number }) {
-  const toast = useToast();
-  const q = useQuery({ queryKey: ['client-reseller', clientId], queryFn: () => get(`/clients/${clientId}/reseller`) });
-  const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
-  const [f, setF] = useState<{ enabled: boolean; max_clients: string; max_sites: string; plan_ids: number[] } | null>(null);
-  useEffect(() => { if (q.data) setF({ enabled: q.data.is_reseller, max_clients: q.data.reseller_max_clients ?? '', max_sites: q.data.reseller_max_sites ?? '', plan_ids: q.data.plan_ids }); }, [q.data]);
-  const save = useMutation({
-    mutationFn: () => api('PUT', `/clients/${clientId}/reseller`, { enabled: f!.enabled, max_clients: f!.max_clients ? Number(f!.max_clients) : null, max_sites: f!.max_sites ? Number(f!.max_sites) : null, plan_ids: f!.plan_ids }),
-    onSuccess: () => { toast('Réglages revendeur enregistrés'); queryClient.invalidateQueries({ queryKey: ['client-reseller', clientId] }); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
-  });
-  if (!f || !plans.data) return null;
-  return (
-    <section className="mt-8" aria-labelledby="rs-h">
-      <h2 id="rs-h" className="mb-2 text-sm font-semibold">Revente</h2>
-      <form className="card space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />Ce client peut revendre l'hébergement sous sa propre marque</label>
-        {f.enabled && <>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div><label className="label" htmlFor="rs-c">Clients au plus (vide : illimité)</label><input id="rs-c" type="number" min={1} className="input" value={f.max_clients} onChange={(e) => setF({ ...f, max_clients: e.target.value })} /></div>
-            <div><label className="label" htmlFor="rs-s">Sites au plus, les siens compris (vide : illimité)</label><input id="rs-s" type="number" min={1} className="input" value={f.max_sites} onChange={(e) => setF({ ...f, max_sites: e.target.value })} /></div>
-          </div>
-          <fieldset><legend className="label">Forfaits qu'il peut proposer</legend>
-            <div className="flex flex-wrap gap-3">{plans.data.map((p: any) => (
-              <label key={p.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.plan_ids.includes(p.id)} onChange={(e) => setF({ ...f, plan_ids: e.target.checked ? [...f.plan_ids, p.id] : f.plan_ids.filter((x) => x !== p.id) })} />{p.name}</label>
-            ))}</div></fieldset>
-          {q.data.clients.length > 0 && <p className="text-xs text-stone-500">{q.data.clients.length} client(s) : {q.data.clients.map((c: any) => c.name).join(', ')}</p>}
-        </>}
-        <ErrorBox error={save.error} />
-        <button className="btn-primary" disabled={save.isPending}>Enregistrer</button>
-      </form>
-    </section>
-  );
-}
 
 function ComplianceSetting() {
   const toast = useToast();
@@ -56,12 +21,6 @@ function ComplianceSetting() {
       </>}
     </section>
   );
-}
-
-function PlatformBranding() {
-  const q = useQuery({ queryKey: ['branding-platform'], queryFn: () => get('/branding/platform') });
-  if (q.isLoading) return null;
-  return <div className="mt-8"><BrandingForm initial={q.data} path="/branding/platform" /></div>;
 }
 
 export function ClientsPage() {
@@ -92,7 +51,7 @@ export function ClientsPage() {
           ))}</tbody>
         </table></div>
       )}
-      {me.role === 'superadmin' && <PlatformBranding />}
+      <ExtensionSlot name="clients.list.after" />
       {me.role === 'superadmin' && <ComplianceSetting />}
       <Modal open={open} onClose={() => setOpen(false)} title="Nouveau client">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
@@ -177,7 +136,7 @@ export function ClientPage() {
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>
       <PermissionsModal user={permFor} sites={clientSites} clientId={id} onClose={() => setPermFor(null)} />
-      {isStaff(me) && !c.parent_id && <ResellerSettings clientId={id} />}
+      <ExtensionSlot name="client.detail.after" clientId={id} client={c} />
     </>
   );
 }
