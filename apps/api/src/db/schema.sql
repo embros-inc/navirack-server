@@ -865,3 +865,23 @@ CREATE TABLE IF NOT EXISTS webauthn_challenges (
 
 -- v22: sites first. Automatic heavy operations wait while the server is busy (not_before).
 ALTER TABLE operations ADD COLUMN IF NOT EXISTS not_before TIMESTAMPTZ;
+
+-- v23: billing-system provisioning (WHMCS, later Blesta/HostBill). external_ref is the billing system's
+-- service id, unique within one billing scope (the platform, or one reseller); terminated accounts keep their data
+-- until purge_after, then only staff delete them. One-time sign-on links are stored hashed, valid 60 s, single use.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS external_ref TEXT;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS terminated_at TIMESTAMPTZ;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS purge_after TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS clients_external_ref ON clients ((COALESCE(parent_id, 0)), external_ref) WHERE external_ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS sso_tokens (
+  id          SERIAL PRIMARY KEY,
+  token_hash  TEXT NOT NULL UNIQUE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  issued_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  issuer_ip   TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  used_ip     TEXT
+);
+CREATE INDEX IF NOT EXISTS sso_tokens_expires ON sso_tokens (expires_at);
