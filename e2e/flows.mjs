@@ -347,6 +347,12 @@ try {
   step = 'delete site';
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');
+  step = 'import';
+  await page.goto(B + '/environments/1/import'); await page.waitForSelector('h2:has-text("Importer un site existant")');
+  await page.fill('#imp-source', 'https://ancien-hebergeur.ci/dl/cpmove-vitrine.tar.gz?signature=abc'); await page.fill('#imp-confirm', 'production');
+  await page.click('button:has-text("Importer")'); await toast('Import lancé');
+  await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
+  ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
   step = 'reseller';
   { const rc = await (await page.request.post(B + '/api/clients', { data: { name: 'Agence Digitale Yao', plan_id: 1, owner: { name: 'Yao Agence', email: 'yao@agence.ci' } } })).json();
     await page.goto(B + `/clients/${rc.client.id}`); await page.check('text=Ce client peut revendre');

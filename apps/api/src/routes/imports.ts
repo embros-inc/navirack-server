@@ -1,0 +1,61 @@
+/**
+ * Site import: a cPanel full backup or a site archive (WordPress, PHP or static) replaces an environment.
+ * The archive is uploaded by SFTP into the site (or given as an https:// link, e.g. a presigned download).
+ * The run happens in the background: safety backup, import, automatic restore on failure.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { assertSitePermission, envFor } from '../app-context.js';
+import { audit, encryptSecret, HttpError } from '../lib/core.js';
+import { enqueue } from '../services/operations.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const id = z.coerce.number().int().positive();
+const ARCHIVE = /\.(tar|tar\.gz|tgz|zip)$/i;
+const IMPORTABLE = new Set(['php', 'static']);
+
+/** What is shown and stored about a source: never the query string or credentials of a link. */
+export function displaySource(s: string): string {
+  if (!s.startsWith('https://')) return s;
+  const u = new URL(s);
+  return `${u.origin}${u.pathname}${u.search ? '?…' : ''}`;
+}
+
+export function registerImports(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  app.get('/api/environments/:id/imports', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'files');
+    return (await db.query(`SELECT i.id, i.source, i.status, i.report, i.error, i.safety_backup_id, i.created_at, i.finished_at, u.name AS created_by_name
+                              FROM site_imports i LEFT JOIN users u ON u.id=i.created_by WHERE i.environment_id=$1 ORDER BY i.created_at DESC LIMIT 20`, [env.id])).rows;
+  });
+
+  app.post('/api/environments/:id/import', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'files');
+    await assertSitePermission(db, a, env.site_id, env.client_id, 'database');
+    const b = z.object({
+      source: z.string().trim().min(2).max(2000).refine((s) => !s.includes('\0') && (s.startsWith('/') || s.startsWith('https://')), 'Chemin dans le site (commençant par /) ou lien https://'),
+      confirm: z.string(),
+    }).parse(req.body);
+    if (!IMPORTABLE.has(env.runtime_pack)) throw new HttpError(422, 'Import possible pour les sites PHP (WordPress compris) et statiques');
+    if (b.confirm !== env.name) throw new HttpError(422, `Tapez le nom de l'environnement (« ${env.name} ») pour confirmer : son contenu sera remplacé`);
+    let pathPart = b.source;
+    if (b.source.startsWith('https://')) {
+      let u: URL;
+      try { u = new URL(b.source); } catch { throw new HttpError(422, 'Lien invalide'); }
+      if (u.username || u.password) throw new HttpError(422, 'Pas d\'identifiants dans le lien : utilisez un lien de téléchargement temporaire');
+      pathPart = u.pathname;
+    } else if (/(^|\/)\.\.(\/|$)/.test(b.source)) throw new HttpError(422, 'Chemin invalide');
+    if (!ARCHIVE.test(pathPart)) throw new HttpError(422, 'Archive attendue : .tar, .tar.gz, .tgz ou .zip (sauvegarde complète cPanel acceptée)');
+    if ((await db.query(`SELECT 1 FROM site_imports WHERE environment_id=$1 AND status IN ('queued','running')`, [env.id])).rows.length) throw new HttpError(409, 'Un import est déjà en cours sur cet environnement');
+    const imp = (await db.query(`INSERT INTO site_imports (environment_id, source, created_by) VALUES ($1,$2,$3) RETURNING id, source, status, created_at`,
+      [env.id, displaySource(b.source), a.id])).rows[0];
+    // The source travels encrypted (a presigned link is a credential) and is dropped from the operation once used.
+    const op = await enqueue(db, env.id, 'import', { importId: imp.id, source_enc: encryptSecret(ctx.cfg.appKey, b.source) }, a.id);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'site.import_requested', details: { source: imp.source } });
+    return { import: imp, operationId: op.id };
+  });
+}

@@ -11,6 +11,7 @@ import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
 import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
 import { WordPressTab } from './WordPress';
+import { ImportTab } from './Import';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 
@@ -41,7 +42,8 @@ export function EnvironmentPage() {
   const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', 'Tâches', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
-  const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files' };
+  const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files', import: 'files' };
+  const canImport = can('files') && can('database') && ['php', 'static'].includes(e.runtime_pack);
   const active = GROUP[sub[0]] ?? sub[0];
   const subNav = (items: [string, string, boolean][]) => (
     <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
@@ -79,7 +81,8 @@ export function EnvironmentPage() {
       {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
-      {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')]])}
+      {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal' || sub[0] === 'import') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')], ['import', 'Importer un site', canImport]])}
+      {sub[0] === 'import' && canImport && <ImportTab envId={id} envName={e.name} />}
       {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
       {sub[0] === 'terminal' && can('ssh') && hasFeature(me, 'ssh') && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}

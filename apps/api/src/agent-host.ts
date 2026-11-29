@@ -3,7 +3,7 @@
  * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
  */
 import http from 'node:http';
-import type { Agent, AppInstallSpec, Detection, FileEntry, HostAuthEvent, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 
 export class HostAgent implements Agent {
@@ -77,6 +77,9 @@ export class HostAgent implements Agent {
   wpAdmins(envSlug: string) { return this.call<{ login: string; email: string }[]>('wpAdmins', { envSlug }); }
   wpSetPassword(envSlug: string, login: string, password: string) { return this.call<void>('wpSetPassword', { envSlug, login, password }); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
+  importSite(envSlug: string, spec: ImportSpec) {
+    return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
+  }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
   intrusions() { return this.call<IntrusionDecision[] | null>('intrusions', {}, 60_000); }
   hostAuthEvents(since: Date) { return this.call<HostAuthEvent[] | null>('hostAuthEvents', { since: since.toISOString().replace(/\.\d{3}Z$/, 'Z') }, 180_000); }

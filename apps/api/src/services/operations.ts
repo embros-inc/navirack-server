@@ -6,7 +6,7 @@ import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -112,6 +112,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
     case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
+    case 'import': return runImport(ctx, env, op);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -371,6 +372,51 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'app.installed', details: { app: p.app, version, admin_user: p.admin_user } });
   } finally {
     await ctx.db.query(`UPDATE operations SET payload = payload - 'password_enc' WHERE id=$1`, [op.id]);
+  }
+}
+
+/**
+ * Imports a cPanel backup or a site archive into an environment. A safety backup is taken first;
+ * if the import fails, the environment is put back as it was.
+ */
+async function runImport(ctx: Ctx, env: any, op: any) {
+  const p = op.payload as { importId: number; source_enc?: string };
+  const by = op.requested_by;
+  const setImport = (fields: string, vals: unknown[]) => ctx.db.query(`UPDATE site_imports SET ${fields} WHERE id=$1`, [p.importId, ...vals]);
+  try {
+    if (!p.source_enc) throw new Error('source absente (opération déjà exécutée)');
+    const source = decryptSecret(ctx.cfg.appKey, p.source_enc);
+    await setImport(`status='running'`, []);
+    const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change','Avant import de site',$2) RETURNING id`, [env.id, by])).rows[0];
+    await runBackup(ctx, env, pre.id);
+    await setImport(`safety_backup_id=$2`, [pre.id]);
+    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+    try {
+      const report = await ctx.agent.importSite(env.slug, {
+        source, url: `https://${main}`,
+        db: dbRow ? { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
+      });
+      if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push('Le site ne répond pas encore correctement : vérifiez le journal d\'erreurs (extensions PHP, version de PHP).');
+      await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
+      if (report.kind !== 'files') {
+        const { refreshInventory, matchFindings } = await import('./security.js');
+        await refreshInventory(ctx, env);
+        await matchFindings(ctx, [env.id]);
+      }
+      await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.imported',
+        details: { kind: report.kind, files: report.files, sql: !!report.sqlFile, replacements: report.replacements, safetyBackupId: pre.id } });
+    } catch (e) {
+      const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
+      if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbRow?.name ?? null);
+      throw new Error(`Import annulé, état précédent restauré : ${(e as Error).message}`);
+    }
+  } catch (e) {
+    await setImport(`status='failed', error=$2, finished_at=now()`, [String((e as Error).message).slice(0, 1000)]);
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.import_failed', details: { error: (e as Error).message } });
+    throw e;
+  } finally {
+    await ctx.db.query(`UPDATE operations SET payload = payload - 'source_enc' WHERE id=$1`, [op.id]);
   }
 }
 

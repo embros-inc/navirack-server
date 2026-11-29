@@ -32,6 +32,7 @@ type Args struct {
 	Active      bool                         `json:"active"`
 	Login       string                       `json:"login"`
 	Spec        appSpec                      `json:"spec"`
+	Import      importSpec                   `json:"import"`
 	Since       string                       `json:"since"`
 	Day         string                       `json:"day"`
 	Names       []struct{ Day, Name string } `json:"names"`
@@ -150,6 +151,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpAdmins(x.EnvSlug)
 	case "wpSetPassword":
 		return nil, a.wpSetPassword(x.EnvSlug, x.Login, x.Password)
+	case "importSite":
+		return a.importSite(x.EnvSlug, x.Import)
 	case "installApp":
 		v, err := a.installApp(x.EnvSlug, x.Spec)
 		return map[string]string{"version": v}, err

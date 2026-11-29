@@ -72,6 +72,9 @@ export interface Agent {
    *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
    *  Refuses when the web root already contains a site. */
   installApp(envSlug: string, spec: AppInstallSpec): Promise<{ version: string }>;
+  /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
+   *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
+  importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
   /** [P-1] Host system state, read on the host (not in the panel container):
    *  /etc/os-release, `uname -r`; Debian/Ubuntu: `apt list --upgradable` (security = origin *-security),
    *  /var/run/reboot-required, /etc/apt/apt.conf.d/20auto-upgrades; Red Hat: `dnf check-update`,
@@ -91,6 +94,8 @@ export interface Agent {
   unblock(decisionId: string): Promise<void>;
 }
 
+export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
+export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
 export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'invalid_user'; user: string; ip: string; method?: string }
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
@@ -192,8 +197,10 @@ export class FakeAgent implements Agent {
     this.snapshots.set(ref, '__panel__');
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
+  restoredRefs: string[] = [];
   async restore(envSlug: string, snapshotRef: string) {
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error('instantané introuvable pour cet environnement');
+    this.restoredRefs.push(snapshotRef);
   }
   async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
   async wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) {
@@ -263,6 +270,26 @@ export class FakeAgent implements Agent {
     this.inventory.set(envSlug, [{ type: 'core', slug: 'wordpress', version, active: true }, { type: 'theme', slug: 'twentytwentyfive', version: '1.2', active: true }]);
     this.passwords.set(`${envSlug}:${spec.adminUser}`, spec.adminPassword);
     return { version };
+  }
+  imports: { envSlug: string; spec: ImportSpec }[] = [];
+  async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
+    this.imports.push({ envSlug, spec });
+    const v = this.vol(envSlug);
+    const remote = spec.source.startsWith('https://');
+    if (!remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error('archive introuvable dans le site');
+    const name = spec.source.split('?')[0].split('/').pop() ?? '';
+    if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error('format d\'archive inconnu (attendu : .tar, .tar.gz ou .zip)');
+    const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';
+    for (const p of v.subtree('/').filter((x) => x !== '/').sort((a, b) => b.length - a.length)) v.nodes.delete(p);
+    v.write('/index.php', Buffer.from('<?php // importé'), true);
+    if (kind !== 'files') {
+      v.write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db?.name ?? ''}');\n$table_prefix = 'bk_';\n`), true);
+      v.write('/wp-content/uploads/2026/01/photo.jpg', Buffer.from('jpg'), true);
+      this.inventory.set(envSlug, [{ type: 'core', slug: 'wordpress', version: '6.7.1', active: true }, { type: 'plugin', slug: 'woocommerce', version: '9.4.0', active: true }]);
+    }
+    const files = v.subtree('/').filter((p) => v.get(p)?.type === 'file');
+    return { kind, files: files.length, bytes: files.length * 1000, sqlFile: kind === 'cpanel' ? `${name.replace(/\.tar\.gz$/, '')}/mysql/site.sql` : kind === 'wordpress' ? 'site.sql' : undefined,
+      tablePrefix: kind === 'files' ? undefined : 'bk_', oldUrl: kind === 'files' ? undefined : 'http://ancien-site.ci', replacements: kind === 'files' ? 0 : 42, warnings: [] };
   }
   async wpRepairCore(envSlug: string) {
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !/^(wp-admin|wp-includes)\//.test(d.path)));

@@ -725,4 +725,19 @@ CREATE TABLE IF NOT EXISTS brandings (
   hostnames     TEXT[] NOT NULL DEFAULT '{}',
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS brandings_platform ON brandings ((client_id IS NULL)) WHERE client_id IS NULL
+CREATE UNIQUE INDEX IF NOT EXISTS brandings_platform ON brandings ((client_id IS NULL)) WHERE client_id IS NULL;
+
+-- v17: site imports (cPanel full backups, WordPress or static archives) into an environment
+CREATE TABLE IF NOT EXISTS site_imports (
+  id               SERIAL PRIMARY KEY,
+  environment_id   INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  source           TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed')),
+  report           JSONB,
+  error            TEXT,
+  safety_backup_id INTEGER REFERENCES backups(id) ON DELETE SET NULL,
+  created_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS site_imports_env ON site_imports (environment_id, created_at DESC);
