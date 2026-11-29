@@ -862,3 +862,6 @@ CREATE TABLE IF NOT EXISTS webauthn_challenges (
   user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v22: sites first. Automatic heavy operations wait while the server is busy (not_before).
+ALTER TABLE operations ADD COLUMN IF NOT EXISTS not_before TIMESTAMPTZ;

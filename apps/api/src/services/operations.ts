@@ -50,16 +50,35 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // ---------------------------------------------------------------------------
 // Worker
 // ---------------------------------------------------------------------------
+/** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
+export const HEAVY = new Set(['backup', 'scan', 'import', 'sync', 'platform-backup', 'wp-update']);
+
+/** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
+export async function hostBusy(ctx: Ctx): Promise<boolean> {
+  const s = (await ctx.db.query(`SELECT cpu_pct, load1, mem_used_mb, mem_total_mb FROM host_samples WHERE at > now() - interval '3 minutes' ORDER BY at DESC LIMIT 1`)).rows[0];
+  if (!s) return false;
+  const cpus = (await import('node:os')).cpus().length || 1;
+  return s.cpu_pct > 85 || s.load1 / cpus > 1.5 || s.mem_used_mb / Math.max(1, s.mem_total_mb) > 0.92;
+}
 /** Claims and runs at most one queued operation per environment that has nothing running. Returns the count run. */
 export async function workOnce(ctx: Ctx): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
-      WHERE o.status='queued'
+      WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL)) AND r.status='running')
         AND o.id = (SELECT MIN(id) FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL)) AND x.status='queued')
       ORDER BY o.id LIMIT 5`);
   let ran = 0;
   for (const op of rows) {
+    if (HEAVY.has(op.kind)) {
+      // One heavy job at a time on the platform, and automatic ones wait (up to 2 h) while the server is busy.
+      const running = (await ctx.db.query(`SELECT 1 FROM operations WHERE status='running' AND kind = ANY($1) LIMIT 1`, [[...HEAVY]])).rows.length;
+      if (running) continue;
+      if (op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < 2 * 3600_000 && (await hostBusy(ctx))) {
+        await ctx.db.query(`UPDATE operations SET not_before = now() + interval '5 minutes' WHERE id=$1`, [op.id]);
+        continue;
+      }
+    }
     try {
       const claimed = await ctx.db.query(
         `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`, [op.id]);

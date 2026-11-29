@@ -33,7 +33,7 @@ func (a *Agent) scanMalware(slug string) ([]detection, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := a.run.Run(Cmd{Name: "clamscan", Args: []string{"-r", "-i", "--no-summary", "--max-filesize=50M", "--max-scansize=200M", vol}, Timeout: 3 * time.Hour})
+	r, err := a.run.Run(Cmd{Name: "clamscan", Args: []string{"-r", "-i", "--no-summary", "--max-filesize=50M", "--max-scansize=200M", vol}, Timeout: 3 * time.Hour, Background: true})
 	if err != nil {
 		return nil, err
 	}

@@ -226,7 +226,7 @@ func (a *Agent) archiveLogs(day string) ([]logArchive, error) {
 		}
 		h := sha256.New()
 		cw := &countingWriter{w: io.MultiWriter(f, h)}
-		_, err = a.must(Cmd{Name: "zstd", Args: []string{"-19", "-T1", "-q", "-c"}, Stdin: bytes.NewReader(raw), Stdout: cw, Timeout: 30 * time.Minute})
+		_, err = a.must(Cmd{Name: "zstd", Args: []string{"-19", "-T1", "-q", "-c"}, Stdin: bytes.NewReader(raw), Stdout: cw, Timeout: 30 * time.Minute, Background: true})
 		f.Close()
 		if err != nil {
 			os.Remove(file + ".tmp")
