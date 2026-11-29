@@ -86,7 +86,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
       if (/^\/api\/(auth\/|me\/(password|2fa|tokens)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.totp && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
-      if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
+      if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD' && req.url.split('?')[0] !== '/api/mcp') throw new HttpError(403, 'Ce jeton est en lecture seule');
       await gateFeature(req);
       return;
     }
