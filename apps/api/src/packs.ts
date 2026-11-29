@@ -10,6 +10,11 @@ export interface SettingDef {
   key: string; label: string; help?: string;
   type: 'size' | 'number' | 'boolean' | 'enum' | 'text' | 'multi';
   default: unknown; min?: unknown; max?: unknown; values?: unknown;
+  /** text: regular expression the whole value must match (anchored by the loader). Required for any text value that
+   *  ends up in a Dockerfile or a command line. */
+  pattern?: string; maxLength?: number;
+  /** number: integer only. */
+  integer?: boolean;
   group: string; level: Level; apply: 'reload' | 'restart' | 'redeploy'; target: string;
 }
 export interface BranchDef { branch: string; latest_patch?: string | null; released_at?: string; eol_at?: string; lts?: boolean; default?: boolean; candidate?: boolean }
@@ -24,7 +29,8 @@ export interface Pack {
   detect: { files: string[]; version_from?: string[] };
   ecosystem: string;
   extensions?: { installed: string[]; default_enabled: string[]; admin_only?: string[] };
-  presets: Record<string, { label: string; settings: Record<string, unknown> }>;
+  /** variant: used when a site is created with this preset and no explicit variant. */
+  presets: Record<string, { label: string; variant?: string; settings: Record<string, unknown> }>;
   schema: { groups: string[]; settings: SettingDef[] };
   dir: string;
 }
@@ -59,6 +65,13 @@ export function validatePack(p: Partial<Pack>): string[] {
     if (keys.has(s.key)) errs.push(`paramètre en double : ${s.key}`);
     keys.add(s.key);
     if (!['client', 'technician', 'admin'].includes(s.level)) errs.push(`niveau invalide : ${s.key}`);
+    if (s.pattern !== undefined) {
+      try { new RegExp(s.pattern, 'u'); } catch { errs.push(`motif invalide : ${s.key}`); }
+    }
+  }
+  for (const [name, pr] of Object.entries(p.presets ?? {})) {
+    if (pr.variant && !p.variants?.[pr.variant]) errs.push(`préréglage ${name} : variante inconnue`);
+    for (const k of Object.keys(pr.settings ?? {})) if (!keys.has(k)) errs.push(`préréglage ${name} : paramètre inconnu ${k}`);
   }
   for (const [name, v] of Object.entries(p.variants ?? {})) {
     if (p.dir && !existsSync(join(p.dir, v.dockerfile))) errs.push(`modèle introuvable pour la variante ${name}`);
@@ -127,10 +140,20 @@ export function parseSize(v: unknown): number {
   return Number(m[1]) * { K: 1024, M: 1024 ** 2, G: 1024 ** 3 }[m[2].toUpperCase() as 'K' | 'M' | 'G'];
 }
 
-function resolveRef(v: unknown, pack: Pack, plan: PlanLimits): unknown {
+/**
+ * Values derived from the plan, usable in schemas as @plan.<name> like the plan's own columns.
+ * workers_max: one process per half CPU plus one, and at least 128 MB of memory per process.
+ */
+export function planBounds(plan: PlanLimits) {
+  const workers_max = Math.max(1, Math.min(Math.floor(Number(plan.cpu_limit) * 2) + 1, Math.floor(plan.memory_mb / 128)));
+  return { ...plan, workers_max, workers_default: Math.min(2, workers_max) };
+}
+
+/** Resolves an @plan.x / @pack.x reference of a schema (default, min, max, values); other values are returned as is. */
+export function resolveRef(v: unknown, pack: Pack, plan: PlanLimits): unknown {
   if (typeof v !== 'string' || !v.startsWith('@')) return v;
   const [scope, ...path] = v.slice(1).split('.');
-  let cur: any = scope === 'plan' ? plan : scope === 'pack' ? pack : undefined;
+  let cur: any = scope === 'plan' ? planBounds(plan) : scope === 'pack' ? pack : undefined;
   for (const k of path) cur = cur?.[k];
   return cur;
 }
@@ -194,7 +217,8 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
     }
     case 'number': {
       const n = Number(raw);
-      if (!Number.isFinite(n)) throw new Error('nombre attendu');
+      if (!Number.isFinite(n) || (typeof raw === 'string' && raw.trim() === '')) throw new Error('nombre attendu');
+      if (def.integer && !Number.isInteger(n)) throw new Error('nombre entier attendu');
       if (min != null && n < Number(min)) throw new Error(`minimum ${min}`);
       if (max != null && n > Number(max)) throw new Error(`maximum ${max}`);
       return n;
@@ -219,7 +243,8 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
     }
     case 'text': {
       const s = String(raw);
-      if (s.length > 500 || /[\n\r\0]/.test(s)) throw new Error('texte invalide');
+      if (s.length > (def.maxLength ?? 500) || /[\n\r\0]/.test(s)) throw new Error('texte invalide');
+      if (def.pattern !== undefined && !new RegExp(`^(?:${def.pattern})$`, 'u').test(s)) throw new Error('format non autorisé (caractères ou forme refusés)');
       return s;
     }
   }
@@ -240,7 +265,46 @@ function iniValue(v: unknown): string {
   return /^[A-Za-z0-9_.\/-]+$/.test(s) ? s : `"${s.replace(/"/g, '')}"`;
 }
 
-export interface Artifacts { iniFile?: { path: string; content: string }; env: Record<string, string>; dockerfile: string; imageTag: string }
+export interface Artifacts {
+  iniFile?: { path: string; content: string }; env: Record<string, string>; dockerfile: string; imageTag: string;
+  /** HTTP check the engine runs against the container (packs that declare a health-check path setting). */
+  healthcheck?: { path: string; port: number };
+}
+
+/** Image tags: digits, letters, . _ - (a "+" from an upstream version such as 21.0.9+10 becomes "_"). */
+const PATCH_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/;
+const ARG_RE = /^[A-Za-z0-9_./:=@,+%-]+$/;
+
+/**
+ * Re-checks, at render time, a text setting that reaches a Dockerfile or a command line against its schema pattern
+ * (stored settings may predate a stricter schema). Throws 422 instead of rendering an unsafe value.
+ */
+function safeText(pack: Pack, s: Record<string, unknown>, key: string): string {
+  const def = pack.schema.settings.find((d) => d.key === key);
+  const v = String(s[key] ?? '');
+  if (!def?.pattern || /[\n\r\0"'`$\\;|&<>(){}]/.test(v) || !new RegExp(`^(?:${def.pattern})$`, 'u').test(v)) {
+    throw new HttpError(422, `Paramètre ${key} refusé : format non autorisé`);
+  }
+  return v;
+}
+function safeInt(s: Record<string, unknown>, key: string, min: number, max: number): number {
+  const n = Number(s[key]);
+  if (!Number.isInteger(n)) throw new HttpError(422, `Paramètre ${key} refusé : nombre entier attendu`);
+  return Math.min(max, Math.max(min, n));
+}
+function safeEnum(pack: Pack, s: Record<string, unknown>, key: string): string {
+  const def = pack.schema.settings.find((d) => d.key === key);
+  const v = String(s[key]);
+  if (!Array.isArray(def?.values) || !def.values.includes(v)) throw new HttpError(422, `Paramètre ${key} refusé : valeur non autorisée`);
+  return v;
+}
+
+/** Exec-form CMD (JSON array): the command runs without a shell, each argument from a restricted charset. */
+export function execForm(cmd: string): string {
+  const argv = cmd.trim().split(/ +/).filter(Boolean);
+  if (!argv.length || argv.some((a) => !ARG_RE.test(a))) throw new HttpError(422, 'Commande de démarrage refusée : format non autorisé');
+  return JSON.stringify(argv);
+}
 
 export function buildArtifacts(
   pack: Pack, plan: PlanLimits, env: { runtime_branch: string; runtime_variant: string; version_policy: string; pinned_patch: string | null; settings: Record<string, unknown>; env_vars: Record<string, string> },
@@ -250,8 +314,11 @@ export function buildArtifacts(
   const variant = pack.variants[env.runtime_variant];
   if (!variant) throw new HttpError(422, `Variante ${env.runtime_variant} inconnue`);
   const s = effectiveSettings(pack, plan, env.settings);
-  const patch = env.version_policy === 'pin' && env.pinned_patch ? env.pinned_patch : branch.latest_patch ?? branch.branch;
+  const rawPatch = env.version_policy === 'pin' && env.pinned_patch ? env.pinned_patch : branch.latest_patch ?? branch.branch;
+  if (!PATCH_RE.test(rawPatch)) throw new HttpError(422, `Version ${rawPatch} refusée : format non autorisé`);
+  const patch = rawPatch.replace(/\+/g, '_');
   const out: Artifacts = { env: { ...env.env_vars }, dockerfile: '', imageTag: `gsm/${pack.id}:${patch}-${env.runtime_variant}` };
+  const tpl = () => readFileSync(join(pack.dir, variant.dockerfile), 'utf8');
 
   if (pack.id === 'php') {
     const exts = (s['php.extensions'] as string[]) ?? [];
@@ -269,9 +336,61 @@ export function buildArtifacts(
     const pm = String(s['node.package_manager']);
     const install = String(s['node.install_command'] || { npm: 'npm ci', pnpm: 'pnpm install --frozen-lockfile', yarn: 'yarn install --frozen-lockfile' }[pm]);
     Object.assign(out.env, { NODE_ENV: String(s['node.env']), PORT: String(s['node.port']), NODE_OPTIONS: `--max-old-space-size=${s['node.max_old_space_mb']}` });
-    out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), {
+    out.dockerfile = renderTemplate(tpl(), {
       patch, install_command: install, build_command: s['node.build_command'] || 'true', start_command: s['node.start_command'],
       node_env: s['node.env'], port: s['node.port'], max_old_space_mb: s['node.max_old_space_mb'],
+    });
+    return out;
+  }
+  if (pack.id === 'python') {
+    const port = safeInt(s, 'python.port', 1024, 65535);
+    const workers = safeInt(s, 'python.workers', 1, planBounds(plan).workers_max);
+    const server = env.runtime_variant === 'uvicorn' ? 'uvicorn' : 'gunicorn';
+    const start = safeText(pack, s, 'python.start_command') || `${server} ${safeText(pack, s, 'python.app_module')}`;
+    const staticPath = safeText(pack, s, 'python.static_path');
+    const collect = s['python.collectstatic'] === true;
+    const staticRoot = staticPath ? `/app/${staticPath}` : collect ? '/app/staticfiles' : '';
+    const appEnv = safeEnum(pack, s, 'python.env');
+    const health = safeText(pack, s, 'python.healthcheck_path');
+    Object.assign(out.env, { PORT: String(port), WEB_CONCURRENCY: String(workers), APP_ENV: appEnv, ...(staticRoot ? { STATIC_ROOT: staticRoot } : {}) });
+    out.healthcheck = { path: health, port };
+    out.dockerfile = renderTemplate(tpl(), {
+      patch, port, workers, app_env: appEnv, healthcheck_path: health, static_root: staticRoot || '""',
+      requirements_file: safeText(pack, s, 'python.requirements_file'),
+      collectstatic_command: collect ? `STATIC_ROOT=${staticRoot} python manage.py collectstatic --noinput` : 'true',
+      cmd_json: execForm(start),
+    });
+    return out;
+  }
+  if (pack.id === 'go') {
+    const port = safeInt(s, 'go.port', 1024, 65535);
+    const cgo = s['go.cgo'] === true;
+    const health = safeText(pack, s, 'go.healthcheck_path');
+    out.env.PORT = String(port);
+    out.healthcheck = { path: health, port };
+    out.dockerfile = renderTemplate(tpl(), {
+      patch, port, healthcheck_path: health, cgo_enabled: cgo ? '1' : '0', cgo_setup: cgo ? 'apk add --no-cache build-base' : 'true',
+      build_flags: safeText(pack, s, 'go.build_flags'), main_package: safeText(pack, s, 'go.main_package'),
+    });
+    return out;
+  }
+  if (pack.id === 'java') {
+    const port = safeInt(s, 'java.port', 1024, 65535);
+    const heap = safeInt(s, 'java.heap_percent', 25, 85);
+    const tool = safeEnum(pack, s, 'java.build_tool');
+    const health = safeText(pack, s, 'java.healthcheck_path');
+    const toolOptions = `-XX:MaxRAMPercentage=${heap} ${safeText(pack, s, 'java.opts')}`.trim();
+    // Build tools copied from their official images when the repository has no wrapper (mvnw, gradlew).
+    const tools = [
+      ...(tool !== 'gradle' ? ['COPY --from=maven:3.9 /usr/share/maven /usr/share/maven', 'RUN ln -s /usr/share/maven/bin/mvn /usr/local/bin/mvn'] : []),
+      ...(tool !== 'maven' ? ['COPY --from=gradle:9 /opt/gradle /opt/gradle', 'RUN ln -s /opt/gradle/bin/gradle /usr/local/bin/gradle'] : []),
+    ];
+    Object.assign(out.env, { PORT: String(port), JAVA_TOOL_OPTIONS: toolOptions, ...(env.runtime_variant === 'spring-boot' ? { SERVER_PORT: String(port) } : {}) });
+    out.healthcheck = { path: health, port };
+    out.dockerfile = renderTemplate(tpl(), {
+      patch, port, healthcheck_path: health, build_tool: tool, build_tools: tools.join('\n'),
+      gradle_task: env.runtime_variant === 'spring-boot' ? 'bootJar' : 'assemble',
+      jar_path: safeText(pack, s, 'java.jar_path') || '""', java_tool_options: toolOptions,
     });
     return out;
   }

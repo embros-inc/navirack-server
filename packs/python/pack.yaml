@@ -1,0 +1,49 @@
+id: python
+name: Python
+tier: managed
+upstream:
+  eol_product: python
+  image: python
+policy:
+  keep_branches: 3
+  only_lts: false
+# Release dates from python.org; end of support from each release PEP (PEP 664, 693, 719: five years, month of October).
+# latest_patch is left to the catalog sync job (endoflife.date): until then the image follows the branch tag (python:3.13-slim).
+branches:
+  - { branch: "3.13", latest_patch: null, released_at: "2024-10-07", eol_at: "2029-10-31", default: true }
+  - { branch: "3.12", latest_patch: null, released_at: "2023-10-02", eol_at: "2028-10-31" }
+  - { branch: "3.11", latest_patch: null, released_at: "2022-10-24", eol_at: "2027-10-31" }
+variants:
+  gunicorn:
+    label: Gunicorn (WSGI — Django, Flask)
+    dockerfile: images/Dockerfile.gunicorn.tpl
+    default: true
+  uvicorn:
+    label: Uvicorn (ASGI — FastAPI, Starlette)
+    dockerfile: images/Dockerfile.uvicorn.tpl
+# Git only: dependencies are installed at build time, so code edited over SFTP would not be picked up without a rebuild.
+modes: [git]
+contract:
+  port_env: PORT
+  default_port: 8080
+  user: app
+  persistent_paths: [/app/storage]
+  stop_signal: SIGTERM
+  healthcheck: { path: /, expect: [200] }
+detect:
+  files: [requirements.txt, pyproject.toml, manage.py]
+  version_from: [.python-version, "pyproject.toml#project.requires-python"]
+ecosystem: pypi
+presets:
+  django:
+    label: Django
+    variant: gunicorn
+    settings: { python.app_module: "config.wsgi:application", python.static_path: staticfiles, python.collectstatic: true }
+  flask:
+    label: Flask
+    variant: gunicorn
+    settings: { python.app_module: "app:app", python.collectstatic: false }
+  fastapi:
+    label: FastAPI
+    variant: uvicorn
+    settings: { python.app_module: "main:app", python.collectstatic: false, python.healthcheck_path: /docs }

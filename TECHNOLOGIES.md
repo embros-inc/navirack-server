@@ -80,6 +80,9 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 |---|---|---|
 | PHP | 8.2 → 8.6 (3 branches suivies) | OpenLiteSpeed + LSPHP (`litespeedtech/openlitespeed`), Nginx + PHP-FPM (`php:<v>-fpm-bookworm`), Apache + mod_php (`php:<v>-apache-bookworm`) |
 | Node.js | 22, 24, 26 (LTS) | Application Node (`node:<v>-slim`) |
+| Python | 3.11, 3.12, 3.13 | Gunicorn (WSGI : Django, Flask) ou Uvicorn (ASGI : FastAPI), image `python:<v>-slim`, environnement virtuel, mode Git |
+| Go | 1.23 (fin de vie), 1.24, 1.25 | Construction `golang:<v>-alpine`, exécution `alpine:3.22` (binaire seul), mode Git |
+| Java | 17, 21, 25 (LTS) | Eclipse Temurin : construction `eclipse-temurin:<v>-jdk` (Maven `maven:3.9` ou Gradle `gradle:9` si le dépôt n'a pas de wrapper), exécution `eclipse-temurin:<v>-jre` ; variantes Spring Boot et jar générique, mode Git |
 | Statique | — | Nginx (`nginx:<v>-alpine`) |
 | Extensions PHP | — | `mlocati/php-extension-installer` |
 | Catalogue des versions | en place | endoflife.date (cycle de vie, fins de support) |
