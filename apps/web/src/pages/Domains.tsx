@@ -202,6 +202,16 @@ export function WebRulesSection({ envId }: { envId: number }) {
           </select>
           {q.data.env_name !== 'production' && f.noindex === 'off' && <p className="mt-1 text-xs text-amber-700">Une copie indexée de votre site peut concurrencer la production dans les résultats de recherche.</p>}
         </div>
+        <div><label className="label" htmlFor="waf">Pare-feu applicatif (WAF)</label>
+          <select id="waf" className="input max-w-md" disabled={ro} value={f.waf ?? 'auto'} onChange={(e) => setF({ ...f, waf: e.target.value })}>
+            <option value="auto">{q.data.waf?.wordpress ? 'Automatique : actif (WordPress détecté)' : 'Automatique : inactif (actif d\'office pour WordPress)'}</option>
+            <option value="on">Toujours actif</option>
+            <option value="off">Désactivé</option>
+          </select>
+          <p className="mt-1 text-xs text-stone-500">{q.data.waf?.available
+            ? 'Bloque dans le proxy les attaques connues (failles publiées, injections) avant qu\'elles atteignent le site, sans processus en plus. Si le pare-feu ne répond pas, le site reste accessible.'
+            : 'Pas encore installé sur ce serveur (commande « gsm waf-setup » de l\'hébergeur) : le réglage sera appliqué dès son installation.'}</p>
+        </div>
         <div>
           <div className="label">Redirections de pages</div>
           {f.redirects.length === 0 && <p className="text-xs text-stone-500">Aucune. Utile après une refonte pour conserver le référencement des anciennes adresses.</p>}

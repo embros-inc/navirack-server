@@ -11,7 +11,7 @@ import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
 import bcrypt from 'bcryptjs';
-import { noindexActive, traefikMiddlewares, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { noindexActive, traefikMiddlewares, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -116,7 +116,9 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
     const rules = webRulesSchema.parse(env.web_rules ?? {});
-    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules, env.name).chain.length, env_name: env.name, noindex_active: noindexActive(rules, env.name) };
+    const wordpress = (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
+    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules, env.name, { wordpress, wafAvailable: ctx.cfg.wafAvailable }).chain.length, env_name: env.name,
+      noindex_active: noindexActive(rules, env.name), waf: { available: ctx.cfg.wafAvailable, wordpress, active: ctx.cfg.wafAvailable && wafActive(rules, wordpress) } };
   });
 
   app.put('/api/environments/:id/web-rules', async (req) => {

@@ -23,6 +23,8 @@ export interface Config {
   authPassword: boolean;
   /** cloud: GSM operates the hosting itself (compliance always on); self-hosted: the server owner decides. */
   edition: 'self-hosted' | 'cloud';
+  /** GSM_WAF=on once « gsm waf-setup » has installed the shared firewall middleware in the proxy. */
+  wafAvailable: boolean;
   anthropicApiKey?: string;  // optional: enables the « Expliquer cette erreur » assistant
   aiModel: string;
   /** SSH gateway used by the web terminal (ContainerSSH). Absent: terminal unavailable (demo gateway in development). */
@@ -60,6 +62,7 @@ export function loadConfig(env = process.env): Config {
     sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
     edition: env.GSM_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
+    wafAvailable: env.GSM_WAF === 'on',
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     authEmailCode: onOff(env.AUTH_EMAIL_CODE, true),
     authPassword: onOff(env.AUTH_PASSWORD, true),
