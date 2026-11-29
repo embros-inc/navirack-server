@@ -267,6 +267,54 @@ cmd_tools_build() {
   ok "Image du terminal prête : gsm/tools-$pack:$ver (zsh, complétion, historique)"
 }
 
+# Application firewall: CrowdSec AppSec (virtual patching of known CVEs + generic attack rules) checked
+# by the CrowdSec plugin of Coolify's proxy, through ONE shared middleware (gsm-waf@file) that sites opt into
+# (on by default for WordPress). Fails open: if AppSec is down, sites keep answering. [P-1] on a real server.
+cmd_waf_setup() {
+  command -v cscli >/dev/null 2>&1 || die "CrowdSec n'est pas installé sur ce serveur (cscli introuvable). Installez-le d'abord (paquet crowdsec)."
+  dyn=${GSM_PROXY_DYNAMIC:-/data/coolify/proxy/dynamic}
+  [ -d "$dyn" ] || die "dossier de configuration dynamique du proxy introuvable : $dyn (variable GSM_PROXY_DYNAMIC)"
+  gw=$(docker network inspect coolify -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)
+  [ -n "$gw" ] || die "réseau Docker « coolify » introuvable : le proxy doit pouvoir joindre CrowdSec sur l'hôte"
+  cscli collections install crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules >/dev/null || die "installation des règles AppSec impossible"
+  mkdir -p /etc/crowdsec/acquis.d
+  cat > /etc/crowdsec/acquis.d/gsm-appsec.yaml <<EOA
+# Managed by GSM (gsm waf-setup)
+appsec_config: crowdsecurity/appsec-default
+labels:
+  type: appsec
+listen_addr: $gw:7422
+source: appsec
+EOA
+  key=$(cscli bouncers add "gsm-traefik-$(date +%s)" -o raw) || die "création de la clé du proxy impossible"
+  umask 077
+  cat > "$dyn/gsm-waf.yaml" <<EOW
+# Managed by GSM (gsm waf-setup). Shared firewall middleware: sites opt in from the panel (web rules).
+http:
+  middlewares:
+    gsm-waf:
+      plugin:
+        bouncer:
+          enabled: true
+          crowdsecMode: stream
+          crowdsecLapiHost: "$gw:8080"
+          crowdsecLapiKey: "$key"
+          crowdsecAppsecEnabled: true
+          crowdsecAppsecHost: "$gw:7422"
+          crowdsecAppsecFailureBlock: false
+          crowdsecAppsecUnreachableBlock: false
+EOW
+  umask 022
+  systemctl reload crowdsec 2>/dev/null || systemctl restart crowdsec 2>/dev/null || warn "redémarrez CrowdSec pour activer AppSec"
+  sed -i '/^GSM_WAF=/d' "$GSM_HOME/gsm.env"; echo "GSM_WAF=on" >> "$GSM_HOME/gsm.env"
+  dc up -d gsm >/dev/null 2>&1 || warn "relancez le panneau : gsm restart"
+  ok "Pare-feu applicatif prêt : middleware gsm-waf, règles de patch virtuel et génériques, mode « laisser passer » si AppSec ne répond pas."
+  say "Étape restante dans Coolify (GSM ne modifie pas le proxy de Coolify) : déclarer le plugin dans la configuration de son proxy :"
+  say "  --experimental.plugins.bouncer.modulename=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"
+  say "  --experimental.plugins.bouncer.version=<dernière version publiée>"
+  say "et vérifier que CrowdSec (LAPI) écoute sur $gw:8080. Ensuite, redéployez les sites concernés."
+}
+
 cmd_uninstall() {
   mode=keep
   for a in "$@"; do
@@ -338,6 +386,7 @@ case "${1:-help}" in
   doctor) cmd_doctor ;;
   validate) cmd_validate ;;
   tools-build) shift; cmd_tools_build "$@" ;;
+  waf-setup) cmd_waf_setup ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
   *) cat <<EOF
 Usage : gsm <commande>
@@ -354,6 +403,7 @@ Usage : gsm <commande>
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
   doctor                 vérifications (Docker, Coolify, mémoire, disque)
   tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
+  waf-setup              pare-feu applicatif (CrowdSec AppSec, patch virtuel) pour les sites
   validate               rapport complet sur un serveur réel (Coolify, agent, restic, MariaDB, DNS) à envoyer pour analyse
 EOF
   ;;

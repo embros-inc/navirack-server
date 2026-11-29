@@ -87,3 +87,16 @@ describe('protection des environnements hors production', () => {
     expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'off' }), 'staging').chain).not.toContain('gsm-s-noindex');
   });
 });
+
+describe('pare-feu applicatif (WAF)', () => {
+  it('auto : actif pour WordPress seulement, en tête de chaîne, une seule instance partagée ; rien tant que le proxy ne l\'a pas', async () => {
+    const { traefikMiddlewares, defaultWebRules, webRulesSchema, WAF_MIDDLEWARE } = await import('./lib/webrules.js');
+    expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: true }).chain[0]).toBe(WAF_MIDDLEWARE);
+    expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: false, wafAvailable: true }).chain).not.toContain(WAF_MIDDLEWARE);
+    expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ waf: 'on' }), 'production', { wordpress: false, wafAvailable: true }).chain).toContain(WAF_MIDDLEWARE);
+    expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ waf: 'off' }), 'production', { wordpress: true, wafAvailable: true }).chain).not.toContain(WAF_MIDDLEWARE);
+    expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: false }).chain).not.toContain(WAF_MIDDLEWARE);
+    // Shared: no per-site plugin labels.
+    expect(Object.keys(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: true }).labels).some((k) => k.includes('plugin'))).toBe(false);
+  });
+});

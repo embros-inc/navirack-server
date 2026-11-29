@@ -18,6 +18,8 @@ export const webRulesSchema = z.object({
   canonical: z.enum(['none', 'www', 'apex']).default('none'),
   /** Ask search engines not to index (X-Robots-Tag). 'auto': on for every environment except production. */
   noindex: z.enum(['auto', 'on', 'off']).default('auto'),
+  /** Application firewall (CrowdSec AppSec: virtual patching of known CVEs + generic attacks). 'auto': on for WordPress. */
+  waf: z.enum(['auto', 'on', 'off']).default('auto'),
   redirects: z.array(z.object({
     from: z.string().trim().regex(/^\/[^\s?#]*$/, 'Chemin source : commence par / , sans espace ni ?'),
     to: z.string().trim().min(1).max(2000).refine((t) => t.startsWith('/') || /^https?:\/\/[^\s]+$/.test(t), 'Destination : chemin (/…) ou adresse https://…'),
@@ -37,7 +39,13 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Traefik labels for the environment's middlewares, plus the ordered middleware chain to attach to its routers. */
 export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on' || (r.noindex === 'auto' && envName !== 'production');
 
-export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production'): { labels: Record<string, string>; chain: string[] } {
+/** Shared middleware of the application firewall, declared once in the proxy's file configuration by « gsm waf-setup ».
+ *  A single instance for every site: the CrowdSec plugin requires aligned parameters across middlewares, and one
+ *  instance keeps one connection pool (no per-site process). */
+export const WAF_MIDDLEWARE = 'gsm-waf@file';
+export const wafActive = (r: WebRules, wordpress: boolean) => r.waf === 'on' || (r.waf === 'auto' && wordpress);
+
+export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production', opts: { wordpress?: boolean; wafAvailable?: boolean } = {}): { labels: Record<string, string>; chain: string[] } {
   const labels: Record<string, string> = {};
   const chain: string[] = [];
   const mw = (name: string, kv: Record<string, string>) => {
@@ -46,6 +54,8 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
     chain.push(id);
   };
   const real = domains.filter((d) => !d.endsWith('.localhost'));
+  // The firewall comes first so that blocked requests cost nothing further down the chain.
+  if (opts.wafAvailable && wafActive(r, !!opts.wordpress)) chain.push(WAF_MIDDLEWARE);
   if (r.ip_allow.length) mw('ipallow', { 'ipallowlist.sourcerange': r.ip_allow.join(',') });
   if (r.basic_auth.enabled && r.basic_auth.users.length) {
     mw('auth', { 'basicauth.users': r.basic_auth.users.map((u) => `${u.user}:${u.hash}`).join(','), 'basicauth.realm': 'Acces restreint' });
