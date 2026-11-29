@@ -1,0 +1,63 @@
+# Dependabot — security first, no major version bumps without thorough testing.
+#
+# - Security updates: enable them in the repository settings (or with the commands in TECHNOLOGIES.md).
+#   They are grouped per ecosystem below. GitHub raises them up to the minimum patched version,
+#   even when that version is a new major: the "Block major updates" workflow then fails the
+#   pull request so it cannot be merged until the major upgrade has been tested by hand.
+# - Version updates: patch and minor only, grouped into one weekly pull request per ecosystem.
+#   Major versions are ignored here (this ignore rule only applies to version updates).
+version: 2
+updates:
+  - package-ecosystem: "npm"            # root workspace: apps/api and apps/web share one lockfile
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Africa/Abidjan"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+        patterns: ["*"]
+    labels: ["dependencies", "npm"]
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: "docker"         # base images of the panel image (Dockerfile)
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Africa/Abidjan"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    labels: ["dependencies", "docker"]
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: "github-actions" # actions used by the CI workflows
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "Africa/Abidjan"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      actions:
+        patterns: ["*"]
+    labels: ["dependencies", "ci"]
+    commit-message:
+      prefix: "ci"

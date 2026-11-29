@@ -1,0 +1,22 @@
+# Fails any Dependabot pull request that bumps a major version (including security updates whose
+# only fix is in a new major). Make this check required on the main branch so such a pull request
+# cannot be merged until the upgrade has been tested; then merge it by hand after review.
+name: Block major updates
+on: pull_request
+permissions:
+  pull-requests: read
+jobs:
+  major-check:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - id: dependabot-metadata
+        uses: dependabot/fetch-metadata@v3
+      - name: Refuse major version bumps
+        if: steps.dependabot-metadata.outputs.update-type == 'version-update:semver-major'
+        run: |
+          echo "::error::Major version update (${{ steps.dependabot-metadata.outputs.dependency-names }}): run the full test suite and the installation test before merging by hand."
+          exit 1
+      - name: Minor or patch update
+        if: steps.dependabot-metadata.outputs.update-type != 'version-update:semver-major'
+        run: echo "${{ steps.dependabot-metadata.outputs.update-type }} — allowed"
