@@ -1,0 +1,147 @@
+/**
+ * Servers: the panel's own host ("local") and secondary servers. A secondary server runs gsm-agent in
+ * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { requireStaff, requireSuperadmin } from '../app-context.js';
+import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
+import type { ServerLoad } from '../lib/placement.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const id = z.coerce.number().int().positive();
+export const SERVER_TOKEN_PREFIX = 'gsmsrv_';
+
+/** Servers with what is placed on them: environments and the memory their plans reserve. */
+export async function serverLoads(ctx: Ctx): Promise<(ServerLoad & Record<string, any>)[]> {
+  const rows = (await ctx.db.query(
+    `SELECT s.*, (SELECT count(*)::int FROM environments e WHERE e.server_id=s.id) AS sites,
+            (SELECT COALESCE(sum(p.memory_mb),0)::int FROM environments e JOIN sites si ON si.id=e.site_id JOIN clients c ON c.id=si.client_id JOIN plans p ON p.id=c.plan_id WHERE e.server_id=s.id) AS memory_mb
+       FROM servers s ORDER BY s.is_local DESC, s.name`)).rows;
+  return rows.map((r: any) => ({ ...r, agent_ok: r.is_local || ctx.hub.online(r.id) }));
+}
+
+const publicServer = (s: any) => { const { agent_token_hash, ...rest } = s; return { ...rest, has_token: !!agent_token_hash }; };
+
+export function registerServers(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  // ---------------------------------------------------------------- agents of secondary servers
+  const serverFromToken = async (req: FastifyRequest) => {
+    const t = /^Bearer (gsmsrv_[A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization ?? '')?.[1];
+    const s = t ? (await db.query(`SELECT id, name, status, agent_seen_at FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(t)])).rows[0] : null;
+    if (!s || s.status === 'disabled') throw new HttpError(401, 'Jeton de serveur invalide');
+    return s;
+  };
+  app.post('/api/agent/poll', async (req) => {
+    const s = await serverFromToken(req);
+    const b = z.object({ version: z.string().max(40).optional() }).parse(req.body ?? {});
+    if (!s.agent_seen_at || Date.now() - new Date(s.agent_seen_at).getTime() > 30_000) {
+      await db.query(`UPDATE servers SET agent_seen_at=now(), agent_version=$2, agent_ip=$3 WHERE id=$1`, [s.id, b.version ?? null, req.ip]);
+    }
+    return { calls: await ctx.hub.poll(s.id) };
+  });
+  /** The agent binary shipped in the panel image, for install.sh --join on a secondary server. */
+  app.get('/api/agent/binary', async (req, reply) => {
+    await serverFromToken(req);
+    const path = process.env.AGENT_BINARY_PATH ?? '/app/bin/gsm-agent';
+    const { createReadStream, existsSync } = await import('node:fs');
+    if (!existsSync(path)) throw new HttpError(404, 'Binaire de l\'agent absent de cette image');
+    return reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store').send(createReadStream(path));
+  });
+  app.post('/api/agent/result', { bodyLimit: 192 * 1024 * 1024 }, async (req) => {
+    const s = await serverFromToken(req);
+    const b = z.object({ id: z.string().uuid(), ok: z.boolean(), result: z.unknown().optional(), error: z.string().max(10_000).optional() }).parse(req.body);
+    return { accepted: ctx.hub.result(s.id, b) };
+  });
+
+  // ---------------------------------------------------------------- platform staff
+  app.get('/api/servers', async (req) => {
+    requireStaff(me(req));
+    return (await serverLoads(ctx)).map(publicServer);
+  });
+
+  app.get('/api/servers/engine', async (req) => {
+    requireStaff(me(req));
+    if (!ctx.orch.listServers) return [];
+    const linked = new Set((await db.query(`SELECT orchestrator_ref FROM servers WHERE orchestrator_ref IS NOT NULL`)).rows.map((r: any) => r.orchestrator_ref));
+    return (await ctx.orch.listServers()).map((s) => ({ ...s, linked: linked.has(s.ref) }));
+  });
+
+  const body = z.object({
+    name: z.string().trim().min(2).max(60),
+    orchestrator_ref: z.string().trim().min(3).max(100).nullable().optional(),
+    destination_ref: z.string().trim().min(3).max(100).nullable().optional(),
+    capacity_sites: z.number().int().min(1).max(100_000).nullable().optional(),
+    capacity_memory_mb: z.number().int().min(256).max(10_000_000).nullable().optional(),
+  });
+  const newToken = () => SERVER_TOKEN_PREFIX + randomBytes(30).toString('base64url');
+  const joinHelp = (token: string) => ({
+    token,
+    // The token goes through the environment, never on the command line (it would show in ps and the shell history).
+    // Run as root on the new server, from a copy of the gsm-server repository.
+    command: `GSM_JOIN_TOKEN='${token}' sh deploy/install.sh --join ${ctx.cfg.publicUrl}`,
+  });
+
+  app.post('/api/servers', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const b = body.parse(req.body);
+    const token = newToken();
+    try {
+      const s = (await db.query(`INSERT INTO servers (name, orchestrator_ref, destination_ref, capacity_sites, capacity_memory_mb, agent_token_hash) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [b.name, b.orchestrator_ref ?? null, b.destination_ref ?? null, b.capacity_sites ?? null, b.capacity_memory_mb ?? null, sha256(token)])).rows[0];
+      ctx.hub.onServersChanged();
+      await audit(db, { actorId: a.id, ip: a.ip, action: 'server.created', details: { name: b.name, orchestrator_ref: b.orchestrator_ref ?? null } });
+      return { server: publicServer(s), join: joinHelp(token) };
+    } catch (e: any) {
+      if (e.code === '23505') throw new HttpError(409, 'Nom ou serveur Coolify déjà utilisé');
+      throw e;
+    }
+  });
+
+  app.patch('/api/servers/:id', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const sid = id.parse((req.params as any).id);
+    const b = body.partial().extend({ status: z.enum(['active', 'draining', 'disabled']).optional() }).parse(req.body);
+    const cur = (await db.query(`SELECT * FROM servers WHERE id=$1`, [sid])).rows[0];
+    if (!cur) throw notFound('Serveur');
+    if (b.status === 'disabled' && cur.is_local) throw new HttpError(422, 'Le serveur principal ne peut pas être désactivé');
+    if (b.status === 'disabled' && (await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, 'Des sites tournent encore sur ce serveur : mettez-le en retrait puis déplacez-les');
+    const cols = Object.keys(b) as (keyof typeof b)[];
+    if (!cols.length) return publicServer(cur);
+    const sets = cols.map((c, i) => `${c}=$${i + 2}`).join(', ');
+    try {
+      const s = (await db.query(`UPDATE servers SET ${sets} WHERE id=$1 RETURNING *`, [sid, ...cols.map((c) => b[c] ?? null)])).rows[0];
+      await audit(db, { actorId: a.id, ip: a.ip, action: 'server.updated', details: { id: sid, ...b } });
+      return publicServer(s);
+    } catch (e: any) {
+      if (e.code === '23505') throw new HttpError(409, 'Nom ou serveur Coolify déjà utilisé');
+      throw e;
+    }
+  });
+
+  app.post('/api/servers/:id/token', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const sid = id.parse((req.params as any).id);
+    const token = newToken();
+    const s = (await db.query(`UPDATE servers SET agent_token_hash=$2 WHERE id=$1 AND NOT is_local RETURNING id, name`, [sid, sha256(token)])).rows[0];
+    if (!s) throw notFound('Serveur');
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.token_rotated', details: { id: sid, name: s.name } });
+    return joinHelp(token);
+  });
+
+  app.delete('/api/servers/:id', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const sid = id.parse((req.params as any).id);
+    const s = (await db.query(`SELECT * FROM servers WHERE id=$1`, [sid])).rows[0];
+    if (!s) throw notFound('Serveur');
+    if (s.is_local) throw new HttpError(422, 'Le serveur principal ne peut pas être retiré');
+    if ((await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, 'Des sites tournent encore sur ce serveur');
+    await db.query(`DELETE FROM servers WHERE id=$1`, [sid]);
+    ctx.hub.onServersChanged();
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.deleted', details: { name: s.name } });
+    return { ok: true };
+  });
+}

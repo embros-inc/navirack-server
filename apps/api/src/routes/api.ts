@@ -12,6 +12,8 @@ import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
+import { placeEnvironment } from '../lib/placement.js';
+import { serverLoads } from './servers.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -76,7 +78,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   };
   app.addHook('onRequest', async (req) => {
     const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-    if (bearer && req.url.startsWith('/api/')) {
+    // /api/agent/*: secondary servers' agents, authenticated by their own server token (routes/servers.ts).
+    if (bearer && req.url.startsWith('/api/') && !req.url.startsWith('/api/agent/')) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
       if (!req.actor) throw new HttpError(401, 'Jeton d\'API invalide ou expiré');
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
@@ -682,6 +685,9 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   const variant = o.variant ?? Object.entries(pack.variants).find(([, v]) => v.default)![0];
   if (!pack.variants[variant]) throw new HttpError(422, 'Variante inconnue');
   const plan = (await ctx.db.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
+  const siteServer = (await ctx.db.query(`SELECT server_id FROM environments WHERE site_id=$1 AND server_id IS NOT NULL LIMIT 1`, [site.id])).rows[0]?.server_id ?? null;
+  const placed = placeEnvironment(await serverLoads(ctx), plan.memory_mb, siteServer);
+  if ('error' in placed) throw new HttpError(409, placed.error);
   let settings = o.settings ?? {};
   if (o.preset) {
     const p = pack.presets?.[o.preset];
@@ -695,9 +701,9 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     let slug = `${stem}-${o.name}`;
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
-      `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings)])).rows[0];
+      `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10) RETURNING *`,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId])).rows[0];
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);
     // Primary file account (password shown once, see access routes for reset).

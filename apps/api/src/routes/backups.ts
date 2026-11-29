@@ -16,6 +16,12 @@ const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, acces
 
 export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
+  /** S3 storages already declared in Coolify: endpoint, bucket and region prefilled for a GSM destination (keys are never returned by Coolify). */
+  app.get('/api/backup-targets/engine-storages', async (req) => {
+    const a = req.actor; if (!a) throw new HttpError(401, 'Non connecté'); requireStaff(a);
+    if (!ctx.orch.listS3Storages) return [];
+    try { return await ctx.orch.listS3Storages(); } catch (e) { throw new HttpError(502, (e as Error).message); }
+  });
 
   // ------------------------------------------------------------------ destinations (staff)
   app.get('/api/backup-targets', async (req) => {

@@ -28,6 +28,8 @@ export interface Ctx {
   dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
   /** HTTP client for module before-hooks (tests inject one). */
   moduleFetch?: typeof fetch;
+  /** Calls waiting for, or running on, the agents of secondary servers. */
+  hub: import('./services/agent-hub.js').AgentHub;
 }
 
 export type Role = 'superadmin' | 'technician' | 'client';

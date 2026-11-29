@@ -13,6 +13,11 @@ import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerApi } from './routes/api.js';
 import { registerResellers } from './routes/resellers.js';
+import { registerServers } from './routes/servers.js';
+import { registerServices } from './routes/services.js';
+import { AgentHub } from './services/agent-hub.js';
+import { routeAgent } from './agent-router.js';
+import { guardOrchestrator } from './orchestrator-guard.js';
 import { registerImports } from './routes/imports.js';
 import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
@@ -80,11 +85,14 @@ export async function buildApp(opts: BuildOptions = {}) {
   const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
     : new FakeOrchestrator());
+  const hub = new AgentHub();
+  const guarded = guardOrchestrator(orch, () => db);
   const ctx: Ctx = {
-    db, cfg, bus: new EventBus(), packs: loadPacks(), orch,
+    db, cfg, bus: new EventBus(), packs: loadPacks(), orch: guarded,
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
     // Real host agent when its socket is configured; otherwise the simulated one (demo data).
-    agent: opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })),
+    agent: routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db),
+    hub,
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
       ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
     pollMs: opts.pollMs ?? 1500,
@@ -148,6 +156,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
+  registerServers(app, ctx);
+  registerServices(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

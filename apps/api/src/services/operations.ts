@@ -81,8 +81,10 @@ export async function workOnce(ctx: Ctx): Promise<number> {
 async function envRow(ctx: Ctx, envId: number) {
   return (await ctx.db.query(
     `SELECT e.*, s.client_id, s.runtime_pack, s.slug AS site_slug, s.name AS site_name, c.slug AS client_slug, c.orchestrator_ref AS project_ref,
-            p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days
+            p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days,
+            sv.orchestrator_ref AS server_ref, sv.destination_ref AS server_destination_ref
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
+       LEFT JOIN servers sv ON sv.id=e.server_id
       WHERE e.id=$1`, [envId])).rows[0];
 }
 
@@ -197,6 +199,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
           git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: traefikMiddlewares(env.slug, env.domains ?? [], webRulesSchema.parse(env.web_rules ?? {}), env.name),
+          serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: imageTag });

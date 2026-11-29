@@ -40,6 +40,8 @@ type Config struct {
 	DefaultRepoPW  string // password of the default local restic repository
 	QuarantineKey  []byte // 32 bytes, AES-256-GCM
 	SiteUID        int
+	PanelURL       string // join mode (secondary server): the panel's address
+	PanelToken     string // join mode: this server's token
 }
 
 func env(k, def string) string {
@@ -63,9 +65,17 @@ func loadConfig() (*Config, error) {
 		PanelPostgres:  env("AGENT_PANEL_POSTGRES", "gsm-postgres-1"),
 		DefaultRepoPW:  os.Getenv("AGENT_REPO_PASSWORD"),
 		SiteUID:        33,
+		PanelURL:       os.Getenv("AGENT_PANEL_URL"),
+		PanelToken:     os.Getenv("AGENT_PANEL_TOKEN"),
+	}
+	if c.PanelURL != "" {
+		// Join mode: no socket; the server token also derives the quarantine key unless one is set.
+		if c.Token == "" {
+			c.Token = c.PanelToken
+		}
 	}
 	if len(c.Token) < 24 {
-		return nil, errors.New("AGENT_TOKEN missing or shorter than 24 characters")
+		return nil, errors.New("AGENT_TOKEN (or AGENT_PANEL_TOKEN in join mode) missing or shorter than 24 characters")
 	}
 	if k := os.Getenv("AGENT_QUARANTINE_KEY"); k != "" {
 		c.QuarantineKey = deriveKey(k)
@@ -142,6 +152,21 @@ func main() {
 		log.Fatal(err)
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
+	if cfg.PanelURL != "" {
+		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
+		if err != nil {
+			log.Fatal(err)
+		}
+		stop := make(chan struct{})
+		go func() {
+			ch := make(chan os.Signal, 1)
+			signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+			<-ch
+			close(stop)
+		}()
+		j.loop(stop)
+		return
+	}
 	_ = os.MkdirAll(filepath.Dir(cfg.Socket), 0o755)
 	_ = os.Remove(cfg.Socket)
 	ln, err := net.Listen("unix", cfg.Socket)

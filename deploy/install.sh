@@ -7,7 +7,8 @@
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
-#                      [--security-updates]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
+#                      [--security-updates]
+#   Serveur secondaire (agent seul, relié au panneau) : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb]   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
 # Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
 set -eu
 
@@ -17,7 +18,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP=
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
@@ -41,13 +42,14 @@ while [ $# -gt 0 ]; do
     --no-mariadb) WITH_MARIADB=0 ;;
     --with-antivirus) WITH_AV=1 ;;
     --with-dns) WITH_DNS=1 ;;
+    --join) JOIN_URL=$2; shift ;;
     --nameservers) NAMESERVERS=$2; shift ;;
     --dns-ip) DNS_IP=$2; shift ;;
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
     --install-docker) INSTALL_DOCKER=1 ;;
     --security-updates) SECURITY_UPDATES=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -123,6 +125,74 @@ install_host_tools() {
   return 0
 }
 install_host_tools
+
+# ------------------------------------------------------------------ serveur secondaire : agent seul, relié au panneau
+# The agent calls the panel (outbound HTTPS only, nothing to open here). The token comes from the
+# environment or a hidden prompt, never from the command line, and is only written to agent.env (600).
+if [ -n "$JOIN_URL" ]; then
+  case "$JOIN_URL" in https://*|http://127.0.0.1*|http://localhost*) ;; *) die "--join attend l'adresse https:// du panneau principal" ;; esac
+  JOIN_URL=${JOIN_URL%/}
+  JOIN_TOKEN=${GSM_JOIN_TOKEN:-}
+  if [ -z "$JOIN_TOKEN" ] && [ -t 0 ]; then printf 'Jeton du serveur (affiché une fois par le panneau) : '; stty -echo 2>/dev/null || true; read -r JOIN_TOKEN; stty echo 2>/dev/null || true; echo; fi
+  case "$JOIN_TOKEN" in gsmsrv_*) ;; *) die "jeton absent : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join $JOIN_URL" ;; esac
+  GSM_AGENT_BIN=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
+  SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
+  mkdir -p "$GSM_DATA" "$(dirname "$GSM_AGENT_BIN")"; chmod 700 "$GSM_DATA"
+  printf 'header = "Authorization: Bearer %s"\n' "$JOIN_TOKEN" | curl -fsS --config - -o "$GSM_AGENT_BIN.new" "$JOIN_URL/api/agent/binary" \
+    || { rm -f "$GSM_AGENT_BIN.new"; die "téléchargement de l'agent depuis $JOIN_URL impossible (adresse, jeton ou pare-feu)"; }
+  install -m 755 "$GSM_AGENT_BIN.new" "$GSM_AGENT_BIN"; rm -f "$GSM_AGENT_BIN.new"
+  ok "Agent téléchargé depuis le panneau ($($GSM_AGENT_BIN -version))."
+  umask 077
+  [ -f "$GSM_DATA/secrets.env" ] || printf 'AGENT_REPO_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\n' "$(rand 40)" "$(rand 32)" > "$GSM_DATA/secrets.env"
+  sec() { sed -n "s/^$1=//p" "$GSM_DATA/secrets.env"; }
+  cat > "$GSM_DATA/agent.env" <<EOJ
+AGENT_PANEL_URL=$JOIN_URL
+AGENT_PANEL_TOKEN=$JOIN_TOKEN
+AGENT_REPO_PASSWORD=$(sec AGENT_REPO_PASSWORD)
+GSM_DATA=$GSM_DATA
+AGENT_MARIADB_CONTAINER=gsm-mariadb
+AGENT_MARIADB_ROOT_PASSWORD=$(sec MARIADB_ROOT_PASSWORD)
+EOJ
+  printf 'MARIADB_ROOT_PASSWORD=%s\nMARIADB_AUTO_UPGRADE=1\n' "$(sec MARIADB_ROOT_PASSWORD)" > "$GSM_DATA/mariadb.env"
+  umask 022
+  if [ "$WITH_MARIADB" = 1 ] && ! docker ps -a --format '{{.Names}}' | grep -qx gsm-mariadb; then
+    # Same settings as stack.mariadb.yml; on Coolify's network so that the sites of this server reach it [P-1].
+    net=; docker network inspect coolify >/dev/null 2>&1 && net="--network coolify"
+    mkdir -p "$GSM_DATA/mariadb"
+    docker run -d --name gsm-mariadb --restart unless-stopped --memory 512m $net --env-file "$GSM_DATA/mariadb.env" \
+      -v "$GSM_DATA/mariadb:/var/lib/mysql" mariadb:11.4 --innodb-buffer-pool-size=128M --max-connections=150 --performance-schema=OFF \
+      --skip-name-resolve --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null || die "démarrage de MariaDB impossible"
+    ok "MariaDB démarrée pour les sites de ce serveur."
+  fi
+  mkdir -p "$SYSTEMD_DIR"
+  cat > "$SYSTEMD_DIR/gsm-agent.service" <<EOU
+[Unit]
+Description=GSM agent (secondary server, joined to $JOIN_URL)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+EnvironmentFile=$GSM_DATA/agent.env
+ExecStart=$GSM_AGENT_BIN
+Restart=always
+RestartSec=5
+MemoryMax=96M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+EOU
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload && systemctl enable --now gsm-agent >/dev/null 2>&1 && ok "Agent démarré : ce serveur apparaît « connecté » dans la page Serveurs du panneau." \
+      || warn "L'agent ne démarre pas (journalctl -u gsm-agent)."
+  else
+    warn "systemd absent : démarrez l'agent avec « set -a; . $GSM_DATA/agent.env; $GSM_AGENT_BIN »."
+  fi
+  printf '{ "role": "secondary", "panel": "%s", "joined_at": "%s", "mariadb": %s }\n' "$JOIN_URL" "$(date -u +%FT%TZ)" "$([ "$WITH_MARIADB" = 1 ] && echo true || echo false)" > "$GSM_DATA/install.json"
+  say ""
+  ok "Serveur secondaire prêt. Pour le retirer : systemctl disable --now gsm-agent; docker rm -f gsm-mariadb (les données restent dans $GSM_DATA)."
+  exit 0
+fi
 
 COOLIFY=0
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify || [ -d /data/coolify/source ]; then

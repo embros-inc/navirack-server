@@ -1,0 +1,143 @@
+package main
+
+// Join mode: on a secondary server there is no panel container to mount the socket into. The agent
+// calls the panel instead (outbound HTTPS only, nothing to open on the server): it long-polls for
+// work with its own server token and posts each result back.
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+type joinCall struct {
+	ID     string          `json:"id"`
+	Method string          `json:"method"`
+	Args   json.RawMessage `json:"args"`
+}
+
+type joinResult struct {
+	ID     string      `json:"id"`
+	OK     bool        `json:"ok"`
+	Result interface{} `json:"result,omitempty"`
+	Error  string      `json:"error,omitempty"`
+}
+
+// Methods a secondary server never runs: they concern the panel's own host.
+var panelOnly = map[string]bool{"backupPanel": true}
+
+type joiner struct {
+	a      *Agent
+	panel  string
+	token  string
+	client *http.Client
+	slots  chan struct{}
+}
+
+func newJoiner(a *Agent, panel, token string) (*joiner, error) {
+	if !strings.HasPrefix(panel, "https://") && !strings.HasPrefix(panel, "http://localhost") && !strings.HasPrefix(panel, "http://127.0.0.1") {
+		return nil, errors.New("AGENT_PANEL_URL must be https://")
+	}
+	if len(token) < 24 {
+		return nil, errors.New("AGENT_PANEL_TOKEN missing or too short")
+	}
+	return &joiner{a: a, panel: strings.TrimRight(panel, "/"), token: token, client: &http.Client{Timeout: 70 * time.Second}, slots: make(chan struct{}, 4)}, nil
+}
+
+func (j *joiner) post(path string, body interface{}, out interface{}) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequest(http.MethodPost, j.panel+path, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+j.token)
+	res, err := j.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 128<<20))
+	if res.StatusCode == 401 {
+		return errUnauthorized
+	}
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("panel answered %d: %s", res.StatusCode, strings.TrimSpace(string(data)))
+	}
+	if out != nil {
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+var errUnauthorized = errors.New("panel refused the server token (revoked or rotated?)")
+
+func (j *joiner) run1(c joinCall) {
+	defer func() { <-j.slots }()
+	r := joinResult{ID: c.ID}
+	if panelOnly[c.Method] {
+		r.Error = "not available on a secondary server"
+	} else if res, err := j.a.dispatch(c.Method, c.Args); err != nil {
+		r.Error = err.Error()
+	} else {
+		r.OK, r.Result = true, res
+	}
+	for i := 0; i < 5; i++ {
+		if err := j.post("/api/agent/result", r, nil); err == nil || errors.Is(err, errUnauthorized) {
+			return
+		}
+		time.Sleep(time.Duration(i+1) * 2 * time.Second)
+	}
+	log.Printf("result of %s (%s) could not be delivered", c.Method, c.ID)
+}
+
+// once polls one time and starts the calls received; it returns how many were received.
+func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
+	var resp struct {
+		Calls []joinCall `json:"calls"`
+	}
+	if err := j.post("/api/agent/poll", map[string]string{"version": version}, &resp); err != nil {
+		return 0, err
+	}
+	for _, c := range resp.Calls {
+		j.slots <- struct{}{}
+		wg.Add(1)
+		go func(c joinCall) { defer wg.Done(); j.run1(c) }(c)
+	}
+	return len(resp.Calls), nil
+}
+
+func (j *joiner) loop(stop <-chan struct{}) {
+	var wg sync.WaitGroup
+	backoff := time.Second
+	log.Printf("gsm-agent %s joined to %s", version, j.panel)
+	for {
+		select {
+		case <-stop:
+			wg.Wait()
+			return
+		default:
+		}
+		if _, err := j.once(&wg); err != nil {
+			log.Printf("poll: %v (retry in %s)", err, backoff)
+			select {
+			case <-stop:
+				wg.Wait()
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < time.Minute {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+	}
+}

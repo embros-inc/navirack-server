@@ -6,12 +6,19 @@ import http from 'node:http';
 import type { Agent, AppInstallSpec, Detection, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 
+/** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
+export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
+
 export class HostAgent implements Agent {
-  readonly name = 'host';
-  constructor(private socketPath: string, private token: string) {}
+  readonly name: string = 'host';
+  constructor(private socketPath: string, private token: string, private transport?: AgentTransport) {}
+
+  /** Same driver over another transport (a secondary server's agent). */
+  static over(transport: AgentTransport): HostAgent { const h = new HostAgent('', '', transport); (h as { name: string }).name = 'remote'; return h; }
 
   /** Raw call; throws with the agent's message on failure. */
   call<T>(method: string, args: Record<string, unknown> = {}, timeoutMs = 6 * 3600_000): Promise<T> {
+    if (this.transport) return this.transport(method, args, timeoutMs) as Promise<T>;
     const body = JSON.stringify({ method, args });
     return new Promise((resolve, reject) => {
       const req = http.request({ socketPath: this.socketPath, path: '/v1/call', method: 'POST',

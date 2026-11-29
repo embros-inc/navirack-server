@@ -787,3 +787,35 @@ CREATE TABLE IF NOT EXISTS dns_zones (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK ((provider = 'cloudflare') = (account_id IS NOT NULL))
 );
+-- v20: several servers. The panel's own host is the "local" server (its agent answers on the unix socket);
+-- other servers run gsm-agent in "join" mode: it calls the panel (outbound HTTPS only) with its own token.
+CREATE TABLE IF NOT EXISTS servers (
+  id                 SERIAL PRIMARY KEY,
+  name               TEXT NOT NULL UNIQUE,
+  is_local           BOOLEAN NOT NULL DEFAULT FALSE,
+  orchestrator_ref   TEXT UNIQUE,
+  destination_ref    TEXT,
+  status             TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','draining','disabled')),
+  capacity_sites     INTEGER,
+  capacity_memory_mb INTEGER,
+  agent_token_hash   TEXT UNIQUE,
+  agent_version      TEXT,
+  agent_seen_at      TIMESTAMPTZ,
+  agent_ip           TEXT,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS servers_one_local ON servers ((is_local)) WHERE is_local;
+INSERT INTO servers (name, is_local) SELECT 'Serveur principal', TRUE WHERE NOT EXISTS (SELECT 1 FROM servers WHERE is_local);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS server_id INTEGER REFERENCES servers(id) ON DELETE RESTRICT;
+UPDATE environments SET server_id = (SELECT id FROM servers WHERE is_local) WHERE server_id IS NULL;
+-- v20 (continued): Coolify one-click databases attached to an environment (Redis/Valkey, PostgreSQL).
+CREATE TABLE IF NOT EXISTS coolify_services (
+  id               SERIAL PRIMARY KEY,
+  environment_id   INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  kind             TEXT NOT NULL CHECK (kind IN ('redis','postgresql')),
+  orchestrator_ref TEXT NOT NULL UNIQUE,
+  env_var          TEXT NOT NULL,
+  created_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, kind)
+);

@@ -1,0 +1,75 @@
+/**
+ * Sends each agent call to the server that hosts the environment concerned: the local agent for the
+ * panel's own host, the remote-agent hub for the others. Host-level calls (panel backup, system
+ * state, SSH events, archives, intrusion decisions, target checks) stay local. While there is no
+ * secondary server, calls go straight through.
+ */
+import type { Agent } from './agent.js';
+import type { Queryable } from './db/index.js';
+import { HostAgent } from './agent-host.js';
+import type { AgentHub } from './services/agent-hub.js';
+
+const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
+  'fsList', 'fsRead', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite']);
+const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'importDatabase']);
+
+interface Remote { id: number; name: string; is_local: boolean }
+
+export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Agent {
+  const remotes = new Map<number, Agent>();
+  let anyRemote: { at: number; value: boolean } = { at: 0, value: false };
+  const hasRemote = async () => {
+    if (Date.now() - anyRemote.at > 15_000) {
+      anyRemote = { at: Date.now(), value: !!(await db().query(`SELECT 1 FROM servers WHERE NOT is_local LIMIT 1`)).rows.length };
+    }
+    return anyRemote.value;
+  };
+  // Adding or removing a server resets the shortcut at once.
+  hub.onServersChanged = () => { anyRemote = { at: 0, value: false }; };
+  const agentFor = (s: Remote | undefined): Agent => {
+    if (!s || s.is_local) return local;
+    let a = remotes.get(s.id);
+    if (!a) remotes.set(s.id, (a = HostAgent.over((m, args, t) => hub.call(s.id, s.name, m, args, t))));
+    return a;
+  };
+  const serverOfEnv = async (slug: string) =>
+    (await db().query(`SELECT s.id, s.name, s.is_local FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.slug=$1`, [slug])).rows[0] as Remote | undefined;
+  const serverOfDb = async (name: string) => {
+    const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM databases d JOIN environments e ON e.id=d.environment_id JOIN servers s ON s.id=e.server_id WHERE d.name=$1`, [name])).rows[0];
+    if (r) return r as Remote;
+    // A database is created before its row exists; its name starts with gsm_<environment id>_.
+    const m = /^gsm_(\d+)_/.exec(name);
+    if (!m) return undefined;
+    return (await db().query(`SELECT s.id, s.name, s.is_local FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.id=$1`, [Number(m[1])])).rows[0] as Remote | undefined;
+  };
+
+  return new Proxy(local, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof prop !== 'string' || typeof v !== 'function') return v;
+      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget') return v.bind(target);
+      return async (...args: any[]) => {
+        if (!(await hasRemote())) return v.apply(target, args);
+        if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0])) as any)[prop](...args);
+        if (BY_DB.has(prop)) return (agentFor(await serverOfDb(args[0])) as any)[prop](...args);
+        if (prop === 'syncEnvironment') {
+          const [a, b] = [await serverOfEnv(args[0].slug), await serverOfEnv(args[1].slug)];
+          if ((a?.id ?? null) !== (b?.id ?? null)) throw new Error('copie entre environnements de serveurs différents non prise en charge');
+          return (agentFor(a) as any).syncEnvironment(...args);
+        }
+        // forget: snapshots grouped by the server of their environment (panel snapshots are local).
+        const refs: string[] = args[0];
+        const rows = (await db().query(`SELECT b.snapshot_ref, s.id, s.name, s.is_local FROM backups b JOIN environments e ON e.id=b.environment_id JOIN servers s ON s.id=e.server_id WHERE b.snapshot_ref = ANY($1)`, [refs])).rows;
+        const groups = new Map<number | null, { s?: Remote; refs: string[] }>();
+        for (const ref of refs) {
+          const r = rows.find((x: any) => x.snapshot_ref === ref);
+          const key = r && !r.is_local ? r.id : null;
+          const g = groups.get(key) ?? { s: r && !r.is_local ? (r as Remote) : undefined, refs: [] as string[] };
+          g.refs.push(ref); groups.set(key, g);
+        }
+        for (const g of groups.values()) await agentFor(g.s).forget(g.refs, args[1]);
+      };
+    },
+  });
+}

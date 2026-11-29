@@ -48,7 +48,7 @@ app_up() {
   echo "$GSM_VERSION" > "$S/gsm.version"
   A=$(appdir)
   ( cd "$A" && env NODE_ENV=production DATABASE_URL="postgres://gsm@localhost:$PGP/gsm" PORT="$GSM_PORT" PACKS_DIR="$A/packs" HOST=127.0.0.1 \
-      REQUIRE_STAFF_2FA=false nohup node apps/api/dist/server.js >> "$S/gsm.log" 2>&1 & echo $! > "$S/gsm.pid" )
+      REQUIRE_STAFF_2FA=false AGENT_BINARY_PATH="${FAKE_AGENT_BIN:-/nonexistent}" nohup node apps/api/dist/server.js >> "$S/gsm.log" 2>&1 & echo $! > "$S/gsm.pid" )
 }
 app_down() { [ -f "$S/gsm.pid" ] && { kill "$(cat "$S/gsm.pid")" 2>/dev/null || true; sleep 1; rm -f "$S/gsm.pid"; }; return 0; }
 case "$sub" in

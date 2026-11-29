@@ -78,7 +78,18 @@ check "même port retrouvé sans le redonner" "grep -q 'GSM_PORT=$PORT' $GSM_HOM
 check "version 0.2.0, schéma migré ($SCHEMA)" "curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\",\"schema\":$SCHEMA'"
 check "ancien mot de passe administrateur toujours valable" "login ops@exemple.ci $PW"
 check "client et site retrouvés" "api $B/api/clients | grep -q 'Imprimerie Koné' && api $B/api/sites | grep -q Catalogue"
+
 check "secrets identiques, données chiffrées toujours lisibles" "[ \"\$(grep APP_KEY $GSM_DATA/secrets.env)\" = \"$KEY_BEFORE\" ] && api $B/api/environments/$EID/webhook | grep -q \"$SECRET1\""
+
+step "4b. Serveur secondaire (--join) : agent seul, relié au panneau"
+SRV=$(api -X POST "$B/api/servers" -d '{"name":"VPS secondaire"}')
+STOK=$(printf '%s' "$SRV" | sed -n 's/.*"token":"\(gsmsrv_[^"]*\)".*/\1/p')
+GSM_JOIN_TOKEN=bad sh "$ROOT/deploy/install.sh" --join "$B" > $T/join-bad.out 2>&1; rc=$?
+check "jeton invalide : refus clair" "[ $rc != 0 ] && grep -q 'jeton absent' $T/join-bad.out"
+GSM_DATA=$T/sec GSM_AGENT_BIN=$T/sec-bin/gsm-agent GSM_SYSTEMD_DIR=$T/sec-systemd GSM_JOIN_TOKEN="$STOK" sh "$ROOT/deploy/install.sh" --join "$B" --no-mariadb > $T/join.out 2>&1; rc=$?
+check "agent téléchargé depuis le panneau avec le jeton du serveur, réglages privés (600), jeton absent de la ligne de commande" "[ $rc = 0 ] && [ -x $T/sec-bin/gsm-agent ] && [ \"\$(stat -c %a $T/sec/agent.env)\" = 600 ] && grep -q '^AGENT_PANEL_TOKEN=$STOK' $T/sec/agent.env && grep -q 'AGENT_PANEL_URL=$B' $T/sec/agent.env && ! grep -q '$STOK' $T/sec-systemd/gsm-agent.service"
+check "serveur secondaire décrit, sans panneau ni base locale" "grep -q '\"role\": \"secondary\"' $T/sec/install.json && [ ! -f $T/sec/stack.env ]"
+
 check "journal du serveur : reprise schéma 3 → $SCHEMA" "grep -q 'Reprise des données existantes : schéma 3 → $SCHEMA' $FAKE_STATE/gsm.log"
 check "installation déjà présente : seconde installation refusée" "! sh $ROOT/deploy/install.sh --yes --port 8096 >/dev/null 2>&1"
 

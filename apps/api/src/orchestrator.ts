@@ -16,6 +16,9 @@ export interface DeploySpec {
   sleepAfterMin: number | null;
   /** Traefik middlewares built from the environment's web rules (see lib/webrules.ts). */
   middlewares?: { labels: Record<string, string>; chain: string[] };
+  /** Engine-side server (and network destination) chosen by placement; null: the engine's default. */
+  serverRef?: string | null;
+  destinationRef?: string | null;
 }
 
 export interface DeployHandle { resourceRef: string; deploymentRef: string }
@@ -36,6 +39,14 @@ export interface Orchestrator {
   remove(resourceRef: string): Promise<void>;
   /** Engine reachable and credentials valid. */
   ping(): Promise<{ ok: boolean; detail?: string }>;
+  /** One-click database next to an environment (same project, server and network). Returns its engine reference
+   *  and the host name the site reaches it by. */
+  createDatabase?(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number }): Promise<{ ref: string; host: string }>;
+  removeDatabase?(ref: string): Promise<void>;
+  /** S3 storages already declared in the engine (credentials are not returned), to reuse them for GSM backups. */
+  listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;
+  /** Servers known to the engine, to link them to GSM servers. */
+  listServers?(): Promise<{ ref: string; name: string; ip: string | null; reachable: boolean | null }[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -50,6 +61,11 @@ export class FakeOrchestrator implements Orchestrator {
   failNext = false;
 
   async ensureProject(clientSlug: string, existing: string | null) { return existing ?? `fake-project-${clientSlug}`; }
+  databases = new Map<string, { kind: string; name: string }>();
+  async createDatabase(spec: { kind: 'redis' | 'postgresql'; name: string }) { const ref = `fake-db-${++this.seq}`; this.databases.set(ref, { kind: spec.kind, name: spec.name }); return { ref, host: ref }; }
+  async removeDatabase(ref: string) { this.databases.delete(ref); }
+  async listS3Storages() { return [{ ref: 'fake-s3-1', name: 'R2 sauvegardes Coolify', endpoint: 'https://0123456789abcdef.r2.cloudflarestorage.com', bucket: 'coolify-backups', region: 'auto', usable: true }]; }
+  async listServers() { return [{ ref: 'fake-server-localhost', name: 'localhost', ip: '127.0.0.1', reachable: true }, { ref: 'fake-server-2', name: 'vps-abidjan-2', ip: '203.0.113.20', reachable: true }]; }
 
   async deploy(spec: DeploySpec): Promise<DeployHandle> {
     const resourceRef = spec.resourceRef ?? `fake-res-${spec.environmentSlug}`;
@@ -109,6 +125,33 @@ export class CoolifyOrchestrator implements Orchestrator {
     return (text ? JSON.parse(text) : {}) as T;
   }
 
+  /** [P-1] POST /api/v1/databases/{redis|postgresql} (body fields from the API reference, checked 29/11/2026); the
+   *  response shape and the container host name (the uuid) are to confirm. */
+  async createDatabase(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number }) {
+    const server = spec.serverRef ?? this.opts.serverUuid;
+    if (!server) throw new Error('serveur Coolify inconnu (COOLIFY_SERVER_UUID ou serveur du site)');
+    const common = { server_uuid: server, project_uuid: spec.projectRef, environment_name: 'production', destination_uuid: spec.destinationRef ?? this.opts.destinationUuid,
+      name: spec.name, description: 'managed-by=gsm', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
+    const r = await this.call<{ uuid: string }>('POST', `/databases/${spec.kind}`, spec.kind === 'redis'
+      ? { ...common, redis_password: spec.password }
+      : { ...common, postgres_user: 'app', postgres_password: spec.password, postgres_db: 'app' });
+    return { ref: r.uuid, host: r.uuid };
+  }
+  /** [P-1] DELETE /api/v1/databases/{uuid}. */
+  async removeDatabase(ref: string) { await this.call('DELETE', `/databases/${ref}`); }
+  /** GET /api/v1/s3-storages (fields from the API reference, checked 29/11/2026: no key or secret returned). */
+  async listS3Storages() {
+    const list = await this.call<any[]>('GET', '/s3-storages');
+    return (Array.isArray(list) ? list : []).filter((s) => !s.type || s.type === 's3').map((s) => ({ ref: String(s.uuid), name: String(s.name), endpoint: String(s.endpoint ?? ''), bucket: String(s.bucket ?? ''), region: String(s.region ?? ''), usable: typeof s.is_usable === 'boolean' ? s.is_usable : null }));
+  }
+
+  /** [P-1] GET /api/v1/servers: uuid, name, ip; reachability read from settings.is_reachable when present. */
+  async listServers() {
+    const list = await this.call<any[]>('GET', '/servers');
+    return (Array.isArray(list) ? list : []).map((s) => ({ ref: String(s.uuid), name: String(s.name ?? s.uuid), ip: s.ip ?? null,
+      reachable: typeof s.settings?.is_reachable === 'boolean' ? s.settings.is_reachable : typeof s.is_reachable === 'boolean' ? s.is_reachable : null }));
+  }
+
   async ensureProject(clientSlug: string, existing: string | null) {
     if (existing) return existing;
     const r = await this.call<{ uuid: string }>('POST', '/projects', { name: `gsm-${clientSlug}`, description: 'managed-by=gsm' });
@@ -120,7 +163,7 @@ export class CoolifyOrchestrator implements Orchestrator {
     if (!resourceRef) {
       // [P-1] Dockerfile-based application. Field names follow the public API reference and must be re-checked.
       const created = await this.call<{ uuid: string }>('POST', '/applications/dockerfile', {
-        project_uuid: spec.projectRef, server_uuid: this.opts.serverUuid, destination_uuid: this.opts.destinationUuid,
+        project_uuid: spec.projectRef, server_uuid: spec.serverRef ?? this.opts.serverUuid, destination_uuid: spec.destinationRef ?? this.opts.destinationUuid,
         environment_name: 'production', name: spec.environmentSlug, dockerfile: spec.dockerfile,
         domains: spec.domains.map((d) => `https://${d}`).join(','), limits_cpus: String(spec.limits.cpu),
         limits_memory: `${spec.limits.memoryMb}m`, instant_deploy: false,
