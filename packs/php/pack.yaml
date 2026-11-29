@@ -34,6 +34,7 @@ contract:
   default_port: 8080
   user: www-data
   persistent_paths: [/var/www/html]
+  git_persistent_paths: [/var/www/storage]   # Git mode: the code comes from the image; only this folder persists
   stop_signal: SIGTERM
   healthcheck: { path: /, expect: [200, 301, 302] }
 detect:

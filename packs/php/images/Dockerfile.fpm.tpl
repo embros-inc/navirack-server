@@ -5,5 +5,7 @@ RUN install-php-extensions {{extensions_installed}} \
     && for e in {{extensions_installed}}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done
 RUN apt-get update && apt-get install -y --no-install-recommends nginx && rm -rf /var/lib/apt/lists/*
 COPY gsm/ /usr/local/gsm/
+# Persistent folder of Git-mode sites (the volume takes this owner when first created).
+RUN mkdir -p /var/www/storage && chown www-data:www-data /var/www/storage
 ENV PORT=8080
 USER www-data

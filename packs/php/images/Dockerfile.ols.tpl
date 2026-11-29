@@ -4,5 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       {{lsphp_packages}} \
     && rm -rf /var/lib/apt/lists/*
 COPY gsm/ /usr/local/gsm/
+# Persistent folder of Git-mode sites (the volume takes this owner when first created).
+RUN mkdir -p /var/www/storage && chown nobody:nogroup /var/www/storage
 ENV PORT=8080
 USER nobody

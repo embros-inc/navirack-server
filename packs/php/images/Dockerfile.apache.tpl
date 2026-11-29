@@ -12,5 +12,7 @@ RUN a2enmod rewrite headers remoteip \
     && printf 'ServerTokens Prod\nServerSignature Off\nRemoteIPHeader X-Forwarded-For\n' > /etc/apache2/conf-enabled/gsm.conf \
     && chown -R www-data:www-data /var/run/apache2 /var/log/apache2 /var/lock/apache2
 COPY gsm/ /usr/local/gsm/
+# Persistent folder of Git-mode sites (the volume takes this owner when first created).
+RUN mkdir -p /var/www/storage && chown www-data:www-data /var/www/storage
 ENV PORT=8080
 USER www-data

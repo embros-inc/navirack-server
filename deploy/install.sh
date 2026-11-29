@@ -8,7 +8,7 @@
 #                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]   (connecteur Coolify optionnel ;
 #                       par défaut, moteur natif : GSM pilote Docker lui-même, sans Coolify)
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
-#                      [--with-webmail]   (webmail SnappyMail sur webmail.<mail-hostname>, avec --with-mail, via le proxy de Coolify)
+#                      [--with-webmail]   (webmail SnappyMail sur webmail.<mail-hostname>, avec --with-mail)
 #                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
 #                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
@@ -250,6 +250,36 @@ http:
           - url: "http://gsm:3001"
 EOT
 }
+# The webmail's address through gsm-proxy (reached on the "gsm" network, like the panel).
+write_webmail_route() {
+  if [ "$WITH_WEBMAIL" != 1 ] || [ -z "$MAIL_HOSTNAME" ]; then rm -f "$GSM_DATA/proxy/dynamic/gsm-webmail.yml"; return 0; fi
+  cat > "$GSM_DATA/proxy/dynamic/gsm-webmail.yml" <<EOT
+# Managed by GSM (install.sh): the webmail, reached on the "gsm" network.
+http:
+  routers:
+    gsm-webmail:
+      rule: "Host(\`webmail.$MAIL_HOSTNAME\`)"
+      entryPoints: [websecure]
+      service: gsm-webmail
+      tls:
+        certResolver: gsmle
+    gsm-webmail-http:
+      rule: "Host(\`webmail.$MAIL_HOSTNAME\`)"
+      entryPoints: [web]
+      middlewares: [gsm-webmail-https]
+      service: gsm-webmail
+  middlewares:
+    gsm-webmail-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    gsm-webmail:
+      loadBalancer:
+        servers:
+          - url: "http://webmail:8888"
+EOT
+}
 # gsm-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
 # The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by « gsm proxy start|restart » and « gsm waf-setup ».
 start_proxy() {
@@ -427,14 +457,13 @@ fi
 if [ "$EXISTING" = 1 ] && grep -q '"webmail": *true' "$GSM_DATA/install.json"; then WITH_WEBMAIL=1; fi
 if [ "$WITH_WEBMAIL" = 1 ]; then
   [ "$WITH_MAIL" = 1 ] || die "--with-webmail demande --with-mail."
-  docker network inspect coolify >/dev/null 2>&1 || warn "Webmail : réseau « coolify » absent ; publiez 127.0.0.1:8092 avec votre propre proxy (webmail.$MAIL_HOSTNAME)."
 fi
 
 # ------------------------------------------------------------------ fichiers du programme
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql gsm; do
+for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml mail-directory.sql gsm; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
@@ -519,6 +548,7 @@ dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.mail.yml" "$@"; 
        if [ "$WITH_MARIADB" = 1 ]; then set -- -f "$GSM_HOME/stack.mariadb.yml" "$@"; fi
        if [ "$WITH_DNS" = 1 ]; then set -- -f "$GSM_HOME/stack.dns.yml" "$@"; fi
        if [ "$PROXY_MODE" = coolify ] && [ -n "$DOMAIN" ]; then set -- -f "$GSM_HOME/stack.coolify.yml" "$@"; fi
+       if [ "$PROXY_MODE" = coolify ] && [ "$WITH_WEBMAIL" = 1 ]; then set -- -f "$GSM_HOME/stack.webmail-coolify.yml" "$@"; fi
        docker compose -p gsm -f "$GSM_HOME/stack.yml" --env-file "$GSM_HOME/stack.env" --env-file "$GSM_DATA/secrets.env" "$@"; }
 if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
 else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
@@ -599,7 +629,8 @@ done
 health=$(curl -fsS "http://127.0.0.1:$PORT/healthz")
 ok "Panneau en ligne : $health"
 # GSM's own proxy: after the panel, so that it can join the panel's network for the panel's own domain.
-if [ "$PROXY_MODE" = gsm ]; then write_panel_route "$DOMAIN"; start_proxy; fi
+if [ "$PROXY_MODE" = gsm ]; then write_panel_route "$DOMAIN"; write_webmail_route; start_proxy; fi
+if [ "$WITH_WEBMAIL" = 1 ] && [ "$PROXY_MODE" = none ]; then warn "Webmail : aucun proxy géré ; publiez 127.0.0.1:${WEBMAIL_PORT:-8092} avec votre propre proxy (webmail.$MAIL_HOSTNAME)."; fi
 
 # ------------------------------------------------------------------ messagerie : rôle en lecture seule pour Stalwart
 if [ "$WITH_MAIL" = 1 ]; then
