@@ -19,6 +19,11 @@ export interface Config {
   requireStaff2fa: boolean;  // staff must enroll a second factor before using the panel
   anthropicApiKey?: string;  // optional: enables the « Expliquer cette erreur » assistant
   aiModel: string;
+  /** SSH gateway used by the web terminal (ContainerSSH). Absent: terminal unavailable (demo gateway in development). */
+  terminalSshHost?: string;
+  terminalSshPort: number;
+  /** Expected host key fingerprint of the gateway (SHA256:…); absent: recorded on first connection, then enforced. */
+  terminalHostFingerprint?: string;
 }
 
 export function loadConfig(env = process.env): Config {
@@ -45,6 +50,9 @@ export function loadConfig(env = process.env): Config {
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     aiModel: env.AI_MODEL ?? 'claude-sonnet-5-5',
+    terminalSshHost: env.TERMINAL_SSH_HOST,
+    terminalSshPort: Number(env.TERMINAL_SSH_PORT ?? 2222),
+    terminalHostFingerprint: env.TERMINAL_HOST_FINGERPRINT,
   };
 }
 

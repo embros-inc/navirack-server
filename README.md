@@ -23,6 +23,8 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
 | Transfert de site | L'équipe rattache un site à un autre client (confirmation par le nom) avec environnements, domaines, sauvegardes et historique ; accès des collaborateurs de l'ancien client retirés ; refusé si la messagerie du domaine appartient encore à l'ancien client ; deux propriétaires prévenus. [P-1] la ressource reste dans le projet Coolify d'origine |
 | Monitoring du serveur (équipe) | Mesure chaque minute par le panneau lui-même (aucun processus en plus) : processeur, charge, mémoire, disque, mémoire du panneau ; historique 24 h (pas de 5 min), 7 et 30 jours (moyennes et pics horaires gardés 90 jours) ; alertes processeur saturé, mémoire ou disque presque pleins (une fois par 6 h) |
+| Terminal web | Par environnement (Fichiers → Terminal), dans le conteneur d'outils du site. Aucun mot de passe : le panneau génère une clé ed25519 jetable par session (clé privée en mémoire seulement, 60 s pour se connecter, usage unique), la passerelle SSH demande au panneau de la vérifier. Origine de la page contrôlée, 3 terminaux par personne, fermeture après 15 min d'inactivité ou 4 h, chaque session journalisée (durée, volume) |
+| Clés SSH des comptes | À la création d'un compte SFTP/SSH, par défaut le panneau génère une paire ed25519 : clé privée téléchargée une seule fois et jamais conservée, empreinte affichée, commande de connexion prête. Mot de passe ou clé personnelle toujours possibles |
 | Accès SSH au serveur (équipe) | Tentatives refusées et comptes inexistants comptés par adresse IP et par jour, adresses bloquées signalées, chaque connexion réussie gardée, alerte e-mail sur une connexion depuis une nouvelle adresse ; journaux bruts compressés chaque nuit (zstd -19) et gardés 365 jours (`LOG_ARCHIVE_DAYS`) |
 | Intrusions (équipe) | Adresses IP bloquées par CrowdSec avec le type d'attaque (force brute SSH, scan WordPress, robots…), durée, déblocage motivé et journalisé |
 | Diagnostic HTTPS | Par environnement, à la demande : certificat (émetteur, validité, jours restants), HTTP/2 négocié, HTTP/3 annoncé (en-tête Alt-Svc), redirection http → https, HSTS, noindex. Vérification quotidienne des certificats avec alerte 14 jours avant l'expiration. HTTP/3 lui-même n'est pas testé (pas de client QUIC dans Node) |
@@ -73,20 +75,24 @@ Vérifications (les tests navigateur sont décrits dans `e2e/README.md`) :
 
 ```bash
 npm run typecheck
-npm test                        # 135 tests d'intégration (PGlite en mémoire)
+npm test                        # 139 tests d'intégration (PGlite en mémoire)
 npm run build
 ```
 
 ## Installation sur un serveur (recommandée)
 
-Une seule commande, sur un serveur avec Docker (avec ou sans Coolify) :
+Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans Coolify), en root ou avec sudo :
 
 ```bash
-curl -fsSL <url-du-dépôt>/deploy/install.sh | sudo sh -s -- --admin-email moi@exemple.ci
-# options : --domain panel.exemple.ci  --port 8090  --version 0.2.0
+git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
+sudo sh deploy/install.sh --admin-email moi@exemple.ci
+# options : --domain panel.exemple.ci  --port 8090
 #           --coolify-url http://<ip>:8000 --coolify-token <jeton d'API Coolify>  --install-docker  --security-updates
+#           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 ```
 
+- **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
+- **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/gsm_deploy`, puis `gh repo deploy-key add gsm_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
 - **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Coolify vise Linux).
 - **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé.
@@ -163,6 +169,8 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `MAIL_GATEWAY_HOST`, `MAIL_GATEWAY_PORT` | Passerelle SMTP vue par les sites | `smtp-relay`, `587` |
 | `MAIL_SPF_INCLUDE`, `MAIL_DKIM_SELECTOR` | Vérification SPF/DKIM du fournisseur d'envoi | — |
 | `MAIL_HOSTNAME` | Nom du serveur de messagerie (MX, IMAP, SMTP) | — |
+| `TERMINAL_SSH_HOST`, `TERMINAL_SSH_PORT` | Passerelle SSH (ContainerSSH) jointe par le terminal web ; sans elle : terminal indisponible en production (passerelle de démonstration en développement) | —, `2222` |
+| `TERMINAL_HOST_FINGERPRINT` | Empreinte attendue de la clé de la passerelle (`SHA256:…`) ; sans elle, la première est enregistrée puis exigée | — |
 | `STALWART_URL`, `STALWART_TOKEN` | API d'administration de Stalwart (domaines, DKIM, quotas) ; sans elles : mode simulation | — |
 | `MAIL_WEBMAIL_URL` | Lien vers un webmail, affiché aux clients | — |
 | `PACKS_DIR` | Dossier des packs de technologies | `/app/packs` dans l'image |
@@ -203,8 +211,9 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 12. **Mises à jour de sécurité du système** : `--security-updates` vérifié avec un `apt-get` simulé ; à valider sur Debian/Ubuntu réels et sur la famille Red Hat (dnf-automatic).
 13. **Sauvegardes restic** : dépôts S3/R2 (`s3:https://<service>/<bucket>/<dossier>`), `forget --prune` des sauvegardes expirées, instantané du panneau (`gsm.dump` + `secrets.env`, étiquette `gsm-panel`) ; `gsm restore-platform` vérifié avec un restic simulé et un PostgreSQL réel ; restic à installer sur l'hôte.
 14. **Transfert de site** : déplacement de la ressource vers le projet Coolify du nouveau client.
-15. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
-16. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
+15. **Terminal web** : passerelle ContainerSSH joignable depuis le conteneur du panneau, webhooks `pubkey` et `config` pour les utilisateurs `t-<session>`, images d'outils `gsm/tools-<techno>:<version>`.
+16. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.
+17. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 
 ## Sécurité
 

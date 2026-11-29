@@ -31,6 +31,8 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | qrcode | 1.5 | QR code de la double authentification (chargé à la demande) |
 | yaml | 2 | Lecture des packs au build (convertis en JSON pour l'exécution) |
 | node:crypto | intégré | AES-256-GCM (secrets), HMAC-SHA256 (webhooks), TOTP, clés DKIM RSA-2048, jetons |
+| ssh2 | 1 | Terminal web : client SSH vers la passerelle, génération des clés ed25519 (chargé à la demande) |
+| @fastify/websocket | 11 | Canal du terminal web entre le navigateur et le panneau |
 | node:tls, fetch | intégrés | Diagnostic HTTPS (certificat, HTTP/2 par ALPN, annonce HTTP/3), sondes de disponibilité |
 | node:os, node:fs | intégrés | Mesures du serveur (processeur, charge, mémoire, disque) |
 
@@ -46,6 +48,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | @fontsource-variable/inter | 5 | Police Inter, servie localement (aucun appel externe) |
 | Vite | 8 | Build et serveur de développement |
 | SVG natif | — | Graphiques du monitoring (aucune bibliothèque de graphiques) |
+| xterm.js (@xterm/xterm, @xterm/addon-fit) | 6 | Terminal web (chargé seulement à l'ouverture du terminal) |
 
 ## 4. Données
 

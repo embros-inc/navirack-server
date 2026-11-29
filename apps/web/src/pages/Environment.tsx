@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -40,7 +41,7 @@ export function EnvironmentPage() {
   const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', 'Déploiements', 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', 'Tâches', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', 'Sécurité', 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
-  const GROUP: Record<string, string> = { variables: 'settings', access: 'files' };
+  const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files' };
   const active = GROUP[sub[0]] ?? sub[0];
   const subNav = (items: [string, string, boolean][]) => (
     <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
@@ -78,9 +79,10 @@ export function EnvironmentPage() {
       {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
-      {(sub[0] === 'files' || sub[0] === 'access') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true]])}
+      {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal') && can('files') && subNav([['files', 'Gestionnaire de fichiers', true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')]])}
       {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
+      {sub[0] === 'terminal' && can('ssh') && hasFeature(me, 'ssh') && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
       {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
       {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
       {sub[0] === 'journal' && <Journal envId={id} />}
@@ -441,11 +443,12 @@ function Access({ envId }: { envId: number }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<any>(null);
-  const [f, setF] = useState<any>({ kind: 'sftp', label: '', root_path: '/', permission: 'rw', auth: 'password', key: '', expires: '' });
+  const [f, setF] = useState<any>({ kind: 'sftp', label: '', root_path: '/', permission: 'rw', auth: 'generated', key: '', expires: '' });
   const create = useMutation({
     mutationFn: () => post(`/environments/${envId}/access`, {
-      kind: f.kind, label: f.label || undefined, root_path: f.root_path, permission: f.permission, auth: f.auth,
-      public_keys: f.key ? [f.key.trim()] : [], expires_at: f.expires ? new Date(f.expires).toISOString() : null,
+      kind: f.kind, label: f.label || undefined, root_path: f.root_path, permission: f.permission, auth: f.auth === 'generated' ? 'key' : f.auth,
+      generate_key: f.auth === 'generated', public_keys: f.auth !== 'generated' && f.auth !== 'password' && f.key ? [f.key.trim()] : [],
+      expires_at: f.expires ? new Date(f.expires).toISOString() : null,
     }),
     onSuccess: (r) => { setCreated(r); setOpen(false); invalidateEnv(envId); },
   });
@@ -463,6 +466,7 @@ function Access({ envId }: { envId: number }) {
         <div className="card space-y-2 p-4">
           <div className="text-sm">Compte <b className="font-mono">{created.account.username}</b> {created.connection && <>— <code className="text-xs">{created.connection.command}</code></>}</div>
           {created.password && <SecretOnce label="Mot de passe" value={created.password} />}
+          {created.private_key && <PrivateKeyOnce created={created} />}
           <button className="text-xs text-stone-500 underline" onClick={() => setCreated(null)}>Masquer</button>
         </div>
       )}
@@ -479,7 +483,8 @@ function Access({ envId }: { envId: number }) {
                 <td className="td text-stone-500">{a.expires_at ? fmtDate(a.expires_at) : 'Jamais'}</td>
                 <td className="td">{a.locked_until && new Date(a.locked_until) > new Date() ? <Status value="error" /> : <Status value={a.status === 'active' ? 'active' : 'suspended'} />}</td>
                 <td className="td whitespace-nowrap text-right">
-                  <button className="mr-2 text-xs text-brand-700 hover:underline" onClick={() => reset.mutate(a.id)}>Nouveau mot de passe</button>
+                  {a.has_password || !a.public_keys?.length ? <button className="mr-2 text-xs text-brand-700 hover:underline" onClick={() => reset.mutate(a.id)}>Nouveau mot de passe</button>
+                    : <span className="mr-2 text-xs text-stone-500" title={`${a.public_keys.length} clé(s)`}>clé SSH</span>}
                   <button className="mr-2 text-xs text-stone-600 hover:underline" onClick={() => patch.mutate({ id: a.id, body: { status: a.status === 'active' ? 'suspended' : 'active' } })}>{a.status === 'active' ? 'Suspendre' : 'Réactiver'}</button>
                   {!a.is_primary && <button className="text-xs text-red-700 hover:underline" onClick={() => { if (confirm(`Supprimer ${a.username} ?`)) del.mutate(a.id); }}>Supprimer</button>}
                 </td>
@@ -506,10 +511,11 @@ function Access({ envId }: { envId: number }) {
             <div><label className="label">Libellé</label><input className="input" placeholder="ex. Agence web" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></div>
             <div><label className="label">Dossier racine</label><input className="input font-mono" value={f.root_path} onChange={(e) => setF({ ...f, root_path: e.target.value })} /></div>
             <div><label className="label">Droits</label><select className="input" value={f.permission} onChange={(e) => setF({ ...f, permission: e.target.value })}><option value="rw">Lecture et écriture</option><option value="rw-nodelete">Sans suppression</option><option value="ro">Lecture seule</option></select></div>
-            <div><label className="label">Authentification</label><select className="input" value={f.auth} onChange={(e) => setF({ ...f, auth: e.target.value })}><option value="password">Mot de passe</option><option value="key">Clé SSH</option><option value="both">Les deux</option></select></div>
+            <div><label className="label">Authentification</label><select className="input" value={f.auth} onChange={(e) => setF({ ...f, auth: e.target.value })}><option value="generated">Clé générée par le panneau (recommandé)</option><option value="key">Ma propre clé publique</option><option value="password">Mot de passe</option><option value="both">Ma clé et un mot de passe</option></select></div>
             <div><label className="label">Expire le (facultatif)</label><input className="input" type="datetime-local" value={f.expires} onChange={(e) => setF({ ...f, expires: e.target.value })} /></div>
           </div>
-          {f.auth !== 'password' && <div><label className="label">Clé publique</label><textarea className="input font-mono text-xs" rows={3} placeholder="ssh-ed25519 AAAA… utilisateur@poste" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} /></div>}
+          {f.auth === 'generated' && <p className="text-xs text-stone-500">Le panneau crée une paire de clés ed25519 : vous téléchargez la clé privée une seule fois, elle n'est jamais conservée. Aucun mot de passe.</p>}
+          {(f.auth === 'key' || f.auth === 'both') && <div><label className="label">Clé publique</label><textarea className="input font-mono text-xs" rows={3} placeholder="ssh-ed25519 AAAA… utilisateur@poste" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} /></div>}
           <ErrorBox error={create.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Annuler</button><button className="btn-primary" disabled={create.isPending}>Créer</button></div>
         </form>
@@ -625,13 +631,30 @@ function BackupSchedule({ envId, canEdit, staff }: { envId: number; canEdit: boo
   );
 }
 
+function PrivateKeyOnce({ created }: { created: any }) {
+  const name = created.key_file_name;
+  const download = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([created.private_key], { type: 'application/octet-stream' }));
+    a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
+      <div className="font-medium">Clé privée — téléchargez-la maintenant, elle ne sera plus jamais affichée</div>
+      <div className="text-xs text-stone-600">Empreinte : <span className="font-mono">{created.fingerprint}</span></div>
+      <button className="btn-primary" onClick={download}>Télécharger la clé privée ({name})</button>
+      <pre className="overflow-x-auto rounded bg-white p-2 text-xs">{`mv ~/Téléchargements/${name} ~/.ssh/${name} && chmod 600 ~/.ssh/${name}\n${created.connection.command}`}</pre>
+    </div>
+  );
+}
+
 const ACTIONS: Record<string, string> = {
   'environment.created': 'Environnement créé', 'environment.updated': 'Environnement modifié', 'environment.start': 'Démarré', 'environment.stop': 'Arrêté', 'environment.restart': 'Redémarré',
   'config.revision': 'Configuration modifiée', 'deployment.requested': 'Déploiement demandé', 'deployment.succeeded': 'Déploiement réussi', 'deployment.failed': 'Déploiement échoué',
   'deployment.rollback': 'Retour arrière effectué', 'deployment.rollback_requested': 'Retour arrière demandé', 'deployment.cancelled': 'Déploiement annulé',
   'backup.requested': 'Sauvegarde demandée', 'backup.restored': 'Sauvegarde restaurée', 'backup.restore_requested': 'Restauration demandée',
   'access.created': 'Compte d\'accès créé', 'access.updated': 'Compte d\'accès modifié', 'access.deleted': 'Compte d\'accès supprimé', 'access.password_reset': 'Mot de passe d\'accès régénéré',
-  'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': 'Mot de passe de la base régénéré',
+  'terminal.opened': 'Terminal ouvert', 'terminal.closed': 'Terminal fermé', 'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': 'Mot de passe de la base régénéré',
 };
 function Journal({ envId }: { envId: number }) {
   const [view, setView] = useState<'activity' | 'logs'>('logs');

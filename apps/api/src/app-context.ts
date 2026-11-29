@@ -22,6 +22,8 @@ export interface Ctx {
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
+  /** SSH gateway reached by the web terminal (ContainerSSH, or the development demo gateway). */
+  terminalTarget?: { host: string; port: number; fingerprint?: string } | null;
 }
 
 export type Role = 'superadmin' | 'technician' | 'client';

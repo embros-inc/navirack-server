@@ -60,6 +60,7 @@ await page.click('main nav a:text-is("Fichiers")'); await page.click('a:has-text
 await page.click('button:has-text("Nouveau compte")');
 const af = page.locator('form').last();
 await af.locator('select').first().selectOption('ssh');
+await af.locator('select').nth(2).selectOption('password');   // password account (generated key is covered in flows)
 await af.locator('button:has-text("Créer")').click();
 await page.waitForSelector('text=affiché une seule fois');
 await shot('09-access');

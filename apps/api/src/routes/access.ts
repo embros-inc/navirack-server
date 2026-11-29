@@ -5,6 +5,8 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError, notFound, randomPassword } from '../lib/core.js';
 import { hashPassword, verifyPassword } from '../services/auth.js';
+import { verifyTerminalKey } from '../services/terminal.js';
+import { fingerprint, generateSshKeyPair } from '../lib/sshkeys.js';
 import { accountUsername, requireFeature } from './api.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
@@ -21,6 +23,8 @@ const accountBody = z.object({
   public_keys: z.array(z.string().regex(/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( .*)?$/)).max(10).default([]),
   expires_at: z.string().datetime().nullable().optional(),
   allowed_ips: z.array(z.string().max(45)).max(20).default([]),
+  /** The panel generates an ed25519 key pair; the private key is returned once and never stored. */
+  generate_key: z.boolean().default(false),
 });
 
 function publicAccount(r: any) {
@@ -44,10 +48,19 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const env = await envFor(db, a, id.parse((req.params as any).id), 'access.manage');
     const b = accountBody.parse(req.body);
     if (b.kind === 'ssh') { await envFor(db, a, env.id, 'ssh'); if (a.role === 'client') await requireFeature(db, env.client_id, 'ssh'); }
-    if (b.auth !== 'password' && !b.public_keys.length) throw new HttpError(422, 'Ajoutez au moins une clé publique');
+    let generated: { publicKey: string; privateKey: string } | null = null;
+    if (b.generate_key) {
+      if (b.auth === 'password') b.auth = 'key';
+      if (b.public_keys.length >= 10) throw new HttpError(422, 'Dix clés au plus par compte');
+    }
+    if (b.auth !== 'password' && !b.public_keys.length && !b.generate_key) throw new HttpError(422, 'Ajoutez au moins une clé publique, ou demandez au panneau d\'en générer une');
     let n = Number((await db.query(`SELECT count(*)::int AS n FROM access_accounts WHERE environment_id=$1`, [env.id])).rows[0].n) + 1;
     let username = accountUsername(env.slug, env.id, `${b.kind}${n}`);
     while ((await db.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [username])).rows.length) username = accountUsername(env.slug, env.id, `${b.kind}${++n}`);
+    if (b.generate_key) {
+      generated = await generateSshKeyPair(`${username}@gsm`);
+      b.public_keys.push(generated.publicKey);
+    }
     const password = b.auth === 'key' ? null : randomPassword(20);
     const row = (await db.query(
       `INSERT INTO access_accounts (environment_id, kind, username, label, password_hash, public_keys, root_path, permission, expires_at, allowed_ips, created_by)
@@ -55,9 +68,13 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
       [env.id, b.kind, username, b.label ?? null, password ? await hashPassword(password) : null, JSON.stringify(b.public_keys), b.root_path,
         b.permission, b.expires_at ?? null, JSON.stringify(b.allowed_ips), a.id])).rows[0];
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id,
-      action: 'access.created', details: { username, kind: b.kind, root: b.root_path, permission: b.permission } });
+      action: 'access.created', details: { username, kind: b.kind, root: b.root_path, permission: b.permission, auth: b.auth, generated_key: !!generated } });
     const host = b.kind === 'ssh' ? ctx.cfg.sshHost : ctx.cfg.sftpHost;
-    return { account: publicAccount(row), password, shownOnce: !!password, connection: { host, port: 22, username, command: b.kind === 'ssh' ? `ssh ${username}@${host}` : `sftp ${username}@${host}` } };
+    const keyFile = `~/.ssh/${username}`;
+    const opt = generated ? ` -i ${keyFile}` : '';
+    return { account: publicAccount(row), password, private_key: generated?.privateKey ?? null, key_file_name: generated ? username : null,
+      fingerprint: generated ? fingerprint(generated.publicKey) : null, shownOnce: !!password || !!generated,
+      connection: { host, port: 22, username, command: b.kind === 'ssh' ? `ssh${opt} ${username}@${host}` : `sftp${opt} ${username}@${host}` } };
   });
 
   const loadAccount = async (a: Actor, accId: number) => {
@@ -177,6 +194,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   hook('/containerssh/password', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string(), remoteAddress: z.string().optional(), passwordBase64: z.string() }).parse(req.body);
+    if (b.username.startsWith('t-')) return { success: false }; // terminal sessions: key only, never a password
     const [ip, port] = splitAddr(b.remoteAddress);
     const acc = await authenticate(b.username, { password: Buffer.from(b.passwordBase64, 'base64').toString('utf8') }, 'ssh', ip, port);
     return { success: !!acc };
@@ -185,6 +203,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   hook('/containerssh/pubkey', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string(), remoteAddress: z.string().optional(), publicKey: z.string() }).parse(req.body);
+    if (b.username.startsWith('t-')) return { success: !!(await verifyTerminalKey(ctx, b.username, b.publicKey, false)) };
     const [ip, port] = splitAddr(b.remoteAddress);
     const acc = await authenticate(b.username, { publicKey: b.publicKey }, 'ssh', ip, port);
     return { success: !!acc };
@@ -197,41 +216,57 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   hook('/containerssh/config', async (req) => {
     checkHookSecret(req);
     const b = z.object({ username: z.string() }).parse(req.body);
+    // Web terminal session: the session is opened now (single use), with the environment's write access.
+    const term = /^t-([0-9a-f]{24})$/.exec(b.username);
+    if (term) {
+      const t = (await db.query(
+        `UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND status='pending' AND created_at > now() - interval '60 seconds' RETURNING environment_id`, [term[1]])).rows[0];
+      if (!t) throw new HttpError(404, 'session de terminal inconnue ou déjà utilisée');
+      const env = (await db.query(
+        `SELECT e.slug AS env_slug, e.runtime_branch, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
+           FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [t.environment_id])).rows[0];
+      return toolContainer({ ...env, username: b.username, permission: 'rw' });
+    }
     const acc = (await db.query(
       `SELECT a.*, e.slug AS env_slug, e.runtime_branch, e.runtime_variant, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
          FROM access_accounts a JOIN environments e ON e.id=a.environment_id JOIN sites s ON s.id=e.site_id
          JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE a.username=$1 AND a.kind='ssh' AND a.status='active'`, [b.username])).rows[0];
     if (!acc) throw new HttpError(404, 'compte inconnu');
-    const readOnly = acc.permission === 'ro';
-    const motd = acc.mode === 'git'
-      ? 'Environnement en mode Git : le code vient du dépôt. Seuls les dossiers persistants sont conservés.'
-      : 'Une version automatique du code est enregistrée à la fin de chaque session.';
-    return {
-      config: {
-        backend: 'docker',
-        docker: {
-          execution: {
-            container: {
-              image: `gsm/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
-              user: acc.runtime_pack === 'node' ? 'node' : 'www-data',
-              workingdir: '/workspace',
-              env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`],
-              labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },
-            },
-            host: {
-              binds: [`gsm_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`],
-              network_mode: `gsm_net_${acc.env_slug}`,
-              readonlyrootfs: false,
-              nanocpus: Math.round(Math.min(1, Number(acc.cpu_limit)) * 1e9),
-              memory: Math.min(512, acc.memory_mb) * 1024 * 1024,
-              capdrop: ['ALL'],
-              securityopt: ['no-new-privileges'],
-            },
+    return toolContainer(acc);
+  });
+}
+
+/** ContainerSSH configuration for a session: the environment's tool image, its volume and network, non-root, limited. */
+function toolContainer(acc: any) {
+  const readOnly = acc.permission === 'ro';
+  const motd = acc.mode === 'git'
+    ? 'Environnement en mode Git : le code vient du dépôt. Seuls les dossiers persistants sont conservés.'
+    : 'Une version automatique du code est enregistrée à la fin de chaque session.';
+  return {
+    config: {
+      backend: 'docker',
+      docker: {
+        execution: {
+          container: {
+            image: `gsm/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
+            user: acc.runtime_pack === 'node' ? 'node' : 'www-data',
+            workingdir: '/workspace',
+            env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`],
+            labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },
+          },
+          host: {
+            binds: [`gsm_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`],
+            network_mode: `gsm_net_${acc.env_slug}`,
+            readonlyrootfs: false,
+            nanocpus: Math.round(Math.min(1, Number(acc.cpu_limit)) * 1e9),
+            memory: Math.min(512, acc.memory_mb) * 1024 * 1024,
+            capdrop: ['ALL'],
+            securityopt: ['no-new-privileges'],
           },
         },
       },
-    };
-  });
+    },
+  };
 }
 
 function splitAddr(addr?: string): [string | null, number | null] {

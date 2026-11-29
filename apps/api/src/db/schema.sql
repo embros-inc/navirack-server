@@ -683,3 +683,20 @@ CREATE TABLE IF NOT EXISTS log_archives (
   UNIQUE (day, name)
 );
 DELETE FROM scheduler_runs WHERE job='host-auth-cursor';
+
+-- v15: web terminal sessions (one disposable ed25519 key per session, no password)
+CREATE TABLE IF NOT EXISTS terminal_sessions (
+  id             TEXT PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  public_key     TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','open','closed','expired')),
+  ip             TEXT,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  opened_at      TIMESTAMPTZ,
+  closed_at      TIMESTAMPTZ,
+  bytes_in       BIGINT NOT NULL DEFAULT 0,
+  bytes_out      BIGINT NOT NULL DEFAULT 0,
+  close_reason   TEXT
+);
+CREATE INDEX IF NOT EXISTS terminal_sessions_env ON terminal_sessions (environment_id, created_at DESC);

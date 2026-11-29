@@ -304,6 +304,22 @@ try {
   await page.waitForSelector('td:has-text("203.0.113.45")', { timeout: 70000 }); await page.waitForSelector('text=Connexions réussies');
   await shot('ssh-access');
   ok('monitoring : historique du serveur, tentatives SSH par adresse, connexions réussies');
+  step = 'ssh-keys-terminal';
+  await page.goto(B + '/environments/1/access'); await page.click('button:has-text("Nouveau compte")');
+  await page.locator('.fixed select').first().selectOption('ssh');
+  if ((await page.locator('.fixed select').nth(2).inputValue()) !== 'generated') throw new Error('generated key is not the default');
+  await page.click('.fixed button:has-text("Créer")'); await page.waitForSelector('text=Clé privée — téléchargez-la maintenant');
+  { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Télécharger la clé privée")')]);
+    const k = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!k.includes('BEGIN OPENSSH PRIVATE KEY')) throw new Error('private key'); }
+  await shot('ssh-key-generated');
+  await page.click('a:has-text("Terminal")'); await page.click('button:has-text("Ouvrir le terminal")');
+  await page.waitForSelector('text=Connecté — clé ed25519 jetable', { timeout: 20000 });
+  await page.locator('[data-testid=terminal]').click(); await page.keyboard.type('php -v'); await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('[data-testid=terminal]')?.textContent?.includes('PHP 8.5.0'), null, { timeout: 10000 });
+  await shot('terminal');
+  await page.click('button:has-text("Fermer le terminal")'); await page.waitForSelector('text=Session terminée');
+  await page.waitForSelector('td:has-text("fermé par l")', { timeout: 10000 });
+  ok('clé SSH générée par défaut (clé privée téléchargée une fois), terminal web par clé jetable, session journalisée');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { const f = page.locator('form').last();

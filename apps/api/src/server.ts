@@ -31,6 +31,8 @@ import { registerTokens } from './routes/tokens.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
+import { registerTerminal } from './routes/terminal.js';
+import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
@@ -50,6 +52,8 @@ export interface BuildOptions {
   mailResolver?: MailResolver;
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
+  terminalDemo?: boolean;
 }
 
 // Validation messages in French (they are shown as-is in the interface).
@@ -78,7 +82,16 @@ export async function buildApp(opts: BuildOptions = {}) {
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
     logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+  // Web terminal gateway: the configured ContainerSSH, or the demo gateway for development.
+  if (cfg.terminalSshHost) ctx.terminalTarget = { host: cfg.terminalSshHost, port: cfg.terminalSshPort, fingerprint: cfg.terminalHostFingerprint };
+  else if (opts.terminalDemo ?? (process.env.NODE_ENV !== 'production' && !process.env.VITEST)) {
+    const { startDemoGateway } = await import('./services/terminal-demo.js');
+    const g = await startDemoGateway(ctx);
+    ctx.terminalTarget = { host: '127.0.0.1', port: g.port };
+    app.addHook('onClose', async () => g.close());
+  }
   await app.register(cookie);
+  await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message, details: err.details });
     if (err instanceof ZodError) return reply.code(422).send({ error: 'Données invalides', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
@@ -108,6 +121,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerAnnouncements(app, ctx);
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
+  registerTerminal(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
