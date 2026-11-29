@@ -37,6 +37,37 @@ const brandingBody = z.object({
   hostnames: z.array(z.string().toLowerCase().regex(HOST, 'Nom d\'hôte invalide')).max(5).default([]),
 });
 
+type Q = { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> };
+
+/** Refuses a plan the platform did not allow the reseller to offer. */
+export async function assertResellerOffersPlan(q: Q, resellerId: number, planId: number) {
+  if (!(await q.query(`SELECT 1 FROM reseller_plans WHERE reseller_id=$1 AND plan_id=$2`, [resellerId, planId])).rows.length) throw new HttpError(422, 'Forfait non proposé à votre compte revendeur');
+}
+
+/** Refuses a new sub-client beyond the reseller's client quota. */
+export async function assertResellerClientQuota(q: Q, r: { id: number; reseller_max_clients: number | null }) {
+  const n = (await q.query(`SELECT count(*)::int AS n FROM clients WHERE parent_id=$1`, [r.id])).rows[0].n;
+  if (r.reseller_max_clients != null && n >= r.reseller_max_clients) throw new HttpError(409, `Quota de clients atteint (${r.reseller_max_clients})`);
+}
+
+/**
+ * A plan change never goes below what the client already uses: sites, mailboxes, and the disk of each
+ * environment (latest sample of the last 24 h).
+ */
+export async function assertPlanFits(q: Q, clientId: number, planId: number) {
+  const p = (await q.query(`SELECT * FROM plans WHERE id=$1`, [planId])).rows[0];
+  if (!p) throw new HttpError(422, 'Forfait inconnu');
+  const n = (await q.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [clientId])).rows[0].n;
+  if (n > p.max_sites) throw new HttpError(409, `Ce client a ${n} sites : le forfait choisi n'en permet que ${p.max_sites}`, { usage: 'sites', used: n, max: p.max_sites });
+  const m = (await q.query(`SELECT count(*)::int AS n FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE d.client_id=$1`, [clientId])).rows[0].n;
+  if (m > p.mailboxes_max) throw new HttpError(409, `Ce client a ${m} boîtes mail : le forfait choisi n'en permet que ${p.mailboxes_max}`, { usage: 'mailboxes', used: m, max: p.mailboxes_max });
+  const disk = (await q.query(
+    `SELECT COALESCE(max(disk_mb),0)::int AS n FROM (SELECT DISTINCT ON (u.environment_id) u.disk_mb FROM usage_samples u JOIN environments e ON e.id=u.environment_id JOIN sites s ON s.id=e.site_id
+      WHERE s.client_id=$1 AND u.at > now() - interval '24 hours' ORDER BY u.environment_id, u.at DESC) x`, [clientId])).rows[0].n;
+  if (disk > p.disk_mb) throw new HttpError(409, `Un site de ce client occupe ${disk} Mo : le forfait choisi n'en permet que ${p.disk_mb}`, { usage: 'disk_mb', used: disk, max: p.disk_mb });
+  return p;
+}
+
 export function registerResellers(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 
@@ -129,9 +160,8 @@ export function registerResellers(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); const r = await myReseller(a);
     const b = z.object({ name: z.string().trim().min(2).max(80), plan_id: z.number().int(), owner: z.object({ name: z.string().trim().min(2), email: z.string().email() }),
       disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default([]) }).parse(req.body);
-    if (!(await db.query(`SELECT 1 FROM reseller_plans WHERE reseller_id=$1 AND plan_id=$2`, [r.id, b.plan_id])).rows.length) throw new HttpError(422, 'Forfait non proposé à votre compte revendeur');
-    const n = (await db.query(`SELECT count(*)::int AS n FROM clients WHERE parent_id=$1`, [r.id])).rows[0].n;
-    if (r.reseller_max_clients != null && n >= r.reseller_max_clients) throw new HttpError(409, `Quota de clients atteint (${r.reseller_max_clients})`);
+    await assertResellerOffersPlan(db, r.id, b.plan_id);
+    await assertResellerClientQuota(db, r);
     return db.tx(async (q) => {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
@@ -147,10 +177,8 @@ export function registerResellers(app: FastifyInstance, ctx: Ctx) {
     const c = await subClient(r.id, id.parse((req.params as any).id));
     const b = z.object({ plan_id: z.number().int().optional(), disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).optional() }).parse(req.body);
     if (b.plan_id !== undefined) {
-      if (!(await db.query(`SELECT 1 FROM reseller_plans WHERE reseller_id=$1 AND plan_id=$2`, [r.id, b.plan_id])).rows.length) throw new HttpError(422, 'Forfait non proposé à votre compte revendeur');
-      const p = (await db.query(`SELECT max_sites FROM plans WHERE id=$1`, [b.plan_id])).rows[0];
-      const n = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [c.id])).rows[0].n;
-      if (n > p.max_sites) throw new HttpError(409, `Ce client a ${n} sites : le forfait choisi n'en permet que ${p.max_sites}`);
+      await assertResellerOffersPlan(db, r.id, b.plan_id);
+      await assertPlanFits(db, c.id, b.plan_id);
     }
     await db.query(`UPDATE clients SET plan_id=COALESCE($2, plan_id), disabled_features=COALESCE($3, disabled_features) WHERE id=$1`, [c.id, b.plan_id ?? null, b.disabled_features ?? null]);
     await audit(db, { actorId: a.id, ip: a.ip, clientId: c.id, action: 'client.updated', details: b });

@@ -68,6 +68,59 @@ export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: '
   return client;
 }
 
+export const siteBody = z.object({
+  client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
+  runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
+  domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
+  git_repo: z.string().url().optional(), git_branch: z.string().optional(),
+  app: z.object({
+    kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
+    admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, 'Identifiant : 4 à 40 lettres, chiffres, . _ -').refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), 'Identifiant trop courant (admin, administrator, root, test…) : il est le premier essayé par les robots'),
+    locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
+  }).optional(),
+});
+
+/** Creates a site and its production environment with every panel check (also used by the provisioning API). */
+export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>) {
+  const { db } = ctx;
+  if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
+  const pack = ctx.packs.get(b.runtime_pack);
+  if (!pack) throw new HttpError(422, 'Technologie inconnue');
+  if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
+  if (!isStaff(a)) { if (b.mode === 'git') await requireFeature(db, b.client_id, 'git'); if (b.app) await requireFeature(db, b.client_id, 'wordpress'); }
+  await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
+  if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
+  if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
+  const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
+  if (!client) throw notFound('Client');
+  if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
+  const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
+  if (count >= client.max_sites) throw new HttpError(409, `Limite du forfait atteinte (${client.max_sites} sites)`);
+  await assertResellerSiteQuota(db, client);
+  const site = await db.tx(async (q) => {
+    const slug = slugify(b.name);
+    if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, 'Un site porte déjà ce nom');
+    const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [b.client_id, b.name, slug, b.runtime_pack, b.mode])).rows[0];
+    await audit(q, { ...auditFor(a), clientId: b.client_id, action: 'site.created', details: { name: b.name, pack: b.runtime_pack } });
+    return s;
+  });
+  const env = await createEnvironment(ctx, a, site, client, {
+    name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
+    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
+  });
+  if (b.app) {
+    // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
+    const password = randomPassword(20);
+    // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
+    const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
+    await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user, table_prefix: tablePrefix,
+      admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
+    return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/`, table_prefix: tablePrefix } };
+  }
+  return { site, environment: env };
+}
+
 export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 
@@ -313,56 +366,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     return (await db.query(`${base} JOIN site_permissions sp ON sp.site_id=s.id AND sp.user_id=$1 ORDER BY s.id DESC`, [a.id])).rows;
   });
 
-  app.post('/api/sites', async (req) => {
-    const a = me(req);
-    const b = parse(z.object({
-      client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
-      runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
-      domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
-      git_repo: z.string().url().optional(), git_branch: z.string().optional(),
-      app: z.object({
-        kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
-        admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, 'Identifiant : 4 à 40 lettres, chiffres, . _ -').refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), 'Identifiant trop courant (admin, administrator, root, test…) : il est le premier essayé par les robots'),
-        locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
-      }).optional(),
-    }), req.body);
-    if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
-    const pack = ctx.packs.get(b.runtime_pack);
-    if (!pack) throw new HttpError(422, 'Technologie inconnue');
-    if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
-    if (!isStaff(a)) { if (b.mode === 'git') await requireFeature(db, b.client_id, 'git'); if (b.app) await requireFeature(db, b.client_id, 'wordpress'); }
-    await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
-    if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
-    if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
-    const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
-    if (!client) throw notFound('Client');
-    if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
-    const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
-    if (count >= client.max_sites) throw new HttpError(409, `Limite du forfait atteinte (${client.max_sites} sites)`);
-    await assertResellerSiteQuota(db, client);
-    const site = await db.tx(async (q) => {
-      const slug = slugify(b.name);
-      if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, 'Un site porte déjà ce nom');
-      const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-        [b.client_id, b.name, slug, b.runtime_pack, b.mode])).rows[0];
-      await audit(q, { ...auditFor(a), clientId: b.client_id, action: 'site.created', details: { name: b.name, pack: b.runtime_pack } });
-      return s;
-    });
-    const env = await createEnvironment(ctx, a, site, client, {
-      name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
-      domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
-    });
-    if (b.app) {
-      // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
-      const password = randomPassword(20);
-      // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
-      const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
-      await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user, table_prefix: tablePrefix,
-        admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
-      return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/`, table_prefix: tablePrefix } };
-    }
-    return { site, environment: env };
-  });
+  app.post('/api/sites', async (req) => createSite(ctx, me(req), parse(siteBody, req.body)));
 
   app.get('/api/sites/:id', async (req) => {
     const a = me(req);

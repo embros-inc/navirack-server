@@ -14,6 +14,7 @@ import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { registerResellers } from './routes/resellers.js';
+import { registerProvisioning } from './routes/provisioning.js';
 import { registerServers } from './routes/servers.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
@@ -152,6 +153,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWordpress(app, ctx);
   registerServer(app, ctx);
   registerTokens(app, ctx);
+  registerProvisioning(app, ctx);
   registerAnnouncements(app, ctx);
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
