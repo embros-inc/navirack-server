@@ -6,7 +6,7 @@ Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologie
 
 | Domaine | Ce qui est livré |
 |---|---|
-| Clients et accès | Clients, forfaits modifiables depuis l'interface (sites, processeur, mémoire, disque, PHP, sauvegardes, e-mails, mise en veille ; jamais sous l'usage réel), changement de forfait d'un client, utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, 2FA TOTP obligatoire pour le personnel |
+| Clients et accès | Clients, forfaits modifiables depuis l'interface (sites, processeur, mémoire, disque, PHP, sauvegardes, e-mails, mise en veille ; jamais sous l'usage réel), changement de forfait d'un client, utilisateurs par client (invitation, nouveau mot de passe, retrait), droits par site appliqués aussi à l'interface, suspension, connexion « en tant que » journalisée, connexion sans mot de passe par code à usage unique envoyé par e-mail (10 min, 5 essais, limité par adresse et par IP), clés d'accès (passkeys WebAuthn : plusieurs par utilisateur, connexion directe ou second facteur), 2FA (TOTP ou clé d'accès) obligatoire pour le personnel |
 | Sites et environnements | Sites → environnements (production, préproduction…), démarrage, arrêt, redémarrage ; un environnement arrêté ne consomme rien ; suppression confirmée par le nom, précédée d'une sauvegarde finale ; copie d'un environnement vers un autre (fichiers et/ou base, adresses WordPress réécrites, sauvegarde de sécurité et retour automatique si le site ne répond plus, confirmation écrite pour la production) |
 | Technologies | Packs déclaratifs `packs/<techno>` : PHP 8.2 → 8.6 au choix sur OpenLiteSpeed, Nginx + PHP-FPM ou Apache + mod_php (.htaccess, mod_rewrite ; une variante = un modèle Dockerfile dans le pack), Node 22/24/26 LTS, statique (nginx). Cycle N, N-1, N-2, fin de vie signalée, synchronisation avec endoflife.date |
 | Domaines et variables | Règles web : HTTPS forcé, HSTS, adresse principale (www ou non), redirections 301/302, accès limité à des IP, protection par mot de passe (traduites en middlewares Traefik). Domaines par environnement (normalisés, réservés à un seul site, état DNS, consignes), variables d'environnement (valeurs jamais réaffichées, variables système protégées), mise en veille automatique selon le forfait |
@@ -169,14 +169,16 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `DATABASE_URL` | `postgres://…` ou `pglite:<chemin>` | `pglite:./.data/gsm` |
 | `APP_KEY` | Clé de chiffrement des secrets (≥ 32 caractères) | obligatoire en production |
 | `HOOK_SECRET` | Secret partagé avec SFTPGo et ContainerSSH | obligatoire en production |
-| `PUBLIC_URL` | URL publique du panneau (liens dans les e-mails) | `http://localhost:5173` |
+| `PUBLIC_URL` | URL publique du panneau (liens dans les e-mails ; son nom d'hôte et son origine servent aux clés d'accès) | `http://localhost:5173` |
 | `ORCHESTRATOR` | `coolify` ou `fake` | `fake` |
 | `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API | — |
 | `COOLIFY_SERVER_UUID`, `COOLIFY_DESTINATION_UUID` | Serveur et réseau cibles des applications | — |
 | `SMTP_URL` | Ex. `smtps://user:pass@smtp.exemple.ci:465` ; sans valeur, les e-mails sont écrits dans le journal | — |
 | `MAIL_FROM` | Expéditeur des e-mails système | `GSM <notif@localhost>` |
 | `SSH_HOST`, `SFTP_HOST` | Noms d'hôte affichés aux clients | `ssh.localhost`, `sftp.localhost` |
-| `REQUIRE_STAFF_2FA` | 2FA obligatoire pour le personnel | `true` en production |
+| `REQUIRE_STAFF_2FA` | 2FA (TOTP ou clé d'accès) obligatoire pour le personnel | `true` en production |
+| `AUTH_EMAIL_CODE` | `on` / `off` : connexion par code envoyé par e-mail | `on` |
+| `AUTH_PASSWORD` | `on` / `off` : connexion par mot de passe (`off` la refuse ; restent le code e-mail et les clés d'accès) | `on` |
 | `SESSION_TTL_HOURS` | Durée des sessions | `12` |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Premier super-administrateur (créé une seule fois) | — |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |

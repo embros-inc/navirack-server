@@ -1,0 +1,111 @@
+/**
+ * Sign-in methods besides the password: one-time code sent by e-mail, passkeys (WebAuthn);
+ * and the management of one's own passkeys from the profile page.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { isStaff } from '../app-context.js';
+import { audit, HttpError, notFound } from '../lib/core.js';
+import { loginWithEmailCode, loginWithPasskey, requestEmailCode, throttleIp, EMAIL_CODE } from '../services/auth.js';
+import { brandingFor } from '../services/branding.js';
+import { queueMail } from '../services/mail.js';
+import { loginOptions, registerPasskey, registrationOptions, rpFor as rpOf } from '../services/passkeys.js';
+import { setCookie } from './api.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const id = z.coerce.number().int().positive();
+// WebAuthn JSON objects are checked by the verification library itself; only their outer shape is checked here.
+const credentialJson = z.object({ id: z.string().min(1).max(1024), rawId: z.string().max(1024), type: z.string(), response: z.record(z.string(), z.any()) }).passthrough();
+
+const rpFor = (ctx: Ctx, name?: string) => rpOf(ctx.cfg, name);
+
+export function registerAuth(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  // Public: which sign-in methods the login page offers. Passkeys only work on the panel's own origin.
+  app.get('/api/auth/methods', async () => ({
+    password: ctx.cfg.authPassword, emailCode: ctx.cfg.authEmailCode, passkey: true, passkeyOrigin: rpFor(ctx).origin,
+  }));
+
+  // ---------------------------------------------------------------- e-mail code
+  const requireEmailCode = () => { if (!ctx.cfg.authEmailCode) throw new HttpError(403, 'La connexion par code e-mail est désactivée'); };
+
+  app.post('/api/auth/email-code', async (req) => {
+    requireEmailCode();
+    const b = z.object({ email: z.string().trim().email().max(254) }).parse(req.body);
+    await requestEmailCode(db, ctx.cfg.appKey, b.email, req.ip);
+    // Same answer whether or not the address has an account.
+    return { ok: true, expiresInMinutes: EMAIL_CODE.ttlMinutes, resendAfterSeconds: EMAIL_CODE.resendSeconds };
+  });
+
+  app.post('/api/auth/email-code/verify', async (req, reply) => {
+    requireEmailCode();
+    const b = z.object({ email: z.string().trim().email().max(254), code: z.string().max(20), totp: z.string().max(20).optional(), passkey: credentialJson.optional() }).parse(req.body);
+    const { token, user } = await loginWithEmailCode(db, rpFor(ctx), b.email, b.code, req.ip, ctx.cfg.sessionTtlHours, { code: b.totp, passkey: b.passkey as any });
+    setCookie(reply, token, ctx.cfg.sessionTtlHours);
+    return { id: user.id, name: user.name, role: user.role };
+  });
+
+  // ---------------------------------------------------------------- passkey sign-in
+  app.post('/api/auth/passkey/options', async (req) => {
+    await throttleIp(db, 'passkey_options_ip', req.ip, 60, 900);
+    return loginOptions(db, rpFor(ctx));
+  });
+
+  app.post('/api/auth/passkey/verify', async (req, reply) => {
+    const b = z.object({ response: credentialJson }).parse(req.body);
+    const { token, user } = await loginWithPasskey(db, rpFor(ctx), b.response as any, req.ip, ctx.cfg.sessionTtlHours);
+    setCookie(reply, token, ctx.cfg.sessionTtlHours);
+    return { id: user.id, name: user.name, role: user.role };
+  });
+
+  // ---------------------------------------------------------------- own passkeys
+  const ownSession = (a: Actor) => {
+    if (a.impersonatorId) throw new HttpError(403, 'Impossible pendant une connexion « en tant que »');
+    if (a.token || a.service) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+  };
+
+  app.get('/api/me/passkeys', async (req) => {
+    const a = me(req);
+    return (await db.query(`SELECT id, name, device_type, backed_up, created_at, last_used_at FROM passkeys WHERE user_id=$1 ORDER BY id`, [a.id])).rows;
+  });
+
+  app.post('/api/me/passkeys/register/options', async (req) => {
+    const a = me(req); ownSession(a);
+    const brand = await brandingFor(db, a.clientId, req.headers.host);
+    return registrationOptions(db, rpFor(ctx, brand.product_name), { id: a.id, email: a.email, name: a.name });
+  });
+
+  app.post('/api/me/passkeys/register/verify', async (req) => {
+    const a = me(req); ownSession(a);
+    const b = z.object({ name: z.string().trim().max(60).default(''), response: credentialJson }).parse(req.body);
+    const pk = await registerPasskey(db, rpFor(ctx), a.id, b.name, b.response as any);
+    await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.passkey_added', details: { passkey: pk.name }, ip: req.ip });
+    await queueMail(db, a.email, 'account.passkey_added', { name: a.name, passkey: pk.name, ip: req.ip });
+    return pk;
+  });
+
+  app.patch('/api/me/passkeys/:id', async (req) => {
+    const a = me(req); ownSession(a);
+    const b = z.object({ name: z.string().trim().min(1).max(60) }).parse(req.body);
+    const r = (await db.query(`UPDATE passkeys SET name=$3 WHERE id=$1 AND user_id=$2 RETURNING id, name, device_type, backed_up, created_at, last_used_at`, [id.parse((req.params as any).id), a.id, b.name])).rows[0];
+    if (!r) throw notFound('Clé d\'accès');
+    return r;
+  });
+
+  app.delete('/api/me/passkeys/:id', async (req) => {
+    const a = me(req); ownSession(a);
+    const pid = id.parse((req.params as any).id);
+    const pk = (await db.query(`SELECT id, name FROM passkeys WHERE id=$1 AND user_id=$2`, [pid, a.id])).rows[0];
+    if (!pk) throw notFound('Clé d\'accès');
+    // Staff must keep a second factor: the last passkey of a member without TOTP cannot be removed.
+    if (ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp) {
+      const n = Number((await db.query(`SELECT count(*)::int AS n FROM passkeys WHERE user_id=$1`, [a.id])).rows[0].n);
+      if (n <= 1) throw new HttpError(422, 'Dernier second facteur : activez la double authentification par code ou ajoutez une autre clé avant de supprimer celle-ci');
+    }
+    await db.query(`DELETE FROM passkeys WHERE id=$1`, [pk.id]);
+    await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.passkey_removed', details: { passkey: pk.name }, ip: req.ip });
+    return { ok: true };
+  });
+}

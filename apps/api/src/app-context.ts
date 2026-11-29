@@ -37,6 +37,8 @@ export interface Actor {
   id: number; email: string; name: string; role: Role;
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
   impersonatorId: number | null; ip: string | null; totp?: boolean;
+  /** Has a second factor: TOTP or at least one passkey. */
+  mfa?: boolean;
   /** Set when the request is authenticated with a personal API token. */
   token?: { id: number; readOnly: boolean };
   /** Service account of a module (API token only, never a panel session). */

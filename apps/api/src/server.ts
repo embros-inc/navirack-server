@@ -11,6 +11,7 @@ import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
 import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
+import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { registerResellers } from './routes/resellers.js';
 import { registerServers } from './routes/servers.js';
@@ -134,6 +135,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   });
   app.get('/healthz', async () => ({ ok: true, version: APP_VERSION, schema: SCHEMA_VERSION, orchestrator: orch.name, agent: ctx.agent.name }));
   registerApi(app, ctx);
+  registerAuth(app, ctx);
   registerAccess(app, ctx);
   registerAutomation(app, ctx);
   registerSecurity(app, ctx);

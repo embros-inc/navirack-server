@@ -819,3 +819,46 @@ CREATE TABLE IF NOT EXISTS coolify_services (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (environment_id, kind)
 );
+-- v21: sign-in by e-mail code and passkeys: passwordless sign-in by e-mail code, passkeys (WebAuthn) and sign-in throttling.
+-- One-time e-mail codes: only an HMAC of the code is kept; 10 minutes, single use, 5 attempts.
+CREATE TABLE IF NOT EXISTS login_codes (
+  id          SERIAL PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash   TEXT NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  ip          TEXT,
+  used_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_codes_user ON login_codes (user_id, created_at);
+-- Sign-in throttling counters (per address hash, per IP); rows older than a day are purged.
+CREATE TABLE IF NOT EXISTS auth_throttle (
+  id    BIGSERIAL PRIMARY KEY,
+  kind  TEXT NOT NULL,
+  key   TEXT NOT NULL,
+  at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS auth_throttle_lookup ON auth_throttle (kind, key, at);
+CREATE INDEX IF NOT EXISTS auth_throttle_at ON auth_throttle (at);
+-- Passkeys (WebAuthn credentials), several per user.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  credential_id  TEXT NOT NULL UNIQUE,
+  public_key     TEXT NOT NULL,
+  counter        BIGINT NOT NULL DEFAULT 0,
+  transports     TEXT[] NOT NULL DEFAULT '{}',
+  name           TEXT NOT NULL,
+  device_type    TEXT,
+  backed_up      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys (user_id);
+-- WebAuthn challenges: kept server-side, short-lived, deleted when used.
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+  challenge   TEXT PRIMARY KEY,
+  purpose     TEXT NOT NULL CHECK (purpose IN ('register','login','second_factor')),
+  user_id     INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

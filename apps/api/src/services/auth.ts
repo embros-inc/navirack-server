@@ -1,9 +1,12 @@
 import { hash, verify } from '@node-rs/argon2';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { Queryable } from '../db/index.js';
 import type { Actor } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { verifyTotp } from './automation.js';
+import { queueMail } from './mail.js';
+import { secondFactorOptions, verifyPasskey, type RelyingParty } from './passkeys.js';
 
 export const SESSION_COOKIE = 'gsm_session';
 
@@ -24,34 +27,148 @@ export async function createSession(q: Queryable, userId: number, ip: string | n
   return token;
 }
 
-export async function login(q: Queryable, email: string, password: string, ip: string | null, ttlHours: number, code?: string) {
+/** Second factor given with a first factor (password or e-mail code): a TOTP code or a passkey assertion. */
+export interface SecondFactor { code?: string; passkey?: AuthenticationResponseJSON }
+
+const passkeyCount = async (q: Queryable, userId: number) =>
+  Number((await q.query(`SELECT count(*)::int AS n FROM passkeys WHERE user_id=$1`, [userId])).rows[0].n);
+
+/**
+ * Checks the second factor of a user whose first factor is verified. A user with TOTP or at least one passkey
+ * must give a TOTP code or a passkey. Otherwise throws 401 with the accepted factors (and passkey options).
+ * Returns the factor used, or null when the user has none.
+ */
+export async function checkSecondFactor(q: Queryable, rp: RelyingParty, user: any, f: SecondFactor, ip: string | null): Promise<'totp' | 'passkey' | null> {
+  const passkeys = await passkeyCount(q, user.id);
+  if (!user.totp_confirmed && !passkeys) return null;
+  const details = async () => ({ secondFactor: true, totp: !!user.totp_confirmed, passkey: passkeys > 0,
+    ...(passkeys ? { passkeyOptions: await secondFactorOptions(q, rp, user.id) } : {}) });
+  if (f.passkey) {
+    if (!passkeys) throw new HttpError(401, 'Aucune clé d\'accès sur ce compte', await details());
+    await verifyPasskey(q, rp, f.passkey, 'second_factor', ip, user.id);
+    return 'passkey';
+  }
+  if (f.code && user.totp_confirmed) {
+    const step = verifyTotp(user.totp_secret, f.code.replace(/\s/g, ''), Date.now(), user.totp_last_step);
+    if (step == null) {
+      await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.totp_failed', ip });
+      throw new HttpError(401, 'Code de double authentification invalide', await details());
+    }
+    await q.query(`UPDATE users SET totp_last_step=$2 WHERE id=$1`, [user.id, step]);
+    return 'totp';
+  }
+  throw new HttpError(401, user.totp_confirmed ? 'Code de double authentification requis' : 'Clé d\'accès requise', await details());
+}
+
+export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
   const ok = user && !user.disabled && !user.is_service && (await verifyPassword(user.password_hash, password));
   if (!ok) {
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.login_failed', details: { email }, ip });
     throw new HttpError(401, 'Identifiants invalides');
   }
-  if (user.totp_confirmed) {
-    if (!code) throw new HttpError(401, 'Code de double authentification requis', { totp: true });
-    const step = verifyTotp(user.totp_secret, code, Date.now(), user.totp_last_step);
-    if (step == null) {
-      await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.totp_failed', ip });
-      throw new HttpError(401, 'Code de double authentification invalide', { totp: true });
-    }
-    await q.query(`UPDATE users SET totp_last_step=$2 WHERE id=$1`, [user.id, step]);
+  const second = await checkSecondFactor(q, rp, user, factor, ip);
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email, method: 'password', totp: second === 'totp', ...(second === 'passkey' ? { passkey: true } : {}) }, ip });
+  return { token: await createSession(q, user.id, ip, ttlHours), user };
+}
+
+// ---------------------------------------------------------------- sign-in throttling
+const purgeThrottle = (q: Queryable) => q.query(`DELETE FROM auth_throttle WHERE at < now() - interval '1 day'`);
+async function overLimit(q: Queryable, kind: string, key: string, max: number, windowSeconds: number) {
+  const n = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND at > now() - ($3 || ' seconds')::interval`,
+    [kind, key, String(windowSeconds)])).rows[0].n);
+  return n >= max;
+}
+const hit = (q: Queryable, kind: string, key: string) => q.query(`INSERT INTO auth_throttle (kind, key) VALUES ($1,$2)`, [kind, key]);
+
+/** Per-IP limit of unauthenticated sign-in requests (passkey challenges and the like). */
+export async function throttleIp(q: Queryable, kind: string, ip: string | null, max: number, windowSeconds: number) {
+  const key = ip ?? 'unknown';
+  if (await overLimit(q, kind, key, max, windowSeconds)) throw new HttpError(429, 'Trop de tentatives depuis cette adresse : réessayez dans quelques minutes');
+  await hit(q, kind, key);
+}
+
+// ---------------------------------------------------------------- sign-in by e-mail code
+export const EMAIL_CODE = { ttlMinutes: 10, maxAttempts: 5, resendSeconds: 60, perAddressHour: 10, perIp: 10, perIpWindowSeconds: 900, failuresPerIp: 30 };
+
+const codeHash = (key: Buffer, userId: number, code: string) => createHmac('sha256', key).update(`login-code:${userId}:${code}`).digest();
+const addressKey = (email: string) => sha256(`addr:${email.trim().toLowerCase()}`);
+
+/**
+ * Sends a 6-digit sign-in code to an active, non-service user. The answer never says whether the address
+ * exists: unknown addresses go through the same limits and get the same response.
+ */
+export async function requestEmailCode(q: Queryable, appKey: Buffer, email: string, ip: string | null) {
+  const ipKey = ip ?? 'unknown';
+  const addr = addressKey(email);
+  await purgeThrottle(q);
+  if (await overLimit(q, 'email_code_ip', ipKey, EMAIL_CODE.perIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, 'Trop de demandes depuis cette adresse : réessayez dans quelques minutes');
+  if (await overLimit(q, 'email_code_addr', addr, 1, EMAIL_CODE.resendSeconds)) throw new HttpError(429, 'Un code vient d\'être demandé : patientez une minute avant d\'en redemander un', { retryAfter: EMAIL_CODE.resendSeconds });
+  if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour, 3600)) throw new HttpError(429, 'Trop de codes demandés pour cette adresse : réessayez plus tard');
+  await hit(q, 'email_code_ip', ipKey);
+  await hit(q, 'email_code_addr', addr);
+  const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
+  if (!user) {
+    await audit(q, { action: 'auth.email_code_unknown', details: { email }, ip });
+    return;
   }
-  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email, totp: !!user.totp_confirmed }, ip });
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  // A new code replaces the previous ones.
+  await q.query(`DELETE FROM login_codes WHERE user_id=$1 AND used_at IS NULL`, [user.id]);
+  await q.query(`INSERT INTO login_codes (user_id, code_hash, ip) VALUES ($1,$2,$3)`, [user.id, codeHash(appKey, user.id, code).toString('hex'), ip]);
+  await queueMail(q, user.email, 'account.login_code', { name: user.name, code });
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.email_code_sent', details: { email: user.email }, ip });
+}
+
+/**
+ * Signs in with an e-mail code (then the second factor when the user has one). Each check, right or wrong,
+ * uses one of the code's 5 attempts; the code is consumed only when the whole sign-in succeeds.
+ */
+export async function loginWithEmailCode(q: Queryable, rp: RelyingParty, email: string, code: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
+  const ipKey = ip ?? 'unknown';
+  if (await overLimit(q, 'email_code_fail_ip', ipKey, EMAIL_CODE.failuresPerIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, 'Trop de tentatives depuis cette adresse : réessayez dans quelques minutes');
+  const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
+  const fail = async (details: Record<string, unknown>): Promise<never> => {
+    await hit(q, 'email_code_fail_ip', ipKey);
+    await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.email_code_failed', details: { email, ...details }, ip });
+    throw new HttpError(401, 'Code invalide ou expiré');
+  };
+  const digits = code.replace(/\s/g, '');
+  if (!user) return fail({ reason: 'unknown' });
+  if (!/^\d{6}$/.test(digits)) return fail({ reason: 'format' });
+  // Reserve one attempt on the current code, atomically (parallel guesses cannot exceed the limit).
+  const row = (await q.query(
+    `UPDATE login_codes SET attempts=attempts+1
+      WHERE id=(SELECT id FROM login_codes WHERE user_id=$1 AND used_at IS NULL ORDER BY id DESC LIMIT 1)
+        AND attempts < $2 AND created_at > now() - ($3 || ' minutes')::interval RETURNING id, code_hash, attempts`,
+    [user.id, EMAIL_CODE.maxAttempts, String(EMAIL_CODE.ttlMinutes)])).rows[0];
+  if (!row) return fail({ reason: 'expired' });
+  if (!timingSafeEqual(Buffer.from(row.code_hash, 'hex'), codeHash(rp.appKey, user.id, digits))) {
+    return fail({ reason: 'mismatch', attempts: row.attempts, invalidated: row.attempts >= EMAIL_CODE.maxAttempts });
+  }
+  const second = await checkSecondFactor(q, rp, user, factor, ip);
+  if (!(await q.query(`UPDATE login_codes SET used_at=now() WHERE id=$1 AND used_at IS NULL RETURNING id`, [row.id])).rows.length) return fail({ reason: 'used' });
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.email_code_succeeded', details: { email: user.email }, ip });
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email: user.email, method: 'email_code', totp: second === 'totp', ...(second === 'passkey' ? { passkey: true } : {}) }, ip });
+  return { token: await createSession(q, user.id, ip, ttlHours), user };
+}
+
+/** Signs in with a passkey alone (discoverable credential, user verification required). */
+export async function loginWithPasskey(q: Queryable, rp: RelyingParty, response: AuthenticationResponseJSON, ip: string | null, ttlHours: number) {
+  const { user, passkey } = await verifyPasskey(q, rp, response, 'login', ip);
+  await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email: user.email, method: 'passkey', passkey: passkey.name }, ip });
   return { token: await createSession(q, user.id, ip, ttlHours), user };
 }
 
 export async function actorFromToken(q: Queryable, token: string | undefined, ip: string | null): Promise<Actor | null> {
   if (!token) return null;
   const { rows } = await q.query(
-    `SELECT u.*, s.impersonator_id FROM sessions s JOIN users u ON u.id=s.user_id
+    `SELECT u.*, s.impersonator_id, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
-  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: u.impersonator_id, ip, totp: !!u.totp_confirmed };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: u.impersonator_id, ip,
+    totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey };
 }
 
 export async function destroySession(q: Queryable, token: string) {
@@ -64,7 +181,7 @@ export const API_TOKEN_PREFIX = 'gsm_';
 export async function actorFromApiToken(q: Queryable, token: string, ip: string | null): Promise<Actor | null> {
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
-    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at FROM api_tokens t JOIN users u ON u.id=t.user_id
+    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
       WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
@@ -72,5 +189,5 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }
   return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
-    totp: !!u.totp_confirmed, token: { id: u.token_id, readOnly: u.read_only }, service: !!u.is_service };
+    totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey, token: { id: u.token_id, readOnly: u.read_only }, service: !!u.is_service };
 }
