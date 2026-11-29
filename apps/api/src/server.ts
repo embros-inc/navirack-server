@@ -43,6 +43,7 @@ import { registerNotifications } from './routes/notifications.js';
 import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
+import { registerMailboxData } from './routes/mailbox-data.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
@@ -70,12 +71,21 @@ export interface BuildOptions {
   txtResolver?: { resolveTxt(h: string): Promise<string[][]> };
   mailServer?: MailServer;
   mailResolver?: MailResolver;
+  /** Remote IMAP connections of mailbox imports (tests inject an in-memory source). */
+  mailImport?: Ctx['mailImport'];
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   moduleFetch?: typeof fetch;
   dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
   terminalDemo?: boolean;
+}
+
+/** Master (impersonation) account used by the panel to read and fill hosted mailboxes. [P-1] */
+function stalwartMaster() {
+  const e = process.env;
+  if (!e.STALWART_MASTER_USER || !e.STALWART_MASTER_PASSWORD) return undefined;
+  return { user: e.STALWART_MASTER_USER, password: e.STALWART_MASTER_PASSWORD, imapHost: e.STALWART_IMAP_HOST ?? 'stalwart', imapPort: Number(e.STALWART_IMAP_PORT ?? 993), servername: e.MAIL_HOSTNAME };
 }
 
 // Validation messages in French (they are shown as-is in the interface).
@@ -98,7 +108,8 @@ export async function buildApp(opts: BuildOptions = {}) {
     agent: routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db),
     hub,
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
-      ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN) : new FakeMailServer()),
+      ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN, stalwartMaster()) : new FakeMailServer()),
+    mailImport: opts.mailImport,
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
     httpChecker: opts.httpChecker,
@@ -149,6 +160,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerUsage(app, ctx);
   registerDatabase(app, ctx);
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });
+  registerMailboxData(app, ctx);
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);

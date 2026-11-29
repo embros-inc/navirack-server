@@ -17,3 +17,46 @@ services:
       - ${GSM_DATA}/stalwart:/opt/stalwart
     mem_limit: 256m
     networks: [gsm]
+
+  # Work space of mailbox export / import jobs (exports kept 24 h at most, uploads deleted once imported).
+  gsm:
+    environment:
+      MAIL_WORK_DIR: /var/lib/gsm-mail
+    volumes:
+      - ${GSM_DATA}/mail-work:/var/lib/gsm-mail
+
+  # Optional webmail (install.sh --with-webmail sets COMPOSE_PROFILES=webmail): SnappyMail, IMAP/SMTP only,
+  # no database (settings and per-user data are files in its volume). Started only with the "webmail" profile,
+  # so nothing runs when it is not wanted. Published on webmail.<MAIL_HOSTNAME> by Coolify's Traefik, like the
+  # panel itself in stack.coolify.yml (same labels, same proxy network).
+  # [P-1] Image (community image djmaze/snappymail, from a SnappyMail maintainer), port 8888, data path and the
+  # UPLOAD_MAX_SIZE / MEMORY_LIMIT / SECURE_COOKIES variables to confirm against the image version pinned; the
+  # default domain must then be set to IMAP stalwart:993 (TLS) and SMTP stalwart:465 (TLS) in SnappyMail's
+  # administration, once; Traefik entrypoint / certificate resolver names as in stack.coolify.yml.
+  webmail:
+    image: ${WEBMAIL_IMAGE:-djmaze/snappymail:latest}
+    profiles: [webmail]
+    restart: unless-stopped
+    environment:
+      UPLOAD_MAX_SIZE: ${WEBMAIL_UPLOAD_MAX:-25M}
+      MEMORY_LIMIT: 128M
+      SECURE_COOKIES: "true"
+    volumes:
+      - ${GSM_DATA}/webmail:/var/lib/snappymail
+    ports:
+      - "127.0.0.1:${WEBMAIL_PORT:-8092}:8888"           # for a reverse proxy other than Coolify's
+    mem_limit: 192m
+    networks: [gsm, coolify]
+    depends_on: [stalwart]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.routers.gsm-webmail.rule=Host(`webmail.${MAIL_HOSTNAME}`)
+      - traefik.http.routers.gsm-webmail.entrypoints=https
+      - traefik.http.routers.gsm-webmail.tls=true
+      - traefik.http.routers.gsm-webmail.tls.certresolver=letsencrypt
+      - traefik.http.services.gsm-webmail.loadbalancer.server.port=8888
+
+networks:
+  coolify:
+    external: true

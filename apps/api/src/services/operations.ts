@@ -504,8 +504,12 @@ export function startWorker(ctx: Ctx, intervalMs = 1000, idleMaxMs = 8000) {
   let stopped = false, idle = intervalMs, lastOutbox = 0, lastTick = 0;
   const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wakeWorker = () => { clearTimeout(t); idle = intervalMs; r(); }; });
   const loop = async () => {
+    const mail = await import('./mailjobs.js');
+    await mail.requeueStaleMailJobs(ctx).catch(() => undefined);
     while (!stopped) {
       try {
+        // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
+        mail.kickMailJobs(ctx);
         const n = await workOnce(ctx);
         const now = Date.now();
         if (n || now - lastOutbox >= 5_000) { lastOutbox = now; const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer); const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx); }

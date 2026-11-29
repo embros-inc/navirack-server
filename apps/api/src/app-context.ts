@@ -28,6 +28,11 @@ export interface Ctx {
   dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
   /** HTTP client for module before-hooks (tests inject one). */
   moduleFetch?: typeof fetch;
+  /** Remote IMAP source of mailbox imports: connection (tests inject one) and host resolution (SSRF guard). */
+  mailImport?: {
+    connect?(spec: import('./lib/mailstore.js').ImapSpec): Promise<import('./lib/mailstore.js').MailboxSession>;
+    lookup?(host: string): Promise<string[]>;
+  };
   /** Calls waiting for, or running on, the agents of secondary servers. */
   hub: import('./services/agent-hub.js').AgentHub;
 }
