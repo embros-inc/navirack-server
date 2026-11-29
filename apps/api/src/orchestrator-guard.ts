@@ -8,30 +8,44 @@
  *  - Native engine: references must also have the native shapes (gsm-<slug>, <slug>@<job>, gsmdb-<kind>-<slug>)
  *    and name an environment of the panel; on the server, the agent itself refuses any container that does not
  *    carry gsm.managed=true for that environment (second barrier, agent/engine.go).
+ *  - Kubernetes engine: same rules with its shapes (<namespace>/<slug>, <namespace>/<slug>@<build>, <namespace>/gsmdb-…,
+ *    namespaces gsm-<client>); a namespace is only used if recorded for a client of the panel, and the engine itself
+ *    refuses any object without gsm.managed=true and the environment's gsm.env label (orchestrator-kubernetes.ts).
  */
 import type { Queryable } from './db/index.js';
 import type { Orchestrator } from './orchestrator.js';
 import { NATIVE_DATABASE_RE, NATIVE_DEPLOYMENT_RE, NATIVE_RESOURCE_RE } from './orchestrator-native.js';
+import { clientNamespace } from './k8s/manifests.js';
+import { K8S_DATABASE_RE, K8S_DEPLOYMENT_RE, K8S_PROJECT_RE, K8S_RESOURCE_RE } from './orchestrator-kubernetes.js';
 
 export class IsolationError extends Error {}
 
 export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orchestrator {
   const owned = async (sql: string, ref: string) => !!(await db().query(sql, [ref])).rows.length;
   const native = orch.name === 'native';
-  const shape = (re: RegExp, ref: string, what: string) => {
-    if (native && !re.test(String(ref))) throw new IsolationError(`Isolement : ${what} ${ref} n'est pas une ressource du moteur natif de GSM`);
+  const k8s = orch.name === 'kubernetes';
+  // Engines whose references have a fixed shape (any other reference is refused before reaching the engine).
+  const shapes = native ? { resource: NATIVE_RESOURCE_RE, deployment: NATIVE_DEPLOYMENT_RE, database: NATIVE_DATABASE_RE }
+    : k8s ? { resource: K8S_RESOURCE_RE, deployment: K8S_DEPLOYMENT_RE, database: K8S_DATABASE_RE } : null;
+  const shape = (re: RegExp | undefined, ref: string, what: string) => {
+    if (re && !re.test(String(ref))) throw new IsolationError(`Isolement : ${what} ${ref} n'est pas une ressource du moteur ${native ? 'natif' : 'Kubernetes'} de GSM`);
   };
   const environment = async (slug: unknown) => {
-    if (native && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(`Isolement : l'environnement ${slug} n'existe pas dans GSM`);
+    if (shapes && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(`Isolement : l'environnement ${slug} n'existe pas dans GSM`);
+  };
+  // Kubernetes: the namespace of a call must be the recorded namespace of a client of the panel.
+  const namespace = async (ns: unknown) => {
+    if (!k8s) return;
+    if (!K8S_PROJECT_RE.test(String(ns)) || !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, String(ns)))) throw new IsolationError(`Isolement : l'espace de noms ${ns} n'appartient pas à GSM`);
   };
   const resource = async (ref: string, db_ = false) => {
-    shape(db_ ? NATIVE_DATABASE_RE : NATIVE_RESOURCE_RE, ref, 'la ressource');
+    shape(db_ ? shapes?.database : shapes?.resource, ref, 'la ressource');
     if (!(await owned(`SELECT 1 FROM environments WHERE orchestrator_ref=$1 UNION ALL SELECT 1 FROM coolify_services WHERE orchestrator_ref=$1 LIMIT 1`, ref))) {
       throw new IsolationError(`Isolement : la ressource ${ref} n'a pas été créée par GSM, elle n'est pas touchée`);
     }
   };
   const deployment = async (ref: string) => {
-    shape(NATIVE_DEPLOYMENT_RE, ref, 'le déploiement');
+    shape(shapes?.deployment, ref, 'le déploiement');
     if (!(await owned(`SELECT 1 FROM deployments WHERE orchestrator_ref=$1 LIMIT 1`, ref))) throw new IsolationError(`Isolement : le déploiement ${ref} n'a pas été lancé par GSM`);
   };
   return new Proxy(orch, {
@@ -44,19 +58,22 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
         case 'removeDatabase':
           return async (ref: string, ...rest: unknown[]) => { await resource(ref, true); return v.call(target, ref, ...rest); };
         case 'createDatabase':
-          return async (spec: { environmentSlug?: string }) => { await environment(spec.environmentSlug); return v.call(target, spec); };
+          return async (spec: { environmentSlug?: string; projectRef?: string }) => { await environment(spec.environmentSlug); await namespace(spec.projectRef); return v.call(target, spec); };
         case 'getDeployment': case 'cancelDeployment':
           return async (ref: string, ...rest: unknown[]) => { await deployment(ref); return v.call(target, ref, ...rest); };
         case 'deploy':
-          return async (spec: { resourceRef: string | null; environmentSlug: string }) => {
+          return async (spec: { resourceRef: string | null; environmentSlug: string; projectRef: string | null }) => {
             await environment(spec.environmentSlug);
-            // Native engine: a reference left by another engine (Coolify uuid) is not touched, the site restarts as gsm-<slug>.
-            if (spec.resourceRef && !(native && !NATIVE_RESOURCE_RE.test(spec.resourceRef))) await resource(spec.resourceRef);
+            await namespace(spec.projectRef);
+            // Native and Kubernetes engines: a reference left by another engine is not touched, the site starts afresh.
+            if (spec.resourceRef && !(shapes && !shapes.resource.test(spec.resourceRef))) await resource(spec.resourceRef);
             return v.call(target, spec);
           };
         case 'ensureProject':
           return async (slug: string, existing: string | null) => {
             if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(`Isolement : le projet ${existing} n'appartient pas à GSM`);
+            // Kubernetes: a namespace only ever comes from the client's own slug (gsm-<client>), never from elsewhere.
+            if (k8s && existing && K8S_PROJECT_RE.test(existing) && existing !== clientNamespace(slug)) throw new IsolationError(`Isolement : l'espace de noms ${existing} n'est pas celui du client ${slug}`);
             return v.call(target, slug, existing);
           };
         default:

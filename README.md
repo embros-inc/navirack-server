@@ -70,8 +70,9 @@ deploy/    Point d'entrée du conteneur, exemples SFTPGo et ContainerSSH
 
 Le panneau dialogue avec deux abstractions :
 
-- **Orchestrateur** (`ORCHESTRATOR=native|coolify|fake`) : crée, déploie, démarre et arrête les sites.
+- **Orchestrateur** (`ORCHESTRATOR=native|kubernetes|coolify|fake`) : crée, déploie, démarre et arrête les sites.
   - `native` (par défaut à l'installation) : GSM pilote Docker lui-même sur chaque serveur, par son agent (voir « Moteur natif » ci-dessous). Aucune dépendance à Coolify.
+  - `kubernetes` (moteur pris en charge n°2) : les sites tournent dans un cluster Kubernetes, un espace de noms par client (voir « Kubernetes (support n°2) »). Pour les hébergeurs qui exploitent déjà un cluster.
   - `coolify` : **connecteur optionnel**, les sites deviennent des applications Coolify (API Coolify).
   - `fake` : simulation (développement, tests, démonstration).
 - **Agent serveur** (`agent/`, Go, bibliothèque standard uniquement, binaire de ~9 Mo, mémoire limitée à 96 Mo par systemd) : tourne sur l'hôte en root, écoute sur `/run/gsm/agent.sock` (monté seulement dans le conteneur du panneau, jeton `AGENT_TOKEN` exigé, aucun port réseau). Il exécute :
@@ -123,6 +124,76 @@ npm test                        # 139 tests (+ 4 avec l'agent réel : GSM_AGENT_
 cd agent && go test ./...       # agent : 11 tests (restic réel ; Docker réel avec GSM_AGENT_DOCKER=1) d'intégration (PGlite en mémoire)
 npm run build
 ```
+
+## Kubernetes (support n°2)
+
+Docker (moteur natif) reste le moteur par défaut. Kubernetes est le deuxième moteur pris en charge, pour les hébergeurs qui exploitent un cluster ; Podman viendra ensuite. Code : `apps/api/src/orchestrator-kubernetes.ts`, `apps/api/src/k8s/` ; manifestes : `deploy/kubernetes/`. GSM parle directement à l'API du cluster (HTTPS, sans bibliothèque cliente ni `kubectl`) et reste indépendant de Coolify. **[P-1] Tout ce qui suit est testé contre une API Kubernetes simulée, pas encore sur un vrai cluster.**
+
+**Correspondance**
+
+| GSM | Kubernetes |
+|---|---|
+| Client | Espace de noms `gsm-<client>` (étiquette `gsm.managed=true`, Pod Security `baseline` imposé, `restricted` signalé), `ResourceQuota` `gsm-quota` (`K8S_QUOTA_*`, aucun `LoadBalancer` ni `NodePort`), `LimitRange` `gsm-limits`, `NetworkPolicy` `gsm-default-deny`, `RoleBinding` `gsm-panel` |
+| Environnement | `Deployment` `gsm-<site>` (1 réplique), `Service`, `Ingress` (classe `K8S_INGRESS_CLASS`, certificat par cert-manager si `K8S_TLS_ISSUER`), `PersistentVolumeClaim` `gsm-<site>-data` (`K8S_STORAGE_CLASS`, `K8S_VOLUME_SIZE_GB`), `Secret` des variables, deux `NetworkPolicy` |
+| Référence de l'environnement | `gsm-<client>/<site>` ; déploiement `gsm-<client>/<site>@b<…>` (construction) ou `@r<…>` (retour arrière) |
+| Base en un clic | `StatefulSet` + `Service` + `Secret` `gsmdb-redis-<site>` / `gsmdb-pg-<site>` dans l'espace du client, volume par `volumeClaimTemplates` |
+
+Tout objet créé porte `gsm.managed=true` et `gsm.env=<site>` (les noms trop longs pour Kubernetes sont coupés et complétés d'une empreinte).
+
+**Sécurité des conteneurs des sites** : limites processeur et mémoire du forfait (demandes = `K8S_CPU_REQUEST_RATIO` et `K8S_MEMORY_REQUEST_RATIO` des limites), `allowPrivilegeEscalation: false`, toutes les capacités retirées, profil seccomp `RuntimeDefault`, aucun jeton de compte de service monté, `runAsNonRoot` avec l'uid de l'utilisateur du pack (`node` 1000, `app` 10001, `www-data` 33, `nobody` 65534 ; le kubelet ne peut vérifier qu'un uid numérique). Système de fichiers racine en lecture seule pour Node, Python, Go et Java (`/tmp` en mémoire) ; les images PHP l'écrivent ailleurs et le gardent modifiable. Les images qui démarrent en root (Nginx du pack statique, bases) gardent seulement `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`, comme avec Docker. Un conteneur d'amorçage copie dans un volume neuf ce que l'image contient au dossier persistant (ce que Docker fait seul pour ses volumes) : nécessaire aux packs PHP et statique.
+
+**Réseau** : un site ne reçoit que le trafic du contrôleur d'entrée (`K8S_INGRESS_NAMESPACE`) sur son port ; il peut joindre le DNS du cluster, ses propres bases et Internet, mais pas les réseaux internes ni l'adresse de métadonnées du nuage (`K8S_EGRESS_EXCEPT`). Les bases ne reçoivent que le trafic du site de leur environnement et ne sortent pas. L'application réelle de ces règles dépend du CNI (Calico, Cilium… ; Flannel seul ne les applique pas). [P-1]
+
+**Constructions** : Kubernetes n'exécute que des images d'un registre. Chaque déploiement lance un `Job` dans l'espace `gsm-build` : récupération Git (`git fetch --depth 1`, adresse dans un `Secret` du Job, jamais lue en retour par le panneau), contexte (Dockerfile et fichiers générés, mêmes règles que le moteur natif), puis **BuildKit rootless** (`buildctl-daemonless.sh`) qui pousse `K8S_REGISTRY/<site>:<travail>` avec les identifiants du `Secret` `gsm-registry-push`. Le `Deployment` n'est mis à jour qu'une fois l'image poussée ; la nouvelle version démarre à côté de l'ancienne (`maxSurge 1`, `maxUnavailable 0`) et ne reçoit le trafic qu'une fois prête. Si elle ne démarre pas (image introuvable, plantages répétés, délai dépassé), l'image et les variables précédentes sont remises.
+- *Pourquoi BuildKit rootless et pas Kaniko* : Kaniko a été archivé par Google en juin 2025 (il ne survit que par des reprises de la communauté) et s'exécute en root dans son conteneur ; BuildKit est le constructeur de Docker (mêmes Dockerfile et même comportement que le moteur natif), activement maintenu, et tourne en uid 1000 sans privilège. Contrepartie : il demande des profils seccomp et AppArmor non confinés, d'où l'espace `gsm-build` dédié (Pod Security `privileged`, aucun site, aucun trafic entrant, quota propre).
+- *Règle P0 (une construction ne ralentit jamais un site)* : classe de priorité `gsm-build-low` (sous tous les pods, ne déloge jamais personne), petites demandes processeur (donc faible poids en cas de contention) et limites dures (`K8S_BUILD_CPU`, `K8S_BUILD_MEMORY_MB`), quota de `gsm-build`, durée maximale 45 min, nœuds dédiés possibles (`K8S_BUILD_NODE_SELECTOR`, `K8S_BUILD_TOLERATIONS`). Les sites ont la priorité `gsm-site`. Une construction qui attend des ressources l'indique dans le journal.
+- *Retour arrière* : le `Deployment` repointe vers l'une des `K8S_KEEP_IMAGES` dernières images (liste gardée dans son annotation `gsm.images`), avec les variables actuelles. Les anciennes étiquettes ne sont pas effacées du registre par GSM : régler une rétention dans le registre (par exemple « tag retention » de Harbor).
+- Dépôts Git : seules les adresses `https://` (jeton éventuel dans l'adresse) sont acceptées par ce moteur.
+
+**Démarrer, arrêter, mettre en veille** : arrêter met le `Deployment` et les bases de l'environnement à 0 réplique (aucun processeur ni mémoire consommé, volumes gardés) ; démarrer les remet à 1. C'est donc aussi la mise en veille, sans rien de plus. Le réveil automatique à la première visite n'est pas fait (il faudrait un composant du type KEDA HTTP ou Sablier devant le contrôleur d'entrée) ; `sleep_after_min` est seulement noté en annotation. Redémarrer pose l'annotation de `kubectl rollout restart` : les pods sont remplacés un par un. L'état vient des conditions du `Deployment` (`Available`, `Progressing`). Supprimer retire uniquement les objets `gsm.managed=true` de cet environnement (volumes compris) ; l'espace du client n'est jamais supprimé.
+
+**Fonctions de l'agent sur Kubernetes**
+
+| Fonction | État |
+|---|---|
+| Gestionnaire de fichiers, commandes, taille du volume | Par `pods/exec` (WebSocket) dans le conteneur du site, en tant que son utilisateur non root ; chemins passés en arguments (jamais interprétés par un shell), résolus sous le volume, liens symboliques sortants refusés. Demande `sh`, `readlink`, `stat`, `head`, `timeout` dans l'image (présents dans toutes les images des packs, absents des images *distroless*). Le site doit être démarré. |
+| Journal de l'application | `pods/log` du conteneur du site ; journaux d'accès et d'erreurs : ceux du contrôleur d'entrée (non repris pour le moment) |
+| Processeur et mémoire | `metrics.k8s.io` (metrics-server), à défaut 0 |
+| Sauvegardes et restaurations, WP-CLI, analyses antivirus et quarantaine, imports, copie entre environnements, installation en un clic | **Non disponibles** : refus explicite (jamais d'exécution sur l'hôte Docker à la place). Conception retenue : des `Job` d'outils (restic, `wordpress:cli`, ClamAV) qui montent le volume de l'environnement (sur le même nœud pour un volume `ReadWriteOnce`), ou les instantanés CSI (`VolumeSnapshot`) pour les sauvegardes. |
+| Terminal web | ContainerSSH sait se connecter à Kubernetes (backend `kubernetes`) : à configurer pour ouvrir la session dans le pod du site ; non branché pour le moment |
+| MariaDB partagée (WordPress) | Toujours servie par l'agent de l'hôte : sur un cluster, une MariaDB extérieure ou un opérateur reste à brancher |
+| Règles web (redirections, en-têtes, protection par mot de passe) | Les étiquettes Traefik du moteur natif ne s'appliquent pas à un `Ingress` ; à traduire en `Middleware` de Traefik (CRD) |
+| Transfert d'un site vers un autre client, plusieurs clusters | Non pris en charge : un site transféré est redéployé dans l'espace du nouveau client, les objets de l'ancien espace restent à supprimer ; un seul cluster par panneau (les serveurs secondaires restent des hôtes Docker) |
+
+**Isolement** : (1) le panneau refuse toute référence qui n'a pas la forme du moteur Kubernetes ou qu'il n'a pas enregistrée, et tout espace de noms qui n'est pas celui d'un de ses clients (`orchestrator-guard.ts`) ; (2) le moteur refuse d'agir dans un espace sans `gsm.managed=true` et de modifier ou supprimer un objet sans `gsm.managed=true` et l'étiquette `gsm.env` de l'environnement (un objet du même nom créé par quelqu'un d'autre n'est pas touché) ; (3) les droits du compte de service (`deploy/kubernetes/rbac.yaml`) : `gsm-controller` au niveau du cluster ne permet que de créer et étiqueter des espaces et d'y lier `gsm-tenant` ; `gsm-tenant` (lié par GSM dans chaque espace client) couvre exactement les objets d'un environnement ; `gsm-builder` dans `gsm-build` ; (4) une `ValidatingAdmissionPolicy` (`deploy/kubernetes/admission.yaml`, Kubernetes 1.30+) fait refuser par l'API elle-même toute écriture du panneau hors des espaces `gsm.managed=true` et toute création d'espace qui ne s'appelle pas `gsm-*`.
+
+**Secrets** : le jeton du compte de service et le certificat d'autorité sont lus dans des fichiers (`K8S_TOKEN_FILE`, `K8S_CA_FILE`, ou le jeton monté dans le pod, relu chaque minute car il tourne), jamais sur une ligne de commande, jamais journalisés, et masqués dans tous les messages d'erreur, comme les valeurs des variables et les adresses Git avec identifiants. Les variables d'environnement vont dans un `Secret` par version (celui de la version précédente est gardé pour le retour automatique), jamais dans le `Deployment`, le `Job` ou son `ConfigMap`.
+
+**Installation**
+
+- *Panneau dans le cluster* (sans Helm) : `kubectl apply -f deploy/kubernetes/build.yaml -f deploy/kubernetes/rbac.yaml -f deploy/kubernetes/admission.yaml`, créer le secret de poussée (`kubectl -n gsm-build create secret docker-registry gsm-registry-push …`), compléter les `CHANGE-ME` de `deploy/kubernetes/panel.yaml` (image, domaine, `K8S_REGISTRY`, mots de passe) puis `kubectl apply -f deploy/kubernetes/panel.yaml`. Le panneau utilise le jeton monté de `gsm/gsm-panel`.
+- *Panneau hors du cluster* (sur un serveur GSM classique) : appliquer les mêmes `build.yaml`, `rbac.yaml`, `admission.yaml`, créer un jeton pour `gsm/gsm-panel` (`kubectl -n gsm create token gsm-panel --duration=…` ou un `Secret` de type `kubernetes.io/service-account-token`), l'écrire dans un fichier lisible du seul panneau, et régler `ORCHESTRATOR=kubernetes`, `K8S_API_URL`, `K8S_TOKEN_FILE`, `K8S_CA_FILE`.
+- Prérequis du cluster : un contrôleur d'entrée (Traefik par défaut), cert-manager pour les certificats, une classe de stockage, un CNI qui applique les `NetworkPolicy`, metrics-server (facultatif), un registre joignable par les nœuds.
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `K8S_API_URL`, `K8S_TOKEN_FILE` (ou `K8S_TOKEN`), `K8S_CA_FILE` | API du cluster, jeton et autorité (panneau hors du cluster) | configuration interne au cluster |
+| `K8S_SERVICE_ACCOUNT`, `K8S_TENANT_ROLE` | Compte de service du panneau (`espace:nom`) et `ClusterRole` lié dans chaque espace client (vide : droits donnés autrement) | `gsm:gsm-panel`, `gsm-tenant` |
+| `K8S_REGISTRY` | Préfixe des images construites (`registre/projet`) | obligatoire |
+| `K8S_REGISTRY_PUSH_SECRET` | `Secret` dockerconfigjson de `gsm-build` (poussée) | `gsm-registry-push` |
+| `K8S_REGISTRY_PULL_CONFIG_FILE` | Fichier dockerconfigjson (lecture seule) copié dans chaque espace client (`gsm-registry-pull`) | — (registre public) |
+| `K8S_BUILD_NAMESPACE`, `K8S_BUILDKIT_IMAGE`, `K8S_GIT_IMAGE` | Espace et images des constructions (à épingler sur une version) | `gsm-build`, `moby/buildkit:rootless`, `alpine/git:latest` |
+| `K8S_BUILD_CPU`, `K8S_BUILD_MEMORY_MB` | Limites d'une construction | `1`, `2048` |
+| `K8S_BUILD_PRIORITY_CLASS`, `K8S_SITE_PRIORITY_CLASS` | Classes de priorité (`deploy/kubernetes/build.yaml`) | `gsm-build-low`, `gsm-site` |
+| `K8S_BUILD_NODE_SELECTOR`, `K8S_BUILD_TOLERATIONS` | Nœuds des constructions : `clé=valeur,…` et `clé[=valeur][:Effet],…` | — |
+| `K8S_KEEP_IMAGES` | Images proposées au retour arrière | `3` |
+| `K8S_INGRESS_CLASS`, `K8S_INGRESS_NAMESPACE` | Classe d'entrée et espace du contrôleur (seule source autorisée vers les sites) | `traefik`, `traefik` |
+| `K8S_TLS_ISSUER`, `K8S_TLS_ISSUER_KIND` | Émetteur cert-manager (vide : pas de section TLS) et sa sorte (`cluster-issuer` ou `issuer`) | —, `cluster-issuer` |
+| `K8S_STORAGE_CLASS`, `K8S_VOLUME_ACCESS_MODE`, `K8S_VOLUME_SIZE_GB`, `K8S_DB_VOLUME_SIZE_GB` | Volumes des sites et des bases | classe par défaut, `ReadWriteOnce`, `5`, `2` |
+| `K8S_QUOTA_CPU`, `K8S_QUOTA_MEMORY_MB`, `K8S_QUOTA_STORAGE_GB`, `K8S_QUOTA_PODS` | Quota de chaque espace client | `4`, `8192`, `50`, `30` |
+| `K8S_CPU_REQUEST_RATIO`, `K8S_MEMORY_REQUEST_RATIO` | Demandes en part des limites du forfait | `0.1`, `0.5` |
+| `K8S_EGRESS_EXCEPT` | Plages interdites en sortie aux sites | réseaux privés, `169.254.0.0/16`, `100.64.0.0/10` |
+| `K8S_REDIS_IMAGE`, `K8S_POSTGRES_IMAGE` | Images des bases en un clic | `valkey/valkey:8-alpine`, `postgres:17-alpine` |
 
 ## Installation sur un serveur (recommandée)
 
@@ -194,7 +265,7 @@ Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : 
 3. Attribuer un domaine au service `gsm` (port 3001).
 4. Au démarrage, le conteneur applique le schéma, crée le super-administrateur s'il n'existe pas, puis lance l'API et le worker. Au premier accès, le personnel doit activer la double authentification.
 
-En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères min.), `HOOK_SECRET`, `DATABASE_URL` ou `PUBLIC_URL` manque, ou si `ORCHESTRATOR=coolify` sans URL ni jeton. Une valeur d'`ORCHESTRATOR` autre que `native`, `coolify` ou `fake` est refusée.
+En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères min.), `HOOK_SECRET`, `DATABASE_URL` ou `PUBLIC_URL` manque, ou si `ORCHESTRATOR=coolify` sans URL ni jeton, ou `ORCHESTRATOR=kubernetes` sans `K8S_REGISTRY`. Une valeur d'`ORCHESTRATOR` autre que `native`, `kubernetes`, `coolify` ou `fake` est refusée.
 
 > `APP_KEY` chiffre les secrets stockés (mots de passe de bases, secrets de webhooks). Ne jamais la changer après la mise en service et la sauvegarder hors du serveur.
 
@@ -206,7 +277,7 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `APP_KEY` | Clé de chiffrement des secrets (≥ 32 caractères) | obligatoire en production |
 | `HOOK_SECRET` | Secret partagé avec SFTPGo et ContainerSSH | obligatoire en production |
 | `PUBLIC_URL` | URL publique du panneau (liens dans les e-mails ; son nom d'hôte et son origine servent aux clés d'accès) | `http://localhost:5173` |
-| `ORCHESTRATOR` | `native` (moteur natif), `coolify` (connecteur optionnel) ou `fake` (simulation) | `fake` ; `native` écrit par `install.sh` |
+| `ORCHESTRATOR` | `native` (moteur natif), `kubernetes` (cluster, réglages `K8S_*` : voir « Kubernetes (support n°2) »), `coolify` (connecteur optionnel) ou `fake` (simulation) | `fake` ; `native` écrit par `install.sh` |
 | `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API (connecteur Coolify) | — |
 | `COOLIFY_SERVER_UUID`, `COOLIFY_DESTINATION_UUID` | Serveur et réseau cibles des applications | — |
 | `SMTP_URL` | Ex. `smtps://user:pass@smtp.exemple.ci:465` ; sans valeur, les e-mails sont écrits dans le journal | — |
@@ -269,6 +340,7 @@ Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL e
 Ces points sont isolés derrière des interfaces et couverts par des simulations. Ils doivent être vérifiés sur un serveur réel (et, pour le connecteur, sur une instance Coolify réelle) avant l'ouverture aux clients :
 
 0. **Moteur natif** (`agent/engine.go`, testé avec un Docker simulé) : construction (`docker build` / `docker buildx build --builder gsm-builder --load`, options du constructeur `cpu-shares`, `memory`, `default-load`), bascule sans coupure (Traefik sert les deux conteneurs pendant le recouvrement), sonde HTTP depuis l'hôte vers l'adresse du conteneur sur `gsm-edge`, fichiers `--env-file`/`--label-file`, `docker network connect` des réseaux supplémentaires, bases Valkey (utilisateur et script de démarrage, `docker-entrypoint.sh`) et PostgreSQL, propriétaire des volumes neufs pour les packs Node/Python/Go/Java (`/app/storage`), mode Git des packs PHP et statique (le volume couvre le dossier servi : il n'est rempli depuis l'image qu'au premier déploiement), `gsm-proxy` (Traefik v3 : contraintes du fournisseur Docker, défi HTTP-01, adresse e-mail facultative, système de fichiers en lecture seule, dossier des plugins), interconnexion avec le proxy de Coolify (entrées `http`/`https`, résolveur `letsencrypt`, `exposedByDefault`).
+0 bis. **Moteur Kubernetes** (`apps/api/src/orchestrator-kubernetes.ts`, `apps/api/src/k8s/`, testé contre une API simulée) : application côté serveur (`application/apply-patch+yaml` en JSON, `fieldManager=gsm`), propagation du `RoleBinding` juste après la création d'un espace, `ValidatingAdmissionPolicy` (`namespaceObject`, opération `CONNECT` de `pods/exec`), verbe `create` ou `get` de `pods/exec`, protocole `v5.channel.k8s.io` / `v4.channel.k8s.io`, BuildKit rootless (`moby/buildkit:rootless`, `--oci-worker-no-process-sandbox`, `appArmorProfile` ou annotation selon la version), poussée avec `DOCKER_CONFIG`, message de fin du conteneur `git` (empreinte du commit), copie du `ConfigMap` de contexte (`cp -RL`), conditions de déploiement et retour automatique, amorçage d'un volume neuf, affinité des pods pour un volume `ReadWriteOnce`, uid des utilisateurs des packs, sondes TCP, `NetworkPolicy` selon le CNI (y compris `ipBlock` vers des adresses de pods), Pod Security `baseline` sur les espaces clients, cert-manager par annotation d'`Ingress`, `ResourceQuota` avec les conteneurs d'amorçage, `metrics.k8s.io`, et le gestionnaire de fichiers avec le shell de busybox.
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
 Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Coolify et son API, proxy et HTTP/3, agent, restic, journald, CrowdSec, ClamAV, MariaDB et ses réseaux, étiquettes et volumes des sites, image WP-CLI, DNS et HTTPS du panneau). Il écrit un rapport sans aucun secret dans `/var/lib/gsm/validation-*.txt` : envoyez-le pour analyse.
 
