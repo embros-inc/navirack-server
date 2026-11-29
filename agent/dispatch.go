@@ -151,6 +151,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpAdmins(x.EnvSlug)
 	case "wpSetPassword":
 		return nil, a.wpSetPassword(x.EnvSlug, x.Login, x.Password)
+	case "snapshotList":
+		return a.snapshotList(x.SnapshotRef, x.Path, x.Target)
+	case "restorePath":
+		return nil, a.restorePath(x.EnvSlug, x.SnapshotRef, x.Path, x.Target)
 	case "importSite":
 		return a.importSite(x.EnvSlug, x.Import)
 	case "installApp":
