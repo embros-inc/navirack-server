@@ -700,3 +700,29 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
   close_reason   TEXT
 );
 CREATE INDEX IF NOT EXISTS terminal_sessions_env ON terminal_sessions (environment_id, created_at DESC);
+
+-- v16: resellers (one level: a reseller client owns sub-clients) and white label
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES clients(id) ON DELETE RESTRICT;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS is_reseller BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS reseller_max_clients INTEGER;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS reseller_max_sites INTEGER;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS disabled_features TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS suspended_via_parent BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS clients_parent ON clients (parent_id);
+CREATE TABLE IF NOT EXISTS reseller_plans (
+  reseller_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  plan_id     INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  PRIMARY KEY (reseller_id, plan_id)
+);
+CREATE TABLE IF NOT EXISTS brandings (
+  id            SERIAL PRIMARY KEY,
+  client_id     INTEGER UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
+  product_name  TEXT NOT NULL,
+  logo          TEXT,
+  primary_color TEXT,
+  support_email TEXT,
+  support_url   TEXT,
+  hostnames     TEXT[] NOT NULL DEFAULT '{}',
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS brandings_platform ON brandings ((client_id IS NULL)) WHERE client_id IS NULL

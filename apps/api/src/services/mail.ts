@@ -1,4 +1,5 @@
 import type { Queryable } from '../db/index.js';
+import { mailFooter } from './branding.js';
 
 /** Platform (system) mail. Every message goes through the outbox table: retries, proof of sending, no lost alerts. */
 export interface Mailer {
@@ -78,7 +79,7 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
     if (pref && pref.email === false) return;
   }
   await q.query(`INSERT INTO mail_outbox (to_address, template, subject, body, critical) VALUES ($1,$2,$3,$4,$5)`,
-    [to, template, m.subject, m.text, !!m.critical]);
+    [to, template, m.subject, m.text + await mailFooter(q, to), !!m.critical]);
 }
 
 /** Sends queued mails; failed ones are retried up to 5 times. */

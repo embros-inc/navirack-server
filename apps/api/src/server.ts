@@ -12,6 +12,7 @@ import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orch
 import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerApi } from './routes/api.js';
+import { registerResellers } from './routes/resellers.js';
 import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
@@ -124,6 +125,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
+  registerResellers(app, ctx);
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.

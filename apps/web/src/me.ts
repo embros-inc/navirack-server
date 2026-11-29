@@ -3,7 +3,7 @@ import { createContext, useContext } from 'react';
 export interface Me {
   id: number; name: string; email: string; role: 'superadmin' | 'technician' | 'client';
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null; impersonatorId: number | null;
-  client: { id: number; name: string; status: string } | null;
+  client: { id: number; name: string; status: string; is_reseller?: boolean; parent_id?: number | null } | null;
   totp?: boolean; require2fa?: boolean;
   /** Features included in the client's plan (every feature for staff). */
   features?: string[];

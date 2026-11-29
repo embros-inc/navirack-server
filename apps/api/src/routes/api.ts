@@ -10,6 +10,7 @@ import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession,
 import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
+import { brandingFor, disabledFeatures } from '../services/branding.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -24,11 +25,43 @@ const auditFor = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorI
 
 /** Refuses a feature switched off by the client's plan. */
 export async function requireFeature(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, clientId: number, f: Feature) {
-  const off: string[] = (await q.query(`SELECT p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [clientId])).rows[0]?.disabled_features ?? [];
+  const off = await disabledFeatures(q as any, clientId);
   if (off.includes(f)) throw new HttpError(403, `Fonctionnalité non incluse dans votre forfait : ${FEATURES[f]}`, { feature: f });
 }
 
+/** A reseller's sites (its own and its sub-clients') stay within the quota the platform gave it. */
+async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, client: { id: number; parent_id: number | null; is_reseller: boolean }) {
+  const rid = client.is_reseller ? client.id : client.parent_id;
+  if (!rid) return;
+  const r = (await q.query(`SELECT reseller_max_sites AS max, (SELECT count(*)::int FROM sites s JOIN clients k ON k.id=s.client_id WHERE k.id=$1 OR k.parent_id=$1) AS n FROM clients WHERE id=$1`, [rid])).rows[0];
+  if (r?.max != null && r.n >= r.max) throw new HttpError(409, `Quota de sites du revendeur atteint (${r.max})`);
+}
+
 const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root', 'test', 'user', 'wordpress', 'wp', 'webmaster', 'demo', 'guest', 'manager', 'support', 'info', 'contact']);
+
+/**
+ * Suspends or reactivates a client: its sites stop or start, its access accounts follow.
+ * A reseller's sub-clients follow it; reactivating the reseller only brings back those it suspended.
+ */
+export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: 'active' | 'suspended', reason: string, viaParent = false): Promise<any> {
+  const { db } = ctx;
+  const client = (await db.query(`UPDATE clients SET status=$2, suspended_via_parent=$3 WHERE id=$1 RETURNING *`, [cid, status, status === 'suspended' && viaParent])).rows[0];
+  if (!client) throw notFound('Client');
+  const envs = (await db.query(`SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND e.orchestrator_ref IS NOT NULL`, [cid])).rows;
+  for (const e of envs) await enqueue(db, e.id, status === 'suspended' ? 'stop' : 'start', {}, a.id);
+  if (status === 'suspended') {
+    await db.query(`UPDATE access_accounts SET status='suspended' WHERE environment_id IN (SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1)`, [cid]);
+    for (const u of (await db.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner'`, [cid])).rows) await queueMail(db, u.email, 'site.suspended', { site: client.name, reason });
+  }
+  await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: cid, action: `client.${status}`, details: { reason, ...(viaParent ? { via_reseller: true } : {}) } });
+  if (client.is_reseller) {
+    const kids = status === 'suspended'
+      ? (await db.query(`SELECT id FROM clients WHERE parent_id=$1 AND status='active'`, [cid])).rows
+      : (await db.query(`SELECT id FROM clients WHERE parent_id=$1 AND status='suspended' AND suspended_via_parent`, [cid])).rows;
+    for (const k of kids) await setClientStatus(ctx, a, k.id, status, status === 'suspended' ? `Revendeur suspendu : ${reason}` : reason, true);
+  }
+  return client;
+}
 
 export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -79,10 +112,13 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/me', async (req) => {
     const a = me(req);
-    const client = a.clientId ? (await db.query(`SELECT id, name, slug, status FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
-    const off: string[] = a.clientId ? (await db.query(`SELECT p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [a.clientId])).rows[0]?.disabled_features ?? [] : [];
+    const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
+    const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
     return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp };
   });
+
+  // Public: the login page shows the branding of the host name it is served on.
+  app.get('/api/branding', async (req) => brandingFor(db, req.actor?.clientId ?? null, req.headers.host));
 
   app.get('/api/features', async (req) => { me(req); return Object.entries(FEATURES).map(([key, label]) => ({ key, label })); });
 
@@ -101,7 +137,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     await destroySession(db, req.cookies[SESSION_COOKIE]!);
     await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
     setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
-    return { ok: true };
+    const back = (await db.query(`SELECT role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
+    return { ok: true, redirect: back?.role === 'client' ? '/reseller' : '/clients' };
   });
 
   // ------------------------------------------------------------------ live events (SSE)
@@ -183,8 +220,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/clients', async (req) => {
     requireStaff(me(req));
-    return (await db.query(`SELECT c.*, p.name AS plan_name, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites
-                               FROM clients c JOIN plans p ON p.id=c.plan_id ORDER BY c.name`)).rows;
+    return (await db.query(`SELECT c.*, p.name AS plan_name, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites,
+                                   pc.name AS parent_name, (SELECT count(*)::int FROM clients k WHERE k.parent_id=c.id) AS sub_clients
+                               FROM clients c JOIN plans p ON p.id=c.plan_id LEFT JOIN clients pc ON pc.id=c.parent_id ORDER BY c.name`)).rows;
   });
 
   app.post('/api/clients', async (req) => {
@@ -214,16 +252,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const cid = parse(id, (req.params as any).id);
     const b = parse(z.object({ status: z.enum(['active', 'suspended']), reason: z.string().min(3) }), req.body);
-    const client = (await db.query(`UPDATE clients SET status=$2 WHERE id=$1 RETURNING *`, [cid, b.status])).rows[0];
-    if (!client) throw notFound('Client');
-    const envs = (await db.query(`SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND e.orchestrator_ref IS NOT NULL`, [cid])).rows;
-    for (const e of envs) await enqueue(db, e.id, b.status === 'suspended' ? 'stop' : 'start', {}, a.id);
-    if (b.status === 'suspended') {
-      await db.query(`UPDATE access_accounts SET status='suspended' WHERE environment_id IN (SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1)`, [cid]);
-      for (const u of (await db.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner'`, [cid])).rows) await queueMail(db, u.email, 'site.suspended', { site: client.name, reason: b.reason });
-    }
-    await audit(db, { ...auditFor(a), clientId: cid, action: `client.${b.status}`, details: { reason: b.reason } });
-    return client;
+    return setClientStatus(ctx, a, cid, b.status, b.reason);
   });
 
   // client users (owner manages collaborators; staff manages everyone)
@@ -301,6 +330,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
     const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
     if (count >= client.max_sites) throw new HttpError(409, `Limite du forfait atteinte (${client.max_sites} sites)`);
+    await assertResellerSiteQuota(db, client);
     const site = await db.tx(async (q) => {
       const slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, 'Un site porte déjà ce nom');
@@ -602,7 +632,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 }
 
 // ---------------------------------------------------------------------------
-function setCookie(reply: FastifyReply, token: string, hours: number) {
+export function setCookie(reply: FastifyReply, token: string, hours: number) {
   reply.setCookie(SESSION_COOKIE, token, { path: '/', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', maxAge: hours * 3600 });
 }
 
@@ -617,7 +647,7 @@ export function accountUsername(envSlug: string, envId: number, suffix = '') {
   return `${envSlug.slice(0, 32 - tail.length).replace(/-+$/, '')}${tail}`;
 }
 
-async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
+export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
   if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, 'Adresse déjà utilisée');
   const initialPassword = randomPassword(16);
   const row = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,

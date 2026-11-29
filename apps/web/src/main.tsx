@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { Store, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -12,6 +12,7 @@ import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
+import { BrandMark, useBranding } from './components/Brand';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 const DashboardPage = page(() => import('./pages/Dashboard'), 'DashboardPage');
@@ -28,6 +29,7 @@ const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
+const ResellerPage = page(() => import('./pages/Reseller'), 'ResellerPage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
@@ -40,6 +42,7 @@ const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdmi
 const ICON = 'h-4 w-4 shrink-0';
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const loc = useLocation();
+  const brand = useBranding();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   useEffect(() => setOpen(false), [loc.pathname]);
@@ -52,7 +55,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   useLiveInvalidation();
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
-  const stopImp = useMutation({ mutationFn: () => post('/auth/stop-impersonation'), onSuccess: () => { queryClient.clear(); window.location.href = '/clients'; } });
+  const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
@@ -61,9 +64,9 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const sidebar = (
     <div className="flex h-full flex-col bg-stone-900 px-3 py-4 text-stone-100">
       <div className="mb-6 flex items-center gap-2.5 px-2">
-        <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-500 text-white"><Server className="h-4 w-4" /></div>
+        <BrandMark b={brand} />
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold tracking-tight">GSM</div>
+          <div className="truncate text-sm font-semibold tracking-tight">{brand.product_name}</div>
           <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
         <div className="hidden lg:block"><NotificationBell /></div>
@@ -79,6 +82,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
+        {!isStaff(me) && me.clientRole === 'owner' && me.client?.is_reseller && !me.impersonatorId && <NavLink to="/reseller" className={link}><Store className={ICON} />Espace revendeur</NavLink>}
       </nav>
       {isStaff(me) && (
         <>
@@ -115,7 +119,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
     <div className="min-h-screen lg:flex">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
-        <div className="flex items-center gap-2"><div className="grid h-7 w-7 place-items-center rounded-md bg-brand-500 text-white"><Server className="h-3.5 w-3.5" /></div><span className="text-sm font-semibold">GSM</span></div>
+        <div className="flex items-center gap-2"><BrandMark b={brand} size="sm" /><span className="text-sm font-semibold">{brand.product_name}</span></div>
         <div className="flex items-center gap-1">
           <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
           <NotificationBell tone="light" />
@@ -178,6 +182,7 @@ function App() {
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/reseller" element={<ResellerPage />} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />

@@ -5,3 +5,4 @@ dist/
 .data/
 apps/web/dist/
 packs/*/pack.json
+e2e/node_modules
