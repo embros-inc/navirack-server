@@ -18,6 +18,8 @@ RUN set -eux; \
       curl -fsSL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && chmod +x /usr/local/bin/wp; \
       curl -fsSL -o /usr/local/bin/composer https://getcomposer.org/download/latest-stable/composer.phar && chmod +x /usr/local/bin/composer; \
     fi
+# The runtime images of the python, go and java packs run as "app": create it when the base lacks it.
+RUN id "${TOOLS_USER}" >/dev/null 2>&1 || useradd -m -u 10001 "${TOOLS_USER}" 2>/dev/null || adduser -D -u 10001 "${TOOLS_USER}"
 COPY zshrc /etc/zsh/zshrc.gsm
 RUN set -eux; mkdir -p /etc/zsh; cat /etc/zsh/zshrc.gsm >> /etc/zsh/zshrc; \
     mkdir -p /home/gsm && chown "${TOOLS_USER}" /home/gsm

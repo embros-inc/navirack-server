@@ -7,7 +7,7 @@ import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
-import { branchViews, defaults, effectiveSettings, levelAllows, validateSettings } from '../packs.js';
+import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
@@ -296,7 +296,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       id: p.id, name: p.name, tier: p.tier, modes: p.modes,
       variants: Object.entries(p.variants).map(([key, v]) => ({ key, label: v.label, default: !!v.default })),
       branches: branchViews(p).filter((b) => isStaff(a) || b.status === 'managed' || b.status === 'legacy'),
-      presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
+      presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label, variant: v.variant ?? null })),
       extensions: p.extensions ?? null,
     }));
   });
@@ -444,7 +444,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       settings: pack.schema.settings.map((s) => ({
         ...s, default: defs[s.key],
         values: typeof s.values === 'string' && s.values.startsWith('@pack.') ? (pack.extensions?.installed ?? []) : s.values,
-        max: typeof s.max === 'string' && s.max.startsWith('@plan.') ? (plan as any)[s.max.slice(6)] : s.max,
+        min: resolveRef(s.min, pack, plan),
+        max: resolveRef(s.max, pack, plan),
         editable: levelAllows(role, s.level),
         value: effectiveSettings(pack, plan, env.settings)[s.key],
         overridden: s.key in (env.settings ?? {}),
@@ -478,7 +479,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
     const pack = ctx.packs.get(env.runtime_pack)!;
-    const b = parse(z.object({ branch: z.string(), variant: z.string(), policy: z.enum(['track', 'pin']), pinned_patch: z.string().nullable().optional() }), req.body);
+    const b = parse(z.object({ branch: z.string(), variant: z.string(), policy: z.enum(['track', 'pin']), pinned_patch: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/, 'Version invalide').nullable().optional() }), req.body);
     const view = branchViews(pack).find((v) => v.branch === b.branch);
     if (!view) throw new HttpError(422, 'Version absente du catalogue');
     if (view.status === 'candidate' && !isStaff(a)) throw new HttpError(422, 'Version pas encore publiée');
@@ -686,7 +687,8 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   const branch = o.branch ?? views.find((v) => v.isDefault)?.branch;
   const view = views.find((v) => v.branch === branch);
   if (!view || (view.status !== 'managed' && !isStaff(a))) throw new HttpError(422, 'Version non proposée pour un nouveau site');
-  const variant = o.variant ?? Object.entries(pack.variants).find(([, v]) => v.default)![0];
+  const presetVariant = o.preset ? pack.presets?.[o.preset]?.variant : undefined;
+  const variant = o.variant ?? presetVariant ?? Object.entries(pack.variants).find(([, v]) => v.default)![0];
   if (!pack.variants[variant]) throw new HttpError(422, 'Variante inconnue');
   const plan = (await ctx.db.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
   const siteServer = (await ctx.db.query(`SELECT server_id FROM environments WHERE site_id=$1 AND server_id IS NOT NULL LIMIT 1`, [site.id])).rows[0]?.server_id ?? null;

@@ -1,0 +1,35 @@
+id: go
+name: Go
+tier: managed
+upstream:
+  eol_product: go
+  image: golang
+policy:
+  keep_branches: 3
+  only_lts: false
+# Release dates from go.dev. Go supports the two most recent major releases: 1.23 ended with the release of 1.25.
+# Later end dates and latest_patch are left to the catalog sync job (endoflife.date); until then the image follows the
+# branch tag (golang:1.25-alpine).
+branches:
+  - { branch: "1.25", latest_patch: null, released_at: "2025-08-12", default: true }
+  - { branch: "1.24", latest_patch: null, released_at: "2025-02-11" }
+  - { branch: "1.23", latest_patch: null, released_at: "2024-08-13", eol_at: "2025-08-12" }
+variants:
+  alpine:
+    label: Binaire compilé (exécution Alpine)
+    dockerfile: images/Dockerfile.alpine.tpl
+    default: true
+# Git only: the binary is compiled at build time.
+modes: [git]
+contract:
+  port_env: PORT
+  default_port: 8080
+  user: app
+  persistent_paths: [/app/storage]
+  stop_signal: SIGTERM
+  healthcheck: { path: /, expect: [200] }
+detect:
+  files: [go.mod]
+  version_from: ["go.mod#go"]
+ecosystem: go
+presets: {}

@@ -225,19 +225,19 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
       const env = (await db.query(
         `SELECT e.slug AS env_slug, e.runtime_branch, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
            FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [t.environment_id])).rows[0];
-      return toolContainer({ ...env, username: b.username, permission: 'rw' });
+      return toolContainer({ ...env, username: b.username, permission: 'rw' }, ctx);
     }
     const acc = (await db.query(
       `SELECT a.*, e.slug AS env_slug, e.runtime_branch, e.runtime_variant, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
          FROM access_accounts a JOIN environments e ON e.id=a.environment_id JOIN sites s ON s.id=e.site_id
          JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE a.username=$1 AND a.kind='ssh' AND a.status='active'`, [b.username])).rows[0];
     if (!acc) throw new HttpError(404, 'compte inconnu');
-    return toolContainer(acc);
+    return toolContainer(acc, ctx);
   });
 }
 
 /** ContainerSSH configuration for a session: the environment's tool image, its volume and network, non-root, limited. */
-function toolContainer(acc: any) {
+function toolContainer(acc: any, ctx: Ctx) {
   const readOnly = acc.permission === 'ro';
   const motd = acc.mode === 'git'
     ? 'Environnement en mode Git : le code vient du dépôt. Seuls les dossiers persistants sont conservés.'
@@ -249,7 +249,9 @@ function toolContainer(acc: any) {
         execution: {
           container: {
             image: `gsm/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
-            user: acc.runtime_pack === 'node' ? 'node' : 'www-data',
+            // Same unprivileged user as the site's runtime (pack contract), so files keep the owner the site expects;
+            // static sites keep www-data (nginx only reads the files).
+            user: acc.runtime_pack === 'static' ? 'www-data' : ctx.packs.get(acc.runtime_pack)?.contract.user ?? 'www-data',
             workingdir: '/workspace',
             env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`, `GSM_ENV=${acc.env_slug}`],
             labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },

@@ -248,15 +248,18 @@ cmd_validate() {
   ok "Rapport : $report (aucun secret n'y figure ; envoyez-le pour analyse)."
 }
 
-# Tool images of the terminal (zsh, completion, WP-CLI for PHP): gsm tools-build <php|node|static> <version>
+# Tool images of the terminal (zsh, completion, WP-CLI for PHP): gsm tools-build <php|node|static|python|go|java> <version>
 cmd_tools_build() {
   pack=${1:-}; ver=${2:-}
-  [ -n "$pack" ] && [ -n "$ver" ] || die "usage : gsm tools-build <php|node|static> <version>   (ex. gsm tools-build php 8.4)"
+  [ -n "$pack" ] && [ -n "$ver" ] || die "usage : gsm tools-build <php|node|static|python|go|java> <version>   (ex. gsm tools-build php 8.4)"
   case "$pack" in
     php) base="php:$ver-cli"; user=www-data ;;
     node) base="node:$ver-bookworm-slim"; user=node ;;
     static) base="debian:stable-slim"; user=www-data ;;
-    *) base="$pack:$ver"; user=1000 ;;
+    python) base="python:$ver-slim"; user=app ;;
+    go) base="golang:$ver-bookworm"; user=app ;;
+    java) base="eclipse-temurin:$ver-jdk"; user=app ;;
+    *) die "technologie inconnue : $pack" ;;
   esac
   src=${GSM_SOURCE_DIR:-$GSM_HOME}
   [ -f "$src/tools/Dockerfile" ] || die "tools/Dockerfile introuvable dans $src"

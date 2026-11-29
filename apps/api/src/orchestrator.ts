@@ -14,6 +14,8 @@ export interface DeploySpec {
   git?: { repo: string; ref: string } | null;
   limits: { cpu: number; memoryMb: number };
   sleepAfterMin: number | null;
+  /** HTTP health check of the container (path, internal port); null/absent: engine default. */
+  healthcheck?: { path: string; port: number } | null;
   /** Traefik middlewares built from the environment's web rules (see lib/webrules.ts). */
   middlewares?: { labels: Record<string, string>; chain: string[] };
   /** Engine-side server (and network destination) chosen by placement; null: the engine's default. */
@@ -177,6 +179,14 @@ export class CoolifyOrchestrator implements Orchestrator {
       // encoding, and how the chain is attached to the routers Coolify names itself must be checked.
       const lines = Object.entries(spec.middlewares.labels).map(([k, v]) => `${k}=${v.replace(/\$/g, '$$$$')}`);
       await this.call('PATCH', `/applications/${resourceRef}`, { custom_labels: Buffer.from(lines.join('\n')).toString('base64') });
+    }
+    if (spec.healthcheck) {
+      // [P-1] Health check fields of the application (names from the public API reference, to confirm). The engine
+      // probes from inside the container with curl or wget: the Python, Go and Java images ship one of them.
+      await this.call('PATCH', `/applications/${resourceRef}`, {
+        health_check_enabled: true, health_check_path: spec.healthcheck.path, health_check_port: String(spec.healthcheck.port),
+        ports_exposes: String(spec.healthcheck.port),
+      });
     }
     if (Object.keys(spec.env).length) {
       await this.call('PATCH', `/applications/${resourceRef}/envs/bulk`, { data: Object.entries(spec.env).map(([key, value]) => ({ key, value })) });

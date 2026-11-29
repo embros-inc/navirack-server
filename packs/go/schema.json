@@ -1,0 +1,10 @@
+{
+  "groups": ["Construction", "Exécution"],
+  "settings": [
+    { "key": "go.main_package", "label": "Paquet principal", "help": "Chemin relatif du paquet main, ex. . ou ./cmd/app.", "type": "text", "default": ".", "pattern": "(?!.*\\.\\.)\\.(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*", "maxLength": 200, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "go.build_flags", "label": "Options de go build", "help": "Options séparées par des espaces, chacune commençant par -, ex. -trimpath -tags=netgo -ldflags=-s. Ni guillemets, ni $, ni ; ; -toolexec et -exec refusés.", "type": "text", "default": "-trimpath", "pattern": "(?!.*-(toolexec|exec|overlay)\\b)(-[A-Za-z0-9_.,=/+-]+( -[A-Za-z0-9_.,=/+-]+)*)?", "maxLength": 200, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "go.cgo", "label": "CGO activé", "help": "Désactivé = binaire statique. Activé = compilateur C installé pour la construction (bibliothèque musl).", "type": "boolean", "default": false, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "go.healthcheck_path", "label": "Chemin du contrôle de santé", "type": "text", "default": "/", "pattern": "/[A-Za-z0-9_./-]*", "maxLength": 200, "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "go.port", "integer": true, "label": "Port interne", "help": "Transmis à l'application dans la variable PORT.", "type": "number", "default": 8080, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" }
+  ]
+}

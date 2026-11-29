@@ -1,0 +1,11 @@
+{
+  "groups": ["Construction", "Exécution"],
+  "settings": [
+    { "key": "java.build_tool", "label": "Outil de construction", "help": "Automatique : mvnw ou gradlew du dépôt s'ils existent, sinon Maven (pom.xml) ou Gradle (build.gradle).", "type": "enum", "default": "auto", "values": ["auto", "maven", "gradle"], "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "java.jar_path", "label": "Chemin du jar", "help": "Chemin relatif du jar produit, ex. target/app.jar. Vide = premier jar trouvé dans target/ ou build/libs/.", "type": "text", "default": "", "pattern": "((?!/)(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\\.jar)?", "maxLength": 200, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "java.heap_percent", "integer": true, "label": "Tas JVM (% de la mémoire du forfait)", "help": "Appliqué par -XX:MaxRAMPercentage ; le reste couvre la pile, le métaspace et le système.", "type": "number", "default": 70, "min": 25, "max": 85, "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "java.opts", "label": "Options JVM supplémentaires (JAVA_OPTS)", "help": "Ajoutées à JAVA_TOOL_OPTIONS, lu par la JVM. Options séparées par des espaces, chacune commençant par -, ex. -Dspring.profiles.active=prod -XX:+UseG1GC. Ni guillemets, ni $, ni ;.", "type": "text", "default": "", "pattern": "(-[A-Za-z0-9_.,:=/+%-]+( -[A-Za-z0-9_.,:=/+%-]+)*)?", "maxLength": 300, "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "java.healthcheck_path", "label": "Chemin du contrôle de santé", "type": "text", "default": "/", "pattern": "/[A-Za-z0-9_./-]*", "maxLength": 200, "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
+    { "key": "java.port", "integer": true, "label": "Port interne", "help": "Transmis dans PORT et SERVER_PORT (Spring Boot).", "type": "number", "default": 8080, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" }
+  ]
+}

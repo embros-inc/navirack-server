@@ -119,7 +119,12 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
           )}
           {pack && pack.presets.length > 0 && (
             <div><label className="label">Préréglage</label>
-              <select className="input" value={f.preset} onChange={(e) => set('preset', e.target.value)}>
+              <select className="input" value={f.preset} onChange={(e) => {
+                // A preset may name its variant (FastAPI → Uvicorn): select it, '' standing for the default variant.
+                const pr = pack.presets.find((x: any) => x.key === e.target.value);
+                const v = pr?.variant ? pack.variants.find((x: any) => x.key === pr.variant) : null;
+                setF((x: any) => ({ ...x, preset: e.target.value, runtime_variant: v ? (v.default ? '' : v.key) : x.runtime_variant }));
+              }}>
                 <option value="">Aucun</option>
                 {pack.presets.map((p: any) => <option key={p.key} value={p.key}>{p.label}</option>)}
               </select>

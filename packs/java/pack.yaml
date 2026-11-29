@@ -1,0 +1,41 @@
+id: java
+name: Java
+tier: managed
+upstream:
+  eol_product: eclipse-temurin
+  image: eclipse-temurin
+policy:
+  keep_branches: 3
+  only_lts: true
+# LTS releases, general availability dates from openjdk.org. End of support and latest_patch are left to the catalog
+# sync job (endoflife.date, Eclipse Temurin); until then the image follows the branch tag (eclipse-temurin:21-jre).
+branches:
+  - { branch: "25", latest_patch: null, released_at: "2025-09-16", lts: true }
+  - { branch: "21", latest_patch: null, released_at: "2023-09-19", lts: true, default: true }
+  - { branch: "17", latest_patch: null, released_at: "2021-09-14", lts: true }
+variants:
+  spring-boot:
+    label: Spring Boot (jar exécutable)
+    dockerfile: images/Dockerfile.spring-boot.tpl
+    default: true
+  jar:
+    label: Jar générique (java -jar)
+    dockerfile: images/Dockerfile.jar.tpl
+# Git only: the jar is built at build time.
+modes: [git]
+contract:
+  port_env: PORT
+  default_port: 8080
+  user: app
+  persistent_paths: [/app/storage]
+  stop_signal: SIGTERM
+  healthcheck: { path: /, expect: [200] }
+detect:
+  files: [pom.xml, build.gradle, build.gradle.kts]
+  version_from: ["pom.xml#properties.java.version", .java-version]
+ecosystem: maven
+presets:
+  spring-boot:
+    label: Spring Boot
+    variant: spring-boot
+    settings: { java.healthcheck_path: /actuator/health, java.heap_percent: 70 }

@@ -195,7 +195,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       ? await ctx.orch.rollback(env.orchestrator_ref, imageTag)
       : await ctx.orch.deploy({
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, imageTag,
-          env: art.env, files: art.iniFile ? [art.iniFile] : [], domains: env.domains ?? [],
+          env: art.env, files: art.iniFile ? [art.iniFile] : [], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
           git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: traefikMiddlewares(env.slug, env.domains ?? [], webRulesSchema.parse(env.web_rules ?? {}), env.name),
