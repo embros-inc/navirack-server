@@ -1,0 +1,120 @@
+# GSM — Kubernetes engine: least-privilege rights of the panel's service account (gsm/gsm-panel).
+#
+#  - gsm-controller (cluster-wide, ClusterRoleBinding): create and label the client namespaces gsm-<client>
+#    (never delete them), and bind the gsm-tenant ClusterRole inside them (bind restricted to that role).
+#  - gsm-tenant (ClusterRole used only through a RoleBinding that GSM creates in each client namespace): exactly
+#    the objects of an environment. No rights at all in the other namespaces.
+#  - gsm-builder (Role in gsm-build): build Jobs and their context; no read access to the registry secret.
+#  - admission.yaml adds a ValidatingAdmissionPolicy: whatever its RBAC, the service account can only write in
+#    namespaces labelled gsm.managed=true, and can only create or label namespaces named gsm-*.
+# [P-1] To check on a real cluster: exec over WebSocket needs "create" on pods/exec (recent versions), "get" on older ones.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gsm
+  labels:
+    gsm.panel: "true"
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gsm-panel
+  namespace: gsm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gsm-controller
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "create", "patch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "create", "patch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["bind"]
+    resourceNames: ["gsm-tenant"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gsm-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gsm-controller
+subjects:
+  - kind: ServiceAccount
+    name: gsm-panel
+    namespace: gsm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gsm-tenant
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["resourcequotas", "limitranges"]
+    verbs: ["get", "create", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses", "networkpolicies"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gsm-builder
+  namespace: gsm-build
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "patch"]
+  # The Git address of a build (it may carry a token) is written, never read back.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gsm-builder
+  namespace: gsm-build
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gsm-builder
+subjects:
+  - kind: ServiceAccount
+    name: gsm-panel
+    namespace: gsm

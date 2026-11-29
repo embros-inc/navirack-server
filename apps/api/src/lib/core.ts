@@ -6,8 +6,9 @@ import type { Queryable } from '../db/index.js';
 export interface Config {
   databaseUrl: string;
   appKey: Buffer;            // 32 bytes, encrypts secrets at rest
-  /** native: Docker driven by the GSM agent (install default); coolify: optional connector; fake: simulation. */
-  orchestrator: 'fake' | 'coolify' | 'native';
+  /** native: Docker driven by the GSM agent (install default); kubernetes: a cluster (K8S_* settings);
+   *  coolify: optional connector; fake: simulation. */
+  orchestrator: 'fake' | 'coolify' | 'native' | 'kubernetes';
   coolifyUrl?: string;
   coolifyToken?: string;
   hookSecret: string;        // shared secret for SFTPGo / ContainerSSH webhooks
@@ -48,7 +49,8 @@ export function loadConfig(env = process.env): Config {
     if (env.APP_KEY!.length < 32) throw new Error('APP_KEY must be at least 32 characters');
     if (env.ORCHESTRATOR === 'coolify' && (!env.COOLIFY_URL || !env.COOLIFY_TOKEN)) throw new Error('COOLIFY_URL and COOLIFY_TOKEN are required when ORCHESTRATOR=coolify');
   }
-  if (env.ORCHESTRATOR && !['fake', 'coolify', 'native'].includes(env.ORCHESTRATOR)) throw new Error(`ORCHESTRATOR must be native, coolify or fake (got ${env.ORCHESTRATOR})`);
+  if (env.ORCHESTRATOR && !['fake', 'coolify', 'native', 'kubernetes'].includes(env.ORCHESTRATOR)) throw new Error(`ORCHESTRATOR must be native, kubernetes, coolify or fake (got ${env.ORCHESTRATOR})`);
+  if (env.NODE_ENV === 'production' && env.ORCHESTRATOR === 'kubernetes' && !env.K8S_REGISTRY) throw new Error('K8S_REGISTRY is required when ORCHESTRATOR=kubernetes');
   const key = env.APP_KEY ?? 'dev-only-insecure-key-change-me!!';
   return {
     databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/gsm',

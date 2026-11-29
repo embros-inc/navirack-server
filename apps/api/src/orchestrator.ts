@@ -1,7 +1,8 @@
 /**
  * The orchestrator is the only place that talks to the execution engine.
  * The core never imports Coolify directly, so the engine can be replaced. Engines: native (Docker driven by
- * the GSM agent, see orchestrator-native.ts — the default), coolify (optional connector), fake (simulation).
+ * the GSM agent, see orchestrator-native.ts — the default), kubernetes (second supported engine, see
+ * orchestrator-kubernetes.ts), coolify (optional connector), fake (simulation).
  */
 export interface DeploySpec {
   environmentSlug: string;
@@ -26,6 +27,8 @@ export interface DeploySpec {
   port?: number;
   /** Where the environment's volume is mounted (first persistent path of the pack); engine default when absent. */
   volumePath?: string;
+  /** User the pack's image runs as (contract.user). The Kubernetes engine maps it to a numeric uid (runAsNonRoot). */
+  runAsUser?: string;
 }
 
 /** imageTag: image the engine actually built, when it differs from the spec's (native: gsm-site/<slug>:<job>);

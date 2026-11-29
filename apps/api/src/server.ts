@@ -10,6 +10,7 @@ import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
 import { NativeOrchestrator } from './orchestrator-native.js';
+import { kubernetesEngine } from './k8s/setup.js';
 import { FakeAgent, type Agent } from './agent.js';
 import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
 import { registerAuth } from './routes/auth.js';
@@ -99,8 +100,11 @@ export async function buildApp(opts: BuildOptions = {}) {
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(`Reprise des données existantes : schéma ${mig.from} → ${mig.to}`);
   const hub = new AgentHub();
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
-  const agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
-  const orch = opts.orch ?? (cfg.orchestrator === 'coolify'
+  let agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
+  // Kubernetes: the environments' files, commands and logs go through the cluster API instead of a host agent.
+  const k8s = !opts.orch && cfg.orchestrator === 'kubernetes' ? kubernetesEngine(agent, () => db) : null;
+  if (k8s) agent = k8s.agent;
+  const orch = opts.orch ?? k8s?.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
     : cfg.orchestrator === 'native' ? new NativeOrchestrator(() => agent) : new FakeOrchestrator());
   const guarded = guardOrchestrator(orch, () => db);
