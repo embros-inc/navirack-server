@@ -81,9 +81,18 @@ export interface Agent {
   /** [P-1] Intrusion prevention (CrowdSec on the host, reading Traefik and SSH logs):
    *  `cscli decisions list -o json` / `cscli decisions delete --id <id>`. null when not installed. */
   intrusions(): Promise<IntrusionDecision[] | null>;
+  /** [P-1] SSH events on the host since a time: `journalctl -u ssh -o json --since <t>` (or /var/log/auth.log, /var/log/secure
+   *  on Red Hat), lines "Accepted <method> for <user> from <ip>", "Failed password for", "Invalid user". null without agent. */
+  hostAuthEvents(since: Date): Promise<HostAuthEvent[] | null>;
+  /** [P-1] Compresses the previous day's raw logs (SSH/auth, proxy access log, panel) with `zstd -19 -T1`
+   *  into /var/lib/gsm/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst and returns what was written. */
+  archiveLogs(day: string): Promise<LogArchive[]>;
+  deleteArchives(names: { day: string; name: string }[]): Promise<void>;
   unblock(decisionId: string): Promise<void>;
 }
 
+export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'invalid_user'; user: string; ip: string; method?: string }
+export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
 import type { TargetSpec } from './lib/backup-targets.js';
@@ -218,6 +227,17 @@ export class FakeAgent implements Agent {
     if (this.system || !this.opts.demo) return this.system;
     return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };
   }
+  authEvents: HostAuthEvent[] | null = null;
+  async hostAuthEvents(since: Date) { return this.authEvents ? this.authEvents.filter((e) => new Date(e.at) > since) : this.opts.demo ? demoAuth(since) : null; }
+  archived: string[] = [];
+  async archiveLogs(day: string) {
+    if (!this.opts.demo && !this.authEvents) return [];
+    this.archived.push(day);
+    return [{ name: 'ssh', originalBytes: 2_400_000, compressedBytes: 182_000, sha256: 'demo'.padEnd(64, '0') },
+      { name: 'proxy', originalBytes: 38_000_000, compressedBytes: 2_900_000, sha256: 'demo'.padEnd(64, '1') }];
+  }
+  deletedArchives: string[] = [];
+  async deleteArchives(list: { day: string; name: string }[]) { this.deletedArchives.push(...list.map((x) => `${x.day}/${x.name}`)); }
   decisions: IntrusionDecision[] | null = null;
   async intrusions() {
     if (!this.decisions && this.opts.demo) {
@@ -350,4 +370,14 @@ export class FakeAgent implements Agent {
     if (!v.get(p)) throw enoent(p);
     for (const k of v.subtree(p)) v.nodes.delete(k);
   }
+}
+
+/** Demo SSH traffic: a few brute-force attempts and the administrator's own logins. */
+function demoAuth(since: Date): HostAuthEvent[] {
+  const now = Date.now(), out: HostAuthEvent[] = [];
+  const at = (minAgo: number) => new Date(now - minAgo * 60_000).toISOString();
+  for (let i = 0; i < 6; i++) out.push({ at: at(50 - i * 7), kind: 'failure', user: 'root', ip: '203.0.113.45' });
+  out.push({ at: at(31), kind: 'invalid_user', user: 'oracle', ip: '198.51.100.7' }, { at: at(30), kind: 'invalid_user', user: 'test', ip: '198.51.100.7' });
+  out.push({ at: at(12), kind: 'success', user: 'deploy', ip: '41.202.219.10', method: 'publickey' });
+  return out.filter((e) => new Date(e.at) > since);
 }

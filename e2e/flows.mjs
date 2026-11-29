@@ -278,7 +278,7 @@ try {
   step = 'intrusions';
   await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=203.0.113.45');
   await shot('intrusions'); await page.click('li:has-text("203.0.113.45") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
-  await page.waitForSelector('text=203.0.113.45', { state: 'detached' });
+  await page.waitForSelector('li:has-text("203.0.113.45")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
   step = 'backups-admin';
   await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
@@ -297,6 +297,13 @@ try {
   await page.click('button:has-text("Tout garder")'); await toast('conservé');
   await page.waitForSelector('text=Restauration globale à confirmer', { state: 'detached' });
   ok('sauvegardes : destination R2 testée, kit de reprise, sauvegarde globale, restauration de tous les sites gardée');
+  step = 'monitoring';
+  await page.goto(B + '/server'); await page.waitForSelector('text=Historique');
+  await page.click('button[aria-pressed]:has-text("7 jours")'); await page.waitForSelector('button[aria-pressed="true"]:has-text("7 jours")');
+  await page.goto(B + '/security'); await page.waitForSelector('text=Accès SSH au serveur');
+  await page.waitForSelector('td:has-text("203.0.113.45")', { timeout: 70000 }); await page.waitForSelector('text=Connexions réussies');
+  await shot('ssh-access');
+  ok('monitoring : historique du serveur, tentatives SSH par adresse, connexions réussies');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { const f = page.locator('form').last();

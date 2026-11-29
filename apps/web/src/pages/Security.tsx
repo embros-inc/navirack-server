@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { get, post, queryClient } from '../api';
-import { Empty, ErrorBox, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
+import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
 
@@ -32,6 +32,7 @@ export function SecurityPage() {
         ))}
       </div>
       {isStaff(me) && <Intrusions />}
+      {isStaff(me) && <HostAccess />}
       {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
         <div className="space-y-3">
           {[...groups.entries()].map(([ref, list]) => (
@@ -247,6 +248,64 @@ function Intrusions() {
           ))}</ul>
         </>)}
       <ErrorBox error={unblock.error} />
+    </section>
+  );
+}
+
+function HostAccess() {
+  const [days, setDays] = useState(7);
+  const q = useQuery({ queryKey: ['server', 'ssh', days], queryFn: () => get(`/server/ssh?days=${days}`), refetchInterval: 60_000 });
+  const ar = useQuery({ queryKey: ['server', 'archives'], queryFn: () => get('/server/archives') });
+  if (!q.data) return null;
+  const d = q.data;
+  const sum = (k: string) => d.perDay.reduce((n: number, x: any) => n + (x[k] ?? 0), 0);
+  const kept = ar.data?.archives.filter((a: any) => !a.deleted_at) ?? [];
+  return (
+    <section className="card mb-6 p-4 text-sm">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Accès SSH au serveur</h3>
+        <div role="group" aria-label="Période" className="flex gap-1">{[7, 30, 90].map((n) => (
+          <button key={n} type="button" aria-pressed={days === n} onClick={() => setDays(n)} className={`rounded-full border px-3 py-1 text-xs ${days === n ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{n} jours</button>
+        ))}</div>
+      </div>
+      {!d.available ? <p className="text-stone-500">Le suivi des connexions SSH au serveur démarre avec l'agent serveur installé sur l'hôte.</p> : (<>
+        <div className="mb-3 grid grid-cols-3 gap-3">
+          <div className="rounded-md bg-stone-50 p-3"><div className="text-xs text-stone-500">Mots de passe refusés</div><div className="text-xl font-semibold tabular-nums">{sum('failures')}</div></div>
+          <div className="rounded-md bg-stone-50 p-3"><div className="text-xs text-stone-500">Comptes inexistants essayés</div><div className="text-xl font-semibold tabular-nums">{sum('invalid_users')}</div></div>
+          <div className="rounded-md bg-stone-50 p-3"><div className="text-xs text-stone-500">Connexions réussies</div><div className="text-xl font-semibold tabular-nums">{sum('successes')}</div></div>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div>
+            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-stone-500">Adresses les plus actives</h4>
+            {d.top.length === 0 ? <p className="text-stone-500">Aucune tentative refusée.</p> : (
+              <table className="w-full"><tbody>{d.top.map((t: any) => (
+                <tr key={t.ip} className="border-t border-stone-100">
+                  <td className="py-1 font-mono">{t.ip}{t.blocked && <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 font-sans text-xs text-emerald-800">bloquée</span>}</td>
+                  <td className="py-1 text-right tabular-nums">{t.attempts}</td>
+                  <td className="py-1 pl-3 text-xs text-stone-500">{(t.users ?? []).join(', ')} · {fmtDate(t.last_at)}</td>
+                </tr>
+              ))}</tbody></table>
+            )}
+          </div>
+          <div>
+            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-stone-500">Connexions réussies</h4>
+            {d.logins.length === 0 ? <p className="text-stone-500">Aucune sur la période.</p> : (
+              <ul className="divide-y divide-stone-100">{d.logins.map((l: any, i: number) => (
+                <li key={i} className="flex flex-wrap justify-between gap-2 py-1">
+                  <span><b>{l.username}</b> depuis <span className="font-mono">{l.ip}</span>{l.method && <span className="text-stone-500"> ({l.method})</span>}{l.new_ip && <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800">nouvelle adresse</span>}</span>
+                  <span className="text-xs text-stone-500">{fmtDate(l.at)}</span>
+                </li>
+              ))}</ul>
+            )}
+          </div>
+        </div>
+      </>)}
+      {ar.data && (
+        <p className="mt-3 border-t border-stone-100 pt-3 text-xs text-stone-500">
+          Journaux bruts archivés chaque nuit ({ar.data.compression}) dans <span className="font-mono">{ar.data.location}</span>, gardés {ar.data.retention_days} jours.
+          {kept.length > 0 && <> {kept.length} archive(s) : {fmtBytes(Number(ar.data.totals.original))} compressés en {fmtBytes(Number(ar.data.totals.compressed))} ({Math.round((100 * Number(ar.data.totals.compressed)) / Number(ar.data.totals.original))} %).</>}
+        </p>
+      )}
     </section>
   );
 }

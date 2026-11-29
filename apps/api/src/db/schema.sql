@@ -631,3 +631,55 @@ CREATE TABLE IF NOT EXISTS platform_restores (
   created_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- v14: server monitoring history, SSH access to the host, daily log archives
+CREATE TABLE IF NOT EXISTS host_samples (          -- one per minute, kept 48 hours
+  at            TIMESTAMPTZ PRIMARY KEY,
+  cpu_pct       REAL NOT NULL,
+  load1         REAL NOT NULL,
+  mem_used_mb   INTEGER NOT NULL,
+  mem_total_mb  INTEGER NOT NULL,
+  disk_used_gb  REAL,
+  disk_total_gb REAL,
+  panel_rss_mb  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS host_samples_hourly (   -- averages and peaks, kept 90 days
+  hour          TIMESTAMPTZ PRIMARY KEY,
+  cpu_avg       REAL NOT NULL, cpu_max REAL NOT NULL,
+  load_max      REAL NOT NULL,
+  mem_used_avg  INTEGER NOT NULL, mem_used_max INTEGER NOT NULL, mem_total_mb INTEGER NOT NULL,
+  disk_used_gb  REAL, disk_total_gb REAL,
+  panel_rss_max INTEGER NOT NULL
+);
+-- SSH to the host: daily counters per address (raw lines stay in the compressed daily archives).
+CREATE TABLE IF NOT EXISTS host_access_daily (
+  day       DATE NOT NULL,
+  ip        TEXT NOT NULL,
+  kind      TEXT NOT NULL CHECK (kind IN ('failure','invalid_user','success')),
+  count     INTEGER NOT NULL DEFAULT 0,
+  users     TEXT[] NOT NULL DEFAULT '{}',
+  first_at  TIMESTAMPTZ NOT NULL,
+  last_at   TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (day, ip, kind)
+);
+CREATE TABLE IF NOT EXISTS host_logins (
+  id      BIGSERIAL PRIMARY KEY,
+  at      TIMESTAMPTZ NOT NULL,
+  username TEXT NOT NULL,
+  ip      TEXT NOT NULL,
+  method  TEXT,
+  new_ip  BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS host_logins_at ON host_logins (at DESC);
+CREATE TABLE IF NOT EXISTS log_archives (
+  id                SERIAL PRIMARY KEY,
+  day               DATE NOT NULL,
+  name              TEXT NOT NULL,
+  original_bytes    BIGINT NOT NULL,
+  compressed_bytes  BIGINT NOT NULL,
+  sha256            TEXT NOT NULL,
+  deleted_at        TIMESTAMPTZ,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (day, name)
+);
+DELETE FROM scheduler_runs WHERE job='host-auth-cursor';

@@ -49,4 +49,45 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
     };
   });
+
+  // History of host resources: 24 h in 5-minute steps (from minute samples), 7 or 30 days hourly.
+  app.get('/api/server/metrics', async (req) => {
+    requireStaff(me(req));
+    const range = ((req.query as any).range ?? '24h') as string;
+    if (range === '24h') {
+      return { range, step: '5 min', points: (await db.query(
+        `SELECT to_timestamp(floor(extract(epoch FROM at) / 300) * 300) AS t, round(avg(cpu_pct)::numeric, 1)::float AS cpu, round(max(cpu_pct)::numeric, 1)::float AS cpu_max,
+                max(load1) AS load, avg(mem_used_mb)::int AS mem, max(mem_total_mb) AS mem_total, max(disk_used_gb) AS disk, max(disk_total_gb) AS disk_total, max(panel_rss_mb) AS panel
+           FROM host_samples WHERE at > now() - interval '24 hours' GROUP BY 1 ORDER BY 1`)).rows };
+    }
+    const days = range === '30d' ? 30 : 7;
+    return { range, step: '1 h', points: (await db.query(
+      `SELECT hour AS t, round(cpu_avg::numeric, 1)::float AS cpu, round(cpu_max::numeric, 1)::float AS cpu_max, load_max AS load, mem_used_avg AS mem, mem_total_mb AS mem_total,
+              disk_used_gb AS disk, disk_total_gb AS disk_total, panel_rss_max AS panel
+         FROM host_samples_hourly WHERE hour > now() - ($1 || ' days')::interval ORDER BY hour`, [String(days)])).rows };
+  });
+  // SSH access to the host: counters per day, most active addresses, successful logins.
+  app.get('/api/server/ssh', async (req) => {
+    requireStaff(me(req));
+    const days = Math.min(Math.max(Number((req.query as any).days ?? 7) || 7, 1), 365);
+    const since = `now() - interval '${days} days'`;
+    const perDay = (await db.query(`SELECT day::text AS day, sum(count) FILTER (WHERE kind='failure')::int AS failures, sum(count) FILTER (WHERE kind='invalid_user')::int AS invalid_users,
+                                           sum(count) FILTER (WHERE kind='success')::int AS successes, count(DISTINCT ip) FILTER (WHERE kind <> 'success')::int AS attacking_ips
+                                      FROM host_access_daily WHERE day > (${since})::date GROUP BY day ORDER BY day`)).rows;
+    const top = (await db.query(`SELECT h.ip, sum(h.count)::int AS attempts, max(h.last_at) AS last_at,
+                                        (SELECT (array_agg(DISTINCT u))[1:5] FROM host_access_daily h2, unnest(h2.users) u
+                                          WHERE h2.ip=h.ip AND h2.kind <> 'success' AND h2.day > (${since})::date) AS users
+                                   FROM host_access_daily h WHERE h.kind <> 'success' AND h.day > (${since})::date
+                                  GROUP BY h.ip ORDER BY attempts DESC LIMIT 20`)).rows;
+    const logins = (await db.query(`SELECT at, username, ip, method, new_ip FROM host_logins WHERE at > ${since} ORDER BY at DESC LIMIT 50`)).rows;
+    const blocked = new Set(((await ctx.agent.intrusions().catch(() => null)) ?? []).map((d) => d.ip));
+    const available = (await db.query(`SELECT 1 FROM scheduler_runs WHERE job='cursor:host-auth'`)).rows.length > 0;
+    return { days, available, perDay, top: top.map((t: any) => ({ ...t, blocked: blocked.has(t.ip) })), logins };
+  });
+  app.get('/api/server/archives', async (req) => {
+    requireStaff(me(req));
+    const rows = (await db.query(`SELECT day::text AS day, name, original_bytes, compressed_bytes, sha256, deleted_at FROM log_archives ORDER BY day DESC, name LIMIT 400`)).rows;
+    const totals = (await db.query(`SELECT COALESCE(sum(original_bytes),0)::bigint AS original, COALESCE(sum(compressed_bytes),0)::bigint AS compressed FROM log_archives WHERE deleted_at IS NULL`)).rows[0];
+    return { location: '/var/lib/gsm/archives/AAAA/MM/<nom>-AAAA-MM-JJ.log.zst', compression: 'zstd -19', retention_days: Number(process.env.LOG_ARCHIVE_DAYS ?? 365), totals, archives: rows };
+  });
 }

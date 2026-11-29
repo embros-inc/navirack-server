@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { LineChart } from '../components/LineChart';
 import { CheckCircle2, CircleAlert } from 'lucide-react';
 import { get } from '../api';
 import { fmtDate, Loading, PageHeader } from '../components/ui';
 import { Gauge } from './Mail';
 
-const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: 'Rétention des sauvegardes', reconcile: 'Réconciliation avec le moteur', catalog: 'Catalogue des versions', 'security-scan': 'Analyse de sécurité', 'security-digest': 'Résumé sécurité', 'log-retention': 'Purge des journaux', usage: 'Mesure des ressources', uptime: 'Disponibilité des sites', 'wp-auto-update': 'Mises à jour WordPress automatiques' };
+const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: 'Rétention des sauvegardes', reconcile: 'Réconciliation avec le moteur', catalog: 'Catalogue des versions', 'security-scan': 'Analyse de sécurité', scans: 'Analyse de sécurité', 'security-digest': 'Résumé sécurité', 'log-retention': 'Purge des journaux', usage: 'Mesure des ressources', uptime: 'Disponibilité des sites', 'wp-auto-update': 'Mises à jour WordPress automatiques', certificates: 'Certificats HTTPS', 'host-sample': 'Mesure du serveur et accès SSH', 'host-rollup': 'Moyennes horaires du serveur', 'log-archive': 'Archives compressées des journaux', cron: 'Tâches planifiées des sites' };
 
 export function ServerPage() {
   const q = useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
@@ -36,6 +38,7 @@ export function ServerPage() {
           </dl>
         </section>
       </div>
+      <History />
       <section className="card mb-6 p-4 text-sm">
         <h3 className="mb-2 text-sm font-semibold">Système d'exploitation</h3>
         {!d.system ? <p className="text-stone-500">Disponible quand l'agent serveur est installé sur l'hôte (le panneau tourne dans un conteneur et ne voit pas les paquets du système).</p> : (
@@ -65,5 +68,32 @@ export function ServerPage() {
         </section>
       </div>
     </>
+  );
+}
+
+const RANGES: [string, string][] = [['24h', '24 heures'], ['7d', '7 jours'], ['30d', '30 jours']];
+
+function History() {
+  const [range, setRange] = useState('24h');
+  const q = useQuery({ queryKey: ['server', 'metrics', range], queryFn: () => get(`/server/metrics?range=${range}`), refetchInterval: range === '24h' ? 60_000 : false });
+  const pts = q.data?.points ?? [];
+  const fmt1 = (v: number) => v.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+  return (
+    <section className="card mb-6 p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">Historique {q.data && <span className="font-normal text-stone-500">(pas de {q.data.step})</span>}</h3>
+        <div role="group" aria-label="Période" className="flex gap-1">{RANGES.map(([k, label]) => (
+          <button key={k} type="button" aria-pressed={range === k} onClick={() => setRange(k)}
+            className={`rounded-full border px-3 py-1 text-xs ${range === k ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{label}</button>
+        ))}</div>
+      </div>
+      {q.isLoading ? <p className="text-sm text-stone-500">Chargement…</p> : pts.length < 2 ? <p className="text-sm text-stone-500">Les mesures commencent : une par minute. Revenez dans quelques minutes{range !== '24h' && ' (les moyennes horaires apparaissent après la première heure)'}.</p> : (
+        <div className="grid gap-5 lg:grid-cols-3">
+          <LineChart title="Processeur (moyenne)" unit="%" max={100} format={fmt1} points={pts.map((p: any) => ({ t: p.t, v: p.cpu }))} extra={(i) => `pic ${fmt1(pts[i].cpu_max)} % · charge ${fmt1(pts[i].load)}`} />
+          <LineChart title="Mémoire utilisée" unit="Mo" format={(v) => Math.round(v).toLocaleString('fr-FR')} reference={pts.at(-1).mem_total} referenceLabel="mémoire totale" points={pts.map((p: any) => ({ t: p.t, v: p.mem }))} extra={(i) => `panneau ${pts[i].panel} Mo`} />
+          <LineChart title="Disque utilisé" unit="Go" format={fmt1} reference={pts.at(-1).disk_total} referenceLabel="taille du disque" points={pts.map((p: any) => ({ t: p.t, v: p.disk }))} />
+        </div>
+      )}
+    </section>
   );
 }

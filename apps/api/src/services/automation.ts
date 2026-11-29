@@ -233,6 +233,24 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkCertificates, defaultHttpChecker } = await import('./httpcheck.js');
     await checkCertificates(ctx, ctx.httpChecker ?? defaultHttpChecker, now);
   }
+  // Server monitoring: host sample and SSH events every minute, hourly rollup, daily compressed archives.
+  if (await due(ctx.db, 'host-sample', 60_000, now)) {
+    ran.push('host-sample');
+    const m = await import('./monitoring.js');
+    await m.recordSample(ctx, new Date(Math.floor(now.getTime() / 60_000) * 60_000), await m.readHost());
+    await m.resourceAlerts(ctx, now);
+    await m.ingestHostAuth(ctx, now);
+  }
+  if (await due(ctx.db, 'host-rollup', 3600_000, now)) {
+    ran.push('host-rollup');
+    const { rollupHost } = await import('./monitoring.js');
+    await rollupHost(ctx, now);
+  }
+  if (await due(ctx.db, 'log-archive', 3600_000, now)) {
+    ran.push('log-archive');
+    const { archiveYesterday } = await import('./monitoring.js');
+    await archiveYesterday(ctx, now).catch(() => []);
+  }
   // Resource usage: every 5 minutes (also raises disk quota alerts).
   if (await due(ctx.db, 'usage', 5 * 60_000, now)) {
     ran.push('usage');
