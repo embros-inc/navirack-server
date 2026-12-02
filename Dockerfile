@@ -14,7 +14,8 @@ RUN npm ci
 COPY . .
 RUN npm run build -w apps/web && npm run build -w apps/api \
  && node scripts/packs-to-json.mjs packs \
- && npm prune --omit=dev
+ && npm prune --omit=dev \
+ && mkdir -p apps/api/node_modules
 
 FROM node:24-bookworm-slim
 # Hard ceiling well under 250 MB; measured use is ~85 MB.
