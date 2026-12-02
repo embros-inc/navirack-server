@@ -26,7 +26,7 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-white text-stone-900 shadow-pop ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
+          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-surface text-stone-900 shadow-pop ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
             <div className="flex items-center justify-between border-b border-stone-100 px-4 py-2.5">
               <span className="text-sm font-semibold">Notifications</span>
               {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>Tout marquer comme lu</button>}

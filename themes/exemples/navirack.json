@@ -1,0 +1,42 @@
+{
+  "$schema": "../navirack-theme.schema.json",
+  "navirack": 1,
+  "name": "Navirack",
+  "author": "Navirack",
+  "version": "1.0.0",
+  "description": "Wax de Treichville : coton, indigo et safran.",
+  "light": {
+    "bg": "#F6F7FB",
+    "surface": "#FFFFFF",
+    "line": "#DADDEB",
+    "ink": "#1A1D45",
+    "ink-muted": "#565C7D",
+    "shell": "#252C6B",
+    "shell-ink": "#FFFFFF",
+    "shell-muted": "#B9BEE6",
+    "accent": "#F4A300",
+    "accent-ink": "#1A1D45",
+    "accent-text": "#94540A",
+    "ok": "#087C66",
+    "warn": "#796006",
+    "err": "#832543",
+    "info": "#0A46A2"
+  },
+  "dark": {
+    "bg": "#12153A",
+    "surface": "#1B2050",
+    "line": "#2E3570",
+    "ink": "#EEF0FA",
+    "ink-muted": "#A9AED6",
+    "shell": "#0C0F2B",
+    "shell-ink": "#EEF0FA",
+    "shell-muted": "#A9AED6",
+    "accent": "#F4A300",
+    "accent-ink": "#12153A",
+    "accent-text": "#FFC04D",
+    "ok": "#6BCCB4",
+    "warn": "#E2D37B",
+    "err": "#E3766F",
+    "info": "#54A2CD"
+  }
+}

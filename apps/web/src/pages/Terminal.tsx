@@ -56,7 +56,7 @@ export function TerminalTab({ envId }: { envId: number }) {
           : <button className="btn-primary" disabled={open.isPending} onClick={() => open.mutate()}>{state === 'closed' ? 'Rouvrir le terminal' : 'Ouvrir le terminal'}</button>}
       </div>
       <ErrorBox error={open.error ?? (error ? new Error(error) : null)} />
-      <div className={`overflow-hidden rounded-lg bg-stone-900 p-2 ${state === 'idle' ? 'hidden' : ''}`}>
+      <div className={`overflow-hidden rounded-lg bg-[#1A1D45] p-2 ${state === 'idle' ? 'hidden' : ''}`}>
         <div ref={box} className="h-[420px] w-full" data-testid="terminal" />
       </div>
       <div className="text-xs text-stone-500" role="status">{({ idle: '', connecting: 'Connexion par clé jetable…', open: 'Connecté — clé ed25519 jetable, session journalisée', closed: 'Session terminée' } as Record<State, string>)[state]}</div>

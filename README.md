@@ -354,6 +354,13 @@ Le panneau est la seule source de vérité : à chaque connexion, la passerelle 
 
 Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL et le secret du webhook. Fournisseurs reconnus : GitHub (signature HMAC SHA-256), Gitea/Forgejo, GitLab (jeton). Seuls les push sur la branche suivie déclenchent un déploiement.
 
+## Thèmes et mode sombre
+
+Chaque utilisateur choisit le mode clair, le mode sombre ou celui de son système. Il peut aussi choisir un des thèmes
+installés par un superadministrateur, dans Administration → Thèmes. Un thème est un fichier JSON de 15 couleurs,
+vérifié à l'import : chaque texte doit atteindre un contraste de 4,5:1 sur ses fonds. Le format, les exemples et le
+vérificateur se trouvent dans [`themes/`](themes/README.md).
+
 ## Ajouter une technologie
 
 1. Créer `packs/<nom>/pack.yaml` (branches, versions, variantes, préréglages), `schema.json` (réglages exposés, bornes, niveaux) et le ou les modèles `Dockerfile.<variante>.tpl`. S'inspirer de `packs/node`.

@@ -1,0 +1,19 @@
+{
+  "$schema": "../navirack-theme.schema.json",
+  "navirack": 1,
+  "name": "Forêt du Banco",
+  "author": "Navirack",
+  "version": "1.0.0",
+  "description": "Vert profond de la forêt, accent mangue.",
+  "light": {
+    "bg": "#F3F6F2", "surface": "#FFFFFF", "line": "#D7E0D6", "ink": "#14251B", "ink-muted": "#4D6155",
+    "shell": "#1F4D36", "shell-ink": "#FFFFFF", "shell-muted": "#B5D2C0",
+    "accent": "#FF9F1C", "accent-ink": "#14251B", "accent-text": "#8A4B00"
+  },
+  "dark": {
+    "bg": "#0F1C15", "surface": "#16271E", "line": "#2A4234", "ink": "#E7F0EA", "ink-muted": "#A2B9AA",
+    "shell": "#0A140F", "shell-ink": "#E7F0EA", "shell-muted": "#A2B9AA",
+    "accent": "#FF9F1C", "accent-ink": "#0F1C15", "accent-text": "#FFB54D",
+    "ok": "#6BCCB4", "warn": "#E2D37B", "err": "#E3766F", "info": "#6AAFD8"
+  }
+}

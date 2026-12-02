@@ -40,7 +40,7 @@ export function Status({ value, task }: { value: string; task?: boolean }) {
   const I = icon ?? ICON[tone];
   const spin = I === Loader2;
   return (
-    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm border bg-white py-px pl-1.5 pr-2 text-xs font-semibold ${TONE[tone]}`}>
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm border bg-surface py-px pl-1.5 pr-2 text-xs font-semibold ${TONE[tone]}`}>
       <I aria-hidden className={`h-3.5 w-3.5 shrink-0 ${spin ? 'animate-spin motion-reduce:animate-none' : ''}`} />
       {label}
     </span>
@@ -60,7 +60,7 @@ export function PageHeader({ title, subtitle, actions }: { title: ReactNode; sub
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="rounded-xl border border-dashed border-stone-300 bg-white/50 p-8 text-center text-sm text-stone-500">{children}</div>;
+  return <div className="rounded-xl border border-dashed border-stone-300 bg-surface/50 p-8 text-center text-sm text-stone-500">{children}</div>;
 }
 
 export function Loading({ error }: { error?: unknown } = {}) {
@@ -78,7 +78,7 @@ export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
   const e = error as ApiError;
   const details: [string, string][] | null = Array.isArray(e.details)
-    ? e.details.filter((d: any) => d?.message).map((d: any) => [d.path ?? '', d.message])
+    ? e.details.flatMap((d: any): [string, string][] => typeof d === 'string' ? [['', d]] : d?.message ? [[d.path ?? '', d.message]] : [])
     : e.details && typeof e.details === 'object' ? Object.entries(e.details).map(([k, v]) => [k, String(v)]) : null;
   return (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
@@ -112,7 +112,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="fixed bottom-4 left-4 right-4 z-50 flex flex-col items-end gap-2 sm:left-auto" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-pop ${t.tone === 'ok' ? 'bg-stone-900 text-white' : 'bg-red-700 text-white'}`}>{t.text}</div>
+          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-pop ${t.tone === 'ok' ? 'bg-inverse text-on-inverse' : 'bg-red-700 text-on-status'}`}>{t.text}</div>
         ))}
       </div>
     </ToastCtx.Provider>
@@ -123,7 +123,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-stone-950/45 backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-scrim backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label={title} className="card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-b-none p-5 shadow-pop sm:rounded-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
@@ -142,7 +142,7 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
     <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
       <div className="mb-1 font-medium text-amber-900">{label} — affiché une seule fois</div>
       <div className="flex items-center gap-2">
-        <code className="flex-1 rounded bg-white px-2 py-1 font-mono text-xs">{value}</code>
+        <code className="flex-1 rounded bg-surface px-2 py-1 font-mono text-xs">{value}</code>
         <button className="btn-ghost" onClick={() => { navigator.clipboard.writeText(value); setCopied(true); }}>{copied ? 'Copié' : 'Copier'}</button>
       </div>
     </div>
@@ -168,7 +168,7 @@ export function ConfirmByName({ open, onClose, title, name, description, action,
           <input id="confirm-name" className="input" autoComplete="off" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></div>
         <ErrorBox error={error} />
         <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn bg-red-700 text-white hover:bg-red-800" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
+          <button className="btn bg-red-700 text-on-status hover:bg-red-800" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
       </form>
     </Modal>
   );

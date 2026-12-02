@@ -143,7 +143,7 @@ function Editor({ envId, path, onClose }: { envId: number; path: string; onClose
   });
   const close = () => { if (!dirty || confirm('Fermer sans enregistrer les modifications ?')) onClose(); };
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-white" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty) save.mutate(); } if (e.key === 'Escape') close(); }}>
+    <div className="fixed inset-0 z-40 flex flex-col bg-surface" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty) save.mutate(); } if (e.key === 'Escape') close(); }}>
       <div className="flex items-center justify-between border-b border-stone-200 px-4 py-2">
         <div className="font-mono text-sm">{path}{dirty && <span className="ml-2 text-amber-600">● modifié</span>}</div>
         <div className="flex items-center gap-2">

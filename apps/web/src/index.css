@@ -1,15 +1,60 @@
 @import "tailwindcss";
 
 /*
- * Navirack — charte « Wax de Treichville ».
+ * Navirack — charte « Wax de Treichville », thème par défaut.
  * 60 % coton (fond, cartes) · 30 % indigo (menu, barre du haut) · 10 % safran (action, élément actif).
- * Les pages gardent leurs classes Tailwind : ce sont les échelles du thème qui portent la charte.
- *  - stone   : neutres teintés d'indigo, ancrés sur les jetons bg, line, ink-muted et ink.
- *  - emerald, amber, red, sky : statuts ok, warn, err, info (le 700 est le jeton, testé en daltonisme).
- *    amber quitte l'orange de Tailwind, qui se confondait avec le safran.
- *  - brand   : safran par défaut, recalculé par la marque blanche (components/Brand.tsx).
+ *
+ * Tout part de 15 jetons sémantiques (--nv-*), ceux du format de thème Navirack (themes/SPEC.md) :
+ *   bg, surface, line, ink, ink-muted · shell, shell-ink, shell-muted · accent, accent-ink, accent-text · ok, warn, err, info.
+ * Les échelles Tailwind que les pages utilisent (stone, emerald, amber, red, sky, brand) en sont dérivées par
+ * color-mix : un thème importé, le mode sombre ou la marque blanche ne redéfinissent que les jetons.
+ *  - stone   : neutres, du fond (50) au texte (900).
+ *  - emerald, amber, red, sky : statuts ok, warn, err, info ; le 700 est le jeton, lisible sur la surface.
+ *  - brand   : l'accent ; 600 = fond du bouton principal, 700 = accent en texte.
  * Les échelles sont « static » : le module Hébergeurs (gsm-pro) lit les mêmes variables.
  */
+:root {
+  color-scheme: light;
+  --nv-bg: #F6F7FB;
+  --nv-surface: #FFFFFF;
+  --nv-line: #DADDEB;
+  --nv-ink: #1A1D45;
+  --nv-ink-muted: #565C7D;
+  --nv-shell: #252C6B;
+  --nv-shell-ink: #FFFFFF;
+  --nv-shell-muted: #B9BEE6;
+  --nv-accent: #F4A300;
+  --nv-accent-ink: #1A1D45;
+  --nv-accent-text: #94540A;
+  --nv-ok: #087C66;
+  --nv-warn: #796006;
+  --nv-err: #832543;
+  --nv-info: #0A46A2;
+  --nv-shadow: rgb(26 29 69 / 0.16);
+  --nv-chart: var(--nv-shell);
+}
+/* Mode sombre de la charte (jetons validés le 2026-12-02, contrastes AA vérifiés). */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --nv-bg: #12153A;
+  --nv-surface: #1B2050;
+  --nv-line: #2E3570;
+  --nv-ink: #EEF0FA;
+  --nv-ink-muted: #A9AED6;
+  --nv-shell: #0C0F2B;
+  --nv-shell-ink: #EEF0FA;
+  --nv-shell-muted: #A9AED6;
+  --nv-accent: #F4A300;
+  --nv-accent-ink: #12153A;
+  --nv-accent-text: #FFC04D;
+  --nv-ok: #6BCCB4;
+  --nv-warn: #E2D37B;
+  --nv-err: #E3766F;
+  --nv-info: #54A2CD;
+  --nv-shadow: rgb(0 0 0 / 0.45);
+  --nv-chart: var(--nv-ink-muted);
+}
+
 @theme static {
   --font-sans: "Gantari Variable", "Gantari", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Bai Jamjuree", "Gantari Variable", ui-sans-serif, system-ui, sans-serif;
@@ -20,87 +65,97 @@
   --radius-lg: 10px;  /* entrées de menu */
   --radius-xl: 14px;  /* cartes, panneaux */
 
-  --color-stone-50: #F6F7FB;
-  --color-stone-100: #EEF0F7;
-  --color-stone-200: #DADDEB;
-  --color-stone-300: #C5C9DD;
-  --color-stone-400: #989DB6;
-  --color-stone-500: #646A87;
-  --color-stone-600: #565C7D;
-  --color-stone-700: #3F4568;
-  --color-stone-800: #282C52;
-  --color-stone-900: #1A1D45;
-  --color-stone-950: #0D0F34;
+  --color-stone-50: var(--nv-bg);
+  --color-stone-100: color-mix(in oklab, var(--nv-line) 45%, var(--nv-bg));
+  --color-stone-200: var(--nv-line);
+  --color-stone-300: color-mix(in oklab, var(--nv-ink-muted) 25%, var(--nv-line));
+  --color-stone-400: color-mix(in oklab, var(--nv-ink-muted) 60%, var(--nv-line));
+  --color-stone-500: var(--nv-ink-muted);
+  --color-stone-600: color-mix(in oklab, var(--nv-ink-muted) 75%, var(--nv-ink));
+  --color-stone-700: color-mix(in oklab, var(--nv-ink-muted) 45%, var(--nv-ink));
+  --color-stone-800: color-mix(in oklab, var(--nv-ink-muted) 20%, var(--nv-ink));
+  --color-stone-900: var(--nv-ink);
+  --color-stone-950: var(--nv-ink);
 
-  --color-emerald-50: #EDFDF8;
-  --color-emerald-100: #D2FAEE;
-  --color-emerald-200: #A9F3DE;
-  --color-emerald-300: #6CE9CB;
-  --color-emerald-400: #11D5B2;
-  --color-emerald-500: #18BD9E;
-  --color-emerald-600: #0C9D83;
-  --color-emerald-700: #09816B;
-  --color-emerald-800: #126655;
-  --color-emerald-900: #165345;
-  --color-emerald-950: #0A2E26;
+  --color-emerald-50: color-mix(in oklab, var(--nv-ok) 8%, var(--nv-surface));
+  --color-emerald-100: color-mix(in oklab, var(--nv-ok) 15%, var(--nv-surface));
+  --color-emerald-200: color-mix(in oklab, var(--nv-ok) 28%, var(--nv-surface));
+  --color-emerald-300: color-mix(in oklab, var(--nv-ok) 45%, var(--nv-surface));
+  --color-emerald-400: color-mix(in oklab, var(--nv-ok) 65%, var(--nv-surface));
+  --color-emerald-500: color-mix(in oklab, var(--nv-ok) 80%, var(--nv-surface));
+  --color-emerald-600: color-mix(in oklab, var(--nv-ok) 90%, var(--nv-surface));
+  --color-emerald-700: var(--nv-ok);
+  --color-emerald-800: color-mix(in oklab, var(--nv-ok) 78%, var(--nv-ink));
+  --color-emerald-900: color-mix(in oklab, var(--nv-ok) 60%, var(--nv-ink));
+  --color-emerald-950: color-mix(in oklab, var(--nv-ok) 35%, var(--nv-ink));
 
-  --color-amber-50: #FEFAF0;
-  --color-amber-100: #FAF1D6;
-  --color-amber-200: #F5E2AB;
-  --color-amber-300: #ECD081;
-  --color-amber-400: #DCBD62;
-  --color-amber-500: #C7A84D;
-  --color-amber-600: #A1842C;
-  --color-amber-700: #796006;
-  --color-amber-800: #614D07;
-  --color-amber-900: #50400E;
-  --color-amber-950: #2D2305;
+  --color-amber-50: color-mix(in oklab, var(--nv-warn) 8%, var(--nv-surface));
+  --color-amber-100: color-mix(in oklab, var(--nv-warn) 15%, var(--nv-surface));
+  --color-amber-200: color-mix(in oklab, var(--nv-warn) 28%, var(--nv-surface));
+  --color-amber-300: color-mix(in oklab, var(--nv-warn) 45%, var(--nv-surface));
+  --color-amber-400: color-mix(in oklab, var(--nv-warn) 65%, var(--nv-surface));
+  --color-amber-500: color-mix(in oklab, var(--nv-warn) 80%, var(--nv-surface));
+  --color-amber-600: color-mix(in oklab, var(--nv-warn) 90%, var(--nv-surface));
+  --color-amber-700: var(--nv-warn);
+  --color-amber-800: color-mix(in oklab, var(--nv-warn) 78%, var(--nv-ink));
+  --color-amber-900: color-mix(in oklab, var(--nv-warn) 60%, var(--nv-ink));
+  --color-amber-950: color-mix(in oklab, var(--nv-warn) 35%, var(--nv-ink));
 
-  --color-red-50: #F9F2F3;
-  --color-red-100: #F3E1E4;
-  --color-red-200: #EAC9CF;
-  --color-red-300: #DDA4AF;
-  --color-red-400: #CB7086;
-  --color-red-500: #BC4E6D;
-  --color-red-600: #A63658;
-  --color-red-700: #832543;
-  --color-red-800: #6C2238;
-  --color-red-900: #5A2031;
-  --color-red-950: #311019;
+  --color-red-50: color-mix(in oklab, var(--nv-err) 8%, var(--nv-surface));
+  --color-red-100: color-mix(in oklab, var(--nv-err) 15%, var(--nv-surface));
+  --color-red-200: color-mix(in oklab, var(--nv-err) 28%, var(--nv-surface));
+  --color-red-300: color-mix(in oklab, var(--nv-err) 45%, var(--nv-surface));
+  --color-red-400: color-mix(in oklab, var(--nv-err) 65%, var(--nv-surface));
+  --color-red-500: color-mix(in oklab, var(--nv-err) 80%, var(--nv-surface));
+  --color-red-600: color-mix(in oklab, var(--nv-err) 90%, var(--nv-surface));
+  --color-red-700: var(--nv-err);
+  --color-red-800: color-mix(in oklab, var(--nv-err) 78%, var(--nv-ink));
+  --color-red-900: color-mix(in oklab, var(--nv-err) 60%, var(--nv-ink));
+  --color-red-950: color-mix(in oklab, var(--nv-err) 35%, var(--nv-ink));
 
-  --color-sky-50: #F1F7FF;
-  --color-sky-100: #E2EDFF;
-  --color-sky-200: #C4DBFF;
-  --color-sky-300: #99BFFD;
-  --color-sky-400: #659FFF;
-  --color-sky-500: #3B85FE;
-  --color-sky-600: #1A62D3;
-  --color-sky-700: #0A46A2;
-  --color-sky-800: #0F3C85;
-  --color-sky-900: #11346D;
-  --color-sky-950: #0A2249;
+  --color-sky-50: color-mix(in oklab, var(--nv-info) 8%, var(--nv-surface));
+  --color-sky-100: color-mix(in oklab, var(--nv-info) 15%, var(--nv-surface));
+  --color-sky-200: color-mix(in oklab, var(--nv-info) 28%, var(--nv-surface));
+  --color-sky-300: color-mix(in oklab, var(--nv-info) 45%, var(--nv-surface));
+  --color-sky-400: color-mix(in oklab, var(--nv-info) 65%, var(--nv-surface));
+  --color-sky-500: color-mix(in oklab, var(--nv-info) 80%, var(--nv-surface));
+  --color-sky-600: color-mix(in oklab, var(--nv-info) 90%, var(--nv-surface));
+  --color-sky-700: var(--nv-info);
+  --color-sky-800: color-mix(in oklab, var(--nv-info) 78%, var(--nv-ink));
+  --color-sky-900: color-mix(in oklab, var(--nv-info) 60%, var(--nv-ink));
+  --color-sky-950: color-mix(in oklab, var(--nv-info) 35%, var(--nv-ink));
 
-  /* Marque : safran (accent). 600 = fond du bouton principal, 700 et 800 = safran lisible en texte. */
-  --color-brand-50: #FEF6E4;
-  --color-brand-100: #FDEBC6;
-  --color-brand-500: #F4A300;
-  --color-brand-600: #F4A300;
-  --color-brand-700: #94540A;
-  --color-brand-800: #7A4407;
-  --color-brand-hover: #E09400;
-  --color-brand-ink: #1A1D45;   /* texte posé sur la couleur de marque (on-accent) : 7,7:1 */
+  /* Accent (safran par défaut, recalculé par la marque blanche dans components/Brand.tsx). */
+  --color-brand-50: color-mix(in oklab, var(--nv-accent) 10%, var(--nv-surface));
+  --color-brand-100: color-mix(in oklab, var(--nv-accent) 20%, var(--nv-surface));
+  --color-brand-200: color-mix(in oklab, var(--nv-accent) 35%, var(--nv-surface));
+  --color-brand-500: var(--nv-accent);
+  --color-brand-600: var(--nv-accent);
+  --color-brand-700: var(--nv-accent-text);
+  --color-brand-800: color-mix(in oklab, var(--nv-accent-text) 80%, var(--nv-ink));
+  --color-brand-hover: color-mix(in oklab, var(--nv-accent) 88%, black);
+  --color-brand-ink: var(--nv-accent-ink);   /* texte posé sur l'accent */
 
   /* Coque : menu latéral et barre du haut (le 30 %). */
-  --color-shell: #252C6B;
-  --color-shell-ink: #FFFFFF;
-  --color-shell-muted: #B9BEE6;
-  --color-shell-line: rgb(255 255 255 / 0.12);
+  --color-shell: var(--nv-shell);
+  --color-shell-ink: var(--nv-shell-ink);
+  --color-shell-muted: var(--nv-shell-muted);
+  --color-shell-line: color-mix(in oklab, var(--nv-shell-ink) 12%, transparent);
 
-  --color-line-strong: #767DA4;  /* bordure des champs : 3:1 sur blanc et sur coton */
-  --color-focus: #1A1D45;
+  /* Rôles qui ne sont pas des échelles. */
+  --color-surface: var(--nv-surface);           /* cartes, panneaux, champs (au lieu de bg-white) */
+  --color-inverse: var(--nv-ink);               /* bulle de notification, onglet actif sombre */
+  --color-on-inverse: var(--nv-surface);
+  --color-on-status: var(--nv-surface);         /* texte sur un fond de statut plein (bouton Supprimer) */
+  --color-scrim: rgb(8 9 30 / 0.5);             /* voile derrière une fenêtre, sombre dans les deux modes */
+  --color-code: color-mix(in oklab, var(--nv-shell) 30%, #0B0C14);  /* journaux, terminal : toujours sombre */
+  --color-code-ink: #E4E6F2;
+  --color-line-strong: color-mix(in oklab, var(--nv-ink-muted) 80%, var(--nv-surface));  /* bordure des champs : 3:1 */
+  --color-focus: var(--nv-ink);
+  --color-chart: var(--nv-chart);               /* courbes et barres : l'indigo en clair, un gris clair en sombre */
 
   --ease-out-quick: cubic-bezier(0.23, 1, 0.32, 1);
-  --shadow-pop: 0 8px 24px rgb(26 29 69 / 0.16);  /* ce qui flotte : menus, fenêtres. Les cartes n'ont pas d'ombre. */
+  --shadow-pop: 0 8px 24px var(--nv-shadow);  /* ce qui flotte : menus, fenêtres. Les cartes n'ont pas d'ombre. */
 }
 
 @utility btn {
@@ -110,16 +165,16 @@
   @apply btn bg-brand-600 text-brand-ink hover:bg-brand-hover;
 }
 @utility btn-ghost {
-  @apply btn text-stone-800 hover:bg-stone-50 border border-line-strong/60 bg-white;
+  @apply btn text-stone-800 hover:bg-stone-50 border border-line-strong/60 bg-surface;
 }
 @utility btn-danger {
-  @apply btn bg-white text-red-700 border border-red-700/60 hover:bg-red-50;
+  @apply btn bg-surface text-red-700 border border-red-700/60 hover:bg-red-50;
 }
 @utility card {
-  @apply rounded-xl border border-stone-200 bg-white;
+  @apply rounded-xl border border-stone-200 bg-surface;
 }
 @utility input {
-  @apply w-full rounded-md border border-line-strong/70 bg-white px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-500 focus:border-stone-900 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:bg-stone-100 disabled:text-stone-500 disabled:border-stone-200;
+  @apply w-full rounded-md border border-line-strong/70 bg-surface px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-500 focus:border-stone-900 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:bg-stone-100 disabled:text-stone-500 disabled:border-stone-200;
 }
 @utility label {
   @apply block text-[13px] font-semibold text-stone-700 mb-1;
@@ -133,6 +188,7 @@
 
 @layer base {
   body { @apply bg-stone-50 text-stone-900 antialiased; font-feature-settings: "kern"; }
+  :root { accent-color: var(--nv-accent); }
   h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.01em; }
   h1 { letter-spacing: -0.02em; }
   code, kbd, pre, samp { font-family: var(--font-mono); }

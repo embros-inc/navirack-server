@@ -280,7 +280,7 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
         <h3 className="text-sm font-semibold">Journal de déploiement</h3>
         <label className="flex items-center gap-2 text-xs text-stone-600"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Suivre</label>
       </div>
-      <div ref={box} className="h-96 overflow-auto rounded-lg bg-stone-950 p-4 font-mono text-xs leading-relaxed text-stone-200">
+      <div ref={box} className="h-96 overflow-auto rounded-lg bg-code p-4 font-mono text-xs leading-relaxed text-code-ink">
         {lines.length === 0 && <div className="text-stone-500">En attente des premières lignes…</div>}
         {lines.map((l) => (
           <div key={l.id} className={l.level === 'error' ? 'text-red-400' : l.level === 'warn' ? 'text-amber-300' : ''}>
@@ -650,7 +650,7 @@ function PrivateKeyOnce({ created }: { created: any }) {
       <div className="font-medium">Clé privée — téléchargez-la maintenant, elle ne sera plus jamais affichée</div>
       <div className="text-xs text-stone-600">Empreinte : <span className="font-mono">{created.fingerprint}</span></div>
       <button className="btn-primary" onClick={download}>Télécharger la clé privée ({name})</button>
-      <pre className="overflow-x-auto rounded bg-white p-2 text-xs">{`mv ~/Téléchargements/${name} ~/.ssh/${name} && chmod 600 ~/.ssh/${name}\n${created.connection.command}`}</pre>
+      <pre className="overflow-x-auto rounded bg-surface p-2 text-xs">{`mv ~/Téléchargements/${name} ~/.ssh/${name} && chmod 600 ~/.ssh/${name}\n${created.connection.command}`}</pre>
     </div>
   );
 }
@@ -685,7 +685,7 @@ function Activity({ envId }: { envId: number }) {
     <ol className="relative space-y-3 border-l border-stone-200 pl-5">
       {q.data.map((e: any) => (
         <li key={e.id} className="text-sm">
-          <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-white bg-brand-500" />
+          <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-surface bg-brand-500" />
           <div className="font-medium">{ACTIONS[e.action] ?? e.action}</div>
           <div className="text-xs text-stone-500">{fmtDate(e.at)} · {e.actor ?? 'système'}{e.impersonator && ` (via ${e.impersonator})`}{e.ip && ` · ${e.ip}`}</div>
           {Object.keys(e.details ?? {}).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{Object.entries(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
@@ -764,8 +764,8 @@ function Sparkline({ values, max }: { values: number[]; max: number }) {
   const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / m) * (h - 4) - 2}`).join(' ');
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="h-12 w-full" preserveAspectRatio="none" role="img" aria-label="Processeur sur 24 heures">
-      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-shell/8" />
-      <polyline points={pts} fill="none" className="stroke-shell" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-chart/8" />
+      <polyline points={pts} fill="none" className="stroke-chart" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }

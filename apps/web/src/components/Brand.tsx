@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { get } from '../api';
+import { setBrandCss } from '../theme';
 
 export interface Branding { product_name: string; logo: string | null; primary_color: string | null; support_email: string | null; support_url: string | null }
 
@@ -29,31 +30,31 @@ export function inkOn(hex: string): string {
   return white >= ink ? '#FFFFFF' : '#1A1D45';
 }
 
-const VARS = ['50', '100', '500', '600', '700', '800', 'hover', 'ink'].map((k) => `--color-brand-${k}`).concat(['--color-shell', '--color-shell-muted']);
-
 /** Branding of the platform, or of the reseller whose clients (or host name) we are serving. */
 export function useBranding(): Branding {
   const q = useQuery<Branding>({ queryKey: ['branding'], queryFn: () => get('/branding'), staleTime: 5 * 60_000 });
   const b = q.data ?? { product_name: DEFAULT_PRODUCT_NAME, logo: null, primary_color: null, support_email: null, support_url: null };
   useEffect(() => {
     document.title = b.product_name;
-    const s = document.documentElement.style;
-    const c = b.primary_color;
-    // A white label replaces the saffron accent with its own colour, and the indigo shell with a dark neutral
-    // tinted by that colour: the reseller's clients never see the Navirack identity.
-    const ink = c ? inkOn(c) : '';
-    const text = c ? (ink === '#FFFFFF' ? c : `color-mix(in oklab, ${c} 55%, black)`) : '';
-    const shades: [string, string][] = c ? [
-      ['--color-brand-50', `color-mix(in oklab, ${c} 8%, white)`], ['--color-brand-100', `color-mix(in oklab, ${c} 18%, white)`],
-      ['--color-brand-500', c], ['--color-brand-600', c],
-      ['--color-brand-700', text], ['--color-brand-800', `color-mix(in oklab, ${text} 80%, black)`],
-      ['--color-brand-hover', `color-mix(in oklab, ${c} 88%, black)`], ['--color-brand-ink', ink],
-      ['--color-shell', `color-mix(in oklab, ${c} 14%, #17181f)`], ['--color-shell-muted', '#C9CBD3'],
-    ] : [];
-    for (const k of VARS) s.removeProperty(k);
-    for (const [k, v] of shades) s.setProperty(k, v);
+    setBrandCss(brandCss(b.primary_color));
   }, [b.product_name, b.primary_color]);
   return b;
+}
+
+/**
+ * A white label replaces the accent with its own colour, and the indigo shell with a dark neutral tinted by that
+ * colour, in both modes: the reseller's clients never see the Navirack identity. Only the accent and shell tokens
+ * change, so a theme chosen by the user still sets the rest.
+ */
+export function brandCss(c: string | null): string {
+  if (!c || !/^#[0-9a-fA-F]{6}$/.test(c)) return '';
+  const ink = inkOn(c);
+  const light = { accent: c, 'accent-ink': ink, 'accent-text': ink === '#FFFFFF' ? c : `color-mix(in oklab, ${c} 55%, black)`, shell: `color-mix(in oklab, ${c} 14%, #17181f)`, 'shell-ink': '#FFFFFF', 'shell-muted': '#C9CBD3' };
+  const dark = { accent: c, 'accent-ink': ink === '#FFFFFF' ? '#FFFFFF' : '#12153A', 'accent-text': ink === '#FFFFFF' ? `color-mix(in oklab, ${c} 45%, white)` : c, shell: `color-mix(in oklab, ${c} 10%, #0b0c12)`, 'shell-ink': '#EEF0F3', 'shell-muted': '#C9CBD3',
+    // The Navirack dark mode is indigo through and through: a white label gets neutral greys tinted by its colour.
+    bg: `color-mix(in oklab, ${c} 5%, #121317)`, surface: `color-mix(in oklab, ${c} 7%, #1b1c22)`, line: `color-mix(in oklab, ${c} 10%, #2d2f37)`, ink: '#EEF0F3', 'ink-muted': '#A9ADB8' };
+  const block = (sel: string, v: Record<string, string>) => `${sel}{${Object.entries(v).map(([k, x]) => `--nv-${k}:${x}`).join(';')}}`;
+  return block(':root', light) + block(':root[data-mode="dark"]', dark);
 }
 
 /** Square mark: the reseller's logo, or the Navirack prow (light or dark version depending on the background). */
