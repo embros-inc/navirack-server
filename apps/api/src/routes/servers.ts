@@ -9,6 +9,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import type { ServerLoad } from '../lib/placement.js';
+import { HostAgent } from '../agent-host.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -61,6 +62,25 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/servers', async (req) => {
     requireStaff(me(req));
     return (await serverLoads(ctx)).map(publicServer);
+  });
+
+  /** One server. For a secondary server, its live resources and system state come from its agent;
+   *  the panel's own host is detailed by /api/server. */
+  app.get('/api/servers/:id', async (req) => {
+    requireStaff(me(req));
+    const sid = id.parse((req.params as any).id);
+    const s = (await serverLoads(ctx)).find((x) => x.id === sid);
+    if (!s) throw notFound('Serveur');
+    if (s.is_local || !s.agent_ok) return { server: publicServer(s), host: null, system: null, error: null };
+    const remote = HostAgent.over((m, args, t) => ctx.hub.call(s.id, s.name, m, args, t));
+    const [host, system] = await Promise.allSettled([remote.hostInfo(), remote.systemStatus()]);
+    const fail = [host, system].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+    return {
+      server: publicServer(s),
+      host: host.status === 'fulfilled' ? host.value : null,
+      system: system.status === 'fulfilled' ? system.value : null,
+      error: fail ? (fail.reason as Error).message : null,
+    };
   });
 
   app.get('/api/servers/engine', async (req) => {
