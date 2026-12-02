@@ -19,8 +19,8 @@ export function TerminalTab({ envId }: { envId: number }) {
 
   const connect = (sid: string) => {
     setError(null); setState('connecting');
-    const term = new Terminal({ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13, cursorBlink: true, convertEol: false,
-      theme: { background: '#1c1917', foreground: '#e7e5e4', cursor: '#a8a29e' } });
+    const term = new Terminal({ fontSize: 13, cursorBlink: true, convertEol: false,
+      theme: { background: '#1A1D45', foreground: '#EEF0FA', cursor: '#F4A300', selectionBackground: '#3A4290' }, fontFamily: '"Azeret Mono Variable", ui-monospace, monospace' });
     const fit = new FitAddon();
     term.loadAddon(fit);
     box.current!.innerHTML = '';

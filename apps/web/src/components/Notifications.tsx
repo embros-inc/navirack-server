@@ -15,17 +15,18 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
   const [open, setOpen] = useState(false);
   const read = useMutation({ mutationFn: () => post('/notifications/read', {}), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }) });
   const unread = q.data?.unread ?? 0;
-  const btn = tone === 'dark' ? 'text-stone-300 hover:bg-white/10 hover:text-white' : 'text-stone-600 hover:bg-stone-100';
+  // The bell always sits on the indigo shell (sidebar or mobile top bar); `tone` only chooses where the panel opens.
+  const btn = 'text-shell-muted hover:bg-white/10 hover:text-shell-ink';
   return (
     <div className="relative">
       <button className={`relative rounded-md p-1.5 ${btn}`} aria-label={`Notifications${unread ? ` (${unread} non lues)` : ''}`} onClick={() => setOpen((o) => !o)}>
         <Bell className="h-5 w-5" />
-        {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">{unread > 9 ? '9+' : unread}</span>}
+        {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-brand-ink">{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-white text-stone-900 shadow-2xl ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
+          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-white text-stone-900 shadow-pop ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
             <div className="flex items-center justify-between border-b border-stone-100 px-4 py-2.5">
               <span className="text-sm font-semibold">Notifications</span>
               {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>Tout marquer comme lu</button>}

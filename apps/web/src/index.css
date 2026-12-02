@@ -1,42 +1,143 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-brand-50: #eef6f3;
-  --color-brand-100: #d6ebe3;
-  --color-brand-500: #1f8a6a;
-  --color-brand-600: #17735a;
-  --color-brand-700: #115a46;
+/*
+ * Navirack — charte « Wax de Treichville ».
+ * 60 % coton (fond, cartes) · 30 % indigo (menu, barre du haut) · 10 % safran (action, élément actif).
+ * Les pages gardent leurs classes Tailwind : ce sont les échelles du thème qui portent la charte.
+ *  - stone   : neutres teintés d'indigo, ancrés sur les jetons bg, line, ink-muted et ink.
+ *  - emerald, amber, red, sky : statuts ok, warn, err, info (le 700 est le jeton, testé en daltonisme).
+ *    amber quitte l'orange de Tailwind, qui se confondait avec le safran.
+ *  - brand   : safran par défaut, recalculé par la marque blanche (components/Brand.tsx).
+ * Les échelles sont « static » : le module Hébergeurs (gsm-pro) lit les mêmes variables.
+ */
+@theme static {
+  --font-sans: "Gantari Variable", "Gantari", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bai Jamjuree", "Gantari Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Azeret Mono Variable", "Azeret Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --radius-sm: 6px;   /* badges */
+  --radius-md: 10px;  /* boutons, champs */
+  --radius-lg: 10px;  /* entrées de menu */
+  --radius-xl: 14px;  /* cartes, panneaux */
+
+  --color-stone-50: #F6F7FB;
+  --color-stone-100: #EEF0F7;
+  --color-stone-200: #DADDEB;
+  --color-stone-300: #C5C9DD;
+  --color-stone-400: #989DB6;
+  --color-stone-500: #646A87;
+  --color-stone-600: #565C7D;
+  --color-stone-700: #3F4568;
+  --color-stone-800: #282C52;
+  --color-stone-900: #1A1D45;
+  --color-stone-950: #0D0F34;
+
+  --color-emerald-50: #EDFDF8;
+  --color-emerald-100: #D2FAEE;
+  --color-emerald-200: #A9F3DE;
+  --color-emerald-300: #6CE9CB;
+  --color-emerald-400: #11D5B2;
+  --color-emerald-500: #18BD9E;
+  --color-emerald-600: #0C9D83;
+  --color-emerald-700: #09816B;
+  --color-emerald-800: #126655;
+  --color-emerald-900: #165345;
+  --color-emerald-950: #0A2E26;
+
+  --color-amber-50: #FEFAF0;
+  --color-amber-100: #FAF1D6;
+  --color-amber-200: #F5E2AB;
+  --color-amber-300: #ECD081;
+  --color-amber-400: #DCBD62;
+  --color-amber-500: #C7A84D;
+  --color-amber-600: #A1842C;
+  --color-amber-700: #796006;
+  --color-amber-800: #614D07;
+  --color-amber-900: #50400E;
+  --color-amber-950: #2D2305;
+
+  --color-red-50: #F9F2F3;
+  --color-red-100: #F3E1E4;
+  --color-red-200: #EAC9CF;
+  --color-red-300: #DDA4AF;
+  --color-red-400: #CB7086;
+  --color-red-500: #BC4E6D;
+  --color-red-600: #A63658;
+  --color-red-700: #832543;
+  --color-red-800: #6C2238;
+  --color-red-900: #5A2031;
+  --color-red-950: #311019;
+
+  --color-sky-50: #F1F7FF;
+  --color-sky-100: #E2EDFF;
+  --color-sky-200: #C4DBFF;
+  --color-sky-300: #99BFFD;
+  --color-sky-400: #659FFF;
+  --color-sky-500: #3B85FE;
+  --color-sky-600: #1A62D3;
+  --color-sky-700: #0A46A2;
+  --color-sky-800: #0F3C85;
+  --color-sky-900: #11346D;
+  --color-sky-950: #0A2249;
+
+  /* Marque : safran (accent). 600 = fond du bouton principal, 700 et 800 = safran lisible en texte. */
+  --color-brand-50: #FEF6E4;
+  --color-brand-100: #FDEBC6;
+  --color-brand-500: #F4A300;
+  --color-brand-600: #F4A300;
+  --color-brand-700: #94540A;
+  --color-brand-800: #7A4407;
+  --color-brand-hover: #E09400;
+  --color-brand-ink: #1A1D45;   /* texte posé sur la couleur de marque (on-accent) : 7,7:1 */
+
+  /* Coque : menu latéral et barre du haut (le 30 %). */
+  --color-shell: #252C6B;
+  --color-shell-ink: #FFFFFF;
+  --color-shell-muted: #B9BEE6;
+  --color-shell-line: rgb(255 255 255 / 0.12);
+
+  --color-line-strong: #767DA4;  /* bordure des champs : 3:1 sur blanc et sur coton */
+  --color-focus: #1A1D45;
+
+  --ease-out-quick: cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-pop: 0 8px 24px rgb(26 29 69 / 0.16);  /* ce qui flotte : menus, fenêtres. Les cartes n'ont pas d'ombre. */
 }
 
 @utility btn {
-  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed;
+  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-out-quick active:scale-[.97] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100 motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus;
 }
 @utility btn-primary {
-  @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500;
+  @apply btn bg-brand-600 text-brand-ink hover:bg-brand-hover;
 }
 @utility btn-ghost {
-  @apply btn text-stone-700 hover:bg-stone-50 border border-stone-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500;
+  @apply btn text-stone-800 hover:bg-stone-50 border border-line-strong/60 bg-white;
 }
 @utility btn-danger {
-  @apply btn bg-white text-red-700 border border-red-200 hover:bg-red-50;
+  @apply btn bg-white text-red-700 border border-red-700/60 hover:bg-red-50;
 }
 @utility card {
-  @apply rounded-xl border border-stone-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)];
+  @apply rounded-xl border border-stone-200 bg-white;
 }
 @utility input {
-  @apply w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100 disabled:bg-stone-100 disabled:text-stone-500;
+  @apply w-full rounded-md border border-line-strong/70 bg-white px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-500 focus:border-stone-900 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:bg-stone-100 disabled:text-stone-500 disabled:border-stone-200;
 }
 @utility label {
-  @apply block text-xs font-medium text-stone-600 mb-1;
+  @apply block text-[13px] font-semibold text-stone-700 mb-1;
 }
 @utility th {
-  @apply px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-stone-500 whitespace-nowrap;
+  @apply px-4 py-2.5 text-left text-[13px] font-semibold text-stone-600 whitespace-nowrap;
 }
 @utility td {
   @apply px-4 py-2.5 text-sm border-t border-stone-100;
 }
 
-body { @apply bg-stone-50 text-stone-900 antialiased; }
+@layer base {
+  body { @apply bg-stone-50 text-stone-900 antialiased; font-feature-settings: "kern"; }
+  h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.01em; }
+  h1 { letter-spacing: -0.02em; }
+  code, kbd, pre, samp { font-family: var(--font-mono); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+  }
+}
 dd { overflow-wrap: anywhere; min-width: 0; }

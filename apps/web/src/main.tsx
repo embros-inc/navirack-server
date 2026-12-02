@@ -3,7 +3,9 @@ import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseB
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
-import '@fontsource-variable/inter';
+import '@fontsource/bai-jamjuree/600.css';
+import '@fontsource-variable/gantari/wght.css';
+import '@fontsource-variable/azeret-mono/wght.css';
 import { MeCtx, hasFeature, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
@@ -12,7 +14,7 @@ import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
-import { BrandMark, useBranding } from './components/Brand';
+import { BrandLogo, useBranding } from './components/Brand';
 import { ExtensionPage, ExtensionsProvider, NAV_ICONS, useExtensionNav, useExtensions } from './extensions';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
@@ -69,20 +71,19 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const extLink = (n: { path: string; label: string; icon: string | null }) => { const I = (n.icon && NAV_ICONS[n.icon]) || Puzzle; return <NavLink key={n.path} to={n.path} className={link}><I className={ICON} />{n.label}</NavLink>; };
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-white/10 font-medium text-white' : 'text-stone-300 hover:bg-white/5 hover:text-white'}`;
+    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${isActive ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
   const initials = me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const sidebar = (
-    <div className="flex h-full flex-col overflow-y-auto bg-stone-900 px-3 py-4 text-stone-100">
+    <div className="flex h-full flex-col overflow-y-auto bg-shell px-3 py-4 text-shell-ink">
       <div className="mb-6 flex items-center gap-2.5 px-2">
-        <BrandMark b={brand} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold tracking-tight">{brand.product_name}</div>
-          <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          <BrandLogo b={brand} onDark className="h-7" />
+          <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
         <div className="hidden lg:block"><NotificationBell /></div>
       </div>
-      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/5 px-3 py-2 text-sm text-stone-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-stone-200">
-        <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[10px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
+      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/6 px-3 py-2 text-sm text-shell-muted ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/10 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+        <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[11px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
       </button>
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
@@ -91,13 +92,13 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
  {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
-        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
+        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-sm bg-red-100 px-1.5 text-[11px] font-semibold text-red-800">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
         {extMain.map(extLink)}
       </nav>
       {isStaff(me) && (
         <>
-          <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
+          <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">Administration</div>
           <nav className="space-y-0.5">
             <NavLink to="/server" className={link}><Gauge className={ICON} />Serveur</NavLink>
             <NavLink to="/servers" className={link}><HardDrive className={ICON} />Serveurs</NavLink>
@@ -116,17 +117,17 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           </nav>
         </>
       )}
-      <div className="mt-auto rounded-lg bg-white/5 p-2.5">
+      <div className="mt-auto rounded-lg bg-white/6 p-2.5 ring-1 ring-shell-line">
         <div className="flex items-center gap-2.5">
-          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-stone-700 text-xs font-semibold">{initials}</div>
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/12 text-xs font-semibold">{initials}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium">{me.name}</div>
-            <div className="truncate text-xs text-stone-400">{me.email}</div>
+            <div className="truncate text-xs text-shell-muted">{me.email}</div>
           </div>
         </div>
         <div className="mt-2 flex gap-1">
-          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
-          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />Déconnexion</button>
+          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
+          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />Déconnexion</button>
         </div>
       </div>
     </div>
@@ -134,19 +135,19 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   return (
     <div className="min-h-screen lg:flex">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
-        <div className="flex items-center gap-2"><BrandMark b={brand} size="sm" /><span className="text-sm font-semibold">{brand.product_name}</span></div>
+      <header className="sticky top-0 z-30 flex items-center justify-between bg-shell px-4 py-2.5 text-shell-ink lg:hidden">
+        <BrandLogo b={brand} onDark className="h-6" />
         <div className="flex items-center gap-1">
-          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
+          <button className="rounded-md p-1.5 hover:bg-white/10" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
           <NotificationBell tone="light" />
-          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
+          <button className="rounded-md p-1.5 hover:bg-white/10" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
         </div>
       </header>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setOpen(false)}>
-          <div className="absolute inset-0 bg-stone-900/40" />
-          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <button className="absolute right-3 top-4 z-10 rounded-md p-1 text-stone-300 hover:bg-white/10" aria-label="Fermer le menu" onClick={() => setOpen(false)}><X className="h-5 w-5" /></button>
+          <div className="absolute inset-0 bg-stone-950/45" />
+          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-pop" onClick={(e) => e.stopPropagation()}>
+            <button className="absolute right-3 top-4 z-10 rounded-md p-1 text-shell-muted hover:bg-white/10" aria-label="Fermer le menu" onClick={() => setOpen(false)}><X className="h-5 w-5" /></button>
             {sidebar}
           </div>
         </div>

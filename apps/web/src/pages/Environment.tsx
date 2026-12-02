@@ -615,7 +615,7 @@ function BackupSchedule({ envId, canEdit, staff }: { envId: number; canEdit: boo
         <div className="mb-1 text-xs text-stone-500">Heures (votre heure locale) — cliquez pour ajouter ou retirer</div>
         <div className="grid grid-cols-8 gap-1 sm:grid-cols-12">{Array.from({ length: 24 }, (_, h) => (
           <button key={h} type="button" disabled={!canEdit} aria-pressed={v.hours.includes(h)} onClick={() => toggle(h)}
-            className={`rounded px-1 py-1 text-xs tabular-nums ${v.hours.includes(h) ? 'bg-brand-600 text-white' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'}`}>{local(h)}</button>
+            className={`rounded px-1 py-1 text-xs tabular-nums ${v.hours.includes(h) ? 'bg-brand-600 text-brand-ink' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'}`}>{local(h)}</button>
         ))}</div>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -764,8 +764,8 @@ function Sparkline({ values, max }: { values: number[]; max: number }) {
   const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / m) * (h - 4) - 2}`).join(' ');
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="h-12 w-full" preserveAspectRatio="none" role="img" aria-label="Processeur sur 24 heures">
-      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-brand-50" />
-      <polyline points={pts} fill="none" className="stroke-brand-500" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-shell/8" />
+      <polyline points={pts} fill="none" className="stroke-shell" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }

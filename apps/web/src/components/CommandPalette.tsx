@@ -49,7 +49,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const go = (i: Item | undefined) => { if (!i) return; onClose(); nav(i.to); };
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-stone-900/40 p-4 pt-[12vh] backdrop-blur-[2px]" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Recherche rapide" className="w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-2xl ring-1 ring-stone-200" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Recherche rapide" className="w-full max-w-xl overflow-hidden rounded-xl bg-white shadow-pop ring-1 ring-stone-200" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-stone-100 px-4">
           <Search className="h-4 w-4 text-stone-400" />
           <input ref={input} autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site, domaine, client, page…" aria-label="Rechercher"
