@@ -8,6 +8,7 @@ import { enqueue } from '../services/operations.js';
 import { matchFindings, normalizeWordfence, notifyFindings, storeVulns } from '../services/security.js';
 import { httpFetcher } from '../services/automation.js';
 import { runCompliance } from '../services/compliance.js';
+import { reapplyAll, sensitiveDefault, setSensitiveDefault } from '../services/routes-live.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -144,6 +145,20 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('compliance_enabled', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [b.enabled ? '1' : '0']);
     await audit(db, { actorId: a.id, ip: a.ip, action: b.enabled ? 'compliance.enabled' : 'compliance.disabled' });
     return { enabled: b.enabled };
+  });
+
+  // ------------------------------------------------------------------ sensitive files (server default)
+  app.get('/api/settings/sensitive-files', async (req) => {
+    requireStaff(me(req));
+    const allowed = (await db.query(`SELECT count(*)::int AS n FROM environments WHERE web_rules->>'sensitive_files' = 'allow'`)).rows[0].n;
+    return { block: await sensitiveDefault(ctx), sites_allowing: allowed };
+  });
+  app.put('/api/settings/sensitive-files', async (req) => {
+    const a = me(req); if (a.role !== 'superadmin') throw new HttpError(403, 'Accès refusé');
+    const b = z.object({ block: z.boolean() }).parse(req.body);
+    await setSensitiveDefault(ctx, b.block);
+    await audit(db, { actorId: a.id, ip: a.ip, action: b.block ? 'sensitive_files.blocked_by_default' : 'sensitive_files.unblocked_by_default' });
+    return { block: b.block, ...(await reapplyAll(ctx)) };
   });
 
   app.get('/api/compliance', async (req) => {

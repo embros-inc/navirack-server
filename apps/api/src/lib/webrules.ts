@@ -30,9 +30,34 @@ export const webRulesSchema = z.object({
     enabled: z.boolean().default(false),
     users: z.array(z.object({ user: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/), hash: z.string().startsWith('$2') })).max(50).default([]),
   }).default({ enabled: false, users: [] }),
+  /** Sensitive files (.env, .git, .htaccess, logs, SQL dumps, backups…): 'inherit' follows the server setting
+   *  (blocked unless the administrator turned it off), 'block' always blocks, 'allow' serves them. */
+  sensitive_files: z.enum(['inherit', 'block', 'allow']).default('inherit'),
+  /** Who accepted the disclaimer to serve sensitive files, when, and which version of the text. */
+  sensitive_waiver: z.object({ by: z.number().int(), email: z.string(), at: z.string(), version: z.string() }).nullable().default(null),
 });
 export type WebRules = z.infer<typeof webRulesSchema>;
 export const defaultWebRules = (): WebRules => webRulesSchema.parse({});
+
+/** Disclaimer the client accepts to serve sensitive files; its version is kept with the acceptance. */
+export const SENSITIVE_WAIVER_VERSION = '2026-12-03';
+export const SENSITIVE_WAIVER_TEXT =
+  'Je demande que les fichiers sensibles de ce site (.env, .git, .htaccess, journaux, sauvegardes SQL, clés…) soient accessibles par HTTP. '
+  + 'Je comprends que ces fichiers peuvent contenir des mots de passe, des clés ou des données personnelles et que n\'importe qui pourra les télécharger. '
+  + 'Ce choix est le mien : il dégage l\'hébergeur et l\'éditeur de Navirack de toute responsabilité pour les fuites ou dommages qui en résulteraient.';
+
+/** Paths the proxy refuses with 403 when sensitive files are blocked. Same expression as agent/routes.go (sensitivePaths). */
+export const SENSITIVE_PATHS = '(?i)('
+  + '/\\.(env|git|svn|hg|bzr|htaccess|htpasswd|user\\.ini|ds_store|idea|vscode|npmrc|yarnrc|composer|docker|aws|ssh)([./_-][^/]*)?(/.*)?$'
+  + '|\\.(log|sql|bak|old|orig|save|swp|swo|sqlite|sqlite3|db|pem|key|p12|pfx|kdbx)$'
+  + '|\\.sql\\.(gz|bz2|xz|zip)$|~$'
+  + '|/(error_log|php_errors?\\.log|composer\\.(json|lock)|package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|docker-compose\\.ya?ml|compose\\.ya?ml|dockerfile(\\.gsm)?|web\\.config|wp-config\\.php\\.[^/]+)$'
+  + ')';
+
+/** Whether the proxy blocks the site's sensitive files: the site's choice, else the server's default (blocked). */
+export const sensitiveBlocked = (r: WebRules, serverDefault = true) => r.sensitive_files === 'block' || (r.sensitive_files === 'inherit' && serverDefault);
+
+export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -45,7 +70,7 @@ export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on
 export const WAF_MIDDLEWARE = 'gsm-waf@file';
 export const wafActive = (r: WebRules, wordpress: boolean) => r.waf === 'on' || (r.waf === 'auto' && wordpress);
 
-export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production', opts: { wordpress?: boolean; wafAvailable?: boolean } = {}): { labels: Record<string, string>; chain: string[] } {
+export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production', opts: { wordpress?: boolean; wafAvailable?: boolean; sensitiveDefault?: boolean } = {}): Middlewares {
   const labels: Record<string, string> = {};
   const chain: string[] = [];
   const mw = (name: string, kv: Record<string, string>) => {
@@ -74,5 +99,5 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
     const target = x.to.startsWith('/') ? `https://\${1}${x.to}` : x.to;
     mw(`r${i + 1}`, { 'redirectregex.regex': `^https?://([^/]+)${esc(x.from)}/?$`, 'redirectregex.replacement': target, 'redirectregex.permanent': String(x.code === 301) });
   });
-  return { labels, chain };
+  return { labels, chain, blockSensitive: sensitiveBlocked(r, opts.sensitiveDefault ?? true) };
 }

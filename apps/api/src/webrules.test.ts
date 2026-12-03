@@ -6,7 +6,9 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
-import { defaultWebRules, traefikMiddlewares, webRulesSchema } from './lib/webrules.js';
+import { defaultWebRules, SENSITIVE_PATHS, traefikMiddlewares, webRulesSchema } from './lib/webrules.js';
+import { sensitiveDenyLabels } from './orchestrator.js';
+import { readFileSync } from 'node:fs';
 
 const orch = new FakeOrchestrator();
 let app: any, ctx: any, cookie = '';
@@ -98,5 +100,27 @@ describe('pare-feu applicatif (WAF)', () => {
     expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: false }).chain).not.toContain(WAF_MIDDLEWARE);
     // Shared: no per-site plugin labels.
     expect(Object.keys(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: true }).labels).some((k) => k.includes('plugin'))).toBe(false);
+  });
+});
+
+describe('fichiers sensibles', () => {
+  it('bloqués par défaut, sauf choix du site ou réglage du serveur', () => {
+    const r = webRulesSchema.parse({});
+    expect(traefikMiddlewares('s', ['a.ci'], r).blockSensitive).toBe(true);
+    expect(traefikMiddlewares('s', ['a.ci'], r, 'production', { sensitiveDefault: false }).blockSensitive).toBe(false);
+    expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ sensitive_files: 'allow' })).blockSensitive).toBe(false);
+    expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ sensitive_files: 'block' }), 'production', { sensitiveDefault: false }).blockSensitive).toBe(true);
+  });
+  it('même expression que l\'agent (agent/routes.go)', () => {
+    const go = readFileSync(new URL('../../../agent/routes.go', import.meta.url), 'utf8');
+    const m = go.match(/const sensitivePaths = ([\s\S]*?)\n\n/);
+    const goExpr = [...m![1].matchAll(/`([^`]*)`/g)].map((x) => x[1]).join('');
+    expect(goExpr).toBe(SENSITIVE_PATHS);
+  });
+  it('Coolify : routeurs de refus prioritaires', () => {
+    const l = sensitiveDenyLabels('boutique', ['boutique.ci', 'www.boutique.ci']);
+    expect(l['traefik.http.routers.gsm-boutique-sensitive-deny-https.rule']).toContain('Host(`boutique.ci`) || Host(`www.boutique.ci`)');
+    expect(l['traefik.http.routers.gsm-boutique-sensitive-deny-https.priority']).toBe('100000');
+    expect(l['traefik.http.middlewares.gsm-boutique-sensitive-deny.ipallowlist.sourcerange']).toBe('255.255.255.255/32');
   });
 });
