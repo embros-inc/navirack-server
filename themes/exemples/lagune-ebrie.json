@@ -1,0 +1,19 @@
+{
+  "$schema": "../navirack-theme.schema.json",
+  "navirack": 1,
+  "name": "Lagune Ébrié",
+  "author": "Navirack",
+  "version": "1.0.0",
+  "description": "Bleu pétrole de la lagune, accent turquoise.",
+  "light": {
+    "bg": "#F3F7F8", "surface": "#FFFFFF", "line": "#D3E1E5", "ink": "#0D2630", "ink-muted": "#4A626C",
+    "shell": "#0E3B4A", "shell-ink": "#FFFFFF", "shell-muted": "#A9CCD6",
+    "accent": "#2EC4B6", "accent-ink": "#0D2630", "accent-text": "#00706A"
+  },
+  "dark": {
+    "bg": "#0B1A20", "surface": "#11252D", "line": "#203E49", "ink": "#E6F1F4", "ink-muted": "#9DB8C1",
+    "shell": "#07131A", "shell-ink": "#E6F1F4", "shell-muted": "#9DB8C1",
+    "accent": "#2EC4B6", "accent-ink": "#0B1A20", "accent-text": "#5FD9CC",
+    "ok": "#6BCCB4", "warn": "#E2D37B", "err": "#E3766F", "info": "#6AAFD8"
+  }
+}

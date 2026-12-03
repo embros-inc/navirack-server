@@ -47,19 +47,19 @@ export function LineChart({ title, points, unit, max, reference, referenceLabel,
           ))}
           {reference != null && <g><line x1={L} x2={w - R} y1={y(reference)} y2={y(reference)} stroke="currentColor" className="text-stone-400" strokeDasharray="4 3" strokeWidth={1} />
             <text x={w - R} y={y(reference) - 4} textAnchor="end" className="fill-stone-500 text-[10px]">{referenceLabel ?? 'capacité'}</text></g>}
-          {area && <path d={area} className="fill-brand-600/10" />}
-          {d && <path d={d} fill="none" stroke="currentColor" className="text-brand-600" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />}
+          {area && <path d={area} className="fill-chart/8" />}
+          {d && <path d={d} fill="none" stroke="currentColor" className="text-chart" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />}
           {points.length > 1 && <>
             <text x={L} y={H - 6} className="fill-stone-400 text-[10px]">{time(points[0].t)}</text>
             <text x={w - R} y={H - 6} textAnchor="end" className="fill-stone-400 text-[10px]">{time(points.at(-1)!.t)}</text>
           </>}
           {hp && hp.v != null && <g>
             <line x1={x(hover!)} x2={x(hover!)} y1={T} y2={H - B} stroke="currentColor" className="text-stone-400" strokeWidth={1} />
-            <circle cx={x(hover!)} cy={y(hp.v)} r={4} className="fill-brand-600 stroke-white" strokeWidth={2} />
+            <circle cx={x(hover!)} cy={y(hp.v)} r={4} className="fill-chart stroke-surface" strokeWidth={2} />
           </g>}
         </svg>
         {hp && hp.v != null && (
-          <div className="pointer-events-none absolute top-0 z-10 rounded-md border border-stone-200 bg-white px-2 py-1 text-xs shadow-sm"
+          <div className="pointer-events-none absolute top-0 z-10 rounded-md border border-stone-200 bg-surface px-2 py-1 text-xs shadow-sm"
             style={{ left: Math.min(Math.max(x(hover!) - 70, 0), w - 150) }}>
             <div className="text-stone-500">{new Date(hp.t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</div>
             <div className="font-medium text-stone-800">{format(hp.v)} {unit}</div>

@@ -208,7 +208,7 @@ export function SitePage() {
       <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
       <div className="grid gap-3 md:grid-cols-2">
         {q.data.environments.map((e: any) => (
-          <Link key={e.id} to={`/environments/${e.id}`} className="card block min-w-0 p-4 transition hover:border-brand-500 hover:shadow-sm">
+          <Link key={e.id} to={`/environments/${e.id}`} className="card block min-w-0 p-4 transition-colors duration-150 hover:border-line-strong">
             <div className="flex items-center justify-between"><span className="font-medium">{e.name}</span><Status value={e.status} /></div>
             <div className="mt-1 text-sm text-stone-500">{e.runtime_branch} · {e.runtime_variant}</div>
             <div className="mt-2 truncate text-xs text-stone-500">{e.domains.join(', ')}</div>

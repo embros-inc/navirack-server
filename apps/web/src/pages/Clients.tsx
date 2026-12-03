@@ -103,7 +103,7 @@ export function ClientPage() {
       <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} /></span>}
         subtitle={isStaff(me) && plans.data ? (
           <span className="flex flex-wrap items-center gap-2">Forfait
-            <select aria-label="Forfait" className="rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-sm" value={c.plan_id} disabled={changePlan.isPending}
+            <select aria-label="Forfait" className="rounded-md border border-stone-200 bg-surface px-1.5 py-0.5 text-sm" value={c.plan_id} disabled={changePlan.isPending}
               onChange={(e) => { const p = plans.data.find((x: any) => x.id === Number(e.target.value)); if (confirm(`Passer ${c.name} au forfait ${p.name} ?`)) changePlan.mutate(p.id); }}>
               {plans.data.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo</option>)}
             </select> · {clientSites.length}/{c.max_sites} sites</span>

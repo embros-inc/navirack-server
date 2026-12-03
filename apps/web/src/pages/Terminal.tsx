@@ -19,8 +19,8 @@ export function TerminalTab({ envId }: { envId: number }) {
 
   const connect = (sid: string) => {
     setError(null); setState('connecting');
-    const term = new Terminal({ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13, cursorBlink: true, convertEol: false,
-      theme: { background: '#1c1917', foreground: '#e7e5e4', cursor: '#a8a29e' } });
+    const term = new Terminal({ fontSize: 13, cursorBlink: true, convertEol: false,
+      theme: { background: '#1A1D45', foreground: '#EEF0FA', cursor: '#F4A300', selectionBackground: '#3A4290' }, fontFamily: '"Azeret Mono Variable", ui-monospace, monospace' });
     const fit = new FitAddon();
     term.loadAddon(fit);
     box.current!.innerHTML = '';
@@ -56,7 +56,7 @@ export function TerminalTab({ envId }: { envId: number }) {
           : <button className="btn-primary" disabled={open.isPending} onClick={() => open.mutate()}>{state === 'closed' ? 'Rouvrir le terminal' : 'Ouvrir le terminal'}</button>}
       </div>
       <ErrorBox error={open.error ?? (error ? new Error(error) : null)} />
-      <div className={`overflow-hidden rounded-lg bg-stone-900 p-2 ${state === 'idle' ? 'hidden' : ''}`}>
+      <div className={`overflow-hidden rounded-lg bg-[#1A1D45] p-2 ${state === 'idle' ? 'hidden' : ''}`}>
         <div ref={box} className="h-[420px] w-full" data-testid="terminal" />
       </div>
       <div className="text-xs text-stone-500" role="status">{({ idle: '', connecting: 'Connexion par clé jetable…', open: 'Connecté — clé ed25519 jetable, session journalisée', closed: 'Session terminée' } as Record<State, string>)[state]}</div>

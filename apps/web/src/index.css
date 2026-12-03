@@ -1,42 +1,199 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-brand-50: #eef6f3;
-  --color-brand-100: #d6ebe3;
-  --color-brand-500: #1f8a6a;
-  --color-brand-600: #17735a;
-  --color-brand-700: #115a46;
+/*
+ * Navirack — charte « Wax de Treichville », thème par défaut.
+ * 60 % coton (fond, cartes) · 30 % indigo (menu, barre du haut) · 10 % safran (action, élément actif).
+ *
+ * Tout part de 15 jetons sémantiques (--nv-*), ceux du format de thème Navirack (themes/SPEC.md) :
+ *   bg, surface, line, ink, ink-muted · shell, shell-ink, shell-muted · accent, accent-ink, accent-text · ok, warn, err, info.
+ * Les échelles Tailwind que les pages utilisent (stone, emerald, amber, red, sky, brand) en sont dérivées par
+ * color-mix : un thème importé, le mode sombre ou la marque blanche ne redéfinissent que les jetons.
+ *  - stone   : neutres, du fond (50) au texte (900).
+ *  - emerald, amber, red, sky : statuts ok, warn, err, info ; le 700 est le jeton, lisible sur la surface.
+ *  - brand   : l'accent ; 600 = fond du bouton principal, 700 = accent en texte.
+ * Les échelles sont « static » : le module Hébergeurs (gsm-pro) lit les mêmes variables.
+ */
+:root {
+  color-scheme: light;
+  --nv-bg: #F6F7FB;
+  --nv-surface: #FFFFFF;
+  --nv-line: #DADDEB;
+  --nv-ink: #1A1D45;
+  --nv-ink-muted: #565C7D;
+  --nv-shell: #252C6B;
+  --nv-shell-ink: #FFFFFF;
+  --nv-shell-muted: #B9BEE6;
+  --nv-accent: #F4A300;
+  --nv-accent-ink: #1A1D45;
+  --nv-accent-text: #94540A;
+  --nv-ok: #087C66;
+  --nv-warn: #796006;
+  --nv-err: #832543;
+  --nv-info: #0A46A2;
+  --nv-shadow: rgb(26 29 69 / 0.16);
+  --nv-chart: var(--nv-shell);
+}
+/* Mode sombre de la charte (jetons validés le 2026-12-02, contrastes AA vérifiés). */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --nv-bg: #12153A;
+  --nv-surface: #1B2050;
+  --nv-line: #2E3570;
+  --nv-ink: #EEF0FA;
+  --nv-ink-muted: #A9AED6;
+  --nv-shell: #0C0F2B;
+  --nv-shell-ink: #EEF0FA;
+  --nv-shell-muted: #A9AED6;
+  --nv-accent: #F4A300;
+  --nv-accent-ink: #12153A;
+  --nv-accent-text: #FFC04D;
+  --nv-ok: #6BCCB4;
+  --nv-warn: #E2D37B;
+  --nv-err: #E3766F;
+  --nv-info: #54A2CD;
+  --nv-shadow: rgb(0 0 0 / 0.45);
+  --nv-chart: var(--nv-ink-muted);
+}
+
+@theme static {
+  --font-sans: "Gantari Variable", "Gantari", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bai Jamjuree", "Gantari Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Azeret Mono Variable", "Azeret Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --radius-sm: 6px;   /* badges */
+  --radius-md: 10px;  /* boutons, champs */
+  --radius-lg: 10px;  /* entrées de menu */
+  --radius-xl: 14px;  /* cartes, panneaux */
+
+  --color-stone-50: var(--nv-bg);
+  --color-stone-100: color-mix(in oklab, var(--nv-line) 45%, var(--nv-bg));
+  --color-stone-200: var(--nv-line);
+  --color-stone-300: color-mix(in oklab, var(--nv-ink-muted) 25%, var(--nv-line));
+  --color-stone-400: color-mix(in oklab, var(--nv-ink-muted) 60%, var(--nv-line));
+  --color-stone-500: var(--nv-ink-muted);
+  --color-stone-600: color-mix(in oklab, var(--nv-ink-muted) 75%, var(--nv-ink));
+  --color-stone-700: color-mix(in oklab, var(--nv-ink-muted) 45%, var(--nv-ink));
+  --color-stone-800: color-mix(in oklab, var(--nv-ink-muted) 20%, var(--nv-ink));
+  --color-stone-900: var(--nv-ink);
+  --color-stone-950: var(--nv-ink);
+
+  --color-emerald-50: color-mix(in oklab, var(--nv-ok) 8%, var(--nv-surface));
+  --color-emerald-100: color-mix(in oklab, var(--nv-ok) 15%, var(--nv-surface));
+  --color-emerald-200: color-mix(in oklab, var(--nv-ok) 28%, var(--nv-surface));
+  --color-emerald-300: color-mix(in oklab, var(--nv-ok) 45%, var(--nv-surface));
+  --color-emerald-400: color-mix(in oklab, var(--nv-ok) 65%, var(--nv-surface));
+  --color-emerald-500: color-mix(in oklab, var(--nv-ok) 80%, var(--nv-surface));
+  --color-emerald-600: color-mix(in oklab, var(--nv-ok) 90%, var(--nv-surface));
+  --color-emerald-700: var(--nv-ok);
+  --color-emerald-800: color-mix(in oklab, var(--nv-ok) 78%, var(--nv-ink));
+  --color-emerald-900: color-mix(in oklab, var(--nv-ok) 60%, var(--nv-ink));
+  --color-emerald-950: color-mix(in oklab, var(--nv-ok) 35%, var(--nv-ink));
+
+  --color-amber-50: color-mix(in oklab, var(--nv-warn) 8%, var(--nv-surface));
+  --color-amber-100: color-mix(in oklab, var(--nv-warn) 15%, var(--nv-surface));
+  --color-amber-200: color-mix(in oklab, var(--nv-warn) 28%, var(--nv-surface));
+  --color-amber-300: color-mix(in oklab, var(--nv-warn) 45%, var(--nv-surface));
+  --color-amber-400: color-mix(in oklab, var(--nv-warn) 65%, var(--nv-surface));
+  --color-amber-500: color-mix(in oklab, var(--nv-warn) 80%, var(--nv-surface));
+  --color-amber-600: color-mix(in oklab, var(--nv-warn) 90%, var(--nv-surface));
+  --color-amber-700: var(--nv-warn);
+  --color-amber-800: color-mix(in oklab, var(--nv-warn) 78%, var(--nv-ink));
+  --color-amber-900: color-mix(in oklab, var(--nv-warn) 60%, var(--nv-ink));
+  --color-amber-950: color-mix(in oklab, var(--nv-warn) 35%, var(--nv-ink));
+
+  --color-red-50: color-mix(in oklab, var(--nv-err) 8%, var(--nv-surface));
+  --color-red-100: color-mix(in oklab, var(--nv-err) 15%, var(--nv-surface));
+  --color-red-200: color-mix(in oklab, var(--nv-err) 28%, var(--nv-surface));
+  --color-red-300: color-mix(in oklab, var(--nv-err) 45%, var(--nv-surface));
+  --color-red-400: color-mix(in oklab, var(--nv-err) 65%, var(--nv-surface));
+  --color-red-500: color-mix(in oklab, var(--nv-err) 80%, var(--nv-surface));
+  --color-red-600: color-mix(in oklab, var(--nv-err) 90%, var(--nv-surface));
+  --color-red-700: var(--nv-err);
+  --color-red-800: color-mix(in oklab, var(--nv-err) 78%, var(--nv-ink));
+  --color-red-900: color-mix(in oklab, var(--nv-err) 60%, var(--nv-ink));
+  --color-red-950: color-mix(in oklab, var(--nv-err) 35%, var(--nv-ink));
+
+  --color-sky-50: color-mix(in oklab, var(--nv-info) 8%, var(--nv-surface));
+  --color-sky-100: color-mix(in oklab, var(--nv-info) 15%, var(--nv-surface));
+  --color-sky-200: color-mix(in oklab, var(--nv-info) 28%, var(--nv-surface));
+  --color-sky-300: color-mix(in oklab, var(--nv-info) 45%, var(--nv-surface));
+  --color-sky-400: color-mix(in oklab, var(--nv-info) 65%, var(--nv-surface));
+  --color-sky-500: color-mix(in oklab, var(--nv-info) 80%, var(--nv-surface));
+  --color-sky-600: color-mix(in oklab, var(--nv-info) 90%, var(--nv-surface));
+  --color-sky-700: var(--nv-info);
+  --color-sky-800: color-mix(in oklab, var(--nv-info) 78%, var(--nv-ink));
+  --color-sky-900: color-mix(in oklab, var(--nv-info) 60%, var(--nv-ink));
+  --color-sky-950: color-mix(in oklab, var(--nv-info) 35%, var(--nv-ink));
+
+  /* Accent (safran par défaut, recalculé par la marque blanche dans components/Brand.tsx). */
+  --color-brand-50: color-mix(in oklab, var(--nv-accent) 10%, var(--nv-surface));
+  --color-brand-100: color-mix(in oklab, var(--nv-accent) 20%, var(--nv-surface));
+  --color-brand-200: color-mix(in oklab, var(--nv-accent) 35%, var(--nv-surface));
+  --color-brand-500: var(--nv-accent);
+  --color-brand-600: var(--nv-accent);
+  --color-brand-700: var(--nv-accent-text);
+  --color-brand-800: color-mix(in oklab, var(--nv-accent-text) 80%, var(--nv-ink));
+  --color-brand-hover: color-mix(in oklab, var(--nv-accent) 88%, black);
+  --color-brand-ink: var(--nv-accent-ink);   /* texte posé sur l'accent */
+
+  /* Coque : menu latéral et barre du haut (le 30 %). */
+  --color-shell: var(--nv-shell);
+  --color-shell-ink: var(--nv-shell-ink);
+  --color-shell-muted: var(--nv-shell-muted);
+  --color-shell-line: color-mix(in oklab, var(--nv-shell-ink) 12%, transparent);
+
+  /* Rôles qui ne sont pas des échelles. */
+  --color-surface: var(--nv-surface);           /* cartes, panneaux, champs (au lieu de bg-white) */
+  --color-inverse: var(--nv-ink);               /* bulle de notification, onglet actif sombre */
+  --color-on-inverse: var(--nv-surface);
+  --color-on-status: var(--nv-surface);         /* texte sur un fond de statut plein (bouton Supprimer) */
+  --color-scrim: rgb(8 9 30 / 0.5);             /* voile derrière une fenêtre, sombre dans les deux modes */
+  --color-code: color-mix(in oklab, var(--nv-shell) 30%, #0B0C14);  /* journaux, terminal : toujours sombre */
+  --color-code-ink: #E4E6F2;
+  --color-line-strong: color-mix(in oklab, var(--nv-ink-muted) 80%, var(--nv-surface));  /* bordure des champs : 3:1 */
+  --color-focus: var(--nv-ink);
+  --color-chart: var(--nv-chart);               /* courbes et barres : l'indigo en clair, un gris clair en sombre */
+
+  --ease-out-quick: cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-pop: 0 8px 24px var(--nv-shadow);  /* ce qui flotte : menus, fenêtres. Les cartes n'ont pas d'ombre. */
 }
 
 @utility btn {
-  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed;
+  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-out-quick active:scale-[.97] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100 motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus;
 }
 @utility btn-primary {
-  @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500;
+  @apply btn bg-brand-600 text-brand-ink hover:bg-brand-hover;
 }
 @utility btn-ghost {
-  @apply btn text-stone-700 hover:bg-stone-50 border border-stone-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500;
+  @apply btn text-stone-800 hover:bg-stone-50 border border-line-strong/60 bg-surface;
 }
 @utility btn-danger {
-  @apply btn bg-white text-red-700 border border-red-200 hover:bg-red-50;
+  @apply btn bg-surface text-red-700 border border-red-700/60 hover:bg-red-50;
 }
 @utility card {
-  @apply rounded-xl border border-stone-200/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)];
+  @apply rounded-xl border border-stone-200 bg-surface;
 }
 @utility input {
-  @apply w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100 disabled:bg-stone-100 disabled:text-stone-500;
+  @apply w-full rounded-md border border-line-strong/70 bg-surface px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-500 focus:border-stone-900 focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:bg-stone-100 disabled:text-stone-500 disabled:border-stone-200;
 }
 @utility label {
-  @apply block text-xs font-medium text-stone-600 mb-1;
+  @apply block text-[13px] font-semibold text-stone-700 mb-1;
 }
 @utility th {
-  @apply px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-stone-500 whitespace-nowrap;
+  @apply px-4 py-2.5 text-left text-[13px] font-semibold text-stone-600 whitespace-nowrap;
 }
 @utility td {
   @apply px-4 py-2.5 text-sm border-t border-stone-100;
 }
 
-body { @apply bg-stone-50 text-stone-900 antialiased; }
+@layer base {
+  body { @apply bg-stone-50 text-stone-900 antialiased; font-feature-settings: "kern"; }
+  :root { accent-color: var(--nv-accent); }
+  h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.01em; }
+  h1 { letter-spacing: -0.02em; }
+  code, kbd, pre, samp { font-family: var(--font-mono); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+  }
+}
 dd { overflow-wrap: anywhere; min-width: 0; }

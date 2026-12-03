@@ -19,7 +19,7 @@ export const MAX_PASSKEYS_PER_USER = 20;
 const ALGORITHMS = [-8, -7, -257];
 
 /** RP ID and origin come from the public URL of the panel. */
-export function relyingParty(publicUrl: string, appKey: Buffer, name = 'GSM'): RelyingParty {
+export function relyingParty(publicUrl: string, appKey: Buffer, name = 'Navirack'): RelyingParty {
   const u = new URL(publicUrl);
   return { id: u.hostname, origin: u.origin, name, appKey };
 }

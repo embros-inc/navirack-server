@@ -29,8 +29,8 @@ export function MailDomainsPage() {
       {q.data.length === 0 ? <Empty>Aucun domaine de messagerie. Ajoutez votre domaine (ex. monentreprise.ci) pour créer des adresses comme contact@monentreprise.ci.</Empty> : (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {q.data.map((d: any) => (
-            <Link key={d.id} to={`/mail/${d.id}`} className="card flex items-center gap-3 p-4 transition hover:border-brand-500 hover:shadow-sm">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-brand-50 text-brand-700"><Inbox className="h-5 w-5" /></div>
+            <Link key={d.id} to={`/mail/${d.id}`} className="card flex items-center gap-3 p-4 transition-colors duration-150 hover:border-line-strong">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-shell/8 text-shell"><Inbox className="h-5 w-5" /></div>
               <div className="min-w-0"><div className="truncate font-medium">{d.domain}</div>
                 <div className="text-xs text-stone-500">{d.mailboxes} boîte(s) · {d.aliases} alias{isStaff(me) ? ` · ${d.client}` : ''}</div></div>
             </Link>
