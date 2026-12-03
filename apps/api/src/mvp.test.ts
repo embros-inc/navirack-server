@@ -64,9 +64,15 @@ describe('catalogue des runtimes', () => {
     expect(art.iniFile!.content).toContain('memory_limit = 384M');
     expect(art.iniFile!.content).toContain('extension=redis');
     expect(art.dockerfile).toContain('lsphp85');
+    // LiteSpeed packages are per family, not per extension (lsphp85-mysql holds mysqli and pdo_mysql).
+    expect(art.dockerfile).toContain('lsphp85-common');
+    expect(art.dockerfile).toContain('lsphp85-mysql');
+    expect(art.dockerfile).not.toContain('lsphp85-bcmath');
+    expect(art.dockerfile).not.toContain('lsphp85-pdo_mysql');
     const apache = buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'pin', pinned_patch: '8.4.15', settings: {}, env_vars: {} });
     expect(apache.dockerfile).toContain('FROM php:8.4.15-apache-bookworm');
     expect(apache.dockerfile).toContain('AllowOverride All');
+    expect(apache.dockerfile).toContain('COPY --chown=www-data:www-data . /var/www/html'); // Git mode: the code is in the image
     expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-gsm.ini');
     const node = buildArtifacts(ctx.packs.get('node')!, plan, { runtime_branch: '24', runtime_variant: 'slim', version_policy: 'pin', pinned_patch: '24.20.0', settings: { 'node.package_manager': 'pnpm' }, env_vars: {} });
     expect(node.dockerfile).toContain('FROM node:24.20.0-slim');

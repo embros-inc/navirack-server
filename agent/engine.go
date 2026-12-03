@@ -40,6 +40,7 @@ const (
 	labelRole    = "gsm.role"
 	imageRepo    = "gsm-site/" // gsm-site/<slug>:<job id>
 	maxJobLines  = 3000
+	maxTailLines = 300 // last lines kept once the log is truncated: the error of a failed build is at the end
 )
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
@@ -510,6 +511,8 @@ type job struct {
 	cancel        chan struct{}
 	cancelOnce    sync.Once
 	truncated     bool
+	tail          []string // last lines after truncation, added to the log when the job ends
+	dropped       int
 }
 
 type jobView struct {
@@ -527,15 +530,31 @@ func (j *job) log(format string, args ...interface{}) {
 }
 
 func (j *job) appendLocked(line string) {
-	if j.truncated {
-		return
-	}
-	if len(j.Logs) >= maxJobLines {
-		j.Logs = append(j.Logs, "… (journal tronqué)")
+	if !j.truncated && len(j.Logs) >= maxJobLines {
+		j.Logs = append(j.Logs, "… (journal tronqué : la fin s'affichera à l'issue de l'opération)")
 		j.truncated = true
+	}
+	if j.truncated {
+		j.dropped++
+		j.tail = append(j.tail, line)
+		if len(j.tail) > maxTailLines {
+			j.tail = j.tail[1:]
+		}
 		return
 	}
 	j.Logs = append(j.Logs, line)
+}
+
+// flushTailLocked appends the last lines of a truncated log once the job is over.
+func (j *job) flushTailLocked() {
+	if !j.truncated || len(j.tail) == 0 {
+		return
+	}
+	if omitted := j.dropped - len(j.tail); omitted > 0 {
+		j.Logs = append(j.Logs, fmt.Sprintf("… %d lignes omises ; dernières lignes :", omitted))
+	}
+	j.Logs = append(j.Logs, j.tail...)
+	j.tail = nil
 }
 
 func (j *job) view() jobView {
@@ -639,6 +658,9 @@ func (a *Agent) saveJob(j *job) {
 func (a *Agent) setStatus(j *job, s string) {
 	j.mu.Lock()
 	j.Status = s
+	if s != "queued" && s != "running" {
+		j.flushTailLocked()
+	}
 	j.mu.Unlock()
 	a.saveJob(j)
 }

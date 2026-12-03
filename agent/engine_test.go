@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,5 +427,27 @@ func TestDbCreateWritesAPrivateEnvFile(t *testing.T) {
 	}
 	if _, err := a.engineDbCreate("boutique", "redis", "short", 128); err == nil {
 		t.Fatal("weak password refused")
+	}
+}
+
+func TestJobLogKeepsTailWhenTruncated(t *testing.T) {
+	j := &job{Status: "running"}
+	total := maxJobLines + maxTailLines + 50
+	for i := 0; i < total; i++ {
+		j.log("ligne %d", i)
+	}
+	if v := j.view(); len(v.Logs) != maxJobLines+1 {
+		t.Fatalf("while running: %d lines, want head + marker (%d)", len(v.Logs), maxJobLines+1)
+	}
+	j.mu.Lock()
+	j.Status = "failed"
+	j.flushTailLocked()
+	j.mu.Unlock()
+	logs := j.view().Logs
+	if last := logs[len(logs)-1]; last != fmt.Sprintf("ligne %d", total-1) {
+		t.Fatalf("last line = %q, want the end of the build", last)
+	}
+	if want := maxJobLines + 1 + 1 + maxTailLines; len(logs) != want {
+		t.Fatalf("%d lines, want %d", len(logs), want)
 	}
 }

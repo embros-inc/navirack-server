@@ -2,4 +2,6 @@
 FROM nginx:{{patch}}-alpine
 COPY gsm/nginx.conf /etc/nginx/conf.d/default.conf
 COPY . /usr/share/nginx/html
+# GSM's own build files are not part of the site.
+RUN rm -rf /usr/share/nginx/html/gsm /usr/share/nginx/html/Dockerfile.gsm
 RUN mkdir -p /srv/storage

@@ -258,6 +258,19 @@ export function renderTemplate(tpl: string, vars: Record<string, unknown>): stri
   });
 }
 
+// LiteSpeed packages are not named after each extension: most extensions (bcmath, gd, mbstring, zip…)
+// are built into lsphpXY / lsphpXY-common; the others ship in a package named after a family
+// (lsphpXY-mysql holds mysqli and pdo_mysql). Checked against rpms.litespeedtech.com (noble, lsphp85).
+const LSPHP_PACKAGE: Record<string, string> = {
+  mysqli: 'mysql', pdo_mysql: 'mysql', pgsql: 'pgsql', pdo_pgsql: 'pgsql', sqlite3: 'sqlite3', pdo_sqlite: 'sqlite3',
+  imagick: 'imagick', intl: 'intl', ldap: 'ldap', memcached: 'memcached', redis: 'redis', apcu: 'apcu', igbinary: 'igbinary',
+  msgpack: 'msgpack', curl: 'curl', imap: 'imap', tidy: 'tidy', snmp: 'snmp', pspell: 'pspell', mailparse: 'mailparse',
+};
+export function lsphpPackages(nodot: string, extensions: string[]): string {
+  const names = new Set(['common', ...extensions.map((e) => LSPHP_PACKAGE[e] ?? 'common')]);
+  return [...names].map((n) => `lsphp${nodot}-${n}`).join(' ');
+}
+
 function iniValue(v: unknown): string {
   if (typeof v === 'boolean') return v ? 'On' : 'Off';
   if (typeof v === 'number') return String(v);
@@ -420,7 +433,7 @@ export function buildArtifacts(
   const vars: Record<string, unknown> = {
     patch, branch: branch.branch, branch_nodot: branch.branch.replace('.', ''), ols_version: '1.8.5',
     extensions_installed: (pack.extensions?.installed ?? []).join(' '),
-    lsphp_packages: (pack.extensions?.installed ?? []).map((e) => `lsphp${branch.branch.replace('.', '')}-${e}`).join(' '),
+    lsphp_packages: lsphpPackages(branch.branch.replace('.', ''), pack.extensions?.installed ?? []),
   };
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);
   return out;
