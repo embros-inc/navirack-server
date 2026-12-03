@@ -51,26 +51,31 @@ type EngineConfig struct {
 	EntryHTTP      string // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
 	CertResolver   string
-	Builder        string // buildx builder with a low CPU weight (empty: the Docker daemon's own builder)
-	KeepImages     int    // images kept per environment for rollbacks
-	RedisImage     string
-	PostgresImage  string
-	HealthTimeout  time.Duration
+	RoutesDir      string // proxy's watched directory (file provider): live routes of the sites (GSM's proxy only)
+	// DNS-01 certificate resolver of the proxy, needed by wildcard domains (*.client.com); empty: refused.
+	WildcardResolver string
+	Builder          string // buildx builder with a low CPU weight (empty: the Docker daemon's own builder)
+	KeepImages       int    // images kept per environment for rollbacks
+	RedisImage       string
+	PostgresImage    string
+	HealthTimeout    time.Duration
 }
 
 func loadEngineConfig() EngineConfig {
 	keep, _ := strconv.Atoi(os.Getenv("AGENT_KEEP_IMAGES"))
 	return EngineConfig{
-		EdgeNetwork:    os.Getenv("AGENT_EDGE_NETWORK"),
-		ProxyMode:      os.Getenv("AGENT_PROXY_MODE"),
-		CoolifyNetwork: os.Getenv("AGENT_COOLIFY_NETWORK"),
-		EntryHTTP:      os.Getenv("AGENT_PROXY_ENTRY_HTTP"),
-		EntryHTTPS:     os.Getenv("AGENT_PROXY_ENTRY_HTTPS"),
-		CertResolver:   os.Getenv("AGENT_PROXY_CERTRESOLVER"),
-		Builder:        os.Getenv("AGENT_BUILDER"),
-		KeepImages:     keep,
-		RedisImage:     os.Getenv("AGENT_REDIS_IMAGE"),
-		PostgresImage:  os.Getenv("AGENT_POSTGRES_IMAGE"),
+		EdgeNetwork:      os.Getenv("AGENT_EDGE_NETWORK"),
+		ProxyMode:        os.Getenv("AGENT_PROXY_MODE"),
+		CoolifyNetwork:   os.Getenv("AGENT_COOLIFY_NETWORK"),
+		EntryHTTP:        os.Getenv("AGENT_PROXY_ENTRY_HTTP"),
+		EntryHTTPS:       os.Getenv("AGENT_PROXY_ENTRY_HTTPS"),
+		CertResolver:     os.Getenv("AGENT_PROXY_CERTRESOLVER"),
+		RoutesDir:        os.Getenv("AGENT_PROXY_ROUTES_DIR"),
+		WildcardResolver: os.Getenv("AGENT_PROXY_WILDCARD_RESOLVER"),
+		Builder:          os.Getenv("AGENT_BUILDER"),
+		KeepImages:       keep,
+		RedisImage:       os.Getenv("AGENT_REDIS_IMAGE"),
+		PostgresImage:    os.Getenv("AGENT_POSTGRES_IMAGE"),
 	}.withDefaults()
 }
 
@@ -164,6 +169,9 @@ type runSpec struct {
 	Middlewares   middlewares `json:"middlewares"`
 	SleepAfterMin int         `json:"sleepAfterMin"`
 	RuntimeTag    string      `json:"runtimeTag"`
+	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
+	// keeps those routes instead of the ones it was sent.
+	RoutesAt int64 `json:"routesAt,omitempty"`
 }
 
 var (
@@ -183,7 +191,7 @@ var (
 func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
 
 // validate checks everything that reaches a file, a label or a command line.
-func (s *engineSpec) validate(slug string, webRoot string) (runSpec, error) {
+func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runSpec, error) {
 	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
 		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
 	if strings.TrimSpace(s.Dockerfile) == "" {
@@ -226,10 +234,11 @@ func (s *engineSpec) validate(slug string, webRoot string) (runSpec, error) {
 		return r, errors.New("too many domains")
 	}
 	for _, d := range s.Domains {
-		if !domainRe.MatchString(d) {
-			return r, fmt.Errorf("invalid domain %q", d)
+		v, err := checkDomain(c, d)
+		if err != nil {
+			return r, err
 		}
-		r.Domains = append(r.Domains, strings.ToLower(d))
+		r.Domains = append(r.Domains, v)
 	}
 	if r.CPU <= 0 {
 		r.CPU = 1
@@ -358,13 +367,21 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 		l["traefik.enable"] = "false"
 		return l
 	}
-	for k, v := range r.Middlewares.Labels {
-		l[k] = v
-	}
 	svc := "gsm-" + slug
 	l["traefik.enable"] = "true"
 	l["traefik.docker.network"] = c.routerNetwork()
 	l["traefik.http.services."+svc+".loadbalancer.server.port"] = strconv.Itoa(r.Port)
+	if c.fileRoutes() {
+		// Routers and middlewares live in the proxy's file (routes.go); the idle router only prevents
+		// Traefik's default router, which would skip the middlewares.
+		l["traefik.http.routers."+svc+"-idle.rule"] = idleRule
+		l["traefik.http.routers."+svc+"-idle.entrypoints"] = c.EntryHTTP
+		l["traefik.http.routers."+svc+"-idle.service"] = svc
+		return l
+	}
+	for k, v := range r.Middlewares.Labels {
+		l[k] = v
+	}
 	chain := func(withRedirect bool) string {
 		var out []string
 		for _, m := range r.Middlewares.Chain {
@@ -513,6 +530,7 @@ type job struct {
 	truncated     bool
 	tail          []string // last lines after truncation, added to the log when the job ends
 	dropped       int
+	created       int64 // UnixNano: live route changes after it win over the deployment's own (see swap)
 }
 
 type jobView struct {
@@ -603,11 +621,12 @@ func (w *lineWriter) Flush() {
 }
 
 type engineState struct {
-	mu    sync.Mutex
-	jobs  map[string]*job
-	slot  chan struct{} // one build at a time on this server: the sites keep the machine
-	probe func(url, host string) (int, error)
-	sleep func(time.Duration)
+	mu       sync.Mutex
+	routesMu sync.Mutex // route files and spec.json: live route changes against the end of a swap
+	jobs     map[string]*job
+	slot     chan struct{} // one build at a time on this server: the sites keep the machine
+	probe    func(url, host string) (int, error)
+	sleep    func(time.Duration)
 }
 
 func (a *Agent) engine() *engineState {
@@ -617,7 +636,13 @@ func (a *Agent) engine() *engineState {
 	return a.eng
 }
 
-func (a *Agent) ecfg() EngineConfig { return a.cfg.Engine.withDefaults() }
+func (a *Agent) ecfg() EngineConfig {
+	c := a.cfg.Engine.withDefaults()
+	if c.RoutesDir == "" {
+		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in gsm-proxy by install.sh
+	}
+	return c
+}
 
 func httpProbe(url, host string) (int, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -672,7 +697,7 @@ type deployResult struct {
 }
 
 func (a *Agent) startJob(slug, id, image string, work func(j *job) error) deployResult {
-	j := &job{ID: id, Slug: slug, Status: "queued", Image: image, cancel: make(chan struct{})}
+	j := &job{ID: id, Slug: slug, Status: "queued", Image: image, cancel: make(chan struct{}), created: time.Now().UnixNano()}
 	e := a.engine()
 	e.mu.Lock()
 	e.jobs[id] = j
@@ -707,7 +732,7 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 	if err := checkSlug(slug); err != nil {
 		return deployResult{}, err
 	}
-	r, err := s.validate(slug, a.cfg.WebRoot)
+	r, err := s.validate(a.ecfg(), slug, a.cfg.WebRoot)
 	if err != nil {
 		return deployResult{}, err
 	}
@@ -955,6 +980,23 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		return nil
 	}
 	j.log("Contrôle de santé : réponse HTTP reçue")
+	// Routes and stored settings: a live change made during the build (engineRoutes) wins over the
+	// domains this deployment was sent.
+	e := a.engine()
+	e.routesMu.Lock()
+	defer e.routesMu.Unlock()
+	if raw, err := os.ReadFile(filepath.Join(dir, "spec.json")); err == nil {
+		var prev runSpec
+		if json.Unmarshal(raw, &prev) == nil && prev.RoutesAt > j.created {
+			r.Domains, r.Middlewares, r.RoutesAt = prev.Domains, prev.Middlewares, prev.RoutesAt
+		}
+	}
+	if c.fileRoutes() {
+		if err := a.writeRoutes(slug, r); err != nil {
+			cleanup()
+			return err
+		}
+	}
 	if st, _ := a.inspectContainer(name); st.Exists {
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "20", name}, Timeout: time.Minute})
 		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
@@ -1193,6 +1235,11 @@ func (a *Agent) engineAction(slug, action string) error {
 		}
 		if a.labelOf("network", privateNetwork(slug)) == "true" {
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
+		}
+		if c := a.ecfg(); c.fileRoutes() {
+			if err := os.Remove(routeFile(c, slug)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		return os.RemoveAll(a.engineDir(slug))
 	}

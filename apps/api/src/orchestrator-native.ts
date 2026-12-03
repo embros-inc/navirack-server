@@ -71,6 +71,11 @@ export class NativeOrchestrator implements Orchestrator {
   async restart(ref: string) { await this.agent().engineAction(this.slugOf(ref), 'restart'); }
   async remove(ref: string) { await this.agent().engineAction(this.slugOf(ref), 'remove'); }
   async status(ref: string) { return this.agent().engineStatus(this.slugOf(ref)); }
+  async updateRoutes(ref: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[] }) {
+    const slug = this.slugOf(ref);
+    if (slug !== environmentSlug) throw new Error(`référence ${ref} d'un autre environnement que ${environmentSlug}`);
+    return (await this.agent().engineRoutes(slug, domains, middlewares)).applied;
+  }
 
   /** Docker and proxy of the panel's own server (secondary servers are shown on the Servers page). */
   async ping() {

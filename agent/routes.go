@@ -1,0 +1,262 @@
+package main
+
+// Live routes: with GSM's own proxy, the routers and the web-rule middlewares of a site live in a file of the
+// proxy's watched directory (Traefik file provider), not in the container's labels. Adding or removing a domain
+// or a subdomain, or changing a web rule, rewrites that file only: Traefik reloads it within a second, the
+// container keeps running and no image is rebuilt (SaaS sites add customer domains all day long).
+//
+// The container still carries its Traefik service (gsm-<slug>@docker): during a deployment both the old and the
+// new container serve that service, so the zero-downtime swap is unchanged. Its labels hold one router only,
+// gsm-<slug>-idle, whose rule matches no client: without it the Docker provider would create a default router
+// (Host(`<container name>`)) that skips the site's middlewares (password, IP allow list).
+//
+// Wildcard domains (*.client.com) are accepted only once a DNS-01 certificate resolver is configured
+// (AGENT_PROXY_WILDCARD_RESOLVER): a wildcard certificate cannot be issued over HTTP-01.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// idleRule matches no client: 0.0.0.0 is never the source address of a connection.
+const idleRule = "ClientIP(`0.0.0.0/32`)"
+
+var wildcardRe = regexp.MustCompile(`^\*\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// fileRoutes: the sites' routes are written to the proxy's watched directory (GSM's own proxy, directory present).
+func (c EngineConfig) fileRoutes() bool {
+	if c.ProxyMode != "gsm" || c.RoutesDir == "" {
+		return false
+	}
+	st, err := os.Stat(c.RoutesDir)
+	return err == nil && st.IsDir()
+}
+
+func routeFile(c EngineConfig, slug string) string {
+	return filepath.Join(c.RoutesDir, "site-"+slug+".yml")
+}
+
+// checkDomain validates one domain of a site; a wildcard needs a DNS-01 resolver and the file routes.
+func checkDomain(c EngineConfig, d string) (string, error) {
+	d = strings.ToLower(d)
+	if strings.HasPrefix(d, "*.") {
+		if !wildcardRe.MatchString(d) {
+			return "", fmt.Errorf("invalid domain %q", d)
+		}
+		if c.WildcardResolver == "" || !c.fileRoutes() {
+			return "", fmt.Errorf("wildcard domain %q needs a DNS-01 certificate resolver (AGENT_PROXY_WILDCARD_RESOLVER)", d)
+		}
+		return d, nil
+	}
+	if !domainRe.MatchString(d) {
+		return "", fmt.Errorf("invalid domain %q", d)
+	}
+	return d, nil
+}
+
+// ruleFor renders the Traefik rule of a list of domains: Host() for a name, HostRegexp() for a wildcard
+// (one label, so *.client.com matches shop.client.com but neither client.com nor a.b.client.com).
+func ruleFor(domains []string) string {
+	parts := make([]string, 0, len(domains))
+	for _, d := range domains {
+		if strings.HasPrefix(d, "*.") {
+			parts = append(parts, "HostRegexp(`^[a-z0-9-]+"+regexp.QuoteMeta(strings.TrimPrefix(d, "*"))+"$`)")
+		} else {
+			parts = append(parts, "Host(`"+d+"`)")
+		}
+	}
+	return strings.Join(parts, " || ")
+}
+
+// yamlNode is a nested map rendered as YAML with JSON-quoted scalars (a JSON string is a valid YAML scalar),
+// so that no value (regex, bcrypt hash, header) can break out of its key.
+type yamlNode map[string]interface{}
+
+func (n yamlNode) set(path []string, v interface{}) {
+	cur := n
+	for _, p := range path[:len(path)-1] {
+		next, ok := cur[p].(yamlNode)
+		if !ok {
+			next = yamlNode{}
+			cur[p] = next
+		}
+		cur = next
+	}
+	cur[path[len(path)-1]] = v
+}
+
+func (n yamlNode) render(b *strings.Builder, indent string) {
+	keys := make([]string, 0, len(n))
+	for k := range n {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		kq, _ := json.Marshal(k)
+		switch v := n[k].(type) {
+		case yamlNode:
+			fmt.Fprintf(b, "%s%s:\n", indent, kq)
+			v.render(b, indent+"  ")
+		case []string, []map[string]string: // JSON flow sequences are valid YAML
+			q, _ := json.Marshal(v)
+			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
+		default:
+			q, _ := json.Marshal(fmt.Sprint(v))
+			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
+		}
+	}
+}
+
+// siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
+// router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
+// traefik.http.middlewares.gsm-<slug>-* keys). nil when the site has no domain.
+func siteRoutes(c EngineConfig, slug string, r runSpec) []byte {
+	if len(r.Domains) == 0 {
+		return nil
+	}
+	svc := "gsm-" + slug
+	var public, wildcards []string // .localhost names (development) get no certificate
+	for _, d := range r.Domains {
+		switch {
+		case strings.HasPrefix(d, "*."):
+			wildcards = append(wildcards, d)
+		case !strings.HasSuffix(d, ".localhost"):
+			public = append(public, d)
+		}
+	}
+	// Middlewares defined in this file are referenced by their bare name; the shared firewall keeps its @file.
+	chain := func(withRedirect bool) []string {
+		out := []string{}
+		for _, m := range r.Middlewares.Chain {
+			if !withRedirect && m == "gsm-"+slug+"-https" {
+				continue
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+	root := yamlNode{}
+	router := func(name, rule, entry string, mw []string) yamlNode {
+		n := yamlNode{"rule": rule, "entryPoints": []string{entry}, "service": svc + "@docker"}
+		if len(mw) > 0 {
+			n["middlewares"] = mw
+		}
+		root.set([]string{"http", "routers", name}, n)
+		return n
+	}
+	router(svc+"-http", ruleFor(r.Domains), c.EntryHTTP, chain(len(public)+len(wildcards) > 0))
+	if len(public) > 0 {
+		n := router(svc+"-https", ruleFor(public), c.EntryHTTPS, chain(false))
+		n["tls"] = yamlNode{"certResolver": c.CertResolver}
+	}
+	for i, w := range wildcards {
+		n := router(fmt.Sprintf("%s-wildcard%d", svc, i+1), ruleFor([]string{w}), c.EntryHTTPS, chain(false))
+		n["tls"] = yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}}
+	}
+	prefix := "traefik.http.middlewares."
+	for k, v := range r.Middlewares.Labels {
+		name, rest, _ := strings.Cut(strings.TrimPrefix(k, prefix), ".")
+		root.set(append([]string{"http", "middlewares", name}, strings.Split(rest, ".")...), v)
+	}
+	var b strings.Builder
+	b.WriteString("# Managed by the GSM agent: routes of " + svc + ". Rewritten when its domains or web rules change.\n")
+	root.render(&b, "")
+	return []byte(b.String())
+}
+
+// writeRoutes writes (or removes, without domains) the site's route file atomically: the temporary name ends
+// in .tmp, an extension the file provider does not load.
+func (a *Agent) writeRoutes(slug string, r runSpec) error {
+	c := a.ecfg()
+	file := routeFile(c, slug)
+	data := siteRoutes(c, slug, r)
+	if data == nil {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	tmp := filepath.Join(c.RoutesDir, ".site-"+slug+".yml.tmp")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, 0o644)
+	return os.Rename(tmp, file)
+}
+
+type routesResult struct {
+	// Applied: the proxy serves the new domains now. Otherwise Reason says why a redeployment is needed:
+	// proxy (labels routing: Coolify's proxy or no file provider), undeployed, legacy (container created
+	// before live routes, its labels still route the old domains).
+	Applied bool   `json:"applied"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// engineRoutes applies new domains and web-rule middlewares without touching the container.
+func (a *Agent) engineRoutes(slug string, domains []string, m middlewares) (routesResult, error) {
+	if err := checkSlug(slug); err != nil {
+		return routesResult{}, err
+	}
+	c := a.ecfg()
+	if len(domains) > 100 {
+		return routesResult{}, errors.New("too many domains")
+	}
+	clean := make([]string, 0, len(domains))
+	for _, d := range domains {
+		v, err := checkDomain(c, d)
+		if err != nil {
+			return routesResult{}, err
+		}
+		clean = append(clean, v)
+	}
+	mw, err := checkMiddlewares(slug, m)
+	if err != nil {
+		return routesResult{}, err
+	}
+	if !c.fileRoutes() {
+		return routesResult{Reason: "proxy"}, nil
+	}
+	if err := a.refuseForeign(slug, containerName(slug)); err != nil {
+		return routesResult{}, err
+	}
+	e := a.engine()
+	e.routesMu.Lock()
+	defer e.routesMu.Unlock()
+	specFile := filepath.Join(a.engineDir(slug), "spec.json")
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		return routesResult{Reason: "undeployed"}, nil
+	}
+	var r runSpec
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return routesResult{}, err
+	}
+	if a.legacyRouted(slug) {
+		return routesResult{Reason: "legacy"}, nil
+	}
+	if len(r.Domains) == 0 && len(clean) > 0 {
+		return routesResult{Reason: "undeployed"}, nil // created without a domain: traefik.enable=false on the container
+	}
+	r.Domains, r.Middlewares, r.RoutesAt = clean, mw, time.Now().UnixNano()
+	if err := a.writeRoutes(slug, r); err != nil {
+		return routesResult{}, err
+	}
+	b, _ := json.Marshal(r)
+	if err := writePrivate(specFile, b); err != nil {
+		return routesResult{}, err
+	}
+	return routesResult{Applied: true}, nil
+}
+
+// legacyRouted: the running container still declares its routers in labels (created before live routes).
+func (a *Agent) legacyRouted(slug string) bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{index .Config.Labels "traefik.http.routers.gsm-` + slug + `-http.rule"}}`, containerName(slug)}, Timeout: 20 * time.Second})
+	return err == nil && strings.TrimSpace(string(out)) != ""
+}
