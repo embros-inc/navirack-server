@@ -145,7 +145,7 @@ install_host_tools() {
   missing=; for t in $want; do b=$t; [ "$t" = clamav ] && b=clamscan; command -v "$b" >/dev/null 2>&1 || missing="$missing $t"; done
   [ -z "$missing" ] && return 0
   case "$OS_FAMILY" in
-    debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
+    debian) { DEBIAN_FRONTEND=noninteractive apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y $missing; } >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
     rhel) dnf install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible (activez EPEL pour restic)." ;;
     *) warn "Installez à la main :$missing" ;;
   esac
