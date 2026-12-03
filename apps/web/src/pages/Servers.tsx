@@ -57,7 +57,7 @@ export function ServersPage() {
           {!s.is_local && <div className="text-xs text-stone-500">Agent {s.agent_version ?? '—'} · dernier contact {fmtDate(s.agent_seen_at)}{s.agent_ip ? ` depuis ${s.agent_ip}` : ''}</div>}
           {admin && (
             <div className="flex flex-wrap gap-1">
-              <select aria-label={`État de ${s.name}`} className="rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-sm" value={s.status} onChange={(e) => patch.mutate({ id: s.id, status: e.target.value })}>
+              <select aria-label={`État de ${s.name}`} className="rounded-md border border-stone-200 bg-surface px-1.5 py-0.5 text-sm" value={s.status} onChange={(e) => patch.mutate({ id: s.id, status: e.target.value })}>
                 {Object.entries(STATUS).filter(([k]) => !(s.is_local && k === 'disabled')).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
               <button className="btn-ghost" onClick={() => { const v = prompt('Mémoire maximale réservée (Mo, vide = sans limite) :', s.capacity_memory_mb ?? ''); if (v !== null) patch.mutate({ id: s.id, capacity_memory_mb: v ? Number(v) : null }); }}>Capacité</button>

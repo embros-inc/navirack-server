@@ -53,7 +53,7 @@ export function WordPressTab({ envId }: { envId: number }) {
           <tbody>{w.components.map((c: any) => { const u = upd(c); return (
             <tr key={`${c.type}-${c.slug}`}>
               <td className="td text-xs text-stone-500">{TYPE[c.type]}</td>
-              <td className="td">{c.slug}{c.premium && <span className="ml-2 rounded bg-violet-50 px-1 text-[10px] text-violet-700">premium</span>}</td>
+              <td className="td">{c.slug}{c.premium && <span className="ml-2 rounded bg-sky-50 px-1 text-[10px] text-sky-800">premium</span>}</td>
               <td className="td font-mono text-xs">{c.version}{u && <span className="ml-2 text-brand-700">→ {u.latest}</span>}</td>
               <td className="td text-xs">{c.type === 'plugin' && can('deploy')
                 ? <label className="flex items-center gap-1.5"><input type="checkbox" checked={c.active} onChange={(e) => toggle.mutate({ slug: c.slug, active: e.target.checked })} aria-label={`Activer ${c.slug}`} />{c.active ? 'active' : 'inactive'}</label>

@@ -6,6 +6,9 @@ import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../componen
 import { hasFeature, useMe } from '../me';
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
 import { passkeyError } from './Login';
+import { Monitor, Moon, Sun } from 'lucide-react';
+import { ThemePreview } from '../components/ThemePreview';
+import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
   const me = useMe();
@@ -21,7 +24,8 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
     <>
       <PageHeader title="Mon profil" subtitle={`${me.name} · ${me.email}`} />
       {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification (application d'authentification ou clé d'accès) est obligatoire avant de continuer.</p>}
-      <section className="card max-w-xl p-5">
+      {!forced && <AppearanceSection />}
+      <section className={`card max-w-xl p-5 ${forced ? '' : 'mt-4'}`}>
         <h2 className="mb-1 font-semibold">Double authentification</h2>
         {me.totp ? <p className="text-sm text-emerald-700">Active. Un code (ou une clé d'accès) vous est demandé à chaque connexion par mot de passe ou par code e-mail.</p> : !setup ? (
           <>
@@ -107,6 +111,10 @@ function ApiTokens() {
     mutationFn: () => post('/me/tokens', { name, read_only: !write, expires_days: days === 'never' ? null : Number(days) }),
     onSuccess: (t) => { setCreated(t); setName(''); setWrite(false); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
   });
+  const resume = useMutation({
+    mutationFn: (id: number) => post(`/me/tokens/${id}/resume`),
+    onSuccess: () => { toast('Jeton réactivé'); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
+  });
   const revoke = useMutation({
     mutationFn: (id: number) => api('DELETE', `/me/tokens/${id}`),
     onSuccess: () => { toast('Jeton révoqué'); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
@@ -114,27 +122,31 @@ function ApiTokens() {
   return (
     <section className="card mt-4 max-w-xl p-5">
       <h2 className="mb-1 font-semibold">Jetons d'API</h2>
-      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte. Pour un agent IA compatible MCP : serveur <code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications).</p>
+      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte. Pour un agent IA compatible MCP : serveur <code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications). Chaque jeton est limité en nombre de requêtes, et suspendu s'il est refusé trop souvent : vous êtes alors prévenu par e-mail.</p>
       {created && <div className="mb-3"><SecretOnce label={`Jeton « ${created.name} » — copiez-le maintenant`} value={created.token} /></div>}
       <form className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
         <input className="input" placeholder="Nom du jeton (ex. Script de suivi)" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label="Nom du jeton" />
         <select className="input" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Durée de validité">
-          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option><option value="never">Sans expiration</option>
+          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option>{!write && <option value="never">Sans expiration</option>}
         </select>
         <button className="btn-primary" disabled={create.isPending}>Créer</button>
-        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} /> Autoriser les modifications (sinon lecture seule)</label>
+        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => { setWrite(e.target.checked); if (e.target.checked && days === 'never') setDays('90'); }} /> Autoriser les modifications (sinon lecture seule ; un tel jeton expire toujours)</label>
       </form>
-      <ErrorBox error={create.error ?? revoke.error} />
+      <ErrorBox error={create.error ?? revoke.error ?? resume.error} />
       {q.data?.length ? (
         <ul className="divide-y divide-stone-100 text-sm">{q.data.map((t: any) => (
           <li key={t.id} className="flex items-center justify-between gap-3 py-2">
             <div className="min-w-0">
               <div className="font-medium">{t.name} <span className="font-mono text-xs font-normal text-stone-400">{t.prefix}…</span>
                 <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${t.read_only ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>{t.read_only ? 'lecture seule' : 'lecture et écriture'}</span>
-                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}</div>
+                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}
+                {t.suspended_at && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700" title={t.suspended_reason ?? undefined}>suspendu</span>}</div>
               <div className="text-xs text-stone-500">{t.expires_at ? `Expire le ${fmtDate(t.expires_at)}` : 'Sans expiration'} · {t.last_used_at ? `utilisé le ${fmtDate(t.last_used_at)}` : 'jamais utilisé'}</div>
             </div>
+            <div className="flex shrink-0 gap-1">
+            {t.suspended_at && <button className="btn-ghost" disabled={resume.isPending} onClick={() => { if (confirm(`Réactiver le jeton « ${t.name} » ? Il a été suspendu le ${fmtDate(t.suspended_at)} (${t.suspended_reason ?? 'trop de refus'}). Ne le réactivez que si vous reconnaissez cette activité.`)) resume.mutate(t.id); }}>Réactiver</button>}
             <button className="btn-ghost text-red-700" onClick={() => { if (confirm(`Révoquer le jeton « ${t.name} » ? Les scripts qui l'utilisent cesseront de fonctionner.`)) revoke.mutate(t.id); }}>Révoquer</button>
+            </div>
           </li>
         ))}</ul>
       ) : <p className="text-sm text-stone-500">Aucun jeton.</p>}
@@ -191,6 +203,48 @@ function Passkeys() {
           </li>
         ))}</ul>
       ) : <p className="text-sm text-stone-500">Aucune clé d'accès.</p>}
+    </section>
+  );
+}
+
+const MODE_CHOICES: [Mode, string, typeof Sun][] = [['light', 'Clair', Sun], ['dark', 'Sombre', Moon], ['system', 'Système', Monitor]];
+
+/** Mode and theme, saved on the account: they follow the user from one device to another. */
+function AppearanceSection() {
+  const ap = useAppearance();
+  const set = useSetAppearance();
+  const themes = useQuery<ThemeView[]>({ queryKey: ['themes'], queryFn: () => get('/themes') });
+  const mode = ap.data?.mode ?? storedMode();
+  const dark = typeof document !== 'undefined' && document.documentElement.dataset.mode === 'dark';
+  const selected = ap.data?.choice ?? themes.data?.find((t) => t.is_default)?.slug;
+  return (
+    <section className="card max-w-xl p-5" aria-labelledby="appearance">
+      <h2 id="appearance" className="mb-3 font-semibold">Apparence</h2>
+      <div role="radiogroup" aria-label="Mode" className="inline-flex rounded-md border border-line-strong/60 p-0.5">
+        {MODE_CHOICES.map(([m, label, Icon]) => (
+          <button key={m} role="radio" aria-checked={mode === m} onClick={() => set.mutate({ mode: m })}
+            className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-sm transition-colors duration-150 ${mode === m ? 'bg-inverse font-semibold text-on-inverse' : 'text-stone-600 hover:text-stone-900'}`}>
+            <Icon className="h-3.5 w-3.5" />{label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-sm text-stone-500">« Système » suit le réglage clair ou sombre de votre appareil.</p>
+      {themes.data && themes.data.length > 1 && (
+        <>
+          <h3 className="mb-2 mt-5 text-sm font-semibold text-stone-700">Thème</h3>
+          <div role="radiogroup" aria-label="Thème" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {themes.data.map((t) => (
+              <button key={t.slug} role="radio" aria-checked={selected === t.slug} onClick={() => set.mutate({ theme: t.is_default ? null : t.slug })}
+                className={`rounded-lg p-1.5 text-left ring-1 transition-shadow duration-150 ${selected === t.slug ? 'ring-2 ring-brand-600' : 'ring-stone-200 hover:ring-stone-400'}`}>
+                <ThemePreview p={dark ? t.palettes.dark : t.palettes.light} label="" />
+                <span className="mt-1.5 block truncate px-0.5 text-sm font-medium">{t.name}</span>
+                <span className="block px-0.5 text-xs text-stone-500">{t.is_default ? 'Par défaut' : t.author ? `Par ${t.author}` : '\u00a0'}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <ErrorBox error={set.error} />
     </section>
   );
 }

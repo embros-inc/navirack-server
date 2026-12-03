@@ -18,8 +18,8 @@ export function SiteLogs({ envId }: { envId: number }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-lg border border-stone-200 bg-white p-0.5" role="tablist">
-          {KINDS.map(([k, l]) => <button key={k} role="tab" aria-selected={kind === k} className={`rounded-md px-3 py-1 text-sm ${kind === k ? 'bg-stone-900 text-white' : 'text-stone-600 hover:bg-stone-100'}`} onClick={() => setKind(k)}>{l}</button>)}
+        <div className="flex rounded-lg border border-stone-200 bg-surface p-0.5" role="tablist">
+          {KINDS.map(([k, l]) => <button key={k} role="tab" aria-selected={kind === k} className={`rounded-md px-3 py-1 text-sm ${kind === k ? 'bg-inverse text-on-inverse' : 'text-stone-600 hover:bg-stone-100'}`} onClick={() => setKind(k)}>{l}</button>)}
         </div>
         <form className="flex min-w-0 flex-1 basis-56 items-center gap-1" onSubmit={(e) => { e.preventDefault(); setApplied(q.trim()); }}>
           <div className="relative min-w-0 flex-1"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-stone-400" /><input aria-label="Filtrer les logs" className="input pl-8" placeholder="Filtrer (ex. 500, wp-login, Fatal)" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -27,7 +27,7 @@ export function SiteLogs({ envId }: { envId: number }) {
         <a className="btn-ghost" href={`/api/environments/${envId}/logs?kind=${kind}&lines=2000&download=1`}><Download className="h-4 w-4" />Télécharger</a>
       </div>
       {!logs.data ? <Loading error={logs.error} /> : logs.data.lines.length === 0 ? <Empty>{applied ? `Aucune ligne contenant « ${applied} ».` : 'Rien pour le moment.'}</Empty> : (
-        <pre className="max-h-[60vh] overflow-auto rounded-xl bg-stone-950 p-4 font-mono text-[11.5px] leading-5 text-stone-200" aria-label="Lignes de log">
+        <pre className="max-h-[60vh] overflow-auto rounded-xl bg-code p-4 font-mono text-[11.5px] leading-5 text-code-ink" aria-label="Lignes de log">
           {logs.data.lines.map((l: string, i: number) => <div key={i} className={/\b(error|fatal|critical)\b|" 5\d\d /i.test(l) ? 'text-red-300' : /\bwarn(ing)?\b|" 4\d\d /i.test(l) ? 'text-amber-200' : ''}>{l}</div>)}
         </pre>
       )}

@@ -29,6 +29,13 @@ export interface Config {
   wafAvailable: boolean;
   anthropicApiKey?: string;  // optional: enables the « Expliquer cette erreur » assistant
   aiModel: string;
+  /** AI_ACCESS=on|off: the MCP server for AI agents (default on). off answers 503 at once, without a restart of the sites. */
+  aiAccess: boolean;
+  /** Per API token: requests per minute (TOKEN_READS_PER_MINUTE) and changes per hour (TOKEN_WRITES_PER_HOUR). */
+  tokenReadsPerMinute: number;
+  tokenWritesPerHour: number;
+  /** Refusals (403/404) per API token within 5 minutes before the token is suspended (TOKEN_FAILURES_MAX). */
+  tokenFailuresMax: number;
   /** SSH gateway used by the web terminal (ContainerSSH). Absent: terminal unavailable (demo gateway in development). */
   terminalSshHost?: string;
   terminalSshPort: number;
@@ -60,7 +67,7 @@ export function loadConfig(env = process.env): Config {
     coolifyToken: env.COOLIFY_TOKEN,
     hookSecret: env.HOOK_SECRET ?? 'dev-hook-secret',
     publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
-    mailFrom: env.MAIL_FROM ?? 'GSM <notif@localhost>',
+    mailFrom: env.MAIL_FROM ?? 'Navirack <notif@localhost>',
     smtpUrl: env.SMTP_URL,
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
     sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
@@ -72,6 +79,10 @@ export function loadConfig(env = process.env): Config {
     authPassword: onOff(env.AUTH_PASSWORD, true),
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     aiModel: env.AI_MODEL ?? 'claude-sonnet-5-5',
+    aiAccess: onOff(env.AI_ACCESS, true),
+    tokenReadsPerMinute: Number(env.TOKEN_READS_PER_MINUTE ?? 120),
+    tokenWritesPerHour: Number(env.TOKEN_WRITES_PER_HOUR ?? 60),
+    tokenFailuresMax: Number(env.TOKEN_FAILURES_MAX ?? 20),
     terminalSshHost: env.TERMINAL_SSH_HOST,
     terminalSshPort: Number(env.TERMINAL_SSH_PORT ?? 2222),
     terminalHostFingerprint: env.TERMINAL_HOST_FINGERPRINT,

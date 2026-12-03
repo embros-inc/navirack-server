@@ -513,7 +513,7 @@ export function startWorker(ctx: Ctx, intervalMs = 1000, idleMaxMs = 8000) {
         mail.kickMailJobs(ctx);
         const n = await workOnce(ctx);
         const now = Date.now();
-        if (n || now - lastOutbox >= 5_000) { lastOutbox = now; const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer); const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx); }
+        if (n || now - lastOutbox >= 5_000) { lastOutbox = now; const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl); const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx); }
         if (now - lastTick >= 15_000) { lastTick = now; const { schedulerTick } = await import('./automation.js'); await schedulerTick(ctx); }
         if (n) { idle = intervalMs; continue; }
         await sleep(idle);

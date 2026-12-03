@@ -7,7 +7,7 @@ import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
 
 const PRIO: Record<string, string> = {
-  P0: 'bg-red-600 text-white', P1: 'bg-orange-100 text-orange-800 ring-1 ring-orange-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
+  P0: 'bg-red-700 text-on-status', P1: 'bg-red-50 text-red-800 ring-1 ring-red-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
 };
 export const Prio = ({ p }: { p: string }) => <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${PRIO[p]}`}>{p}</span>;
 
@@ -129,7 +129,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
           <h3 className="mb-2 text-sm font-semibold">Inventaire WordPress</h3>
           <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Type</th><th className="th">Composant</th><th className="th">Version</th><th className="th">État</th></tr></thead>
-            <tbody>{q.data.components.map((c: any) => <tr key={`${c.type}-${c.slug}`}><td className="td text-xs">{c.type}</td><td className="td">{c.slug}{c.premium && <span className="ml-2 rounded bg-violet-50 px-1 text-[10px] text-violet-700">premium</span>}</td><td className="td font-mono text-xs">{c.version}</td><td className="td text-xs">{c.active ? 'actif' : 'inactif'}</td></tr>)}</tbody>
+            <tbody>{q.data.components.map((c: any) => <tr key={`${c.type}-${c.slug}`}><td className="td text-xs">{c.type}</td><td className="td">{c.slug}{c.premium && <span className="ml-2 rounded bg-sky-50 px-1 text-[10px] text-sky-800">premium</span>}</td><td className="td font-mono text-xs">{c.version}</td><td className="td text-xs">{c.active ? 'actif' : 'inactif'}</td></tr>)}</tbody>
           </table></div>
         </section>
       )}

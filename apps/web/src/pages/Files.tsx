@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Folder } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, Modal, useToast } from '../components/ui';
 
@@ -101,7 +102,7 @@ export function FileManager({ envId }: { envId: number }) {
                   <td className="td"><input type="checkbox" aria-label={`Sélectionner ${f.name}`} checked={selected.has(p)} onChange={() => toggle(p)} /></td>
                   <td className="td">
                     {f.type === 'dir'
-                      ? <button className="font-medium text-brand-700 hover:underline" onClick={() => go(p)}>📁 {f.name}</button>
+                      ? <button className="font-medium text-brand-700 hover:underline" onClick={() => go(p)}><Folder aria-hidden className="mr-1 inline h-4 w-4 align-[-3px]" />{f.name}</button>
                       : <button className="text-left hover:underline" onClick={() => setEditing(p)}>{f.name}</button>}
                   </td>
                   <td className="td text-right text-xs tabular-nums text-stone-500">{f.type === 'file' ? size(f.size) : ''}</td>
@@ -142,7 +143,7 @@ function Editor({ envId, path, onClose }: { envId: number; path: string; onClose
   });
   const close = () => { if (!dirty || confirm('Fermer sans enregistrer les modifications ?')) onClose(); };
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-white" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty) save.mutate(); } if (e.key === 'Escape') close(); }}>
+    <div className="fixed inset-0 z-40 flex flex-col bg-surface" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty) save.mutate(); } if (e.key === 'Escape') close(); }}>
       <div className="flex items-center justify-between border-b border-stone-200 px-4 py-2">
         <div className="font-mono text-sm">{path}{dirty && <span className="ml-2 text-amber-600">● modifié</span>}</div>
         <div className="flex items-center gap-2">

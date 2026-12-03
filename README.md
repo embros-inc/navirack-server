@@ -1,6 +1,8 @@
-# GSM — Gestionnaire de sites mutualisé
+# Navirack — Gestionnaire de sites mutualisé
 
-Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui fonctionne **seul sur tout serveur Linux avec Docker** : son moteur natif construit et lance les sites lui-même, et son propre proxy (Traefik) les publie en HTTPS. **Coolify : connecteur optionnel**, jamais requis ; GSM peut aussi tourner à côté de Coolify sans le gêner. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
+> Navirack est le nom commercial du projet (anciennement GSM). Les noms techniques restent `gsm` pour ne pas casser les installations existantes : la commande `gsm`, les conteneurs `gsm-*`, les étiquettes `gsm.managed` et les variables `GSM_*`. La charte graphique (couleurs, polices, logo) s'applique dans `apps/web/src/index.css`, les e-mails dans `apps/api/src/services/mail-html.ts`.
+
+Panneau d'hébergement mutualisé (multi-clients, multi-sites, multi-technologies) qui fonctionne **seul sur tout serveur Linux avec Docker** : son moteur natif construit et lance les sites lui-même, et son propre proxy (Traefik) les publie en HTTPS. **Coolify : connecteur optionnel**, jamais requis ; Navirack peut aussi tourner à côté de Coolify sans le gêner. Le personnel et les clients non développeurs gèrent leurs sites depuis une interface graphique : versions PHP/Node, réglages (extensions, `memory_limit`…), déploiements Git avec journal en direct, accès SFTP/SSH, sauvegardes, sécurité.
 
 ## Principe n°1 : les sites d'abord
 
@@ -31,7 +33,7 @@ Une restauration, elle, garde la priorité normale : un site attend.
 | Bases de données | Export .sql.gz en un clic ; import .sql ou .sql.gz (50 Mo) contrôlé, précédé d'une sauvegarde, base remise en l'état si l'import échoue, confirmation écrite en production ; droit « base de données » requis |
 | Sauvegardes | Restauration en libre-service d'un seul fichier ou dossier (parcourir la sauvegarde, état actuel sauvegardé avant, reste du site intact). Chiffrées et dédupliquées (restic) vers le disque du serveur ou un stockage compatible S3 : Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO (test de connexion, destination par défaut ou par site, kit de reprise à garder hors du serveur). Planning de 1 à 24 sauvegardes par jour selon le forfait, heures au choix, conservation en jours ou en nombre (l'espace des sauvegardes expirées est libéré). Restauration en deux temps : l'état actuel est sauvegardé, puis « garder » ou « revenir à l'état d'avant » pendant 7 jours. Sauvegarde globale (base du panneau + tous les sites) et restauration de tous les sites avec la même décision groupée |
 | Sécurité | Inventaire WordPress, correspondance avec la base Wordfence, priorités P0–P3, correction en un clic ou « partout » (sauvegarde → mise à jour → contrôle → retour arrière si échec), analyse antimalware nocturne, nettoyage sans suppression (quarantaine restaurable 30 jours), alertes groupées par client |
-| Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration, montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que) |
+| Jetons d'API | Jetons personnels (`Authorization: Bearer gsm_…`) depuis « Mon profil » : lecture seule par défaut, durée 30 j / 90 j / 1 an / sans expiration (lecture seule uniquement : un jeton qui autorise les modifications expire toujours), montrés une fois et stockés hachés, dernière utilisation visible, révocation immédiate ; jamais plus de droits que leur propriétaire, et jamais utilisables pour gérer le compte (mot de passe, 2FA, jetons, connexion en tant que). Limite par jeton (120 requêtes par minute, 60 modifications par heure) ; un jeton refusé 20 fois (403/404) en 5 minutes est suspendu, son propriétaire prévenu par e-mail, et seul celui-ci peut le réactiver depuis « Mon profil » |
 | Fonctionnalités par forfait | Chaque forfait choisit ce qui est inclus : WordPress, Git, SSH, tâches planifiées, e-mails des sites, boîtes mail, outils de base, copie entre environnements, règles web, jetons d'API. Refus côté API pour les comptes clients (jamais pour l'équipe), éléments masqués dans l'interface, message clair si un appel est refusé |
 | Transfert de site | L'équipe rattache un site à un autre client (confirmation par le nom) avec environnements, domaines, sauvegardes et historique ; accès des collaborateurs de l'ancien client retirés ; refusé si la messagerie du domaine appartient encore à l'ancien client ; deux propriétaires prévenus. [P-1] la ressource reste dans le projet Coolify d'origine |
 | Monitoring du serveur (équipe) | Mesure chaque minute par le panneau lui-même (aucun processus en plus) : processeur, charge, mémoire, disque, mémoire du panneau ; historique 24 h (pas de 5 min), 7 et 30 jours (moyennes et pics horaires gardés 90 jours) ; alertes processeur saturé, mémoire ou disque presque pleins (une fois par 6 h) |
@@ -56,7 +58,7 @@ Une restauration, elle, garde la priorité normale : un site attend.
 | DNS | Connexion Cloudflare avec le compte de chaque client (jeton d'API vérifié, chiffré, jamais réaffiché) : zones, enregistrements (A, AAAA, CNAME, MX, TXT, CAA, SRV, NS, proxy Cloudflare), « pointer ce site vers le serveur », options de sécurité par zone (chiffrement complet ou strict, HTTPS forcé, TLS minimal, niveau de sécurité dont le mode « sous attaque », contrôle du navigateur), vidage du cache. Ou DNS faisant autorité sur le serveur (PowerDNS, option `--with-dns`) pour ceux qui ne veulent pas de Cloudflare |
 | Modules | Services séparés (n'importe quel langage) installés par le super-admin depuis leur adresse : événements signés, contrôles avant création de site, déploiement ou écriture de fichier (refus possible ; mode d'échec « laisser passer » ou « refuser »), compte de service pour l'API, lien vers leurs écrans. Exemple fourni : `modules/upload-guard` (refuse les portes dérobées PHP). Voir `modules/README.md` |
 | Navigation | Recherche rapide Ctrl+K / ⌘K (sites, environnements, domaines, clients, pages ; sans accents, au clavier), interface adaptée au téléphone, mises à jour en direct |
-| IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation |
+| IA | « Expliquer cette erreur » sur un déploiement échoué (données masquées), suggestion appliquée uniquement après confirmation. Serveur MCP pour les agents IA (`/api/mcp`, jeton d'API) : outils de lecture et trois actions (déployer, redémarrer ou arrêter, sauvegarder) déclarées destructrices quand elles le sont ; texte écrit par des tiers (journaux, commits, extensions, noms choisis par les clients) renvoyé entre balises `<donnees_non_fiables>` à nonce, pour que l'agent ne le prenne pas pour des consignes ; secrets masqués dans chaque réponse ; sessions liées au jeton ; chaque appel journalisé, accepté ou refusé, avec ses arguments masqués, la session et le nom déclaré du client d'IA ; coupure immédiate avec `AI_ACCESS=off` |
 
 ## Édition libre et module Hébergeurs
 
@@ -67,7 +69,7 @@ Le **module Hébergeurs** est un module privé, payant, pensé pour les sociét�
 - **marque blanche** : nom, logo, couleur, contact du support et noms d'hôte du panneau, pour la plateforme ou par revendeur, appliqués à l'interface, à la page de connexion et aux e-mails ;
 - **provisionnement depuis la facturation** : API `/api/provisioning/…` (création idempotente, suspension, résiliation douce, changement de forfait, relevé d'usage, liens de connexion directe à usage unique) et module serveur WHMCS.
 
-Sans le module, ces écrans et ces routes n'existent pas : le panneau affiche la marque GSM par défaut et fonctionne normalement.
+Sans le module, ces écrans et ces routes n'existent pas : le panneau affiche la marque Navirack par défaut et fonctionne normalement.
 
 **Chargement.** Au démarrage, le panneau cherche le module dans `GSM_PRO_DIR` (par défaut `/opt/gsm-pro`, monté en lecture seule). Il ne le charge que si une licence valide de la même édition est installée ; le module s'enregistre alors dans le processus du panneau par une interface stable et documentée (`apps/api/src/extensions/types.ts` côté API, `apps/web/src/extension-host.ts` côté interface). Les pages du module ne font pas partie de l'interface libre : le navigateur les charge à la demande depuis le panneau lui-même (`/api/extensions/…`, même origine, sans `eval`).
 
@@ -87,7 +89,7 @@ deploy/    Point d'entrée du conteneur, exemples SFTPGo et ContainerSSH
 Le panneau dialogue avec deux abstractions :
 
 - **Orchestrateur** (`ORCHESTRATOR=native|kubernetes|coolify|fake`) : crée, déploie, démarre et arrête les sites.
-  - `native` (par défaut à l'installation) : GSM pilote Docker lui-même sur chaque serveur, par son agent (voir « Moteur natif » ci-dessous). Aucune dépendance à Coolify.
+  - `native` (par défaut à l'installation) : Navirack pilote Docker lui-même sur chaque serveur, par son agent (voir « Moteur natif » ci-dessous). Aucune dépendance à Coolify.
   - `kubernetes` (moteur pris en charge n°2) : les sites tournent dans un cluster Kubernetes, un espace de noms par client (voir « Kubernetes (support n°2) »). Pour les hébergeurs qui exploitent déjà un cluster.
   - `coolify` : **connecteur optionnel**, les sites deviennent des applications Coolify (API Coolify).
   - `fake` : simulation (développement, tests, démonstration).
@@ -126,7 +128,7 @@ Le moteur natif (`apps/api/src/orchestrator-native.ts`, `agent/engine.go`) rempl
 - **Retour arrière** : vers l'une des 3 dernières images gardées (`AGENT_KEEP_IMAGES`), avec les mêmes réglages ; les plus anciennes sont supprimées.
 - **Bases en un clic** (Redis/Valkey, PostgreSQL) : conteneurs `gsmdb-<type>-<site>` sur le réseau privé de l'environnement (`gsm_net_<site>`), sans port publié ; mot de passe passé par fichier `0600`. Arrêtées et redémarrées avec le site.
 - **Réseaux** : `gsm_net_<site>` (privé : le site, ses bases, ses sessions SFTP/terminal) et `gsm-edge` (le proxy, les sites et la MariaDB partagée). Le réseau `gsm` du panneau et de sa base PostgreSQL n'est jamais rejoint par un site.
-- **Proxy GSM** `gsm-proxy` (Traefik v3, environ 50 Mo) : ports 80/443, certificats Let's Encrypt (défi HTTP-01), fournisseur Docker limité aux conteneurs `gsm.managed=true` du réseau `gsm-edge`, fournisseur de fichiers pour le pare-feu partagé `gsm-waf@file`, l'adresse du panneau et les **routes des sites** : l'agent écrit un fichier `site-<environnement>.yml` par environnement (routeurs HTTP/HTTPS et middlewares des règles web) dans `$GSM_DATA/proxy/dynamic`, que Traefik relit seul. Ajouter ou retirer un domaine ou un sous-domaine, ou changer une règle web, réécrit ce fichier uniquement : le conteneur continue de tourner, aucune image n'est reconstruite (besoin des sites SaaS). Le conteneur ne garde que son service Traefik (la bascule sans coupure des déploiements est inchangée) et un routeur inactif (`ClientIP(0.0.0.0/32)`) qui empêche Traefik de créer un routeur par défaut sans les middlewares. Un conteneur créé avant cette version passe aux routes en fichier à son prochain déploiement (le premier changement de domaine le redéploie une fois). Avec le proxy de Coolify (interconnexion), les routes restent dans les étiquettes et un changement de domaine redéploie le site. Système de fichiers en lecture seule, socket Docker en lecture seule, aucune capacité sauf l'écoute sur 80/443.
+- **Proxy Navirack** `gsm-proxy` (Traefik v3, environ 50 Mo) : ports 80/443, certificats Let's Encrypt (défi HTTP-01), fournisseur Docker limité aux conteneurs `gsm.managed=true` du réseau `gsm-edge`, fournisseur de fichiers pour le pare-feu partagé `gsm-waf@file`, l'adresse du panneau et les **routes des sites** : l'agent écrit un fichier `site-<environnement>.yml` par environnement (routeurs HTTP/HTTPS et middlewares des règles web) dans `$GSM_DATA/proxy/dynamic`, que Traefik relit seul. Ajouter ou retirer un domaine ou un sous-domaine, ou changer une règle web, réécrit ce fichier uniquement : le conteneur continue de tourner, aucune image n'est reconstruite (besoin des sites SaaS). Le conteneur ne garde que son service Traefik (la bascule sans coupure des déploiements est inchangée) et un routeur inactif (`ClientIP(0.0.0.0/32)`) qui empêche Traefik de créer un routeur par défaut sans les middlewares. Un conteneur créé avant cette version passe aux routes en fichier à son prochain déploiement (le premier changement de domaine le redéploie une fois). Avec le proxy de Coolify (interconnexion), les routes restent dans les étiquettes et un changement de domaine redéploie le site. Système de fichiers en lecture seule, socket Docker en lecture seule, aucune capacité sauf l'écoute sur 80/443.
 - **Interconnexion avec Coolify** : si le proxy de Coolify tient déjà 80/443 sur le serveur, `gsm-proxy` n'est pas démarré ; les sites rejoignent aussi le réseau `coolify` et le Traefik de Coolify les route par leurs étiquettes (entrées `http`/`https`, résolveur `letsencrypt` [P-1]). Rien n'est modifié dans Coolify. Le choix est fait par `install.sh`, noté dans `install.json` et dans `agent.env` (`AGENT_PROXY_MODE=gsm|coolify|none`).
 - **Isolement** : le moteur ne touche qu'aux conteneurs, volumes et réseaux étiquetés `gsm.managed=true` pour l'environnement concerné. Un conteneur du même nom créé par quelqu'un d'autre (Coolify, l'hôte) est refusé par l'agent, et le panneau refuse toute référence qu'il n'a pas enregistrée (`apps/api/src/orchestrator-guard.ts`).
 - **Mise en veille automatique** : le réglage `sleep_after_min` est enregistré (étiquette `gsm.sleep-after-min`) mais aucun moteur ne met encore un site en veille ni ne le réveille à la première visite ; l'arrêt et le démarrage manuels fonctionnent. À faire : un réveil à la demande léger dans le proxy (de type Sablier), sans processus par site.
@@ -143,11 +145,11 @@ npm run build
 
 ## Kubernetes (support n°2)
 
-Docker (moteur natif) reste le moteur par défaut. Kubernetes est le deuxième moteur pris en charge, pour les hébergeurs qui exploitent un cluster ; Podman viendra ensuite. Code : `apps/api/src/orchestrator-kubernetes.ts`, `apps/api/src/k8s/` ; manifestes : `deploy/kubernetes/`. GSM parle directement à l'API du cluster (HTTPS, sans bibliothèque cliente ni `kubectl`) et reste indépendant de Coolify. **[P-1] Tout ce qui suit est testé contre une API Kubernetes simulée, pas encore sur un vrai cluster.**
+Docker (moteur natif) reste le moteur par défaut. Kubernetes est le deuxième moteur pris en charge, pour les hébergeurs qui exploitent un cluster ; Podman viendra ensuite. Code : `apps/api/src/orchestrator-kubernetes.ts`, `apps/api/src/k8s/` ; manifestes : `deploy/kubernetes/`. Navirack parle directement à l'API du cluster (HTTPS, sans bibliothèque cliente ni `kubectl`) et reste indépendant de Coolify. **[P-1] Tout ce qui suit est testé contre une API Kubernetes simulée, pas encore sur un vrai cluster.**
 
 **Correspondance**
 
-| GSM | Kubernetes |
+| Navirack | Kubernetes |
 |---|---|
 | Client | Espace de noms `gsm-<client>` (étiquette `gsm.managed=true`, Pod Security `baseline` imposé, `restricted` signalé), `ResourceQuota` `gsm-quota` (`K8S_QUOTA_*`, aucun `LoadBalancer` ni `NodePort`), `LimitRange` `gsm-limits`, `NetworkPolicy` `gsm-default-deny`, `RoleBinding` `gsm-panel` |
 | Environnement | `Deployment` `gsm-<site>` (1 réplique), `Service`, `Ingress` (classe `K8S_INGRESS_CLASS`, certificat par cert-manager si `K8S_TLS_ISSUER`), `PersistentVolumeClaim` `gsm-<site>-data` (`K8S_STORAGE_CLASS`, `K8S_VOLUME_SIZE_GB`), `Secret` des variables, deux `NetworkPolicy` |
@@ -163,7 +165,7 @@ Tout objet créé porte `gsm.managed=true` et `gsm.env=<site>` (les noms trop lo
 **Constructions** : Kubernetes n'exécute que des images d'un registre. Chaque déploiement lance un `Job` dans l'espace `gsm-build` : récupération Git (`git fetch --depth 1`, adresse dans un `Secret` du Job, jamais lue en retour par le panneau), contexte (Dockerfile et fichiers générés, mêmes règles que le moteur natif), puis **BuildKit rootless** (`buildctl-daemonless.sh`) qui pousse `K8S_REGISTRY/<site>:<travail>` avec les identifiants du `Secret` `gsm-registry-push`. Le `Deployment` n'est mis à jour qu'une fois l'image poussée ; la nouvelle version démarre à côté de l'ancienne (`maxSurge 1`, `maxUnavailable 0`) et ne reçoit le trafic qu'une fois prête. Si elle ne démarre pas (image introuvable, plantages répétés, délai dépassé), l'image et les variables précédentes sont remises.
 - *Pourquoi BuildKit rootless et pas Kaniko* : Kaniko a été archivé par Google en juin 2025 (il ne survit que par des reprises de la communauté) et s'exécute en root dans son conteneur ; BuildKit est le constructeur de Docker (mêmes Dockerfile et même comportement que le moteur natif), activement maintenu, et tourne en uid 1000 sans privilège. Contrepartie : il demande des profils seccomp et AppArmor non confinés, d'où l'espace `gsm-build` dédié (Pod Security `privileged`, aucun site, aucun trafic entrant, quota propre).
 - *Règle P0 (une construction ne ralentit jamais un site)* : classe de priorité `gsm-build-low` (sous tous les pods, ne déloge jamais personne), petites demandes processeur (donc faible poids en cas de contention) et limites dures (`K8S_BUILD_CPU`, `K8S_BUILD_MEMORY_MB`), quota de `gsm-build`, durée maximale 45 min, nœuds dédiés possibles (`K8S_BUILD_NODE_SELECTOR`, `K8S_BUILD_TOLERATIONS`). Les sites ont la priorité `gsm-site`. Une construction qui attend des ressources l'indique dans le journal.
-- *Retour arrière* : le `Deployment` repointe vers l'une des `K8S_KEEP_IMAGES` dernières images (liste gardée dans son annotation `gsm.images`), avec les variables actuelles. Les anciennes étiquettes ne sont pas effacées du registre par GSM : régler une rétention dans le registre (par exemple « tag retention » de Harbor).
+- *Retour arrière* : le `Deployment` repointe vers l'une des `K8S_KEEP_IMAGES` dernières images (liste gardée dans son annotation `gsm.images`), avec les variables actuelles. Les anciennes étiquettes ne sont pas effacées du registre par Navirack : régler une rétention dans le registre (par exemple « tag retention » de Harbor).
 - Dépôts Git : seules les adresses `https://` (jeton éventuel dans l'adresse) sont acceptées par ce moteur.
 
 **Démarrer, arrêter, mettre en veille** : arrêter met le `Deployment` et les bases de l'environnement à 0 réplique (aucun processeur ni mémoire consommé, volumes gardés) ; démarrer les remet à 1. C'est donc aussi la mise en veille, sans rien de plus. Le réveil automatique à la première visite n'est pas fait (il faudrait un composant du type KEDA HTTP ou Sablier devant le contrôleur d'entrée) ; `sleep_after_min` est seulement noté en annotation. Redémarrer pose l'annotation de `kubectl rollout restart` : les pods sont remplacés un par un. L'état vient des conditions du `Deployment` (`Available`, `Progressing`). Supprimer retire uniquement les objets `gsm.managed=true` de cet environnement (volumes compris) ; l'espace du client n'est jamais supprimé.
@@ -181,14 +183,14 @@ Tout objet créé porte `gsm.managed=true` et `gsm.env=<site>` (les noms trop lo
 | Règles web (redirections, en-têtes, protection par mot de passe) | Les étiquettes Traefik du moteur natif ne s'appliquent pas à un `Ingress` ; à traduire en `Middleware` de Traefik (CRD) |
 | Transfert d'un site vers un autre client, plusieurs clusters | Non pris en charge : un site transféré est redéployé dans l'espace du nouveau client, les objets de l'ancien espace restent à supprimer ; un seul cluster par panneau (les serveurs secondaires restent des hôtes Docker) |
 
-**Isolement** : (1) le panneau refuse toute référence qui n'a pas la forme du moteur Kubernetes ou qu'il n'a pas enregistrée, et tout espace de noms qui n'est pas celui d'un de ses clients (`orchestrator-guard.ts`) ; (2) le moteur refuse d'agir dans un espace sans `gsm.managed=true` et de modifier ou supprimer un objet sans `gsm.managed=true` et l'étiquette `gsm.env` de l'environnement (un objet du même nom créé par quelqu'un d'autre n'est pas touché) ; (3) les droits du compte de service (`deploy/kubernetes/rbac.yaml`) : `gsm-controller` au niveau du cluster ne permet que de créer et étiqueter des espaces et d'y lier `gsm-tenant` ; `gsm-tenant` (lié par GSM dans chaque espace client) couvre exactement les objets d'un environnement ; `gsm-builder` dans `gsm-build` ; (4) une `ValidatingAdmissionPolicy` (`deploy/kubernetes/admission.yaml`, Kubernetes 1.30+) fait refuser par l'API elle-même toute écriture du panneau hors des espaces `gsm.managed=true` et toute création d'espace qui ne s'appelle pas `gsm-*`.
+**Isolement** : (1) le panneau refuse toute référence qui n'a pas la forme du moteur Kubernetes ou qu'il n'a pas enregistrée, et tout espace de noms qui n'est pas celui d'un de ses clients (`orchestrator-guard.ts`) ; (2) le moteur refuse d'agir dans un espace sans `gsm.managed=true` et de modifier ou supprimer un objet sans `gsm.managed=true` et l'étiquette `gsm.env` de l'environnement (un objet du même nom créé par quelqu'un d'autre n'est pas touché) ; (3) les droits du compte de service (`deploy/kubernetes/rbac.yaml`) : `gsm-controller` au niveau du cluster ne permet que de créer et étiqueter des espaces et d'y lier `gsm-tenant` ; `gsm-tenant` (lié par Navirack dans chaque espace client) couvre exactement les objets d'un environnement ; `gsm-builder` dans `gsm-build` ; (4) une `ValidatingAdmissionPolicy` (`deploy/kubernetes/admission.yaml`, Kubernetes 1.30+) fait refuser par l'API elle-même toute écriture du panneau hors des espaces `gsm.managed=true` et toute création d'espace qui ne s'appelle pas `gsm-*`.
 
 **Secrets** : le jeton du compte de service et le certificat d'autorité sont lus dans des fichiers (`K8S_TOKEN_FILE`, `K8S_CA_FILE`, ou le jeton monté dans le pod, relu chaque minute car il tourne), jamais sur une ligne de commande, jamais journalisés, et masqués dans tous les messages d'erreur, comme les valeurs des variables et les adresses Git avec identifiants. Les variables d'environnement vont dans un `Secret` par version (celui de la version précédente est gardé pour le retour automatique), jamais dans le `Deployment`, le `Job` ou son `ConfigMap`.
 
 **Installation**
 
 - *Panneau dans le cluster* (sans Helm) : `kubectl apply -f deploy/kubernetes/build.yaml -f deploy/kubernetes/rbac.yaml -f deploy/kubernetes/admission.yaml`, créer le secret de poussée (`kubectl -n gsm-build create secret docker-registry gsm-registry-push …`), compléter les `CHANGE-ME` de `deploy/kubernetes/panel.yaml` (image, domaine, `K8S_REGISTRY`, mots de passe) puis `kubectl apply -f deploy/kubernetes/panel.yaml`. Le panneau utilise le jeton monté de `gsm/gsm-panel`.
-- *Panneau hors du cluster* (sur un serveur GSM classique) : appliquer les mêmes `build.yaml`, `rbac.yaml`, `admission.yaml`, créer un jeton pour `gsm/gsm-panel` (`kubectl -n gsm create token gsm-panel --duration=…` ou un `Secret` de type `kubernetes.io/service-account-token`), l'écrire dans un fichier lisible du seul panneau, et régler `ORCHESTRATOR=kubernetes`, `K8S_API_URL`, `K8S_TOKEN_FILE`, `K8S_CA_FILE`.
+- *Panneau hors du cluster* (sur un serveur Navirack classique) : appliquer les mêmes `build.yaml`, `rbac.yaml`, `admission.yaml`, créer un jeton pour `gsm/gsm-panel` (`kubectl -n gsm create token gsm-panel --duration=…` ou un `Secret` de type `kubernetes.io/service-account-token`), l'écrire dans un fichier lisible du seul panneau, et régler `ORCHESTRATOR=kubernetes`, `K8S_API_URL`, `K8S_TOKEN_FILE`, `K8S_CA_FILE`.
 - Prérequis du cluster : un contrôleur d'entrée (Traefik par défaut), cert-manager pour les certificats, une classe de stockage, un CNI qui applique les `NetworkPolicy`, metrics-server (facultatif), un registre joignable par les nœuds.
 
 | Variable | Rôle | Défaut |
@@ -219,7 +221,7 @@ Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans C
 git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
 sudo sh deploy/install.sh --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090  --acme-email moi@exemple.ci  --install-docker  --security-updates
-#           --no-proxy  (pas de proxy GSM sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
+#           --no-proxy  (pas de proxy Navirack sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
 #           --engine coolify --coolify-url http://<ip>:8000 --coolify-token <jeton>   (connecteur Coolify optionnel)
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 #           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
@@ -229,13 +231,13 @@ sudo sh deploy/install.sh --admin-email moi@exemple.ci
 
 - **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
 - **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/gsm_deploy`, puis `gh repo deploy-key add gsm_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
-- **Moteur** : natif par défaut (Docker piloté par GSM, sans Coolify). Le proxy GSM (`gsm-proxy`) est démarré si les ports 80/443 sont libres ; si le proxy de Coolify les tient, interconnexion (voir « Moteur natif ») ; si un autre programme les tient, les sites tournent sans être publiés (`gsm proxy start` une fois les ports libérés).
+- **Moteur** : natif par défaut (Docker piloté par Navirack, sans Coolify). Le proxy Navirack (`gsm-proxy`) est démarré si les ports 80/443 sont libres ; si le proxy de Coolify les tient, interconnexion (voir « Moteur natif ») ; si un autre programme les tient, les sites tournent sans être publiés (`gsm proxy start` une fois les ports libérés).
 - **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Linux et Docker requis).
 - **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
 - **DNS du serveur** (option) : `--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci` ajoute PowerDNS, publié sur le port 53 de l'adresse publique seulement (`--dns-ip`, détectée sinon). Les deux noms doivent pointer vers ce serveur (enregistrements « glue » chez le registraire). Sans cette option, la page DNS propose Cloudflare seulement.
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé. L'export, l'import, le répondeur et les filtres passent par un compte maître Stalwart (`STALWART_MASTER_USER`, mot de passe `STALWART_MASTER_PASSWORD` généré dans `secrets.env`) : le panneau n'a jamais besoin du mot de passe des boîtes.
 - **Webmail** (option, avec `--with-mail`) : `--with-webmail` ajoute SnappyMail sur `webmail.<mail-hostname>` via le proxy de Coolify (ou sur `127.0.0.1:8092` pour un autre proxy) et affiche le lien « Webmail » dans la page des boîtes. Choix de SnappyMail plutôt que Roundcube : il ne parle qu'IMAP/SMTP, n'a besoin d'aucune base de données (réglages en fichiers) et occupe environ 50 Mo au repos ; Roundcube demande une base (au minimum SQLite) et plus de mémoire. Démarré seulement avec cette option (profil Compose `webmail`).
-- **À côté de Coolify** : projet, réseaux et ports séparés (8000 jamais utilisé ; 80/443 laissés au proxy de Coolify s'il les tient). Avec `--domain`, le panneau est publié par le proxy qui sert les sites (GSM ou Coolify) et n'ouvre aucun port public.
+- **À côté de Coolify** : projet, réseaux et ports séparés (8000 jamais utilisé ; 80/443 laissés au proxy de Coolify s'il les tient). Avec `--domain`, le panneau est publié par le proxy qui sert les sites (Navirack ou Coolify) et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
 - **Coolify : connecteur optionnel**. Pour déployer les sites par Coolify plutôt que par le moteur natif : `--engine coolify --coolify-url … --coolify-token …` (ou, après coup, `ORCHESTRATOR=coolify`, `COOLIFY_URL` et `COOLIFY_TOKEN` dans `/opt/gsm/gsm.env`, puis `gsm restart`). Le panneau ne reste en simulation que si l'agent serveur ne tourne pas (ou avec `ORCHESTRATOR=fake` d'une installation antérieure : passez `ORCHESTRATOR=native`).
 
@@ -259,13 +261,13 @@ gsm uninstall         # retire le panneau, CONSERVE les données (confirmation o
 gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
                       # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
 gsm doctor            # Docker, moteur, proxy, mémoire, disque
-gsm proxy status      # proxy GSM des sites (start | restart | stop)
+gsm proxy status      # proxy Navirack des sites (start | restart | stop)
 gsm licence status    # licence du module Hébergeurs : état, serveurs utilisés / autorisés, échéance
 gsm licence install <fichier>      # installe une licence (lue par le panneau sur l'entrée standard), puis redémarre le panneau
 gsm pro install <archive>          # ajoute ou met à jour le module Hébergeurs ; gsm pro remove pour le retirer
 ```
 
-Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy GSM part avec les données : les sites ne sont plus publiés.
+Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés.
 
 ### Réinstallation et reprise
 
@@ -277,7 +279,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : installation, moteur natif et proxy GSM, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 
@@ -302,7 +304,7 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `COOLIFY_URL`, `COOLIFY_TOKEN` | Instance Coolify et jeton d'API (connecteur Coolify) | — |
 | `COOLIFY_SERVER_UUID`, `COOLIFY_DESTINATION_UUID` | Serveur et réseau cibles des applications | — |
 | `SMTP_URL` | Ex. `smtps://user:pass@smtp.exemple.ci:465` ; sans valeur, les e-mails sont écrits dans le journal | — |
-| `MAIL_FROM` | Expéditeur des e-mails système | `GSM <notif@localhost>` |
+| `MAIL_FROM` | Expéditeur des e-mails système | `Navirack <notif@localhost>` |
 | `SSH_HOST`, `SFTP_HOST` | Noms d'hôte affichés aux clients | `ssh.localhost`, `sftp.localhost` |
 | `REQUIRE_STAFF_2FA` | 2FA (TOTP ou clé d'accès) obligatoire pour le personnel | `true` en production |
 | `AUTH_EMAIL_CODE` | `on` / `off` : connexion par code envoyé par e-mail | `on` |
@@ -312,6 +314,9 @@ En production, le panneau **refuse de démarrer** si `APP_KEY` (32 caractères m
 | `GSM_LICENCE_FILE` | Fichier de licence installé au démarrage s'il diffère de celui enregistré (déploiement comme ressource Coolify) | — |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Premier super-administrateur (créé une seule fois) | — |
 | `ANTHROPIC_API_KEY`, `AI_MODEL` | Active l'assistant d'explication des erreurs | désactivé, `claude-sonnet-5-5` |
+| `AI_ACCESS` | `off` ferme le serveur MCP des agents IA (réponse 503), sans toucher aux sites ni au reste de l'API | `on` |
+| `TOKEN_READS_PER_MINUTE`, `TOKEN_WRITES_PER_HOUR` | Limites par jeton d'API (requêtes, modifications) | `120`, `60` |
+| `TOKEN_FAILURES_MAX` | Refus (403/404) en 5 minutes avant suspension d'un jeton | `20` |
 | `WORDFENCE_API_KEY` | Active la synchronisation de la base de vulnérabilités | désactivé |
 | `DNS_TARGET` | IP (ou nom) vers laquelle les clients font pointer leurs domaines ; sert à la vérification DNS | — |
 | `MAIL_GATEWAY_HOST`, `MAIL_GATEWAY_PORT` | Passerelle SMTP vue par les sites | `smtp-relay`, `587` |
@@ -334,7 +339,7 @@ Réglages du moteur natif dans `agent.env` (écrits par `install.sh` sur chaque 
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `AGENT_PROXY_MODE` | `gsm` (proxy GSM), `coolify` (interconnexion avec le proxy de Coolify) ou `none` | `gsm` |
+| `AGENT_PROXY_MODE` | `gsm` (proxy Navirack), `coolify` (interconnexion avec le proxy de Coolify) ou `none` | `gsm` |
 | `AGENT_EDGE_NETWORK` | Réseau partagé par le proxy, les sites et la MariaDB | `gsm-edge` |
 | `AGENT_PROXY_ENTRY_HTTP`, `AGENT_PROXY_ENTRY_HTTPS`, `AGENT_PROXY_CERTRESOLVER` | Noms des entrées et du résolveur de certificats du proxy | `web`, `websecure`, `gsmle` ; `http`, `https`, `letsencrypt` en interconnexion [P-1] |
 | `AGENT_PROXY_ROUTES_DIR` | Dossier surveillé par le proxy GSM où l'agent écrit les routes des sites (domaines à chaud) ; absent : routes dans les étiquettes | `$GSM_DATA/proxy/dynamic` |
@@ -353,6 +358,13 @@ Le panneau est la seule source de vérité : à chaque connexion, la passerelle 
 ### Webhooks Git
 
 Pour un environnement en mode Git, l'onglet « Vue d'ensemble » affiche l'URL et le secret du webhook. Fournisseurs reconnus : GitHub (signature HMAC SHA-256), Gitea/Forgejo, GitLab (jeton). Seuls les push sur la branche suivie déclenchent un déploiement.
+
+## Thèmes et mode sombre
+
+Chaque utilisateur choisit le mode clair, le mode sombre ou celui de son système. Il peut aussi choisir un des thèmes
+installés par un superadministrateur, dans Administration → Thèmes. Un thème est un fichier JSON de 15 couleurs,
+vérifié à l'import : chaque texte doit atteindre un contraste de 4,5:1 sur ses fonds. Le format, les exemples et le
+vérificateur se trouvent dans [`themes/`](themes/README.md).
 
 ## Ajouter une technologie
 
@@ -374,7 +386,7 @@ Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Co
    - l'image `wordpress:cli` (`AGENT_WPCLI_IMAGE`) ;
    - l'accès des sites à la MariaDB partagée (réseau) ;
    - la construction de l'étape Go de l'image (`golang:1.24-alpine`).
-3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy GSM ou celui de Coolify : non implémentée, ni avec le moteur natif ni avec Coolify (voir « Moteur natif »).
+3. **Mise en veille à la demande** (Sablier ou équivalent) avec le proxy Navirack ou celui de Coolify : non implémentée, ni avec le moteur natif ni avec Coolify (voir « Moteur natif »).
 4. **WAF et prévention d'intrusion** : CrowdSec sur l'hôte lisant les logs Traefik et SSH, lecture et levée des blocages par l'agent (`cscli decisions list -o json`, `cscli decisions delete --id`).
 5. **Quotas disque** par environnement.
 6. **Passerelle SMTP** (Postfix ou Stalwart) appelant `/hooks/mail/auth` et `/hooks/mail/policy` pour chaque message, relais vers le fournisseur d'envoi, blocage des sorties 25/465/587 des conteneurs.
@@ -391,7 +403,7 @@ Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Co
 17. **Construction de l'image Docker** : validée par la CI (`.github/workflows/ci.yml`). Elle n'a pas pu être testée dans l'environnement de développement (registre Docker inaccessible).
 18. **DNS** : appels Cloudflare (zones, enregistrements, réglages `PATCH /zones/{id}/settings/{réglage}` vérifiés sur la documentation officielle le 29/11/2026) à essayer avec un vrai jeton ; PowerDNS : nom de l'image, variable `PDNS_AUTH_API_KEY`, publication du port 53 à côté d'un résolveur local.
 19. **Import cPanel** : extraction et détection testées sur des archives construites ici ; à valider sur une vraie sauvegarde complète cPanel (arborescence `homedir/`, `mysql/`).
-21. **Pare-feu applicatif** : déclaration du plugin CrowdSec dans le proxy de Coolify (étape manuelle, GSM ne modifie pas Coolify), LAPI et AppSec joignables depuis le proxy, latence ajoutée par requête à mesurer.
+21. **Pare-feu applicatif** : déclaration du plugin CrowdSec dans le proxy de Coolify (étape manuelle, Navirack ne modifie pas Coolify), LAPI et AppSec joignables depuis le proxy, latence ajoutée par requête à mesurer.
 20. **Modules** : appels du panneau vers un module sur le réseau `gsm` (nom du conteneur comme adresse).
 21. **Compte maître Stalwart** (export, import, Sieve) : connexion IMAP et HTTP avec l'identifiant composé `<boîte>%<compte maître>` et le mot de passe du compte maître (documentation Stalwart « impersonation » : permissions `impersonate` et `authenticate`, pas de double authentification ni de mot de passe d'application sur le compte maître, boîte cible non suspendue). À vérifier sur la version déployée avec l'annuaire SQL du panneau, y compris pour une boîte qui ne s'est jamais connectée, et la manière de donner la permission au compte maître ; certificat IMAP vu depuis le conteneur du panneau (`STALWART_IMAP_HOST` + nom `MAIL_HOSTNAME`). Code : `apps/api/src/mailserver.ts`, `apps/api/src/lib/mailstore.ts` (imapflow).
 22. **Scripts Sieve** (répondeur, filtres, antispam) : envoi par JMAP for Sieve (RFC 9661 : téléversement du script puis `SieveScript/set` avec activation) sur l'API HTTP de Stalwart (`STALWART_URL`), un seul script `gsm-panel` actif par boîte ; l'objet `VacationResponse` de Stalwart n'est pas utilisé car il remplacerait le script actif. À vérifier : URL de session `/.well-known/jmap` sur le port d'administration, extensions acceptées (`vacation`, `date`, `relational`, `mailbox`, `copy`), limite d'un renvoi par message.

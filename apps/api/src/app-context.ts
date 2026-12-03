@@ -10,6 +10,8 @@ import type { Agent } from './agent.js';
 export interface Ctx {
   db: Db;
   cfg: Config;
+  /** Rate limit and circuit breaker of personal API tokens (services/token-guard.ts). */
+  tokenGuard: import('./services/token-guard.js').TokenGuard;
   bus: EventBus;
   packs: Map<string, Pack>;
   orch: Orchestrator;
