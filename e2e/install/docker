@@ -54,7 +54,7 @@ app_up() {
 app_down() { [ -f "$S/gsm.pid" ] && { kill "$(cat "$S/gsm.pid")" 2>/dev/null || true; sleep 1; rm -f "$S/gsm.pid"; }; return 0; }
 case "$sub" in
   pull) [ -d "$(appdir 2>/dev/null)" ] || { echo "image $GSM_IMAGE:$GSM_VERSION introuvable" >&2; exit 1; } ;;
-  up) pg_up; app_up ;;
+  up) case " $* " in *" --force-recreate "*) app_down ;; esac; pg_up; app_up ;;
   down) app_down; pg_down ;;
   stop) case "${1:-all}" in gsm) app_down ;; postgres) pg_down ;; *) app_down; pg_down ;; esac ;;
   start) case "${1:-all}" in gsm) app_up ;; postgres) pg_up ;; *) pg_up; app_up ;; esac ;;
