@@ -1,5 +1,5 @@
 {
-  "groups": ["Ressources PHP", "Envois", "Erreurs", "Régional", "Sessions", "OPcache", "Sécurité", "Commun"],
+  "groups": ["Ressources PHP", "Envois", "Erreurs", "Régional", "Sessions", "OPcache", "Sécurité", "Serveur web", "Commun"],
   "settings": [
     { "key": "php.memory_limit", "label": "Mémoire maximale par script", "help": "Augmenter si WordPress affiche « Allowed memory size exhausted ».", "type": "size", "default": "256M", "min": "64M", "max": "@plan.php_memory_max", "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
     { "key": "php.max_execution_time", "label": "Durée maximale d'un script (s)", "help": "Augmenter pour les imports ou exports longs.", "type": "number", "default": 60, "min": 10, "max": 600, "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
@@ -21,6 +21,7 @@
     { "key": "php.expose_php", "label": "Annoncer la version de PHP", "type": "boolean", "default": false, "group": "Sécurité", "level": "admin", "apply": "reload", "target": "ini" },
     { "key": "php.disable_functions", "label": "Fonctions désactivées", "type": "text", "default": "exec,passthru,shell_exec,system,proc_open,popen", "group": "Sécurité", "level": "admin", "apply": "reload", "target": "ini" },
     { "key": "php.extensions", "label": "Extensions activées", "type": "multi", "default": "@pack.extensions.default_enabled", "values": "@pack.extensions.installed", "group": "Ressources PHP", "level": "client", "apply": "reload", "target": "ini" },
+    {"key": "web.document_root", "label": "Dossier public (racine web)", "help": "Sous-dossier servi par le serveur web, relatif au code du site (ex. public pour Laravel ou Symfony). Vide = racine du site. Le reste du code (.env, vendor) n'est alors plus accessible depuis le web. Variante Apache.", "type": "text", "default": "", "pattern": "((?!/)(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*)?", "maxLength": 200, "group": "Serveur web", "level": "client", "apply": "redeploy", "target": "build"},
     { "key": "runtime.workers", "label": "Processus PHP", "type": "number", "default": 8, "min": 2, "max": 64, "group": "Commun", "level": "technician", "apply": "restart", "target": "env" }
   ]
 }
