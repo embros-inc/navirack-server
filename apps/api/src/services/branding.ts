@@ -2,7 +2,7 @@ import type { Queryable } from '../db/index.js';
 
 export interface Branding { product_name: string; logo: string | null; primary_color: string | null; support_email: string | null; support_url: string | null; owner: 'default' | 'platform' | 'reseller' }
 
-const DEFAULT: Branding = { product_name: 'GSM', logo: null, primary_color: null, support_email: null, support_url: null, owner: 'default' };
+const DEFAULT: Branding = { product_name: 'Navirack', logo: null, primary_color: null, support_email: null, support_url: null, owner: 'default' };
 type Resolver = (q: Queryable, who: { clientId: number | null; host?: string }) => Promise<Branding | null>;
 let resolver: Resolver | null = null;
 

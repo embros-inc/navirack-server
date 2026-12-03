@@ -60,7 +60,7 @@ export function loadConfig(env = process.env): Config {
     coolifyToken: env.COOLIFY_TOKEN,
     hookSecret: env.HOOK_SECRET ?? 'dev-hook-secret',
     publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
-    mailFrom: env.MAIL_FROM ?? 'GSM <notif@localhost>',
+    mailFrom: env.MAIL_FROM ?? 'Navirack <notif@localhost>',
     smtpUrl: env.SMTP_URL,
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
     sftpHost: env.SFTP_HOST ?? 'sftp.localhost',

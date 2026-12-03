@@ -1,0 +1,14 @@
+{
+  "$schema": "../navirack-theme.schema.json",
+  "navirack": 1,
+  "name": "Carène",
+  "author": "Navirack",
+  "version": "1.0.0",
+  "description": "Béton du port, coque rouge, conteneur orange. Mode clair seulement.",
+  "light": {
+    "bg": "#EEF0EE", "surface": "#FFFFFF", "line": "#D5D9D5", "ink": "#1E2321", "ink-muted": "#565E5A",
+    "shell": "#6E1F1A", "shell-ink": "#FFFFFF", "shell-muted": "#E8BDB8",
+    "accent": "#F59A12", "accent-ink": "#1E2321", "accent-text": "#8F4E00",
+    "ok": "#077561"
+  }
+}

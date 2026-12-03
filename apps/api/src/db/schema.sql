@@ -928,3 +928,21 @@ CREATE TABLE IF NOT EXISTS mail_export_files (
   deleted_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS mail_export_files_job ON mail_export_files (job_id);
+-- Colour themes (themes/SPEC.md): installed by a superadmin, chosen by each user with a light, dark or system mode.
+CREATE TABLE IF NOT EXISTS themes (
+  id          SERIAL PRIMARY KEY,
+  slug        TEXT NOT NULL UNIQUE,
+  name        TEXT NOT NULL,
+  author      TEXT,
+  version     TEXT,
+  description TEXT,
+  source      JSONB NOT NULL,
+  palettes    JSONB NOT NULL,
+  is_default  BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS themes_one_default ON themes ((true)) WHERE is_default;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_mode TEXT CHECK (ui_mode IN ('light','dark','system'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_theme TEXT;

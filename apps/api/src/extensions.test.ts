@@ -129,7 +129,7 @@ describe('chargeur de modules', () => {
     const t = await start({ dir: null });
     expect((await t.call('GET', '/api/extensions')).body).toEqual({ extensions: [], licence: { state: 'none', message: null, module_present: false } });
     expect((await t.call('GET', '/api/licence')).body).toMatchObject({ state: 'none', module: { present: false, loaded: false }, restart_required: false });
-    expect((await t.call('GET', '/api/branding')).body.product_name).toBe('GSM');
+    expect((await t.call('GET', '/api/branding')).body.product_name).toBe('Navirack');
     expect((await t.call('GET', '/api/reseller')).status).toBe(404);
     expect((await t.call('POST', '/api/provisioning/accounts', {})).status).toBe(404);
     expect((await t.call('GET', '/api/branding/platform')).status).toBe(404);
@@ -173,7 +173,7 @@ describe('chargeur de modules', () => {
     expect(await mailFooter(t.ctx.db, 'admin@gsm.test')).toContain('Plateforme démo');
     await t.close();
     // The hook is removed with the app that installed it.
-    expect(await mailFooter({ query: async () => ({ rows: [] }) }, 'x@y.test')).toContain('GSM');
+    expect(await mailFooter({ query: async () => ({ rows: [] }) }, 'x@y.test')).toContain('Navirack');
   });
 
   it('licence d\'une autre édition : module non chargé', async () => {
