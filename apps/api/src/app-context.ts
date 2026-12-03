@@ -24,6 +24,8 @@ export interface Ctx {
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   /** Certificate served by a server for a name (Cloudflare Full strict check; tests inject a fake). */
   originProbe?: import('./routes/certs.js').OriginProbe;
+  /** ACME (Let's Encrypt over DNS-01): directory, contact, and the HTTP client and delays (tests inject a fake server). */
+  acme?: { directory?: string; email?: string | null; fetch?: typeof fetch; waitMs?: number; pollMs?: number };
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
   /** SSH gateway reached by the web terminal (ContainerSSH, or the development demo gateway). */
