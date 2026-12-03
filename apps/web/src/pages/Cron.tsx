@@ -125,7 +125,7 @@ function RunsModal({ job, onClose }: { job: any; onClose: () => void }) {
                 <span>{fmtDate(r.started_at)} <span className="text-xs text-stone-500">{r.trigger === 'manual' ? '· manuelle' : ''}{r.exit_code != null && r.exit_code !== 0 ? ` · code ${r.exit_code}` : ''}</span></span>
                 <Status task value={r.status} />
               </button>
-              {open === r.id && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-stone-900 p-3 font-mono text-[11px] text-stone-100">{r.output || '(aucune sortie)'}</pre>}
+              {open === r.id && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-code p-3 font-mono text-[11px] text-code-ink">{r.output || '(aucune sortie)'}</pre>}
             </li>
           ))}
         </ul>

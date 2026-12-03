@@ -51,6 +51,7 @@ import { registerServer } from './routes/server.js';
 import { registerTokens } from './routes/tokens.js';
 import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
+import { registerThemes } from './routes/themes.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
@@ -175,6 +176,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServer(app, ctx);
   registerTokens(app, ctx);
   registerAnnouncements(app, ctx);
+  registerThemes(app, ctx);
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);

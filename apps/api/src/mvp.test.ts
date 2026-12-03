@@ -74,6 +74,15 @@ describe('catalogue des runtimes', () => {
     expect(apache.dockerfile).toContain('AllowOverride All');
     expect(apache.dockerfile).toContain('COPY --chown=www-data:www-data . /var/www/html'); // Git mode: the code is in the image
     expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-gsm.ini');
+    expect(apache.dockerfile).toContain('DocumentRoot) /var/www/html$#\\1 /var/www/html#'); // default: the code's root
+    // Laravel preset: only public/ is served (.env and vendor/ out of reach); a path leaving the code is refused.
+    expect(php.presets.laravel.variant).toBe('apache');
+    const laravel = buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'track', pinned_patch: null, settings: php.presets.laravel.settings, env_vars: {} });
+    expect(laravel.dockerfile).toContain('#\\1 /var/www/html/public#');
+    expect(laravel.iniFile!.content).not.toContain('document_root');
+    for (const bad of ['../etc', '/etc', 'public;rm']) {
+      expect(() => buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'track', pinned_patch: null, settings: { 'web.document_root': bad }, env_vars: {} })).toThrow();
+    }
     const node = buildArtifacts(ctx.packs.get('node')!, plan, { runtime_branch: '24', runtime_variant: 'slim', version_policy: 'pin', pinned_patch: '24.20.0', settings: { 'node.package_manager': 'pnpm' }, env_vars: {} });
     expect(node.dockerfile).toContain('FROM node:24.20.0-slim');
     expect(node.dockerfile).toContain('pnpm install --frozen-lockfile');

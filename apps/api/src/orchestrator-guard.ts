@@ -53,7 +53,7 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
       const v = Reflect.get(target, prop, receiver);
       if (typeof v !== 'function') return v;
       switch (prop) {
-        case 'start': case 'stop': case 'restart': case 'status': case 'remove': case 'rollback':
+        case 'start': case 'stop': case 'restart': case 'status': case 'remove': case 'rollback': case 'updateRoutes':
           return async (ref: string, ...rest: unknown[]) => { await resource(ref); return v.call(target, ref, ...rest); };
         case 'removeDatabase':
           return async (ref: string, ...rest: unknown[]) => { await resource(ref, true); return v.call(target, ref, ...rest); };

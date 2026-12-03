@@ -6,6 +6,9 @@ import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../componen
 import { hasFeature, useMe } from '../me';
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
 import { passkeyError } from './Login';
+import { Monitor, Moon, Sun } from 'lucide-react';
+import { ThemePreview } from '../components/ThemePreview';
+import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
   const me = useMe();
@@ -21,7 +24,8 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
     <>
       <PageHeader title="Mon profil" subtitle={`${me.name} · ${me.email}`} />
       {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification (application d'authentification ou clé d'accès) est obligatoire avant de continuer.</p>}
-      <section className="card max-w-xl p-5">
+      {!forced && <AppearanceSection />}
+      <section className={`card max-w-xl p-5 ${forced ? '' : 'mt-4'}`}>
         <h2 className="mb-1 font-semibold">Double authentification</h2>
         {me.totp ? <p className="text-sm text-emerald-700">Active. Un code (ou une clé d'accès) vous est demandé à chaque connexion par mot de passe ou par code e-mail.</p> : !setup ? (
           <>
@@ -199,6 +203,48 @@ function Passkeys() {
           </li>
         ))}</ul>
       ) : <p className="text-sm text-stone-500">Aucune clé d'accès.</p>}
+    </section>
+  );
+}
+
+const MODE_CHOICES: [Mode, string, typeof Sun][] = [['light', 'Clair', Sun], ['dark', 'Sombre', Moon], ['system', 'Système', Monitor]];
+
+/** Mode and theme, saved on the account: they follow the user from one device to another. */
+function AppearanceSection() {
+  const ap = useAppearance();
+  const set = useSetAppearance();
+  const themes = useQuery<ThemeView[]>({ queryKey: ['themes'], queryFn: () => get('/themes') });
+  const mode = ap.data?.mode ?? storedMode();
+  const dark = typeof document !== 'undefined' && document.documentElement.dataset.mode === 'dark';
+  const selected = ap.data?.choice ?? themes.data?.find((t) => t.is_default)?.slug;
+  return (
+    <section className="card max-w-xl p-5" aria-labelledby="appearance">
+      <h2 id="appearance" className="mb-3 font-semibold">Apparence</h2>
+      <div role="radiogroup" aria-label="Mode" className="inline-flex rounded-md border border-line-strong/60 p-0.5">
+        {MODE_CHOICES.map(([m, label, Icon]) => (
+          <button key={m} role="radio" aria-checked={mode === m} onClick={() => set.mutate({ mode: m })}
+            className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1 text-sm transition-colors duration-150 ${mode === m ? 'bg-inverse font-semibold text-on-inverse' : 'text-stone-600 hover:text-stone-900'}`}>
+            <Icon className="h-3.5 w-3.5" />{label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-sm text-stone-500">« Système » suit le réglage clair ou sombre de votre appareil.</p>
+      {themes.data && themes.data.length > 1 && (
+        <>
+          <h3 className="mb-2 mt-5 text-sm font-semibold text-stone-700">Thème</h3>
+          <div role="radiogroup" aria-label="Thème" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {themes.data.map((t) => (
+              <button key={t.slug} role="radio" aria-checked={selected === t.slug} onClick={() => set.mutate({ theme: t.is_default ? null : t.slug })}
+                className={`rounded-lg p-1.5 text-left ring-1 transition-shadow duration-150 ${selected === t.slug ? 'ring-2 ring-brand-600' : 'ring-stone-200 hover:ring-stone-400'}`}>
+                <ThemePreview p={dark ? t.palettes.dark : t.palettes.light} label="" />
+                <span className="mt-1.5 block truncate px-0.5 text-sm font-medium">{t.name}</span>
+                <span className="block px-0.5 text-xs text-stone-500">{t.is_default ? 'Par défaut' : t.author ? `Par ${t.author}` : '\u00a0'}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <ErrorBox error={set.error} />
     </section>
   );
 }

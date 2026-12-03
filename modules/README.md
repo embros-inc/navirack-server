@@ -1,6 +1,6 @@
-# Modules GSM
+# Modules Navirack
 
-Un module est un **service séparé** (n'importe quel langage, en général un conteneur à côté du panneau) qui étend GSM sans toucher à son code. Une panne du module ne fait pas tomber le panneau : seuls ses crochets peuvent être concernés, selon leur mode d'échec.
+Un module est un **service séparé** (n'importe quel langage, en général un conteneur à côté du panneau) qui étend Navirack sans toucher à son code. Une panne du module ne fait pas tomber le panneau : seuls ses crochets peuvent être concernés, selon leur mode d'échec.
 
 ## Ce qu'un module peut faire
 

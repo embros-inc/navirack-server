@@ -1,7 +1,8 @@
 /**
  * Domains (with ownership protection and DNS check) and environment variables (merge updates,
- * system variables protected, values never returned). Changes apply on the next deployment;
- * the caller can ask for an immediate redeploy.
+ * system variables protected, values never returned). Domains and web rules apply live when the engine
+ * routes through GSM's proxy (native engine: no restart, no rebuild); otherwise, like variables, they apply
+ * on the next deployment and the caller can ask for an immediate redeploy.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { promises as dnsp } from 'node:dns';
@@ -50,6 +51,14 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;
 
+  /** Hands the routes to the proxy at once when the engine can (true); false: a redeployment applies them. */
+  const applyLive = async (env: any, domains: string[], rules: WebRules): Promise<boolean> => {
+    if (!env.orchestrator_ref || !ctx.orch.updateRoutes) return false;
+    const wordpress = (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
+    const mw = traefikMiddlewares(env.slug, domains, rules, env.name, { wordpress, wafAvailable: ctx.cfg.wafAvailable });
+    try { return await ctx.orch.updateRoutes(env.orchestrator_ref, env.slug, domains, mw); } catch { return false; } // the redeployment still applies them
+  };
+
   // ---------------------------------------------------------------- domains
   app.get('/api/environments/:id/domains', async (req) => {
     const a = me(req);
@@ -75,8 +84,10 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.domains',
       details: { added: domains.filter((d) => !before.includes(d)), removed: before.filter((d) => !domains.includes(d)) } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
-    const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Domaines modifiés') : null;
-    return { domains, deploymentId };
+    // Live first: adding a customer's domain or subdomain must not restart the site (SaaS).
+    const live = await applyLive(env, domains, webRulesSchema.parse(env.web_rules ?? {}));
+    const deploymentId = !live && b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Domaines modifiés') : null;
+    return { domains, deploymentId, live };
   });
 
   // ---------------------------------------------------------------- variables
@@ -147,8 +158,9 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.web_rules',
       details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled } });
-    const deploymentId = body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Règles web modifiées') : null;
-    return { rules: publicRules(rules), deploymentId };
+    const live = await applyLive(env, env.domains ?? [], rules);
+    const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Règles web modifiées') : null;
+    return { rules: publicRules(rules), deploymentId, live };
   });
 
   // ---------------------------------------------------------------- automatic sleep
