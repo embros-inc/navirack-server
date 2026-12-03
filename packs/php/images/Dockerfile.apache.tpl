@@ -8,6 +8,7 @@ RUN install-php-extensions {{extensions_installed}} \
 RUN a2enmod rewrite headers remoteip \
     && sed -ri 's/^Listen 80$/Listen ${PORT}/' /etc/apache2/ports.conf \
     && sed -ri 's/<VirtualHost \*:80>/<VirtualHost *:${PORT}>/' /etc/apache2/sites-available/000-default.conf \
+    && sed -ri 's#^(\s*DocumentRoot) /var/www/html$#\1 {{document_root}}#' /etc/apache2/sites-available/000-default.conf \
     && sed -ri '/<Directory \/var\/www\/>/,/<\/Directory>/ s/AllowOverride None/AllowOverride All/' /etc/apache2/apache2.conf \
     && printf 'ServerTokens Prod\nServerSignature Off\nRemoteIPHeader X-Forwarded-For\n' > /etc/apache2/conf-enabled/gsm.conf \
     && chown -R www-data:www-data /var/run/apache2 /var/log/apache2 /var/lock/apache2

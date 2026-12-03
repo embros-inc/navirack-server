@@ -63,7 +63,7 @@ func validSpec() engineSpec {
 }
 
 func TestSpecValidationRefusesInjection(t *testing.T) {
-	if _, err := (func() *engineSpec { s := validSpec(); return &s })().validate("boutique", "/var/www/html"); err != nil {
+	if _, err := (func() *engineSpec { s := validSpec(); return &s })().validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]func(s *engineSpec){
@@ -88,7 +88,7 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 	for name, mut := range cases {
 		s := validSpec()
 		mut(&s)
-		if _, err := s.validate("boutique", "/var/www/html"); err == nil {
+		if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
 			t.Errorf("%s: should be refused", name)
 		}
 	}
@@ -194,6 +194,12 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 			return Result{ExitCode: 1, Stderr: []byte("No such object")}, true
 		}
 		return Result{Stdout: []byte(ct["managed"] + "|" + ct["env"] + "|" + ct["status"] + "|0\n")}, true
+	case a[0] == "inspect" && strings.Contains(a[2], "traefik.http.routers."):
+		ct, found := d.containers[a[3]]
+		if !found {
+			return Result{ExitCode: 1, Stderr: []byte("No such object")}, true
+		}
+		return Result{Stdout: []byte(ct["httprule"] + "\n")}, true
 	case a[0] == "inspect" && strings.Contains(a[2], "IPAddress"):
 		return Result{Stdout: []byte("172.30.0.5\n")}, true
 	case a[0] == "network" || a[0] == "volume":
@@ -218,7 +224,8 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 				labels[k] = v
 			}
 		}
-		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["gsm.managed"], "env": labels["gsm.env"], "status": "created"}
+		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["gsm.managed"], "env": labels["gsm.env"], "status": "created",
+			"httprule": labels["traefik.http.routers.gsm-"+labels["gsm.env"]+"-http.rule"]}
 		return ok, true
 	case a[0] == "start":
 		d.containers[a[1]]["status"] = "running"

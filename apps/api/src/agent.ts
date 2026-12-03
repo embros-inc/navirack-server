@@ -108,6 +108,9 @@ export interface Agent {
   /** start | stop | restart | remove (site container and the environment's databases). */
   engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void>;
   engineStatus(envSlug: string): Promise<'running' | 'stopped' | 'error' | 'unknown'>;
+  /** Live routes: new domains and web-rule middlewares served at once by GSM's proxy, without restarting or
+   *  rebuilding the site. applied=false (reason proxy | undeployed | legacy) means a redeployment is needed. */
+  engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult>;
   /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
@@ -133,6 +136,7 @@ export interface EngineSpec {
   runtimeTag: string;
 }
 export interface EngineJob { status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; logs: string[]; commitSha?: string; commitMessage?: string; image: string }
+export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
 export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
@@ -456,6 +460,15 @@ export class FakeAgent implements Agent {
     c.state = action === 'stop' ? 'stopped' : 'running';
   }
   async engineStatus(envSlug: string) { return this.engine.get(envSlug)?.state ?? 'unknown'; }
+  /** Calls of engineRoutes (tests). */
+  routeChanges: { envSlug: string; domains: string[]; middlewares: EngineSpec['middlewares'] }[] = [];
+  async engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult> {
+    const c = this.engine.get(envSlug);
+    if (!c?.spec) return { applied: false, reason: 'undeployed' };
+    this.routeChanges.push({ envSlug, domains, middlewares });
+    c.spec = { ...c.spec, domains, middlewares };
+    return { applied: true };
+  }
   async engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', _password: string, memoryMb: number) {
     const ref = `gsmdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }

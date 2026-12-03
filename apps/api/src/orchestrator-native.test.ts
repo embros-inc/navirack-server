@@ -182,6 +182,32 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     expect(vars.REDIS_URL).toMatch(new RegExp(`@gsmdb-redis-${envSlug}:6379/0$`));
   });
 
+  it('domaines et règles web à chaud : le proxy les reçoit, ni redémarrage ni reconstruction', async () => {
+    await drain();
+    const deploys = agent.calls.filter((c) => c.method === 'engineDeploy').length;
+    const actions = agent.calls.filter((c) => c.method === 'engineAction').length;
+    const r = await call('PUT', `/api/environments/${envId}/domains`, { domains: ['catalogue.ci', 'client1.catalogue.ci'] });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ live: true, deploymentId: null });
+    expect(agent.routeChanges.at(-1)).toMatchObject({ envSlug, domains: ['catalogue.ci', 'client1.catalogue.ci'] });
+    const w = await call('PUT', `/api/environments/${envId}/web-rules`, { rules: { force_https: true, hsts: true } });
+    expect(w.body).toMatchObject({ live: true, deploymentId: null });
+    expect(agent.routeChanges.at(-1)?.middlewares.chain).toEqual(expect.arrayContaining([`gsm-${envSlug}-https`, `gsm-${envSlug}-hsts`]));
+    await drain();
+    expect(agent.calls.filter((c) => c.method === 'engineDeploy').length).toBe(deploys);
+    expect(agent.calls.filter((c) => c.method === 'engineAction').length).toBe(actions);
+    // The engine cannot apply them live (container from before live routes): the redeployment does.
+    const orig = agent.engineRoutes.bind(agent);
+    agent.engineRoutes = async () => ({ applied: false, reason: 'legacy' });
+    const legacy = await call('PUT', `/api/environments/${envId}/domains`, { domains: ['catalogue.ci'] });
+    agent.engineRoutes = orig;
+    expect(legacy.body.live).toBe(false);
+    expect(legacy.body.deploymentId).toBeTruthy();
+    await drain();
+    expect((agent.last('engineDeploy') as [string, EngineSpec])[1].domains).toEqual(['catalogue.ci']);
+    await expect(ctx.orch.updateRoutes('gsm-site-inconnu', 'site-inconnu', ['x.ci'], { labels: {}, chain: [] })).rejects.toThrow('Isolement');
+  });
+
   it('isolement : seules les ressources natives que GSM a enregistrées sont touchées', async () => {
     await expect(ctx.orch.stop('coolify-proxy')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop('gsm-site-inconnu')).rejects.toThrow('Isolement');

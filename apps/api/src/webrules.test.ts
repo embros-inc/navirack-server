@@ -39,7 +39,7 @@ describe('règles web → middlewares Traefik', () => {
     const r = webRulesSchema.parse({ hsts: true, canonical: 'apex', ip_allow: ['203.0.113.0/24'], redirects: [{ from: '/ancienne-page', to: '/nouvelle', code: 301 }, { from: '/promo', to: 'https://boutique.ci/soldes', code: 302 }],
       basic_auth: { enabled: true, users: [{ user: 'client', hash: '$2b$10$abcdefghijklmnopqrstuv' }] } });
     const { labels, chain } = traefikMiddlewares('blog', ['atelier.ci', 'www.atelier.ci', 'blog.preview.localhost'], r);
-    expect(chain).toEqual(['gsm-blog-ipallow', 'gsm-blog-auth', 'gsm-blog-https', 'gsm-blog-hsts', 'gsm-blog-canonical', 'gsm-blog-r1', 'gsm-blog-r2']);
+    expect(chain).toEqual(['gsm-blog-https', 'gsm-blog-ipallow', 'gsm-blog-auth', 'gsm-blog-hsts', 'gsm-blog-canonical', 'gsm-blog-r1', 'gsm-blog-r2']);
     expect(labels['traefik.http.middlewares.gsm-blog-canonical.redirectregex.regex']).toBe('^https?://www\\.(atelier\\.ci)(.*)');
     expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.regex']).toBe('^https?://([^/]+)/ancienne-page/?$');
     expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.replacement']).toBe('https://${1}/nouvelle');
@@ -66,7 +66,7 @@ describe('API des règles web', () => {
     expect(await bcrypt.compare('mot-de-passe-recette', stored.basic_auth.users[0].hash)).toBe(true);
     await drain();
     const spec = [...orch.deployments.values()].at(-1)!.spec!;
-    expect(spec.middlewares!.chain).toEqual(['gsm-' + env.slug + '-auth', 'gsm-' + env.slug + '-https', 'gsm-' + env.slug + '-canonical', 'gsm-' + env.slug + '-r1']);
+    expect(spec.middlewares!.chain).toEqual(['gsm-' + env.slug + '-https', 'gsm-' + env.slug + '-auth', 'gsm-' + env.slug + '-canonical', 'gsm-' + env.slug + '-r1']);
   });
   it('garde le mot de passe existant si non redonné ; exige un mot de passe pour un nouvel utilisateur', async () => {
     const before = (await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash;

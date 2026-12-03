@@ -435,6 +435,11 @@ export function buildArtifacts(
     extensions_installed: (pack.extensions?.installed ?? []).join(' '),
     lsphp_packages: lsphpPackages(branch.branch.replace('.', ''), pack.extensions?.installed ?? []),
   };
+  if (pack.id === 'php') {
+    // Public folder (Laravel, Symfony: public/): the rest of the code is never served.
+    const docroot = safeText(pack, s, 'web.document_root').replace(/\/+$/, '');
+    vars.document_root = docroot ? `/var/www/html/${docroot}` : '/var/www/html';
+  }
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);
   return out;
 }
