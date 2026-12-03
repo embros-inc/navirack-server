@@ -111,6 +111,10 @@ function ApiTokens() {
     mutationFn: () => post('/me/tokens', { name, read_only: !write, expires_days: days === 'never' ? null : Number(days) }),
     onSuccess: (t) => { setCreated(t); setName(''); setWrite(false); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
   });
+  const resume = useMutation({
+    mutationFn: (id: number) => post(`/me/tokens/${id}/resume`),
+    onSuccess: () => { toast('Jeton réactivé'); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
+  });
   const revoke = useMutation({
     mutationFn: (id: number) => api('DELETE', `/me/tokens/${id}`),
     onSuccess: () => { toast('Jeton révoqué'); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
@@ -118,27 +122,31 @@ function ApiTokens() {
   return (
     <section className="card mt-4 max-w-xl p-5">
       <h2 className="mb-1 font-semibold">Jetons d'API</h2>
-      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte. Pour un agent IA compatible MCP : serveur <code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications).</p>
+      <p className="mb-3 text-sm text-stone-600">Pour vos scripts et outils : en-tête <code className="text-xs">Authorization: Bearer gsm_…</code>. Un jeton a vos droits, jamais plus, et ne peut pas modifier votre compte. Pour un agent IA compatible MCP : serveur <code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications). Chaque jeton est limité en nombre de requêtes, et suspendu s'il est refusé trop souvent : vous êtes alors prévenu par e-mail.</p>
       {created && <div className="mb-3"><SecretOnce label={`Jeton « ${created.name} » — copiez-le maintenant`} value={created.token} /></div>}
       <form className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
         <input className="input" placeholder="Nom du jeton (ex. Script de suivi)" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label="Nom du jeton" />
         <select className="input" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Durée de validité">
-          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option><option value="never">Sans expiration</option>
+          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option>{!write && <option value="never">Sans expiration</option>}
         </select>
         <button className="btn-primary" disabled={create.isPending}>Créer</button>
-        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => setWrite(e.target.checked)} /> Autoriser les modifications (sinon lecture seule)</label>
+        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => { setWrite(e.target.checked); if (e.target.checked && days === 'never') setDays('90'); }} /> Autoriser les modifications (sinon lecture seule ; un tel jeton expire toujours)</label>
       </form>
-      <ErrorBox error={create.error ?? revoke.error} />
+      <ErrorBox error={create.error ?? revoke.error ?? resume.error} />
       {q.data?.length ? (
         <ul className="divide-y divide-stone-100 text-sm">{q.data.map((t: any) => (
           <li key={t.id} className="flex items-center justify-between gap-3 py-2">
             <div className="min-w-0">
               <div className="font-medium">{t.name} <span className="font-mono text-xs font-normal text-stone-400">{t.prefix}…</span>
                 <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${t.read_only ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>{t.read_only ? 'lecture seule' : 'lecture et écriture'}</span>
-                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}</div>
+                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}
+                {t.suspended_at && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700" title={t.suspended_reason ?? undefined}>suspendu</span>}</div>
               <div className="text-xs text-stone-500">{t.expires_at ? `Expire le ${fmtDate(t.expires_at)}` : 'Sans expiration'} · {t.last_used_at ? `utilisé le ${fmtDate(t.last_used_at)}` : 'jamais utilisé'}</div>
             </div>
+            <div className="flex shrink-0 gap-1">
+            {t.suspended_at && <button className="btn-ghost" disabled={resume.isPending} onClick={() => { if (confirm(`Réactiver le jeton « ${t.name} » ? Il a été suspendu le ${fmtDate(t.suspended_at)} (${t.suspended_reason ?? 'trop de refus'}). Ne le réactivez que si vous reconnaissez cette activité.`)) resume.mutate(t.id); }}>Réactiver</button>}
             <button className="btn-ghost text-red-700" onClick={() => { if (confirm(`Révoquer le jeton « ${t.name} » ? Les scripts qui l'utilisent cesseront de fonctionner.`)) revoke.mutate(t.id); }}>Révoquer</button>
+            </div>
           </li>
         ))}</ul>
       ) : <p className="text-sm text-stone-500">Aucun jeton.</p>}

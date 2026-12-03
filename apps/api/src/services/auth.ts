@@ -181,10 +181,11 @@ export const API_TOKEN_PREFIX = 'gsm_';
 export async function actorFromApiToken(q: Queryable, token: string, ip: string | null): Promise<Actor | null> {
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
-    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
+    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at, t.suspended_at, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
       WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
+  if (u.suspended_at) throw new HttpError(403, 'Ce jeton est suspendu après une série d\'accès refusés : son propriétaire peut le réactiver depuis « Mon profil »', { suspended: true });
   if (!u.last_used_at || Date.now() - new Date(u.last_used_at).getTime() > 60_000) {
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }

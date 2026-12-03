@@ -7,6 +7,7 @@ import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
+import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
@@ -131,7 +132,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const f = featureFor(req.method, req.url);
     if (f) await requireFeature(db, a.clientId, f);
   };
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
     const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
     // /api/agent/*: secondary servers' agents, authenticated by their own server token (routes/servers.ts).
     if (bearer && req.url.startsWith('/api/') && !req.url.startsWith('/api/agent/')) {
@@ -141,7 +142,18 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
-      if (req.actor.token!.readOnly && req.method !== 'GET' && req.method !== 'HEAD' && req.url.split('?')[0] !== '/api/mcp') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      const path = req.url.split('?')[0];
+      const write = req.method !== 'GET' && req.method !== 'HEAD';
+      if (req.actor.token!.readOnly && write && path !== '/api/mcp') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      // Rate limit per token. The MCP server counts its own tool calls (by tool, read or write); its calls back
+      // into the API carry a per-process secret header and are not counted twice.
+      if (path !== '/api/mcp' && req.headers[MCP_INTERNAL_HEADER] !== MCP_INTERNAL_SECRET) {
+        const t = ctx.tokenGuard.take(req.actor.token!.id, write);
+        if (!t.ok) {
+          reply.header('retry-after', String(t.retryAfter));
+          throw new HttpError(429, t.message, { retryAfter: t.retryAfter });
+        }
+      }
       await gateFeature(req);
       return;
     }
@@ -152,6 +164,16 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa && !a.impersonatorId && req.url.startsWith('/api/')
         && !/^\/api\/(me|auth\/logout|me\/2fa\/(setup|enable)|me\/passkeys(\/register\/(options|verify))?)(\?|$)/.test(req.url)) {
       throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+    }
+  });
+
+  // Circuit breaker: a token refused too often (403/404) in a short time is suspended and its owner warned.
+  app.addHook('onResponse', async (req, reply) => {
+    // Module service accounts are left out: they have no profile page where the token could be reactivated.
+    const t = req.actor?.token;
+    if (!t || req.actor!.service || (reply.statusCode !== 403 && reply.statusCode !== 404)) return;
+    if (ctx.tokenGuard.failure(t.id)) {
+      try { await suspendToken(db, t.id, ctx.cfg.tokenFailuresMax, req.ip); } catch (e) { req.log.error(e, 'token suspension failed'); }
     }
   });
 

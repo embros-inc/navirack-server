@@ -4,10 +4,11 @@
  */
 import type { Ctx } from '../app-context.js';
 import { verifyTerminalKey } from './terminal.js';
+import { generateSshKeyPair } from '../lib/sshkeys.js';
 
 export async function startDemoGateway(ctx: Ctx): Promise<{ port: number; close: () => void }> {
   const { Server, utils } = await (await import('../lib/ssh2.js')).loadSsh2();
-  const hostKey = utils.generateKeyPairSync('ed25519').private;
+  const hostKey = (await generateSshKeyPair('gsm-demo-gateway')).privateKey;
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     let envSlug = '';
     client.on('authentication', (auth: any) => {

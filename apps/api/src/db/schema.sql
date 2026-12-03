@@ -946,3 +946,7 @@ CREATE TABLE IF NOT EXISTS themes (
 CREATE UNIQUE INDEX IF NOT EXISTS themes_one_default ON themes ((true)) WHERE is_default;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_mode TEXT CHECK (ui_mode IN ('light','dark','system'));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_theme TEXT;
+
+-- v26: API tokens suspended automatically after a burst of refusals (services/token-guard.ts)
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
