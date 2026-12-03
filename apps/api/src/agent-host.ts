@@ -7,6 +7,11 @@ import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRou
 import type { TargetSpec } from './lib/backup-targets.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
+export interface HostInfo {
+  hostname: string; cpus: number; load: number[]; mem_total_mb: number; mem_free_mb: number; uptime_h: number;
+  disk: { total_gb: number; free_gb: number } | null;
+}
+
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
 
 export class HostAgent implements Agent {
@@ -90,6 +95,8 @@ export class HostAgent implements Agent {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
   }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
+  /** Live resources of the agent's machine (used for secondary servers; the panel reads its own host directly). */
+  hostInfo() { return this.call<HostInfo>('hostInfo', {}, 30_000); }
   intrusions() { return this.call<IntrusionDecision[] | null>('intrusions', {}, 60_000); }
   hostAuthEvents(since: Date) { return this.call<HostAuthEvent[] | null>('hostAuthEvents', { since: since.toISOString().replace(/\.\d{3}Z$/, 'Z') }, 180_000); }
   archiveLogs(day: string) { return this.call<LogArchive[]>('archiveLogs', { day }); }

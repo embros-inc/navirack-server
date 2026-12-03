@@ -105,6 +105,30 @@ describe('plusieurs serveurs', () => {
     if (st.status === 200) expect((await ctx.db.query(`SELECT server_id FROM environments WHERE id=$1`, [st.body.id ?? st.body.environment?.id])).rows[0]?.server_id ?? serverId).toBe(serverId);
   });
 
+  it('page d\'un serveur : le principal renvoie vers /api/server ; un secondaire donne son état machine et système via son agent', async () => {
+    const localId = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
+    const l = await admin.call('GET', `/api/servers/${localId}`);
+    expect(l.status).toBe(200);
+    expect(l.body.server.is_local).toBe(true);
+    expect(l.body.host).toBeNull();
+    (remote as any).hostInfo = async () => ({ hostname: 'vps-abidjan-2', cpus: 4, load: [0.5, 0.4, 0.3], mem_total_mb: 8000, mem_free_mb: 5000, uptime_h: 12, disk: { total_gb: 80, free_gb: 60 } });
+    remote.system = { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0', updates: 3, security_updates: 1, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };
+    const r = await admin.call('GET', `/api/servers/${serverId}`);
+    expect(r.status).toBe(200);
+    expect(r.body.server.agent_token_hash).toBeUndefined();
+    expect(r.body.host.hostname).toBe('vps-abidjan-2');
+    expect(r.body.system.security_updates).toBe(1);
+    expect(r.body.error).toBeNull();
+    // An agent from before hostInfo: the system state still shows, with the error kept for the page.
+    delete (remote as any).hostInfo;
+    const old = await admin.call('GET', `/api/servers/${serverId}`);
+    expect(old.body.host).toBeNull();
+    expect(old.body.system.os).toContain('Debian');
+    expect(old.body.error).toBeTruthy();
+    expect((await admin.call('GET', '/api/servers/99999')).status).toBe(404);
+    expect((await owner.call('GET', `/api/servers/${serverId}`)).status).toBe(403);
+  });
+
   it('serveur en retrait : plus de nouveaux sites ; désactivation refusée tant que des sites y tournent', async () => {
     await admin.call('PATCH', `/api/servers/${serverId}`, { status: 'draining' });
     const s3 = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'php', mode: 'files' });
