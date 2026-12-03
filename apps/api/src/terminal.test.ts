@@ -52,8 +52,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('clés SSH générées pour les comptes', () => {
-  it('paire ed25519 : clé privée montrée une fois, jamais stockée ; connexion par clé, mot de passe refusé', async () => {
+describe('SSH keys generated for accounts', () => {
+  it('ed25519 pair: private key shown once, never stored; key login, password rejected', async () => {
     const r = await api(owner, 'POST', `/api/environments/${envId}/access`, { kind: 'ssh', generate_key: true });
     expect(r.status).toBe(200);
     expect(r.body.private_key).toContain('BEGIN OPENSSH PRIVATE KEY');
@@ -71,7 +71,7 @@ describe('clés SSH générées pour les comptes', () => {
 });
 
 describe('terminal web', () => {
-  it('session : clé jetable, SSH jusqu\'à la passerelle, commandes, fermeture journalisée', async () => {
+  it('session: disposable key, SSH to the gateway, commands, audited close', async () => {
     const s = await api(owner, 'POST', `/api/environments/${envId}/terminal`);
     expect(s.status).toBe(200);
     expect((await ctx.db.query('SELECT public_key FROM terminal_sessions WHERE id=$1', [s.body.id])).rows[0].public_key).toMatch(/^ssh-ed25519 /);
@@ -89,7 +89,7 @@ describe('terminal web', () => {
     const again = await term(owner, s.body.id, [], /never/);
     expect(again.error).toContain('déjà utilisée');
   });
-  it('refus : autre utilisateur, autre site d\'origine, délai de connexion dépassé, fonctionnalité retirée', async () => {
+  it('rejected: another user, another origin site, connection timeout exceeded, feature removed', async () => {
     const s1 = await api(owner, 'POST', `/api/environments/${envId}/terminal`);
     expect((await term(admin, s1.body.id, [], /never/)).error).toContain('inconnue');
     const s2 = await api(owner, 'POST', `/api/environments/${envId}/terminal`);
@@ -104,7 +104,7 @@ describe('terminal web', () => {
     expect((await api(owner, 'POST', `/api/environments/${envId}/terminal`)).status).toBe(403);
     await ctx.db.query(`UPDATE plans SET disabled_features='{}' WHERE id=$1`, [plan.id]);
   });
-  it('passerelle réelle (ContainerSSH) : clé vérifiée par le panneau, session ouverte une seule fois par la configuration', async () => {
+  it('real gateway (ContainerSSH): key checked by the panel, session opened only once by the configuration', async () => {
     const s = await api(owner, 'POST', `/api/environments/${envId}/terminal`);
     const pub = (await ctx.db.query('SELECT public_key FROM terminal_sessions WHERE id=$1', [s.body.id])).rows[0].public_key;
     const post = (path: string, body: unknown) => fetch(`${base}/hooks${path}`, { method: 'POST', headers: { ...HOOK, 'content-type': 'application/json' }, body: JSON.stringify(body) });

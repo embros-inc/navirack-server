@@ -31,8 +31,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('exports des historiques', () => {
-  it('CSV pour tableur (BOM, guillemets, formules neutralisées), JSON ; chaque client ne voit que lui', async () => {
+describe('history exports', () => {
+  it('CSV for spreadsheets (BOM, quotes, neutralised formulas), JSON; each client only sees itself', async () => {
     expect(csv([{ a: '=SOMME(A1)', b: 'x,"y"', c: null }])).toBe('﻿a,b,c\r\n\'=SOMME(A1),"x,""y""",\r\n');
     const r = await owner.call('GET', '/api/exports/audit');
     expect(r.status).toBe(200);
@@ -46,7 +46,7 @@ describe('exports des historiques', () => {
     expect(j[0].site).toBe('Site Kouadio');
     expect((await admin.call('GET', '/api/exports/deployments?format=json')).body).toContain('Site Bamba');
   });
-  it('connexions SSH du serveur : équipe seulement ; liste des exports selon le rôle ; export journalisé', async () => {
+  it('server SSH logins: staff only; export list by role; export audited', async () => {
     expect((await owner.call('GET', '/api/exports/host_logins')).status).toBe(403);
     expect((await admin.call('GET', '/api/exports/host_logins')).status).toBe(200);
     expect(JSON.parse((await owner.call('GET', '/api/exports')).body).map((x: any) => x.kind)).not.toContain('host_logins');

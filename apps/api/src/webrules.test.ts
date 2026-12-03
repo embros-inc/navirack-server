@@ -33,11 +33,11 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('règles web → middlewares Traefik', () => {
-  it('par défaut : HTTPS forcé, rien d\'autre', () => {
+describe('web rules → Traefik middlewares', () => {
+  it('default: forced HTTPS, nothing else', () => {
     expect(traefikMiddlewares('blog', ['atelier.ci'], defaultWebRules()).chain).toEqual(['gsm-blog-https']);
   });
-  it('domaine canonique, redirections, IP autorisées, mot de passe', () => {
+  it('canonical domain, redirects, allowed IPs, password', () => {
     const r = webRulesSchema.parse({ hsts: true, canonical: 'apex', ip_allow: ['203.0.113.0/24'], redirects: [{ from: '/ancienne-page', to: '/nouvelle', code: 301 }, { from: '/promo', to: 'https://boutique.ci/soldes', code: 302 }],
       basic_auth: { enabled: true, users: [{ user: 'client', hash: '$2b$10$abcdefghijklmnopqrstuv' }] } });
     const { labels, chain } = traefikMiddlewares('blog', ['atelier.ci', 'www.atelier.ci', 'blog.preview.localhost'], r);
@@ -48,15 +48,15 @@ describe('règles web → middlewares Traefik', () => {
     expect(labels['traefik.http.middlewares.gsm-blog-r2.redirectregex.permanent']).toBe('false');
     expect(labels['traefik.http.middlewares.gsm-blog-ipallow.ipallowlist.sourcerange']).toBe('203.0.113.0/24');
   });
-  it('refuse les entrées invalides', () => {
+  it('rejects invalid input', () => {
     expect(webRulesSchema.safeParse({ ip_allow: ['999.1.1.1'] }).success).toBe(false);
     expect(webRulesSchema.safeParse({ redirects: [{ from: 'sans-slash', to: '/x' }] }).success).toBe(false);
     expect(webRulesSchema.safeParse({ redirects: [{ from: '/a', to: 'javascript:alert(1)' }] }).success).toBe(false);
   });
 });
 
-describe('API des règles web', () => {
-  it('enregistre, hache les mots de passe (jamais renvoyés) et redéploie avec les middlewares', async () => {
+describe('web rules API', () => {
+  it('saves, hashes passwords (never returned) and redeploys with the middlewares', async () => {
     const r = await call('PUT', `/api/environments/${env.id}/web-rules`, {
       rules: { force_https: true, canonical: 'www', redirects: [{ from: '/contact.html', to: '/contact', code: 301 }], basic_auth: { enabled: true } },
       users: [{ user: 'recette', password: 'mot-de-passe-recette' }],
@@ -70,7 +70,7 @@ describe('API des règles web', () => {
     const spec = [...orch.deployments.values()].at(-1)!.spec!;
     expect(spec.middlewares!.chain).toEqual(['gsm-' + env.slug + '-https', 'gsm-' + env.slug + '-auth', 'gsm-' + env.slug + '-canonical', 'gsm-' + env.slug + '-r1']);
   });
-  it('garde le mot de passe existant si non redonné ; exige un mot de passe pour un nouvel utilisateur', async () => {
+  it('keeps the existing password if not given again; requires a password for a new user', async () => {
     const before = (await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash;
     await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { basic_auth: { enabled: true } }, users: [{ user: 'recette' }], redeploy: false });
     expect((await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash).toBe(before);
@@ -80,8 +80,8 @@ describe('API des règles web', () => {
   });
 });
 
-describe('protection des environnements hors production', () => {
-  it('noindex automatique hors production, forçable dans les deux sens', () => {
+describe('protection of non-production environments', () => {
+  it('automatic noindex outside production, can be forced either way', () => {
     const label = 'traefik.http.middlewares.gsm-s-noindex.headers.customresponseheaders.X-Robots-Tag';
     expect(traefikMiddlewares('s', [], defaultWebRules(), 'staging').labels[label]).toBe('noindex, nofollow');
     expect(traefikMiddlewares('s', [], defaultWebRules(), 'production').labels[label]).toBeUndefined();
@@ -91,7 +91,7 @@ describe('protection des environnements hors production', () => {
 });
 
 describe('pare-feu applicatif (WAF)', () => {
-  it('auto : actif pour WordPress seulement, en tête de chaîne, une seule instance partagée ; rien tant que le proxy ne l\'a pas', async () => {
+  it('auto: on for WordPress only, first in the chain, one shared instance; nothing until the proxy has it', async () => {
     const { traefikMiddlewares, defaultWebRules, webRulesSchema, WAF_MIDDLEWARE } = await import('./lib/webrules.js');
     expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: true, wafAvailable: true }).chain[0]).toBe(WAF_MIDDLEWARE);
     expect(traefikMiddlewares('s', ['a.ci'], defaultWebRules(), 'production', { wordpress: false, wafAvailable: true }).chain).not.toContain(WAF_MIDDLEWARE);

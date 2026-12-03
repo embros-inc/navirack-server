@@ -8,7 +8,7 @@ let resolver: Resolver | null = null;
 
 /**
  * Brand resolution hook. The core has no white label of its own: without an extension module everyone sees the
- * default brand. The "Hébergeurs" module installs a resolver (platform and reseller brands). Process-wide, like the
+ * default brand. The hosting providers module installs a resolver (platform and reseller brands). Process-wide, like the
  * mail queue that uses it; reset when the app that installed it closes.
  */
 export function setBrandingResolver(fn: Resolver | null) { resolver = fn; }

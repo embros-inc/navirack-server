@@ -1,5 +1,5 @@
 /**
- * Licences of the private extension modules (e.g. the "Hébergeurs" module).
+ * Licences of the private extension modules (e.g. the hosting providers module).
  *
  * File format (JSON, at most 16 KB):
  *   { "format": "gsm-licence-1", "kid": "<key id>", "payload": "<base64url(JSON)>", "signature": "<base64url(Ed25519)>" }

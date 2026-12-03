@@ -29,8 +29,8 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 
-describe('fonctionnalités par forfait', () => {
-  it('une fonctionnalité retirée du forfait est refusée au client, cachée dans /api/me, jamais à l\'équipe', async () => {
+describe('features per plan', () => {
+  it('a feature removed from the plan is denied to the client, hidden in /api/me, never to staff', async () => {
     const plan = (await admin.call('GET', '/api/plans')).body[0];
     const site = await owner.call('POST', '/api/sites', { client_id: (await owner.call('GET', '/api/me')).body.clientId, name: 'Vitrine', runtime_pack: 'php', mode: 'files' });
     const envId = site.body.environment.id;

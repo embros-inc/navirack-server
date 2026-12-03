@@ -211,7 +211,7 @@ const NS = '/api/v1/namespaces/gsm-kone';
 const DEP = '/apis/apps/v1/namespaces/gsm-kone/deployments/gsm-boutique-prod';
 const jobKey = (ref: string) => `/apis/batch/v1/namespaces/gsm-build/jobs/gsm-build-${ref.split('@')[1]}`;
 
-describe('moteur Kubernetes (API simulée)', () => {
+describe('Kubernetes engine (simulated API)', () => {
   let kube: FakeKube;
   let o: KubernetesOrchestrator;
   beforeEach(async () => {
@@ -230,7 +230,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     return { h, d: await o.getDeployment(h.deploymentRef) };
   }
 
-  it('projet : espace de noms gsm-<client> étiqueté, quota, limites et isolement réseau par défaut', async () => {
+  it('project: labelled gsm-<client> namespace, quota, limits and default network isolation', async () => {
     expect(await o.ensureProject('kone', null)).toBe('gsm-kone');
     const ns = kube.get(NS);
     expect(ns.metadata.labels).toMatchObject({ 'gsm.managed': 'true', 'gsm.client': 'kone', 'pod-security.kubernetes.io/enforce': 'baseline' });
@@ -244,7 +244,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(await o.ensureProject('kone', 'coolify-project-uuid')).toBe('gsm-kone'); // another engine's reference is not reused
   });
 
-  it('déploiement : construction en Job basse priorité poussée au registre, puis Deployment sécurisé, Service, Ingress, volume, politiques réseau', async () => {
+  it('deployment: build in a low-priority Job pushed to the registry, then hardened Deployment, Service, Ingress, volume, network policies', async () => {
     await o.ensureProject('kone', null);
     const h = await o.deploy(spec());
     expect(h.resourceRef).toBe('gsm-kone/boutique-prod');
@@ -319,7 +319,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(await o.status(h.resourceRef)).toBe('running');
   });
 
-  it('système de fichiers en lecture seule pour les runtimes qui le permettent ; image démarrant en root : capacités minimales', async () => {
+  it('read-only file system for runtimes that allow it; image starting as root: minimal capabilities', async () => {
     await deployed({ runAsUser: 'node', volumePath: '/app/storage' });
     let c = kube.get(DEP).spec.template.spec;
     expect(c.containers[0].securityContext).toMatchObject({ readOnlyRootFilesystem: true, runAsUser: 1000 });
@@ -332,7 +332,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(c.containers[0].securityContext.runAsNonRoot).toBeUndefined();
   });
 
-  it('échec de construction : la version précédente reste ; échec du démarrage : retour automatique à l\'image précédente', async () => {
+  it('build failure: the previous version stays; start failure: automatic rollback to the previous image', async () => {
     const { h: first } = await deployed();
     const h = await o.deploy(spec());
     kube.failJob(jobKey(h.deploymentRef));
@@ -354,7 +354,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(kube.get(`${NS}/secrets/${back.envFrom[0].secretRef.name}`)).toBeTruthy(); // previous variables kept for the revert
   });
 
-  it('retour arrière : le Deployment repointe vers une image gardée ; les plus anciennes ne sont plus proposées', async () => {
+  it('rollback: the Deployment points back to a kept image; older ones are no longer offered', async () => {
     o = new KubernetesOrchestrator(kube.client(), cfg({ keepImages: 2 }));
     const { h: a } = await deployed();
     const { h: b } = await deployed();
@@ -371,7 +371,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(kube.all(`${NS}/secrets`).filter((s) => s.metadata.labels['gsm.component'] === 'site-env')).toHaveLength(2);
   });
 
-  it('arrêt, démarrage (mise à l\'échelle 0/1, bases comprises), redémarrage progressif, état', async () => {
+  it('stop, start (scale 0/1, databases included), rolling restart, state', async () => {
     const { h } = await deployed();
     await o.createDatabase({ kind: 'redis', projectRef: 'gsm-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 128, environmentSlug: 'boutique-prod' });
     const sts = `/apis/apps/v1/namespaces/gsm-kone/statefulsets/${dnsName('gsmdb-redis-boutique-prod', 52)}`;
@@ -392,7 +392,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(await o.status('gsm-kone/jamais-deploye')).toBe('unknown');
   });
 
-  it('suppression : seuls les objets gsm.managed=true de cet environnement disparaissent', async () => {
+  it('deletion: only the gsm.managed=true objects of this environment disappear', async () => {
     const { h } = await deployed();
     await o.createDatabase({ kind: 'postgresql', projectRef: 'gsm-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
     kube.put(`${NS}/persistentvolumeclaims/data-gsmdb-pg-boutique-prod-0`, { kind: 'PersistentVolumeClaim', metadata: { name: 'data-gsmdb-pg-boutique-prod-0', labels: { 'gsm.managed': 'true', 'gsm.env': 'boutique-prod', 'gsm.component': 'db', 'gsm.db': 'gsmdb-pg-boutique-prod' } } });
@@ -408,7 +408,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(kube.get(NS)).toBeTruthy(); // the client's namespace is never deleted with an environment
   });
 
-  it('isolement : espace de noms ou objet du même nom sans les étiquettes de GSM refusés, références étrangères refusées', async () => {
+  it('isolation: namespace or same-name object without GSM labels rejected, foreign references rejected', async () => {
     kube.put('/api/v1/namespaces/gsm-autre', { metadata: { name: 'gsm-autre', labels: {} } });
     await expect(o.ensureProject('autre', null)).rejects.toThrow('Isolement');
     await o.ensureProject('kone', null);
@@ -430,7 +430,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     await expect(o.deploy(spec({ projectRef: 'kube-system' }))).rejects.toThrow('espace de noms');
   });
 
-  it('bases en un clic : StatefulSet + volume dans l\'espace du client, joignable seulement depuis l\'environnement, mot de passe en Secret', async () => {
+  it('one-click databases: StatefulSet + volume in the client\'s namespace, reachable only from the environment, password in a Secret', async () => {
     await o.ensureProject('kone', null);
     const db = await o.createDatabase({ kind: 'postgresql', projectRef: 'gsm-kone', name: 'gsm-boutique-prod-postgresql', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
     expect(db).toEqual({ ref: 'gsm-kone/gsmdb-pg-boutique-prod', host: 'gsmdb-pg-boutique-prod' });
@@ -456,7 +456,7 @@ describe('moteur Kubernetes (API simulée)', () => {
     expect(kube.get(`/apis/apps/v1/namespaces/gsm-kone/statefulsets/${redis.host}`)).toBeTruthy();
   });
 
-  it('secrets : jamais dans les erreurs (jeton, valeurs des variables, adresse Git), jeton seulement dans l\'en-tête', async () => {
+  it('secrets: never in errors (token, variable values, Git address), token only in the header', async () => {
     kube.echoAuth = true;
     const p = await o.ping();
     expect(p.ok).toBe(false);
@@ -478,21 +478,21 @@ describe('moteur Kubernetes (API simulée)', () => {
     await expect(new KubeClient({ server: kube.url, token: () => 'wrong-token-value', source: 'configured' }).request('GET', '/version').catch((e) => e.message)).resolves.not.toContain('wrong-token-value');
   });
 
-  it('ping : version, registre et espace de constructions', async () => {
+  it('ping: version, registry and build namespace', async () => {
     const p = await o.ping();
     expect(p).toEqual({ ok: true, detail: 'Kubernetes v1.31.2 (hors du cluster) · registre registry.example.ci/gsm · constructions dans gsm-build' });
     kube.store.delete('/api/v1/namespaces/gsm-build');
     expect((await o.ping()).detail).toContain('gsm-build absent');
   });
 
-  it('noms longs : coupés avec une empreinte (étiquettes ≤ 63, StatefulSet ≤ 52)', () => {
+  it('long names: cut with a hash (labels ≤ 63, StatefulSet ≤ 52)', () => {
     const long = 'a'.repeat(70) + '-prod';
     expect(envKey(long)).toHaveLength(63);
     expect(envKey(long)).not.toBe(envKey('a'.repeat(70) + '-dev'));
     expect(dnsName(`gsmdb-redis-${long}`, 52)).toHaveLength(52);
   });
 
-  it('connexion : interne au cluster ou jeton et autorité dans des fichiers ; jamais le jeton dans un message', () => {
+  it('connection: in-cluster or token and authority in files; never the token in a message', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gsm-k8s-'));
     writeFileSync(join(dir, 'token'), `${TOKEN}\n`);
     writeFileSync(join(dir, 'ca.crt'), '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
@@ -509,7 +509,7 @@ describe('moteur Kubernetes (API simulée)', () => {
   });
 });
 
-describe('fonctions de l\'agent sur Kubernetes (pods/exec)', () => {
+describe('agent features on Kubernetes (pods/exec)', () => {
   let kube: FakeKube, o: KubernetesOrchestrator;
   const db = () => ({ query: async () => ({ rows: [{ slug: 'kone', orchestrator_ref: 'gsm-kone' }] }) }) as any;
   beforeAll(async () => {
@@ -524,7 +524,7 @@ describe('fonctions de l\'agent sur Kubernetes (pods/exec)', () => {
   });
   afterAll(async () => { await kube.stop(); });
 
-  it('gestionnaire de fichiers : chemins passés en arguments, sous le volume du site, dans le conteneur du site', async () => {
+  it('file manager: paths passed as arguments, under the site volume, in the site\'s container', async () => {
     const agent = kubernetesAgent(new FakeAgent(), o, db);
     kube.exec = ({ command }) => {
       const [op] = command.slice(4);
@@ -559,7 +559,7 @@ describe('fonctions de l\'agent sur Kubernetes (pods/exec)', () => {
     await expect(agent.fsRename('boutique-prod', '/a', '/../../etc/passwd')).rejects.toThrow('hors du site');
   });
 
-  it('commandes limitées dans le temps, journal de l\'application, fonctions pas encore disponibles refusées clairement', async () => {
+  it('time-limited commands, application log, features not yet available clearly rejected', async () => {
     const agent = kubernetesAgent(new FakeAgent(), o, db);
     kube.exec = ({ command }) => (command.includes('exit 3') ? { exit: 3, stderr: 'boom' } : { stdout: 'ok\n' });
     expect(await agent.exec('boutique-prod', 'php -v', 60)).toEqual({ exitCode: 0, output: 'ok\n' });
@@ -575,7 +575,7 @@ describe('fonctions de l\'agent sur Kubernetes (pods/exec)', () => {
   });
 });
 
-describe('moteur Kubernetes dans le panneau (parcours complet, garde d\'isolement)', () => {
+describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
   let kube: FakeKube, app: any, ctx: any, envId = 0, envSlug = '', ns = '';
   let cookie = '';
   const call = async (method: string, url: string, payload?: unknown) => {
@@ -601,7 +601,7 @@ describe('moteur Kubernetes dans le panneau (parcours complet, garde d\'isolemen
   });
   afterAll(async () => { await app.close(); await ctx.db.close(); await kube.stop(); });
 
-  it('déploiement depuis le panneau : espace du client, référence <espace>/<slug>, image du registre sur le déploiement', async () => {
+  it('deployment from the panel: client namespace, <namespace>/<slug> reference, registry image on the deployment', async () => {
     expect((await call('GET', '/healthz')).body.orchestrator).toBe('kubernetes');
     await drain();
     const env = (await ctx.db.query(`SELECT orchestrator_ref, status FROM environments WHERE id=$1`, [envId])).rows[0];
@@ -614,7 +614,7 @@ describe('moteur Kubernetes dans le panneau (parcours complet, garde d\'isolemen
     expect(d.spec.template.spec.containers[0].securityContext.runAsUser).toBe(33); // php pack: www-data
   });
 
-  it('arrêt, démarrage, retour arrière et Redis depuis le panneau', async () => {
+  it('stop, start, rollback and Redis from the panel', async () => {
     const dpath = `/apis/apps/v1/namespaces/${ns}/deployments/gsm-${envSlug}`;
     expect((await call('POST', `/api/environments/${envId}/actions/stop`)).status).toBeLessThan(300);
     await drain();
@@ -637,7 +637,7 @@ describe('moteur Kubernetes dans le panneau (parcours complet, garde d\'isolemen
     expect(vars.REDIS_URL).toMatch(/@gsmdb-redis-[a-z0-9-]+:6379\/0$/);
   });
 
-  it('garde : seules les références Kubernetes enregistrées par GSM passent', async () => {
+  it('guard: only Kubernetes references recorded by GSM pass', async () => {
     await expect(ctx.orch.stop('kube-system/coredns')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop(`gsm-${envSlug}`)).rejects.toThrow('moteur Kubernetes');
     await expect(ctx.orch.stop(`${ns}/inconnu`)).rejects.toThrow('Isolement');
@@ -652,7 +652,7 @@ describe('moteur Kubernetes dans le panneau (parcours complet, garde d\'isolemen
     await expect(guarded.start('traefik')).rejects.toThrow('moteur Kubernetes');
   });
 
-  it('suppression de l\'environnement depuis le panneau : objets de l\'environnement retirés, espace du client gardé', async () => {
+  it('environment deletion from the panel: environment objects removed, client namespace kept', async () => {
     await ctx.orch.remove(`${ns}/${envSlug}`);
     expect(kube.get(`/apis/apps/v1/namespaces/${ns}/deployments/gsm-${envSlug}`)).toBeUndefined();
     expect(kube.all(`/api/v1/namespaces/${ns}/secrets`).filter((s: any) => s.metadata.labels?.['gsm.env'] === envKey(envSlug))).toEqual([]);

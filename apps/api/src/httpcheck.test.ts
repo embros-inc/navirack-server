@@ -34,14 +34,14 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('diagnostic HTTP et certificats', () => {
-  it('diagnostic à la demande des domaines publics (les adresses .localhost sont ignorées)', async () => {
+describe('HTTP and certificate diagnostics', () => {
+  it('on-demand diagnostics of public domains (.localhost addresses are ignored)', async () => {
     const r = await call('GET', `/api/environments/${envId}/http-check`);
     expect(r.status).toBe(200);
     expect(r.body.results).toHaveLength(1);
     expect(r.body.results[0]).toMatchObject({ domain: 'kone.ci', h2: true, redirects_to_https: true });
   });
-  it('alerte 14 jours avant l\'expiration, une fois par semaine au plus', async () => {
+  it('alerts 14 days before expiry, at most once a week', async () => {
     const sent = async () => (await ctx.db.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE template='security.certificate'`)).rows[0].n;
     await checkCertificates(ctx, checker);
     expect(await sent()).toBe(0);

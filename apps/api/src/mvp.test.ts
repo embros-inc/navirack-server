@@ -40,8 +40,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('catalogue des runtimes', () => {
-  it('garde les 3 dernières branches PHP et Node, la 8.5 par défaut, la 8.6 marquée nouvelle', () => {
+describe('runtime catalog', () => {
+  it('keeps the last 3 PHP and Node branches, 8.5 by default, 8.6 marked new', () => {
     const php = branchViews(ctx.packs.get('php')!, new Date('2026-11-28'));
     expect(php.filter((b) => b.status === 'managed').map((b) => b.branch)).toEqual(['8.6', '8.5', '8.4']);
     expect(php.find((b) => b.isDefault)?.branch).toBe('8.5');
@@ -52,7 +52,7 @@ describe('catalogue des runtimes', () => {
     expect(node.filter((b) => b.status === 'managed').map((b) => b.branch)).toEqual(['26', '24', '22']);
   });
 
-  it('valide les paramètres selon le schéma, le forfait et le niveau', () => {
+  it('validates settings against the schema, the plan and the level', () => {
     const php = ctx.packs.get('php')!;
     const plan = { php_memory_max: '512M', memory_mb: 1024, cpu_limit: 1, disk_mb: 10000 };
     expect(validateSettings(php, plan, 'client', { 'php.memory_limit': '512m' })).toEqual({ 'php.memory_limit': '512M' });
@@ -88,7 +88,7 @@ describe('catalogue des runtimes', () => {
     expect(node.dockerfile).toContain('pnpm install --frozen-lockfile');
   });
 
-  it('masque les secrets dans les journaux', () => {
+  it('masks secrets in logs', () => {
     expect(maskSecrets('DB_PASSWORD=hunter2 ok', [])).toBe('DB_PASSWORD=•••• ok');
     expect(maskSecrets('clone https://bot:tok123@git.example.com/r.git')).toContain('bot:••••@');
     expect(maskSecrets('value s3cr3t-value here', ['s3cr3t-value'])).toBe('value •••• here');
@@ -96,7 +96,7 @@ describe('catalogue des runtimes', () => {
 });
 
 describe('parcours MVP de bout en bout', () => {
-  it("l'administrateur crée deux clients avec leur propriétaire", async () => {
+  it("the administrator creates two clients with their owner", async () => {
     const plans = (await admin.call('GET', '/api/plans')).body;
     const pro = plans.find((p: any) => p.name === 'Pro');
     const a = await admin.call('POST', '/api/clients', { name: 'Boulangerie Kouadio', plan_id: pro.id, owner: { name: 'Awa', email: 'awa@client-a.test' } });
@@ -110,7 +110,7 @@ describe('parcours MVP de bout en bout', () => {
     expect(mailer.sent.some((m) => m.to === 'awa@client-a.test' && !m.text.includes(ownerPassword))).toBe(true);
   });
 
-  it('le propriétaire crée un site WordPress : environnement, base, compte SFTP et premier déploiement', async () => {
+  it('the owner creates a WordPress site: environment, database, SFTP account and first deployment', async () => {
     const r = await owner.call('POST', '/api/sites', { client_id: clientA.id, name: 'Site vitrine', runtime_pack: 'php', mode: 'files', preset: 'wordpress', domain: 'boulangerie-kouadio.ci' });
     expect(r.status).toBe(200);
     site = r.body.site; envId = r.body.environment.id;
@@ -128,7 +128,7 @@ describe('parcours MVP de bout en bout', () => {
     expect(logs.every((l: any) => !l.line.includes('DB_PASSWORD='))).toBe(true);
   });
 
-  it("un autre client ne voit rien du site (404) et la liste est cloisonnée", async () => {
+  it("another client sees nothing of the site (404) and the list is partitioned", async () => {
     expect((await other.call('GET', `/api/environments/${envId}`)).status).toBe(404);
     expect((await other.call('GET', `/api/sites/${site.id}`)).status).toBe(404);
     expect((await other.call('GET', '/api/sites')).body).toHaveLength(0);
@@ -136,7 +136,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await owner.call('GET', '/api/sites')).body).toHaveLength(1);
   });
 
-  it('les paramètres respectent forfait et niveau, créent une révision et redéploient', async () => {
+  it('settings follow plan and level, create a revision and redeploy', async () => {
     const tooBig = await owner.call('PATCH', `/api/environments/${envId}/settings`, { changes: { 'php.memory_limit': '2G' } });
     expect(tooBig.status).toBe(422);
     expect(tooBig.body.details['php.memory_limit']).toMatch(/maximum/);
@@ -154,7 +154,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await owner.call('GET', `/api/environments/${envId}/revisions`)).body[0].note).toBe('Restauration de la révision 1');
   });
 
-  it('un déploiement échoué laisse le site en ligne ; retour arrière vers une version réussie', async () => {
+  it('a failed deployment keeps the site online; rollback to a successful version', async () => {
     await drain();
     orch.failNext = true;
     const d = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
@@ -173,7 +173,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await owner.call('POST', `/api/deployments/${d.body.id}/rollback`)).status).toBe(409);
   });
 
-  it("un seul déploiement à la fois : le plus récent annule ceux en attente", async () => {
+  it("one deployment at a time: the newest cancels the queued ones", async () => {
     const d1 = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
     const d2 = await owner.call('POST', `/api/environments/${envId}/deployments`, {});
     expect((await owner.call('GET', `/api/deployments/${d1.body.id}`)).body.status).toBe('cancelled');
@@ -181,7 +181,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await owner.call('GET', `/api/deployments/${d2.body.id}`)).body.status).toBe('succeeded');
   });
 
-  it('démarrer / arrêter un environnement', async () => {
+  it('start / stop an environment', async () => {
     await owner.call('POST', `/api/environments/${envId}/actions/stop`);
     await drain();
     expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('stopped');
@@ -190,7 +190,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await owner.call('GET', `/api/environments/${envId}`)).body.status).toBe('running');
   });
 
-  it('changement de version PHP : sauvegarde préalable puis redéploiement', async () => {
+  it('PHP version change: backup first, then redeploy', async () => {
     const r = await owner.call('PUT', `/api/environments/${envId}/runtime`, { branch: '8.4', variant: 'fpm', policy: 'track' });
     expect(r.status).toBe(200);
     await drain();
@@ -201,7 +201,7 @@ describe('parcours MVP de bout en bout', () => {
     expect([env.runtime_branch, env.runtime_variant, env.status]).toEqual(['8.4', 'fpm', 'running']);
   });
 
-  it('collaborateur : ne voit que les sites autorisés, selon ses droits', async () => {
+  it('collaborator: only sees allowed sites, according to their permissions', async () => {
     const u = await owner.call('POST', `/api/clients/${clientA.id}/users`, { name: 'Prestataire', email: 'dev@agence.test', client_role: 'collaborator' });
     expect(u.status).toBe(200);
     await collab.login('dev@agence.test', u.body.initialPassword);
@@ -211,7 +211,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await collab.call('POST', `/api/environments/${envId}/deployments`, {})).status).toBe(403);
   });
 
-  it('comptes SFTP/SSH : création, passerelles, verrouillage après échecs, configuration du conteneur', async () => {
+  it('SFTP/SSH accounts: creation, gateways, lockout after failures, container configuration', async () => {
     const c = await owner.call('POST', `/api/environments/${envId}/access`, { kind: 'ssh', label: 'Prestataire', root_path: '/', permission: 'rw' });
     expect(c.status).toBe(200);
     const { username } = c.body.account; const password = c.body.password;
@@ -239,7 +239,7 @@ describe('parcours MVP de bout en bout', () => {
     expect((await hook('/hooks/containerssh/password', { username: sftpOnly.username, passwordBase64: 'eA==' })).json().success).toBe(false);
   });
 
-  it('sauvegarde manuelle puis restauration avec instantané de sécurité', async () => {
+  it('manual backup then restore with a safety snapshot', async () => {
     const b = await owner.call('POST', `/api/environments/${envId}/backups`, { note: 'avant refonte' });
     await drain();
     const r = await owner.call('POST', `/api/backups/${b.body.id}/restore`);
@@ -251,7 +251,7 @@ describe('parcours MVP de bout en bout', () => {
     expect(journal.some((e: any) => e.action === 'backup.restored')).toBe(true);
   });
 
-  it('suspension du client : sites arrêtés, accès coupés, journal et mail', async () => {
+  it('client suspension: sites stopped, access cut, audit log and mail', async () => {
     const s = await admin.call('POST', `/api/clients/${clientA.id}/status`, { status: 'suspended', reason: 'Impayé' });
     expect(s.status).toBe(200);
     await drain();
@@ -261,7 +261,7 @@ describe('parcours MVP de bout en bout', () => {
     expect(audit.some((e: any) => e.action === 'client.suspended')).toBe(true);
   });
 
-  it("impersonation journalisée et limitée au personnel", async () => {
+  it("impersonation audited and limited to staff", async () => {
     const users = (await admin.call('GET', `/api/clients/${clientB.id}`)).body.users;
     const imp = agentFor();
     await imp.login('admin@gsm.test', 'admin-password-123');

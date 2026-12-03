@@ -106,9 +106,9 @@ beforeAll(async () => {
 });
 afterAll(async () => { vi.restoreAllMocks(); await app.close(); await ctx.db.close(); await rm(work, { recursive: true, force: true }); delete process.env.MAIL_HOSTNAME; });
 
-describe('export d\'une boîte', () => {
+describe('mailbox export', () => {
   let fileId: number, attId: number;
-  it('produit un ZIP avec dossiers, .eml, mbox et manifeste, et un ZIP des pièces jointes dédoublonnées', async () => {
+  it('produces a ZIP with folders, .eml, mbox and manifest, and a ZIP of deduplicated attachments', async () => {
     const r = await owner.call('POST', `/api/mailboxes/${ama.id}/exports`, { attachments: true });
     expect(r.status).toBe(200);
     expect((await owner.call('POST', `/api/mailboxes/${ama.id}/exports`, {})).status).toBe(409); // one job per mailbox
@@ -138,7 +138,7 @@ describe('export d\'une boîte', () => {
     expect(att.values().next().value!.equals(PDF)).toBe(true);
   });
 
-  it('lien à usage unique, valable 24 h, introuvable pour un autre client ; journalisé', async () => {
+  it('single-use link, valid 24 h, not found for another client; audited', async () => {
     expect((await owner.raw('GET', `/api/mail/export-files/${fileId}/download`)).statusCode).toBe(404);
     await new Promise((r) => setTimeout(r, 20));
     const f = (await ctx.db.query(`SELECT * FROM mail_export_files WHERE id=$1`, [fileId])).rows[0];
@@ -160,7 +160,7 @@ describe('export d\'une boîte', () => {
   });
 });
 
-describe('import depuis un serveur IMAP', () => {
+describe('import from an IMAP server', () => {
   beforeAll(() => {
     remote.folders.set('INBOX', { next: 1, messages: [] });
     remote.folders.set('Sent Items', { specialUse: '\\Sent', next: 1, messages: [] });
@@ -171,14 +171,14 @@ describe('import depuis un serveur IMAP', () => {
     remote.add('Projets', simple('r4@ancien.ci', 'Projet'), ['\\Answered']);
   });
 
-  it('refuse un serveur sur un réseau privé et les données invalides', async () => {
+  it('rejects a server on a private network and invalid data', async () => {
     const base = { host: 'interne.test', port: 993, tls: true, login: 'awa', password: IMAP_PASSWORD };
     expect((await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, base)).status).toBe(422);
     expect((await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, { ...base, host: 'imap.ancien.test', port: 25 })).status).toBe(422);
     expect((await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, { ...base, host: 'bad host;' })).status).toBe(422);
   });
 
-  it('copie dossiers et indicateurs ; le mot de passe n\'est gardé que chiffré pendant la tâche, puis effacé', async () => {
+  it('copies folders and flags; the password is only kept encrypted during the job, then erased', async () => {
     const r = await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, { host: 'imap.ancien.test', port: 993, tls: true, login: 'awa@ancien.ci', password: IMAP_PASSWORD });
     expect(r.status).toBe(200);
     expect(JSON.stringify(r.body)).not.toContain(IMAP_PASSWORD);
@@ -198,7 +198,7 @@ describe('import depuis un serveur IMAP', () => {
     expect((await ctx.db.query(`SELECT secret_enc FROM mail_jobs WHERE id=$1`, [r.body.id])).rows[0].secret_enc).toBeNull();
   });
 
-  it('relancé, il ne copie que ce qui manque (Message-ID + taille) ; reprise sans doublon', async () => {
+  it('when rerun, copies only what is missing (Message-ID + size); resumes without duplicates', async () => {
     remote.add('INBOX', simple('r5@ancien.ci', 'Nouveau'), []);
     await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, { host: 'imap.ancien.test', port: 993, tls: true, login: 'awa@ancien.ci', password: IMAP_PASSWORD });
     await run();
@@ -207,7 +207,7 @@ describe('import depuis un serveur IMAP', () => {
     expect(ms.store('compta@cabinet.ci').folders.get('INBOX')!.messages).toHaveLength(3);
   });
 
-  it('mauvais mot de passe : échec rapporté sans le mot de passe ; aucune trace en clair nulle part', async () => {
+  it('wrong password: failure reported without the password; no clear-text trace anywhere', async () => {
     await owner.call('POST', `/api/mailboxes/${compta.id}/imports/imap`, { host: 'imap.ancien.test', port: 993, tls: true, login: 'awa@ancien.ci', password: 'faux-mot-de-passe-777' });
     await run();
     const job = (await owner.call('GET', `/api/mailboxes/${compta.id}/jobs`)).body[0];
@@ -224,7 +224,7 @@ describe('import depuis un serveur IMAP', () => {
     expect(actions).toEqual(expect.arrayContaining(['mail.import_requested', 'mail.import_succeeded', 'mail.import_failed']));
   });
 
-  it('associe les dossiers par usage spécial puis par chemin', () => {
+  it('maps folders by special use, then by path', () => {
     const target = [{ path: 'INBOX', delimiter: '/' }, { path: 'Sent', delimiter: '/', specialUse: '\\Sent' }];
     expect(mapFolder({ path: 'inbox', delimiter: '.' }, target)).toBe('INBOX');
     expect(mapFolder({ path: 'Éléments envoyés', delimiter: '.', specialUse: '\\Sent' }, target)).toBe('Sent');
@@ -232,8 +232,8 @@ describe('import depuis un serveur IMAP', () => {
   });
 });
 
-describe('import depuis un fichier', () => {
-  it('ZIP de .eml (dossiers = répertoires), idempotent', async () => {
+describe('import from a file', () => {
+  it('ZIP of .eml (folders = directories), idempotent', async () => {
     const zip = await makeZip({ 'Clients/Dupont/a.eml': simple('z1@x.ci', 'A'), 'Clients/Dupont/b.eml': simple('z2@x.ci', 'B'), 'notes.txt': 'ignoré' });
     const up = () => owner.raw('POST', `/api/mailboxes/${archive.id}/imports/file?filename=export.zip`, zip, { 'content-type': 'application/octet-stream' });
     expect((await up()).statusCode).toBe(200);
@@ -247,7 +247,7 @@ describe('import depuis un fichier', () => {
     expect(job.progress).toMatchObject({ messages: 0, skipped: 2 });
   });
 
-  it('fichier .mbox dans le dossier choisi ; refuse les autres formats et sans droits', async () => {
+  it('.mbox file into the chosen folder; rejects other formats and missing rights', async () => {
     const mbox = `From a@b Mon Jun  1 10:00:00 2026\n${simple('m1@x.ci', 'M1').replace(/\r\n/g, '\n')}\nFrom a@b Mon Jun  1 11:00:00 2026\n${simple('m2@x.ci', 'M2', '>From quoted').replace(/\r\n/g, '\n')}\n`;
     const r = await owner.raw('POST', `/api/mailboxes/${archive.id}/imports/file?filename=old.mbox&folder=Ancien`, Buffer.from(mbox), { 'content-type': 'application/octet-stream' });
     expect(r.statusCode).toBe(200);
@@ -260,7 +260,7 @@ describe('import depuis un fichier', () => {
     expect((await other.raw('POST', `/api/mailboxes/${archive.id}/imports/file?filename=x.zip`, Buffer.from('x'), { 'content-type': 'application/octet-stream' })).statusCode).toBe(404);
   });
 
-  it('un export du panneau se réimporte tel quel (aller-retour)', async () => {
+  it('a panel export re-imports as is (round trip)', async () => {
     await owner.call('POST', `/api/mailboxes/${ama.id}/exports`, {});
     await run();
     const job = (await owner.call('GET', `/api/mailboxes/${ama.id}/jobs`)).body[0];
@@ -274,11 +274,11 @@ describe('import depuis un fichier', () => {
   });
 });
 
-describe('répondeur, filtres, antispam (Sieve)', () => {
+describe('autoresponder, filters, antispam (Sieve)', () => {
   /** Removes every quoted string (with its escapes): what is left is the script's own syntax. */
   const syntax = (script: string) => script.replace(/"(?:[^"\\]|\\.)*"/gs, '""').replace(/^#.*$/gm, '');
 
-  it('échappe toute saisie : aucune injection de commande', () => {
+  it('escapes every input: no command injection', () => {
     const evil = 'x"; discard; if true { redirect "pirate@mal.ci"; } #\\';
     const s = buildSieve({
       autoresponder: { enabled: true, subject: evil, body: `${evil}\nligne 2 \${variable}`, start_date: '2026-07-01', end_date: '2026-07-31' },
@@ -295,7 +295,7 @@ describe('répondeur, filtres, antispam (Sieve)', () => {
     expect(q('nul\u0000ctl\u0007')).toBe('"nulctl"');
   });
 
-  it('seuil de spam par boîte, listes autorisée/refusée', () => {
+  it('spam threshold per mailbox, allow and block lists', () => {
     const s = buildSieve({ antispam: { threshold: 8, allow: ['ami@exemple.ci', '@partenaire.ci'], deny: ['spammeur.biz'], deny_action: 'discard' } })!;
     expect(s).toContain('address :domain :is "from" ["spammeur.biz"]');
     expect(s).toContain('"*score=8.*"');
@@ -305,7 +305,7 @@ describe('répondeur, filtres, antispam (Sieve)', () => {
     expect(buildSieve({ autoresponder: { enabled: false, subject: '', body: '', start_date: null, end_date: null }, filters: [] })).toBeNull();
   });
 
-  it('enregistre et pousse le script au serveur ; validations ; droits', async () => {
+  it('saves and pushes the script to the server; validation; permissions', async () => {
     const url = `/api/mailboxes/${ama.id}`;
     expect((await owner.call('PUT', `${url}/autoresponder`, { enabled: true, subject: 'Absent', body: 'Je suis en congé.', start_date: '2026-08-01', end_date: '2026-08-20' })).status).toBe(200);
     expect(ms.sieve.get('ama@cabinet.ci')).toContain('vacation :days 1 :subject "Absent" "Je suis en congé.";');
@@ -336,7 +336,7 @@ describe('répondeur, filtres, antispam (Sieve)', () => {
     expect(actions).toEqual(expect.arrayContaining(['mail.autoresponder_updated', 'mail.filters_updated', 'mail.antispam_updated']));
   });
 
-  it('respecte la fonctionnalité « mailboxes » du forfait', async () => {
+  it('honours the plan\'s "mailboxes" feature', async () => {
     const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel');
     await admin.call('PUT', `/api/plans/${plan.id}`, { ...plan, cpu_limit: Number(plan.cpu_limit), disabled_features: ['mailboxes'] });
     expect((await owner.call('POST', `/api/mailboxes/${ama.id}/exports`, {})).status).toBe(403);
@@ -345,12 +345,12 @@ describe('répondeur, filtres, antispam (Sieve)', () => {
 });
 
 describe('formats', () => {
-  it('décode les en-têtes et paramètres (RFC 2047, RFC 2231)', () => {
+  it('decodes headers and parameters (RFC 2047, RFC 2231)', () => {
     expect(decodeWords('=?iso-8859-1?Q?Caf=E9_cr=E8me?=')).toBe('Café crème');
     expect(headerParams(`attachment; filename*=utf-8''r%C3%A9sum%C3%A9.pdf`).params.filename).toBe('résumé.pdf');
     expect(headerParams('application/pdf; name="a;b.pdf"').params.name).toBe('a;b.pdf');
   });
-  it('découpe un mbox et ignore les messages trop gros', async () => {
+  it('splits an mbox and skips oversized messages', async () => {
     const big = 'x'.repeat(2000);
     const out = [];
     for await (const m of splitMbox(Readable.from([`From a\nSubject: 1\n\nok\n\nFrom b\nSubject: 2\n\n${big}\n`]), 1000)) out.push(m);

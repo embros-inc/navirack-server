@@ -206,7 +206,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { notifyFindings } = await import('./security.js');
     await notifyFindings(ctx);
   }
-  // Retention of personal data in logs (contrôles C1, C3, C6): audit 13 months, connection data 1 year.
+  // Retention of personal data in logs (controls C1, C3, C6): audit 13 months, connection data 1 year.
   if (await due(ctx.db, 'log-retention', 24 * 3600_000, now)) {
     ran.push('log-retention');
     await ctx.db.query(`DELETE FROM audit_events WHERE at < $1::timestamptz - interval '13 months'`, [now.toISOString()]);

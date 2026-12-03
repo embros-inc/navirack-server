@@ -46,8 +46,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); delete process.env.MAIL_SPF_INCLUDE; delete process.env.MAIL_DKIM_SELECTOR; });
 
-describe('envoi des e-mails des sites', () => {
-  it("chaque environnement reçoit ses identifiants SMTP en variables système ; hors production, les mails sont capturés", async () => {
+describe('sending the sites\' e-mail', () => {
+  it("each environment gets its SMTP credentials as system variables; outside production, mail is captured", async () => {
     const vars = (await owner.call('GET', `/api/environments/${prod.id}/variables`)).body;
     expect(vars.filter((v: any) => v.system).map((v: any) => v.key)).toEqual(expect.arrayContaining(['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD', 'MAIL_FROM']));
     expect((await owner.call('PATCH', `/api/environments/${prod.id}/variables`, { set: { SMTP_HOST: 'evil' } })).status).toBe(422);
@@ -55,13 +55,13 @@ describe('envoi des e-mails des sites', () => {
     expect((await owner.call('GET', `/api/environments/${staging.id}/mail`)).body.account.mode).toBe('capture');
   });
 
-  it('la passerelle authentifie le compte', async () => {
+  it('the gateway authenticates the account', async () => {
     expect((await hook('/hooks/mail/auth', { username: smtp.user, password: smtp.password })).body.ok).toBe(true);
     expect((await hook('/hooks/mail/auth', { username: smtp.user, password: 'faux' })).body.ok).toBe(false);
     expect((await app.inject({ method: 'POST', url: '/hooks/mail/auth', payload: { username: smtp.user, password: smtp.password } })).statusCode).toBe(401);
   });
 
-  it("accepte un expéditeur du domaine, refuse l'usurpation, journalise sans contenu", async () => {
+  it("accepts a sender from the domain, rejects spoofing, logs without content", async () => {
     const ok = await hook('/hooks/mail/policy', { username: smtp.user, sender: 'commandes@boutique.exemple.ci', recipients: ['client@gmail.test'], size: 2048 });
     expect(ok.body.action).toBe('accept');
     const spoof = await hook('/hooks/mail/policy', { username: smtp.user, sender: 'service@banque.test', recipients: ['x@y.test'] });
@@ -73,7 +73,7 @@ describe('envoi des e-mails des sites', () => {
     expect(view.usage).toEqual({ hour: 1, day: 1 });
   });
 
-  it('diffère au-delà du quota horaire, bloque au-delà du quota journalier et prévient', async () => {
+  it('defers beyond the hourly quota, blocks beyond the daily quota and warns', async () => {
     const send = (n: number) => hook('/hooks/mail/policy', { username: smtp.user, sender: 'news@boutique.exemple.ci', recipients: Array.from({ length: n }, (_, i) => `r${i}@x.test`) });
     expect((await send(49)).body.action).toBe('accept'); // 50 this hour
     expect((await send(1)).body.action).toBe('defer');
@@ -89,7 +89,7 @@ describe('envoi des e-mails des sites', () => {
     expect((await admin.call('POST', `/api/environments/${prod.id}/mail/unblock`)).status).toBe(200);
   });
 
-  it('capture en préproduction, désactivation possible', async () => {
+  it('capture in staging, can be turned off', async () => {
     const acc = (await ctx.db.query(`SELECT username FROM mail_accounts WHERE environment_id=$1`, [staging.id])).rows[0];
     const stagingDomain = staging.domains[0];
     expect((await hook('/hooks/mail/policy', { username: acc.username, sender: `test@${stagingDomain}`, recipients: ['vrai.client@gmail.test'] })).body.action).toBe('capture');
@@ -97,7 +97,7 @@ describe('envoi des e-mails des sites', () => {
     expect((await hook('/hooks/mail/policy', { username: acc.username, sender: `test@${stagingDomain}`, recipients: ['a@b.test'] })).body.action).toBe('reject');
   });
 
-  it("n'invite jamais à créer un second SPF : fusionne avec l'existant, signale les doublons", async () => {
+  it("never suggests a second SPF: merges with the existing one, flags duplicates", async () => {
     expect(mergeSpf('v=spf1 include:_spf.google.com ~all', 'include:spf.relais.test')).toBe('v=spf1 include:_spf.google.com include:spf.relais.test ~all');
     expect(mergeSpf('v=spf1 mx -all', 'include:spf.relais.test')).toBe('v=spf1 mx include:spf.relais.test -all');
     expect(mergeSpf(undefined, 'include:spf.relais.test')).toBe('v=spf1 include:spf.relais.test ~all');
@@ -109,7 +109,7 @@ describe('envoi des e-mails des sites', () => {
     expect(r2.spf).toMatchObject({ ok: false, duplicate: true });
   });
 
-  it('vérifie SPF, DKIM et DMARC du domaine d\'envoi', async () => {
+  it('checks SPF, DKIM and DMARC of the sending domain', async () => {
     const dns = (await owner.call('GET', `/api/environments/${prod.id}/mail`)).body.dns;
     expect(dns.domain).toBe('boutique.exemple.ci');
     expect(dns.spf.ok).toBe(true);

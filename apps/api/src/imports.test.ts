@@ -36,7 +36,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('import de site (cPanel, WordPress, archive)', () => {
-  it('refuse ce qui n\'est pas une archive, sans confirmation, hors du site ou avec identifiants dans le lien', async () => {
+  it('rejects non-archives, missing confirmation, paths outside the site or credentials in the link', async () => {
     const post = (body: any) => owner.call('POST', `/api/environments/${envId}/import`, body);
     expect((await post({ source: '/import/site.exe', confirm: 'production' })).status).toBe(422);
     expect((await post({ source: '/import/site.zip', confirm: 'prod' })).body.error).toContain('Tapez le nom');
@@ -45,7 +45,7 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect((await post({ source: 'ftp://exemple.ci/b.tar.gz', confirm: 'production' })).status).toBe(422);
   });
 
-  it('sauvegarde complète cPanel : sauvegarde de sécurité, import, inventaire WordPress, rapport ; le lien signé n\'est jamais stocké', async () => {
+  it('full cPanel backup: safety backup, import, WordPress inventory, report; the signed link is never stored', async () => {
     const link = 'https://ancien-hebergeur.ci/dl/cpmove-kouadio.tar.gz?X-Amz-Signature=tres-secret';
     const r = await owner.call('POST', `/api/environments/${envId}/import`, { source: link, confirm: 'production' });
     expect(r.status).toBe(200);
@@ -65,8 +65,8 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect(inv).toContain('woocommerce');
   });
 
-  it('un import qui échoue remet l\'environnement dans son état précédent', async () => {
-    // Fichier absent du site : l'agent échoue après la sauvegarde de sécurité.
+  it('a failed import restores the environment to its previous state', async () => {
+    // File missing from the site: the agent fails after the safety backup.
     await owner.call('POST', `/api/environments/${envId}/import`, { source: '/import/absent.tar.gz', confirm: 'production' });
     const before = agent.restoredRefs.length;
     await drain();
@@ -76,7 +76,7 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect(agent.restoredRefs.length).toBe(before + 1);
   });
 
-  it('un collaborateur sans droit sur la base ne peut pas importer ; un site Node non plus', async () => {
+  it('a collaborator without database rights cannot import; nor can a Node site', async () => {
     const u = await owner.call('POST', `/api/clients/${clientId}/users`, { name: 'Yao', email: 'yao@kouadio.ci', client_role: 'collaborator' });
     const collab = actor(); await collab.login('yao@kouadio.ci', u.body.initialPassword);
     const site = (await ctx.db.query(`SELECT site_id FROM environments WHERE id=$1`, [envId])).rows[0].site_id;

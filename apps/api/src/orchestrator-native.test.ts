@@ -34,8 +34,8 @@ async function untilDone(o: NativeOrchestrator, ref: string) {
   throw new Error('not finished');
 }
 
-describe('moteur natif (unitaire, agent simulé)', () => {
-  it('déploie via l\'agent : spécification complète, références natives, image du moteur enregistrée', async () => {
+describe('native engine (unit, simulated agent)', () => {
+  it('deploys through the agent: full spec, native references, engine image recorded', async () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     const h = await o.deploy(spec({ git: { repo: 'https://github.com/kone/boutique.git', ref: 'main' } }));
@@ -55,7 +55,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
     expect(await o.status(h.resourceRef)).toBe('running');
   });
 
-  it('port : contrat du pack, sinon contrôle de santé, sinon PORT, sinon 8080', async () => {
+  it('port: pack contract, else health check, else PORT, else 8080', async () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     await o.deploy(spec({ port: 3000 }));
@@ -66,7 +66,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
     expect((agent.last('engineDeploy') as any)[1].port).toBe(8080);
   });
 
-  it('marche, arrêt, redémarrage, retour arrière vers une image gardée, suppression', async () => {
+  it('start, stop, restart, rollback to a kept image, deletion', async () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     const h = await o.deploy(spec());
@@ -86,7 +86,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
     expect(await o.status(h.resourceRef)).toBe('unknown');
   });
 
-  it('échec et annulation remontés tels quels', async () => {
+  it('failure and cancellation passed through as is', async () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     agent.failNextEngineDeploy = true;
@@ -97,7 +97,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
     expect((await o.getDeployment(h2.deploymentRef)).status).toBe('cancelled');
   });
 
-  it('bases en un clic : sur l\'environnement, référence = nom d\'hôte sur son réseau privé', async () => {
+  it('one-click databases: on the environment, reference = host name on its private network', async () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     await expect(o.createDatabase({ kind: 'redis', name: 'x', password: 'p', memoryMb: 128 })).rejects.toThrow('environnement');
@@ -108,7 +108,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
     await expect(o.removeDatabase('coolify-uuid-1234')).rejects.toThrow('invalide');
   });
 
-  it('références d\'un autre moteur refusées ; état du moteur', async () => {
+  it('references of another engine rejected; engine state', async () => {
     const o = new NativeOrchestrator(() => new FakeAgent());
     await expect(o.stop('a1b2c3-coolify-uuid')).rejects.toThrow('invalide');
     await expect(o.getDeployment('deployment-uuid')).rejects.toThrow('invalide');
@@ -119,7 +119,7 @@ describe('moteur natif (unitaire, agent simulé)', () => {
   });
 });
 
-describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)', () => {
+describe('native engine in the panel (isolation, flow, several servers)', () => {
   const agent = new RecordingAgent();
   let app: any, ctx: any, envId = 0, envSlug = '';
   let cookie = '';
@@ -143,7 +143,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
   });
   afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-  it('le panneau choisit le moteur natif : déploiement, référence gsm-<slug>, image du moteur sur le déploiement', async () => {
+  it('the panel picks the native engine: deployment, gsm-<slug> reference, engine image on the deployment', async () => {
     expect(ctx.orch.name).toBe('native');
     expect((await call('GET', '/healthz')).body.orchestrator).toBe('native');
     await drain();
@@ -157,7 +157,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     expect(sent).toMatchObject({ port: 8080, volumePath: '/var/www/html' });
   });
 
-  it('arrêt et démarrage depuis le panneau ; retour arrière vers l\'image gardée', async () => {
+  it('stop and start from the panel; rollback to the kept image', async () => {
     expect((await call('POST', `/api/environments/${envId}/actions/stop`)).status).toBeLessThan(300);
     await drain();
     expect(agent.engine.get(envSlug)?.state).toBe('stopped');
@@ -174,7 +174,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     expect(agent.last('engineRollback')).toEqual([envSlug, first.image_tag]);
   });
 
-  it('Redis en un clic : conteneur sur le réseau privé de l\'environnement, REDIS_URL pointe dessus', async () => {
+  it('one-click Redis: container on the environment\'s private network, REDIS_URL points at it', async () => {
     const r = await call('POST', `/api/environments/${envId}/services`, { kind: 'redis' });
     expect(r.status).toBe(200);
     expect(agent.engineDbs.has(`gsmdb-redis-${envSlug}`)).toBe(true);
@@ -182,7 +182,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     expect(vars.REDIS_URL).toMatch(new RegExp(`@gsmdb-redis-${envSlug}:6379/0$`));
   });
 
-  it('domaines et règles web à chaud : le proxy les reçoit, ni redémarrage ni reconstruction', async () => {
+  it('hot domains and web rules: the proxy receives them, with no restart or rebuild', async () => {
     await drain();
     const deploys = agent.calls.filter((c) => c.method === 'engineDeploy').length;
     const actions = agent.calls.filter((c) => c.method === 'engineAction').length;
@@ -238,7 +238,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     expect((await call('GET', '/api/settings/sensitive-files')).body).toEqual({ block: true, sites_allowing: 0 });
   });
 
-  it('isolement : seules les ressources natives que GSM a enregistrées sont touchées', async () => {
+  it('isolation: only native resources recorded by GSM are touched', async () => {
     await expect(ctx.orch.stop('coolify-proxy')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop('gsm-site-inconnu')).rejects.toThrow('Isolement');
     await expect(ctx.orch.remove('gsmdb-redis-autre')).rejects.toThrow('Isolement');
@@ -251,7 +251,7 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     await expect(guarded.start('traefik')).rejects.toThrow('moteur natif');
   });
 
-  it('plusieurs serveurs : les appels du moteur vont à l\'agent du serveur de l\'environnement', async () => {
+  it('several servers: engine calls go to the agent of the environment\'s server', async () => {
     const srv = (await ctx.db.query(`INSERT INTO servers (name) VALUES ('vps-2') RETURNING id`)).rows[0];
     ctx.hub.onServersChanged();
     await ctx.db.query(`UPDATE environments SET server_id=$2 WHERE id=$1`, [envId, srv.id]);

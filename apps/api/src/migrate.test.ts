@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DowngradeError, migrate, openDb, SCHEMA_VERSION } from './db/index.js';
 
-describe('migrations et reprise', () => {
-  it('crée, rejoue sans effet, reprend une base sans version (ancienne installation)', async () => {
+describe('migrations and recovery', () => {
+  it('creates, replays with no effect, picks up an unversioned database (old install)', async () => {
     const db = await openDb('pglite:memory');
     expect(await migrate(db)).toEqual({ from: null, to: SCHEMA_VERSION });
     expect(await migrate(db)).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
@@ -11,7 +11,7 @@ describe('migrations et reprise', () => {
     await db.close();
   });
 
-  it('refuse de démarrer une version plus ancienne sur des données plus récentes', async () => {
+  it('refuses to start an older version on newer data', async () => {
     const db = await openDb('pglite:memory');
     await migrate(db);
     await db.query(`UPDATE gsm_meta SET value=$1 WHERE key='schema_version'`, [String(SCHEMA_VERSION + 1)]);
@@ -19,6 +19,16 @@ describe('migrations et reprise', () => {
     process.env.GSM_ALLOW_DOWNGRADE = '1';
     await expect(migrate(db)).resolves.toEqual({ from: SCHEMA_VERSION + 1, to: SCHEMA_VERSION + 1 });
     delete process.env.GSM_ALLOW_DOWNGRADE;
+    await db.close();
+  });
+
+  it('moves the private module settings from the old "hebergeurs" id to "hosting"', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('ext:hebergeurs:schema_version', '2'), ('ext:hebergeurs:brand', '"x"')`);
+    await migrate(db);
+    const keys = (await db.query(`SELECT key, value FROM gsm_meta WHERE key LIKE 'ext:%' ORDER BY key`)).rows;
+    expect(keys).toEqual([{ key: 'ext:hosting:brand', value: '"x"' }, { key: 'ext:hosting:schema_version', value: '2' }]);
     await db.close();
   });
 });
