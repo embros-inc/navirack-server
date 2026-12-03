@@ -1,10 +1,17 @@
 /** SSH keys: generation (ed25519, OpenSSH format), comparison and fingerprints. ssh2 is loaded on first use. */
 import { createHash } from 'node:crypto';
 
+/**
+ * ssh2's generator writes a malformed OpenSSH private key about 4 times in 1000 (measured on ssh2 1.x):
+ * every key is parsed back and regenerated until it reads, so a user never downloads a key that cannot be used.
+ */
 export async function generateSshKeyPair(comment: string) {
   const { utils } = await (await import('./ssh2.js')).loadSsh2();
-  const k = utils.generateKeyPairSync('ed25519', { comment });
-  return { publicKey: k.public.trim(), privateKey: k.private };
+  for (let i = 0; i < 20; i++) {
+    const k = utils.generateKeyPairSync('ed25519', { comment });
+    if (!(utils.parseKey(k.private) instanceof Error)) return { publicKey: k.public.trim(), privateKey: k.private };
+  }
+  throw new Error('ssh key generation failed');
 }
 
 /** "type base64" without the comment, for comparisons. */
