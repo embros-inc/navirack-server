@@ -208,6 +208,36 @@ describe('moteur natif dans le panneau (isolement, parcours, plusieurs serveurs)
     await expect(ctx.orch.updateRoutes('gsm-site-inconnu', 'site-inconnu', ['x.ci'], { labels: {}, chain: [] })).rejects.toThrow('Isolement');
   });
 
+  it('fichiers sensibles : bloqués par défaut ; le site peut les servir avec une décharge ; réglage du serveur', async () => {
+    const last = () => agent.routeChanges.at(-1)!.middlewares;
+    const st = await call('GET', `/api/environments/${envId}/sensitive-files`);
+    expect(st.body).toMatchObject({ mode: 'inherit', blocked: true, server_default: true, waiver: null });
+    expect(st.body.waiver_text).toMatch(/dégage l'hébergeur/);
+    // Without the disclaimer: refused.
+    expect((await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow' })).status).toBe(422);
+    const ok = await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow', accept_waiver: true });
+    expect(ok.body).toMatchObject({ mode: 'allow', blocked: false, live: true, deploymentId: null, waiver: { email: 'admin@gsm.test' } });
+    expect(last().blockSensitive).toBe(false);
+    const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='environment.sensitive_files_allowed' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(log.details.waiver_text).toMatch(/dégage/);
+    // The general web-rules form cannot change it (nor the stored disclaimer).
+    await call('PUT', `/api/environments/${envId}/web-rules`, { rules: { force_https: true, sensitive_files: 'block' } });
+    expect((await call('GET', `/api/environments/${envId}/sensitive-files`)).body).toMatchObject({ mode: 'allow', waiver: { email: 'admin@gsm.test' } });
+    // Back to the server setting; the server setting off: not blocked, re-applied live on every site.
+    await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'inherit' });
+    expect(last().blockSensitive).toBe(true);
+    const off = await call('PUT', '/api/settings/sensitive-files', { block: false });
+    expect(off.body).toMatchObject({ block: false });
+    expect(off.body.live).toBeGreaterThan(0);
+    expect(last().blockSensitive).toBe(false);
+    // A site may still block on its own.
+    await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'block' });
+    expect(last().blockSensitive).toBe(true);
+    await call('PUT', '/api/settings/sensitive-files', { block: true });
+    await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'inherit' });
+    expect((await call('GET', '/api/settings/sensitive-files')).body).toEqual({ block: true, sites_allowing: 0 });
+  });
+
   it('isolement : seules les ressources natives que GSM a enregistrées sont touchées', async () => {
     await expect(ctx.orch.stop('coolify-proxy')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop('gsm-site-inconnu')).rejects.toThrow('Isolement');

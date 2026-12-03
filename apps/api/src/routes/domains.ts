@@ -14,7 +14,8 @@ import { createDeployment } from '../services/operations.js';
 import { isCloudflareIp } from '../lib/dns.js';
 import { serverTarget } from './certs.js';
 import bcrypt from 'bcryptjs';
-import { noindexActive, traefikMiddlewares, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -57,13 +58,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;
 
-  /** Hands the routes to the proxy at once when the engine can (true); false: a redeployment applies them. */
-  const applyLive = async (env: any, domains: string[], rules: WebRules): Promise<boolean> => {
-    if (!env.orchestrator_ref || !ctx.orch.updateRoutes) return false;
-    const wordpress = (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
-    const mw = traefikMiddlewares(env.slug, domains, rules, env.name, { wordpress, wafAvailable: ctx.cfg.wafAvailable });
-    try { return await ctx.orch.updateRoutes(env.orchestrator_ref, env.slug, domains, mw); } catch { return false; } // the redeployment still applies them
-  };
+  const applyLive = (env: any, domains: string[], rules: WebRules) => applyLiveRoutes(ctx, env, domains, rules);
 
   // ---------------------------------------------------------------- domains
   app.get('/api/environments/:id/domains', async (req) => {
@@ -134,8 +129,8 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
     const rules = webRulesSchema.parse(env.web_rules ?? {});
-    const wordpress = (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
-    return { rules: publicRules(rules), preview: traefikMiddlewares(env.slug, env.domains, rules, env.name, { wordpress, wafAvailable: ctx.cfg.wafAvailable }).chain.length, env_name: env.name,
+    const wordpress = await isWordPress(ctx, env.id);
+    return { rules: publicRules(rules), preview: (await envMiddlewares(ctx, env, env.domains, rules)).chain.length, env_name: env.name,
       noindex_active: noindexActive(rules, env.name), waf: { available: ctx.cfg.wafAvailable, wordpress, active: ctx.cfg.wafAvailable && wafActive(rules, wordpress) } };
   });
 
@@ -158,7 +153,9 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
       } else if (kept) users.push(kept);
       else throw new HttpError(422, `Mot de passe requis pour ${u.user}`);
     }
-    const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users } });
+    // Sensitive files have their own endpoint (with the disclaimer): the general form cannot change them.
+    const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users },
+      sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver });
     if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     const rules = parsed.data;
     if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, 'Ajoutez au moins un utilisateur pour protéger le site par mot de passe');
@@ -168,6 +165,37 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const live = await applyLive(env, env.domains ?? [], rules);
     const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Règles web modifiées') : null;
     return { rules: publicRules(rules), deploymentId, live };
+  });
+
+  // ---------------------------------------------------------------- sensitive files
+  // Blocked by default (server setting). The client may serve them on one of its sites: its choice, recorded with
+  // the disclaimer it accepted, which releases the host from responsibility.
+  const sensitiveState = async (env: any, rules: WebRules) => {
+    const serverDefault = await sensitiveDefault(ctx);
+    return { mode: rules.sensitive_files, blocked: sensitiveBlocked(rules, serverDefault), server_default: serverDefault,
+      waiver: rules.sensitive_files === 'allow' ? rules.sensitive_waiver : null, waiver_text: SENSITIVE_WAIVER_TEXT, waiver_version: SENSITIVE_WAIVER_VERSION };
+  };
+  app.get('/api/environments/:id/sensitive-files', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    return sensitiveState(env, webRulesSchema.parse(env.web_rules ?? {}));
+  });
+  app.put('/api/environments/:id/sensitive-files', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const b = z.object({ mode: z.enum(['inherit', 'block', 'allow']), accept_waiver: z.boolean().default(false), redeploy: z.boolean().default(true) }).parse(req.body);
+    if (b.mode === 'allow' && !b.accept_waiver) throw new HttpError(422, 'Acceptez la décharge pour rendre les fichiers sensibles accessibles');
+    const current = webRulesSchema.parse(env.web_rules ?? {});
+    const waiver = b.mode === 'allow' ? { by: a.id, email: a.email, at: new Date().toISOString(), version: SENSITIVE_WAIVER_VERSION } : null;
+    const rules: WebRules = { ...current, sensitive_files: b.mode, sensitive_waiver: waiver };
+    await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id,
+      action: b.mode === 'allow' ? 'environment.sensitive_files_allowed' : 'environment.sensitive_files',
+      details: b.mode === 'allow' ? { mode: b.mode, waiver_version: SENSITIVE_WAIVER_VERSION, waiver_text: SENSITIVE_WAIVER_TEXT } : { mode: b.mode } });
+    ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
+    const live = await applyLive(env, env.domains ?? [], rules);
+    const deploymentId = !live && b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Fichiers sensibles') : null;
+    return { ...(await sensitiveState(env, rules)), live, deploymentId };
   });
 
   // ---------------------------------------------------------------- automatic sleep

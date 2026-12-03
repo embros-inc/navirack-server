@@ -298,7 +298,8 @@ try {
   await page.waitForSelector('text=Restauration globale à confirmer', { state: 'detached' });
   ok('sauvegardes : destination R2 testée, kit de reprise, sauvegarde globale, restauration de tous les sites gardée');
   step = 'monitoring';
-  await page.goto(B + '/server'); await page.waitForSelector('text=Historique');
+  await page.goto(B + '/servers'); await page.click('li:has-text("principal") a:has-text("Voir l\'état")');
+  await page.waitForURL(/\/servers\/\d+$/); await page.waitForSelector('text=Historique');
   await page.click('button[aria-pressed]:has-text("7 jours")'); await page.waitForSelector('button[aria-pressed="true"]:has-text("7 jours")');
   await page.goto(B + '/security'); await page.waitForSelector('text=Accès SSH au serveur');
   await page.waitForSelector('td:has-text("203.0.113.45")', { timeout: 70000 }); await page.waitForSelector('text=Connexions réussies');

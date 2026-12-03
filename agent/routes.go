@@ -28,6 +28,27 @@ import (
 // idleRule matches no client: 0.0.0.0 is never the source address of a connection.
 const idleRule = "ClientIP(`0.0.0.0/32`)"
 
+// Sensitive files, refused by the proxy (403) unless the site's owner lifted the block: secrets and
+// configuration (.env*, .git, .htaccess, .htpasswd, .user.ini, editor and tool folders), logs, SQL dumps,
+// backups and editor copies, databases and keys, dependency manifests and deployment files. Case-insensitive.
+// .well-known (certificates, app links) is never matched.
+const sensitivePaths = `(?i)(` +
+	`/\.(env|git|svn|hg|bzr|htaccess|htpasswd|user\.ini|ds_store|idea|vscode|npmrc|yarnrc|composer|docker|aws|ssh)([./_-][^/]*)?(/.*)?$` +
+	`|\.(log|sql|bak|old|orig|save|swp|swo|sqlite|sqlite3|db|pem|key|p12|pfx|kdbx)$` +
+	`|\.sql\.(gz|bz2|xz|zip)$|~$` +
+	`|/(error_log|php_errors?\.log|composer\.(json|lock)|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|docker-compose\.ya?ml|compose\.ya?ml|dockerfile(\.gsm)?|web\.config|wp-config\.php\.[^/]+)$` +
+	`)`
+
+// denyAllRange: no client address is in it, so the IP allow list answers 403 to everyone.
+const denyAllRange = "255.255.255.255/32"
+
+// sensitivePriority puts the deny routers before the site's own (Traefik's default priority is the rule length).
+const sensitivePriority = "100000"
+
+func sensitiveRule(hostRule string) string {
+	return "(" + hostRule + ") && PathRegexp(`" + sensitivePaths + "`)"
+}
+
 var wildcardRe = regexp.MustCompile(`^\*\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
 // fileRoutes: the sites' routes are written to the proxy's watched directory (GSM's own proxy, directory present).
@@ -92,6 +113,15 @@ func (n yamlNode) set(path []string, v interface{}) {
 	cur[path[len(path)-1]] = v
 }
 
+// quote renders a JSON string or array without HTML escaping (rules hold && and <, > in regexes).
+func quote(v interface{}) string {
+	var buf strings.Builder
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(buf.String(), "\n")
+}
+
 func (n yamlNode) render(b *strings.Builder, indent string) {
 	keys := make([]string, 0, len(n))
 	for k := range n {
@@ -99,7 +129,7 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		kq, _ := json.Marshal(k)
+		kq := quote(k)
 		switch v := n[k].(type) {
 		case yamlNode:
 			fmt.Fprintf(b, "%s%s:\n", indent, kq)
@@ -108,10 +138,10 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 			fmt.Fprintf(b, "%s%s:\n", indent, kq)
 			v.render(b, indent+"  ")
 		case []string, []map[string]string: // JSON flow sequences are valid YAML
-			q, _ := json.Marshal(v)
+			q := quote(v)
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
 		default:
-			q, _ := json.Marshal(fmt.Sprint(v))
+			q := quote(fmt.Sprint(v))
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
 		}
 	}
@@ -174,6 +204,24 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 	for i, w := range wildcards {
 		n := router(fmt.Sprintf("%s-wildcard%d", svc, i+1), ruleFor([]string{w}), c.EntryHTTPS, chain(false))
 		n["tls"] = yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}}
+	}
+	if r.Middlewares.BlockSensitive {
+		deny := svc + "-sensitive-deny"
+		root.set([]string{"http", "middlewares", deny, "ipAllowList", "sourceRange"}, []string{denyAllRange})
+		add := func(name, rule, entry string, tls yamlNode) {
+			n := yamlNode{"rule": sensitiveRule(rule), "priority": sensitivePriority, "entryPoints": []string{entry}, "service": svc + "@docker", "middlewares": []string{deny}}
+			if tls != nil {
+				n["tls"] = tls
+			}
+			root.set([]string{"http", "routers", deny + "-" + name}, n)
+		}
+		add("http", ruleFor(r.Domains), c.EntryHTTP, nil)
+		if len(public) > 0 {
+			add("https", ruleFor(public), c.EntryHTTPS, yamlNode{"certResolver": c.CertResolver})
+		}
+		for i, w := range wildcards {
+			add(fmt.Sprintf("wildcard%d", i+1), ruleFor([]string{w}), c.EntryHTTPS, yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}})
+		}
 	}
 	prefix := "traefik.http.middlewares."
 	for k, v := range r.Middlewares.Labels {

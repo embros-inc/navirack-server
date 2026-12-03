@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -42,6 +42,7 @@ const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
+const LegacyServerRedirect = page(() => import('./pages/Server'), 'LegacyServerRedirect');
 const AnnouncementsPage = page(() => import('./pages/Announcements'), 'AnnouncementsPage');
 const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
@@ -102,7 +103,6 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <>
           <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">Administration</div>
           <nav className="space-y-0.5">
-            <NavLink to="/server" className={link}><Gauge className={ICON} />Serveur</NavLink>
             <NavLink to="/servers" className={link}><HardDrive className={ICON} />Serveurs</NavLink>
             <NavLink to="/backups" className={link}><DatabaseBackup className={ICON} />Sauvegardes</NavLink>
             <NavLink to="/announcements" className={link}><Megaphone className={ICON} />Annonces</NavLink>
@@ -220,7 +220,7 @@ function App() {
               <Route path="/clients/:id" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
-              <Route path="/server" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
               <Route path="/integrations" element={<WebhooksPage />} />
               <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
@@ -228,6 +228,7 @@ function App() {
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
+              <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />

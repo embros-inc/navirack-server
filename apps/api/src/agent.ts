@@ -136,7 +136,7 @@ export interface EngineSpec {
   port: number;
   volumePath?: string;
   healthPath?: string;
-  middlewares: { labels: Record<string, string>; chain: string[] };
+  middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
   sleepAfterMin: number;
   runtimeTag: string;
 }

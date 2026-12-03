@@ -30,7 +30,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = [
       ['Tableau de bord', '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], ['Sécurité', '/security'], ['Mon profil', '/profile'],
-      ...(isStaff(me) ? [['Serveur', '/server'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], ['Clients', '/clients'], ['Forfaits', '/plans'], ['Catalogue des versions', '/catalog'], ['Conformité', '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
+      ...(isStaff(me) ? [['Serveurs', '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], ['Clients', '/clients'], ['Forfaits', '/plans'], ['Catalogue des versions', '/catalog'], ['Conformité', '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
     ].map(([label, to]) => ({ id: `p${to}`, label, to, kind: 'page' as const, keywords: '' }));
     const out: Item[] = [...pages];
     for (const s of sites.data ?? []) {
