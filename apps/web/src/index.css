@@ -1,17 +1,17 @@
 @import "tailwindcss";
 
 /*
- * Navirack — charte « Wax de Treichville », thème par défaut.
- * 60 % coton (fond, cartes) · 30 % indigo (menu, barre du haut) · 10 % safran (action, élément actif).
+ * Navirack: "Wax de Treichville" palette, the default theme.
+ * 60% cotton (background, cards) · 30% indigo (menu, top bar) · 10% saffron (action, active item).
  *
- * Tout part de 15 jetons sémantiques (--nv-*), ceux du format de thème Navirack (themes/SPEC.md) :
+ * Everything derives from 15 semantic tokens (--nv-*), those of the Navirack theme format (themes/SPEC.md):
  *   bg, surface, line, ink, ink-muted · shell, shell-ink, shell-muted · accent, accent-ink, accent-text · ok, warn, err, info.
- * Les échelles Tailwind que les pages utilisent (stone, emerald, amber, red, sky, brand) en sont dérivées par
- * color-mix : un thème importé, le mode sombre ou la marque blanche ne redéfinissent que les jetons.
- *  - stone   : neutres, du fond (50) au texte (900).
- *  - emerald, amber, red, sky : statuts ok, warn, err, info ; le 700 est le jeton, lisible sur la surface.
- *  - brand   : l'accent ; 600 = fond du bouton principal, 700 = accent en texte.
- * Les échelles sont « static » : le module Hébergeurs (gsm-pro) lit les mêmes variables.
+ * The Tailwind scales the pages use (stone, emerald, amber, red, sky, brand) derive from them with
+ * color-mix: an imported theme, dark mode or a white label only redefine the tokens.
+ *  - stone   : neutrals, from the background (50) to the text (900).
+ *  - emerald, amber, red, sky : ok, warn, err, info statuses; 700 is the token, readable on the surface.
+ *  - brand   : the accent; 600 = main button background, 700 = accent as text.
+ * The scales are "static": the hosting providers module (gsm-pro) reads the same variables.
  */
 :root {
   color-scheme: light;
@@ -33,7 +33,7 @@
   --nv-shadow: rgb(26 29 69 / 0.16);
   --nv-chart: var(--nv-shell);
 }
-/* Mode sombre de la charte (jetons validés le 2026-12-02, contrastes AA vérifiés). */
+/* Dark mode of the brand palette (tokens approved on 2026-12-02, AA contrasts checked). */
 :root[data-mode="dark"] {
   color-scheme: dark;
   --nv-bg: #12153A;
@@ -61,9 +61,9 @@
   --font-mono: "Azeret Mono Variable", "Azeret Mono", ui-monospace, SFMono-Regular, monospace;
 
   --radius-sm: 6px;   /* badges */
-  --radius-md: 10px;  /* boutons, champs */
-  --radius-lg: 10px;  /* entrées de menu */
-  --radius-xl: 14px;  /* cartes, panneaux */
+  --radius-md: 10px;  /* buttons, fields */
+  --radius-lg: 10px;  /* menu items */
+  --radius-xl: 14px;  /* cards, panels */
 
   --color-stone-50: var(--nv-bg);
   --color-stone-100: color-mix(in oklab, var(--nv-line) 45%, var(--nv-bg));
@@ -125,7 +125,7 @@
   --color-sky-900: color-mix(in oklab, var(--nv-info) 60%, var(--nv-ink));
   --color-sky-950: color-mix(in oklab, var(--nv-info) 35%, var(--nv-ink));
 
-  /* Accent (safran par défaut, recalculé par la marque blanche dans components/Brand.tsx). */
+  /* Accent (saffron by default, recomputed by the white label in components/Brand.tsx). */
   --color-brand-50: color-mix(in oklab, var(--nv-accent) 10%, var(--nv-surface));
   --color-brand-100: color-mix(in oklab, var(--nv-accent) 20%, var(--nv-surface));
   --color-brand-200: color-mix(in oklab, var(--nv-accent) 35%, var(--nv-surface));
@@ -134,28 +134,28 @@
   --color-brand-700: var(--nv-accent-text);
   --color-brand-800: color-mix(in oklab, var(--nv-accent-text) 80%, var(--nv-ink));
   --color-brand-hover: color-mix(in oklab, var(--nv-accent) 88%, black);
-  --color-brand-ink: var(--nv-accent-ink);   /* texte posé sur l'accent */
+  --color-brand-ink: var(--nv-accent-ink);   /* text on the accent */
 
-  /* Coque : menu latéral et barre du haut (le 30 %). */
+  /* Shell: side menu and top bar (the 30%). */
   --color-shell: var(--nv-shell);
   --color-shell-ink: var(--nv-shell-ink);
   --color-shell-muted: var(--nv-shell-muted);
   --color-shell-line: color-mix(in oklab, var(--nv-shell-ink) 12%, transparent);
 
-  /* Rôles qui ne sont pas des échelles. */
-  --color-surface: var(--nv-surface);           /* cartes, panneaux, champs (au lieu de bg-white) */
-  --color-inverse: var(--nv-ink);               /* bulle de notification, onglet actif sombre */
+  /* Roles that are not scales. */
+  --color-surface: var(--nv-surface);           /* cards, panels, fields (instead of bg-white) */
+  --color-inverse: var(--nv-ink);               /* notification bubble, dark active tab */
   --color-on-inverse: var(--nv-surface);
-  --color-on-status: var(--nv-surface);         /* texte sur un fond de statut plein (bouton Supprimer) */
-  --color-scrim: rgb(8 9 30 / 0.5);             /* voile derrière une fenêtre, sombre dans les deux modes */
+  --color-on-status: var(--nv-surface);         /* text on a solid status background (Delete button) */
+  --color-scrim: rgb(8 9 30 / 0.5);             /* scrim behind a dialog, dark in both modes */
   --color-code: color-mix(in oklab, var(--nv-shell) 30%, #0B0C14);  /* journaux, terminal : toujours sombre */
   --color-code-ink: #E4E6F2;
-  --color-line-strong: color-mix(in oklab, var(--nv-ink-muted) 80%, var(--nv-surface));  /* bordure des champs : 3:1 */
+  --color-line-strong: color-mix(in oklab, var(--nv-ink-muted) 80%, var(--nv-surface));  /* field border: 3:1 */
   --color-focus: var(--nv-ink);
-  --color-chart: var(--nv-chart);               /* courbes et barres : l'indigo en clair, un gris clair en sombre */
+  --color-chart: var(--nv-chart);               /* lines and bars: indigo in light mode, a light grey in dark mode */
 
   --ease-out-quick: cubic-bezier(0.23, 1, 0.32, 1);
-  --shadow-pop: 0 8px 24px var(--nv-shadow);  /* ce qui flotte : menus, fenêtres. Les cartes n'ont pas d'ombre. */
+  --shadow-pop: 0 8px 24px var(--nv-shadow);  /* what floats: menus, dialogs. Cards have no shadow. */
 }
 
 @utility btn {

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
-// Vérifie un ou plusieurs thèmes Navirack, exactement comme le panneau le fera à l'import.
-//   node outils/verifier.mjs mon-theme.json [autre.json …]
-//   node outils/verifier.mjs --apercu mon-theme.json      écrit mon-theme.apercu.svg (modes clair et sombre)
-// Aucune dépendance : Node 20 ou plus suffit. Code de sortie 1 si un thème est refusé.
+// Checks one or more Navirack themes, exactly as the panel will on import.
+//   node tools/verify.mjs my-theme.json [other.json …]
+//   node tools/verify.mjs --preview my-theme.json      also writes my-theme.preview.svg (light and dark modes)
+// No dependency: Node 20 or later is enough. Exit code 1 when a theme is rejected.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { validateTheme } from './navirack-theme.mjs';
 
 const args = process.argv.slice(2);
-const preview = args.includes('--apercu');
+const preview = args.includes('--preview');
 const files = args.filter((a) => !a.startsWith('--'));
 if (!files.length) {
-  console.error('Usage : node outils/verifier.mjs [--apercu] mon-theme.json […]');
+  console.error('Usage : node tools/verify.mjs [--preview] mon-theme.json […]');
   process.exit(2);
 }
 
-/** Miniature du panneau : menu, élément actif, carte, textes, statuts, bouton principal et lien. */
+/** Panel thumbnail: menu, active item, card, texts, statuses, main button and link. */
 function mini(p, x) {
   const r = (X, y, w, h, fill, rx = 1) => `<rect x="${x + X}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}"/>`;
   return [
@@ -41,7 +41,7 @@ for (const f of files) {
   console.log(`✓ ${f} : « ${r.theme.name} »${r.theme.version ? ` ${r.theme.version}` : ''} est valide (identifiant ${r.theme.slug}).`);
   for (const w of r.warnings) console.log(`  ! ${w}`);
   if (preview) {
-    const out = f.replace(/\.json$/i, '') + '.apercu.svg';
+    const out = f.replace(/\.json$/i, '') + '.preview.svg';
     writeFileSync(out, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 96" width="660" height="192">${mini(r.theme.palettes.light, 0)}${mini(r.theme.palettes.dark, 170)}</svg>\n`);
     console.log(`  aperçu : ${out}`);
   }

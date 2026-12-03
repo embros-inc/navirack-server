@@ -208,7 +208,7 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     await expect(ctx.orch.updateRoutes('gsm-site-inconnu', 'site-inconnu', ['x.ci'], { labels: {}, chain: [] })).rejects.toThrow('Isolement');
   });
 
-  it('fichiers sensibles : bloqués par défaut ; le site peut les servir avec une décharge ; réglage du serveur', async () => {
+  it('sensitive files: blocked by default; the site can serve them with a waiver; server setting', async () => {
     const last = () => agent.routeChanges.at(-1)!.middlewares;
     const st = await call('GET', `/api/environments/${envId}/sensitive-files`);
     expect(st.body).toMatchObject({ mode: 'inherit', blocked: true, server_default: true, waiver: null });

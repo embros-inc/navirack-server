@@ -175,7 +175,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
 }
 
 const MODES: { m: Mode; label: string; Icon: typeof Sun }[] = [{ m: 'light', label: 'clair', Icon: Sun }, { m: 'dark', label: 'sombre', Icon: Moon }, { m: 'system', label: 'celui du système', Icon: Monitor }];
-/** Light, dark, system, in turn. The full choice (and the themes) is in « Mon profil ». */
+/** Light, dark, system, in turn. The full choice (and the themes) is in the profile page. */
 function ModeButton() {
   const ap = useAppearance();
   const set = useSetAppearance();

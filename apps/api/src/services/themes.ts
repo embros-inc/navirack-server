@@ -18,7 +18,7 @@ export type Token = (typeof TOKENS)[number];
 export type Palette = Record<Token, string>;
 export type Mode = 'light' | 'dark';
 
-/** The Navirack « Wax de Treichville » palettes: what every token falls back to. */
+/** The Navirack "Wax de Treichville" palettes: what every token falls back to. */
 export const NAVIRACK: Record<Mode, Palette> = {
   light: {
     bg: '#F6F7FB', surface: '#FFFFFF', line: '#DADDEB', ink: '#1A1D45', 'ink-muted': '#565C7D',
@@ -93,7 +93,7 @@ function pairs(p: Palette): [string, string, string, string][] {
     ['accent-ink', p['accent-ink'], 'accent', p.accent],
     ['accent-text', p['accent-text'], 'bg', p.bg], ['accent-text', p['accent-text'], 'surface', p.surface],
     ['accent-text', p['accent-text'], 'accent 50', mix(p.accent, 10, p.surface)],
-    ['surface', p.surface, 'err', p.err], // « Supprimer » : texte de surface sur un fond d'erreur plein
+    ['surface', p.surface, 'err', p.err], // "Delete": surface text on a solid error background
   ];
   for (const s of ['ok', 'warn', 'err', 'info'] as const) {
     out.push([s, p[s], 'surface', p.surface], [s, p[s], 'bg', p.bg], [s, p[s], `${s} 50`, mix(p[s], 8, p.surface)]);

@@ -105,7 +105,7 @@ describe('plusieurs serveurs', () => {
     if (st.status === 200) expect((await ctx.db.query(`SELECT server_id FROM environments WHERE id=$1`, [st.body.id ?? st.body.environment?.id])).rows[0]?.server_id ?? serverId).toBe(serverId);
   });
 
-  it('page d\'un serveur : le principal renvoie vers /api/server ; un secondaire donne son état machine et système via son agent', async () => {
+  it('server page: the main one points to /api/server; a secondary one gives its machine and system state through its agent', async () => {
     const localId = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
     const l = await admin.call('GET', `/api/servers/${localId}`);
     expect(l.status).toBe(200);

@@ -104,14 +104,14 @@ describe('pare-feu applicatif (WAF)', () => {
 });
 
 describe('fichiers sensibles', () => {
-  it('bloqués par défaut, sauf choix du site ou réglage du serveur', () => {
+  it('blocked by default, unless the site chooses otherwise or the server setting says so', () => {
     const r = webRulesSchema.parse({});
     expect(traefikMiddlewares('s', ['a.ci'], r).blockSensitive).toBe(true);
     expect(traefikMiddlewares('s', ['a.ci'], r, 'production', { sensitiveDefault: false }).blockSensitive).toBe(false);
     expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ sensitive_files: 'allow' })).blockSensitive).toBe(false);
     expect(traefikMiddlewares('s', ['a.ci'], webRulesSchema.parse({ sensitive_files: 'block' }), 'production', { sensitiveDefault: false }).blockSensitive).toBe(true);
   });
-  it('même expression que l\'agent (agent/routes.go)', () => {
+  it('same expression as the agent (agent/routes.go)', () => {
     const go = readFileSync(new URL('../../../agent/routes.go', import.meta.url), 'utf8');
     const m = go.match(/const sensitivePaths = ([\s\S]*?)\n\n/);
     const goExpr = [...m![1].matchAll(/`([^`]*)`/g)].map((x) => x[1]).join('');

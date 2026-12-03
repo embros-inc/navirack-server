@@ -52,7 +52,7 @@ function setStyle(id: string, css: string) {
 export function applyTheme(t: ThemeView | null) { const css = themeCss(t); setStyle('nv-theme', css); store.set(CSS_KEY, css || null); paint(); }
 export const setBrandCss = (css: string) => { setStyle('nv-brand', css); paint(); };
 
-/** Called once before the first render: last known mode and theme, and follow the system while in « system » mode. */
+/** Called once before the first render: last known mode and theme, and follow the system while in "system" mode. */
 export function bootTheme() {
   const css = store.get(CSS_KEY);
   // A tampered value is ignored: it must be made of our own blocks of colours only.
