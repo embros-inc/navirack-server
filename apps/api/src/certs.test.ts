@@ -1,0 +1,135 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer } from './services/mail.js';
+import { FakeDns, isCloudflareIp } from './lib/dns.js';
+import { certInfo, csr, newKey, spkiFromCsr, issue } from './lib/x509.js';
+import { X509Certificate } from 'node:crypto';
+
+/** Native engine with GSM's proxy: live routes, hence own certificates. */
+class RoutingOrchestrator extends FakeOrchestrator { async updateRoutes() { return true; } }
+
+let app: any, ctx: any, envId = 0, clientId = 0, zoneId = 0, otherZoneId = 0;
+const cf = new FakeDns('cloudflare', ['kouadio.ci', 'autre.ci']);
+const agent = new FakeAgent();
+function actor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown) => {
+    const r = await app.inject({ method, url, payload, headers: { cookie } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+const admin = actor(), owner = actor(), other = actor();
+const GOOD = 'cf-token-de-test-suffisamment-long';
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new RoutingOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0,
+    dns: { cloudflare: (t: string) => (t === GOOD ? cf : new FakeDns('cloudflare', [], false)), local: null, target: '203.0.113.10' } }));
+  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await admin.login('admin@gsm.test', 'admin-password-123');
+  const plan = (await admin.call('GET', '/api/plans')).body[0];
+  const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
+  clientId = c.body.client.id;
+  await owner.login('awa@kouadio.ci', c.body.initialPassword);
+  const o = await admin.call('POST', '/api/clients', { name: 'Bamba', plan_id: plan.id, owner: { name: 'Moussa', email: 'moussa@bamba.ci' } });
+  await other.login('moussa@bamba.ci', o.body.initialPassword);
+  envId = (await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Boutique', runtime_pack: 'php', mode: 'files', domain: 'www.kouadio.ci' })).body.environment.id;
+  await ctx.db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [envId, JSON.stringify(['www.kouadio.ci', 'kouadio.ci', 'shop.autre.ci', 'hors-zone.ci'])]);
+  const acc = await owner.call('POST', '/api/dns/accounts', { label: 'Mon Cloudflare', token: GOOD });
+  zoneId = (await owner.call('POST', '/api/dns/zones', { provider: 'cloudflare', account_id: acc.body.id, ref: 'z-kouadio.ci' })).body.id;
+  otherZoneId = (await owner.call('POST', '/api/dns/zones', { provider: 'cloudflare', account_id: acc.body.id, ref: 'z-autre.ci' })).body.id;
+  // A name of the zone hosted elsewhere, through the proxy: "strict" affects it too.
+  await cf.createRecord({ ref: 'z-kouadio.ci', name: 'kouadio.ci', status: 'active', nameServers: [] }, { type: 'A', name: 'blog.kouadio.ci', content: '198.51.100.7', ttl: 1, proxied: true, priority: null });
+  await cf.createRecord({ ref: 'z-kouadio.ci', name: 'kouadio.ci', status: 'active', nameServers: [] }, { type: 'CNAME', name: 'www.kouadio.ci', content: 'ancien.hebergeur.ci', ttl: 300, proxied: false, priority: null });
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+describe('X.509 sans dépendance', () => {
+  it('demande de certificat et certificat lisibles par node:crypto, clé conservée', () => {
+    const k = newKey(), ca = newKey();
+    const req = csr(k.key, ['kouadio.ci', 'www.kouadio.ci']);
+    const pem = issue(ca.key, spkiFromCsr(req), ['kouadio.ci', 'www.kouadio.ci'], 5475);
+    const x = new X509Certificate(pem);
+    expect(x.checkPrivateKey(k.key)).toBe(true);
+    expect(x.checkHost('www.kouadio.ci')).toBe('www.kouadio.ci');
+    expect(certInfo(pem).hosts).toEqual(['kouadio.ci', 'www.kouadio.ci']);
+    expect(certInfo(pem).notAfter.getUTCFullYear()).toBeGreaterThan(new Date().getUTCFullYear() + 13);
+  });
+  it('adresses de Cloudflare reconnues', () => {
+    expect(isCloudflareIp('104.21.3.4')).toBe(true);
+    expect(isCloudflareIp('172.67.10.1')).toBe(true);
+    expect(isCloudflareIp('203.0.113.10')).toBe(false);
+  });
+});
+
+describe('Cloudflare Full (strict)', () => {
+  it('état du widget : domaines par zone, hors zone, rien d\'installé', async () => {
+    const r = await owner.call('GET', `/api/environments/${envId}/cloudflare`);
+    expect(r.status).toBe(200);
+    expect(r.body.supported).toBe(true);
+    expect(r.body.target).toBe('203.0.113.10');
+    expect(r.body.outside).toEqual(['hors-zone.ci']);
+    const z = r.body.zones.find((x: any) => x.id === zoneId);
+    expect(z.domains.map((d: any) => d.domain)).toEqual(['www.kouadio.ci', 'kouadio.ci']);
+    expect(z.others).toEqual(['blog.kouadio.ci']);
+    expect(z.domains[0]).toMatchObject({ pointed: false, proxied: false, cert: null });
+    expect((await other.call('GET', `/api/environments/${envId}/cloudflare`)).status).toBe(404);
+  });
+
+  it('demande confirmation quand d\'autres noms proxifiés de la zone vivent ailleurs, sans rien changer', async () => {
+    const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: zoneId });
+    expect(r.body).toMatchObject({ status: 'confirm', others: ['blog.kouadio.ci'] });
+    expect(agent.certs.size).toBe(0);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM environment_certs`)).rows[0].n).toBe(0);
+  });
+
+  it('en un clic : certificat d\'origine émis, installé, DNS proxifié vers le serveur, vérifié, zone en strict', async () => {
+    const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: zoneId, confirm_zone: true });
+    expect(r.body.status).toBe('ok');
+    expect(r.body.steps.map((s: any) => s.step)).toEqual(['certificate', 'install', 'dns', 'verify', 'strict']);
+    const row = (await ctx.db.query(`SELECT * FROM environment_certs`)).rows[0];
+    expect(row.domains).toEqual(['www.kouadio.ci', 'kouadio.ci']);
+    expect(row.key_enc).not.toContain('PRIVATE KEY');
+    expect(JSON.stringify(r.body)).not.toContain('PRIVATE KEY');
+    const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
+    expect(agent.certs.get(slug)?.[0]).toMatchObject({ domains: ['www.kouadio.ci', 'kouadio.ci'], fingerprint: row.fingerprint });
+    const z = cf.zones.get('z-kouadio.ci')!;
+    expect(z.settings.ssl).toBe('strict');
+    const www = z.records.filter((x) => x.name === 'www.kouadio.ci');
+    expect(www).toEqual([expect.objectContaining({ type: 'A', content: '203.0.113.10', proxied: true })]); // the old CNAME is replaced
+    const w = (await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.zones.find((x: any) => x.id === zoneId);
+    expect(w.domains[0]).toMatchObject({ pointed: true, proxied: true, cert: { installed: true } });
+    // Again: the certificate is reused, nothing new is issued.
+    const again = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: zoneId, confirm_zone: true });
+    expect(again.body.status).toBe('ok');
+    expect(cf.originCerts.size).toBe(1);
+  });
+
+  it('le serveur présente un autre certificat : la zone n\'est pas passée en strict', async () => {
+    ctx.originProbe = async () => ({ fingerprint: 'ff'.repeat(32) });
+    try {
+      const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: otherZoneId });
+      expect(r.body.status).toBe('failed');
+      expect(r.body.steps.at(-1)).toMatchObject({ step: 'verify', ok: false });
+      expect(cf.zones.get('z-autre.ci')!.settings.ssl).toBe('full');
+    } finally { delete ctx.originProbe; }
+  });
+
+  it('adresse du serveur de chaque site, et retrait d\'un certificat (révoqué chez Cloudflare)', async () => {
+    await ctx.db.query(`UPDATE servers SET public_ip='192.0.2.44' WHERE is_local`);
+    expect((await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.target).toBe('192.0.2.44');
+    await ctx.db.query(`UPDATE servers SET public_ip=NULL WHERE is_local`);
+    const certs = (await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.certs;
+    const first = certs.find((c: any) => c.zone_id === zoneId);
+    expect((await other.call('DELETE', `/api/environments/${envId}/cloudflare/certs/${first.id}`)).status).toBe(404);
+    expect((await owner.call('DELETE', `/api/environments/${envId}/cloudflare/certs/${first.id}`)).body.ok).toBe(true);
+    expect([...cf.originCerts.values()].filter((c) => c.revoked)).toHaveLength(1);
+    const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
+    expect(agent.certs.get(slug)?.some((c) => c.domains.includes('kouadio.ci'))).toBeFalsy();
+  });
+});

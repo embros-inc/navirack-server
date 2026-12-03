@@ -26,6 +26,7 @@ import { guardOrchestrator } from './orchestrator-guard.js';
 import { registerImports } from './routes/imports.js';
 import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
+import { registerCerts } from './routes/certs.js';
 import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
 
 function demoDns(): Ctx['dns'] {
@@ -76,6 +77,7 @@ export interface BuildOptions {
   mailImport?: Ctx['mailImport'];
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  originProbe?: import('./routes/certs.js').OriginProbe;
   moduleFetch?: typeof fetch;
   dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
@@ -120,6 +122,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
     httpChecker: opts.httpChecker,
+    originProbe: opts.originProbe,
     moduleFetch: opts.moduleFetch,
     // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
     dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
@@ -179,6 +182,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
+  registerCerts(app, ctx);
   registerServers(app, ctx);
   registerServices(app, ctx);
   registerExports(app, ctx);

@@ -34,6 +34,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | node:crypto | intégré | AES-256-GCM (secrets), HMAC-SHA256 (webhooks), TOTP, clés DKIM RSA-2048, jetons |
 | ssh2 | 1 | Terminal web : client SSH vers la passerelle, génération des clés ed25519 (chargé à la demande) |
 | @fastify/websocket | 11 | Canal du terminal web entre le navigateur et le panneau |
+| node:crypto (X.509) | intégré | Clé ECDSA P-256, demande de certificat PKCS#10 et lecture des certificats d'origine (`lib/x509.ts`, sans dépendance) |
 | node:tls, fetch | intégrés | Diagnostic HTTPS (certificat, HTTP/2 par ALPN, annonce HTTP/3), sondes de disponibilité |
 | node:os, node:fs | intégrés | Mesures du serveur (processeur, charge, mémoire, disque) |
 
@@ -57,7 +58,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 |---|---|---|
 | PostgreSQL | 17 (image `postgres:17-alpine`) | Base du panneau, réglée pour la légèreté (192 Mo au plus) |
 | PowerDNS Authoritative | 4.9 (image `powerdns/pdns-auth-49`, [P-1]) | DNS faisant autorité sur le serveur, option `--with-dns` ; piloté par son API HTTP |
-| API Cloudflare | v4 | DNS et réglages de sécurité des zones, avec le jeton de chaque client |
+| API Cloudflare | v4 | DNS, réglages de sécurité des zones et certificats d'origine (Origin CA, mode « Full (strict) »), avec le jeton de chaque client |
 | MariaDB | 11.4 (image `mariadb:11.4`) | Bases des sites (une base et un utilisateur par environnement), 512 Mo au plus, désactivable (`--no-mariadb`) |
 | Vues SQL + rôle en lecture seule | — | Annuaire des boîtes mail lu par Stalwart (`deploy/mail-directory.sql`) |
 

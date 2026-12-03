@@ -11,6 +11,8 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
+import { isCloudflareIp } from '../lib/dns.js';
+import { serverTarget } from './certs.js';
 import bcrypt from 'bcryptjs';
 import { noindexActive, traefikMiddlewares, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 
@@ -29,7 +31,7 @@ export function normalizeDomain(input: string): string {
 }
 
 export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]> };
-export interface DnsStatus { domain: string; status: 'ok' | 'mismatch' | 'unresolved' | 'preview'; found: string[] }
+export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'preview'; found: string[] }
 
 /** Compares the domain's A/CNAME records with the platform target (an IP or a host name). */
 export async function checkDomain(domain: string, target: string | undefined, resolver: Resolver = dnsp, timeoutMs = 3000): Promise<DnsStatus> {
@@ -40,6 +42,8 @@ export async function checkDomain(domain: string, target: string | undefined, re
     try { found.push(...(await withTimeout(q())).map((x) => x.toLowerCase().replace(/\.$/, ''))); } catch { /* no record of this type */ }
   }
   if (!found.length) return { domain, status: 'unresolved', found };
+  // Behind Cloudflare's proxy the name resolves to the edge: where it really points is shown by the Cloudflare widget.
+  if (found.every(isCloudflareIp)) return { domain, status: 'cloudflare', found };
   if (!target) return { domain, status: 'mismatch', found };
   return { domain, status: found.includes(target.toLowerCase()) ? 'ok' : 'mismatch', found };
 }
@@ -47,6 +51,8 @@ export async function checkDomain(domain: string, target: string | undefined, re
 export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver?: Resolver } = {}) {
   const { db } = ctx;
   const dnsTarget = process.env.DNS_TARGET;
+  // Several servers: each environment is compared with the address of its own server.
+  const targetOf = async (envId: number) => (await serverTarget(db, envId, dnsTarget ?? null)) ?? undefined;
 
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;
@@ -63,8 +69,9 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
   app.get('/api/environments/:id/domains', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
-    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, dnsTarget, opts.resolver)));
-    return { domains: env.domains, checks, target: dnsTarget ?? null, max: MAX_DOMAINS };
+    const target = await targetOf(env.id);
+    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, target, opts.resolver)));
+    return { domains: env.domains, checks, target: target ?? null, max: MAX_DOMAINS };
   });
 
   app.put('/api/environments/:id/domains', async (req) => {

@@ -3,7 +3,7 @@
  * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
  */
 import http from 'node:http';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
@@ -106,6 +106,8 @@ export class HostAgent implements Agent {
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number) {
     return this.call<{ ref: string; host: string }>('engineDbCreate', { envSlug, kind, password, memoryMb }, 900_000);
   }
+  engineCert(envSlug: string, certs: SiteCertInput[]) { return this.call<SiteCert[]>('engineCert', { envSlug, certs }, 60_000); }
+  engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
 }

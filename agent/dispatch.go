@@ -48,6 +48,7 @@ type Args struct {
 	MemoryMb    int                          `json:"memoryMb"`
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
+	Certs       []certInput                  `json:"certs"`
 }
 
 const maxFile = 64 << 20
@@ -194,6 +195,13 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.engineCancel(x.EnvSlug, x.JobID)
 	case "engineAction":
 		return nil, a.engineAction(x.EnvSlug, x.Action)
+	case "engineCert":
+		return a.engineCert(x.EnvSlug, x.Certs)
+	case "engineCertInfo":
+		if err := checkSlug(x.EnvSlug); err != nil {
+			return nil, err
+		}
+		return a.ownCerts(x.EnvSlug), nil
 	case "engineRoutes":
 		return a.engineRoutes(x.EnvSlug, x.Domains, x.Middlewares)
 	case "engineStatus":

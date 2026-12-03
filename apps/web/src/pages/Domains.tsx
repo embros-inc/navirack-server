@@ -4,9 +4,11 @@ import { CheckCircle2, CircleAlert, CircleDashed, ExternalLink, Lock, Plus, Tras
 import { api, get, queryClient } from '../api';
 import { useCan } from '../can';
 import { Empty, ErrorBox, Loading, useToast } from '../components/ui';
+import { CloudflareCard } from '../components/CloudflareCard';
 
 const DNS: Record<string, [string, string, typeof CheckCircle2]> = {
   ok: ['DNS correct', 'text-emerald-700', CheckCircle2],
+  cloudflare: ['Via le proxy Cloudflare', 'text-emerald-700', CheckCircle2],
   mismatch: ['Pointe ailleurs', 'text-amber-700', CircleAlert],
   unresolved: ['Aucun enregistrement DNS', 'text-red-700', CircleAlert],
   preview: ['Adresse de prévisualisation', 'text-stone-500', CircleDashed],
@@ -35,7 +37,7 @@ export function DomainsTab({ envId }: { envId: number }) {
                 <div key={d} className="flex flex-wrap items-center justify-between gap-3 p-4">
                   <div className="min-w-0">
                     <a href={`https://${d}`} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 break-all font-medium text-stone-900 hover:text-brand-700">
-                      {c?.status === 'ok' && <Lock className="h-3.5 w-3.5 text-emerald-600" aria-label="HTTPS" />}{d}<ExternalLink className="h-3 w-3 text-stone-400" />
+                      {(c?.status === 'ok' || c?.status === 'cloudflare') && <Lock className="h-3.5 w-3.5 text-emerald-600" aria-label="HTTPS" />}{d}<ExternalLink className="h-3 w-3 text-stone-400" />
                     </a>
                     <div className={`mt-0.5 flex items-center gap-1 text-xs ${tone}`}><Icon className="h-3.5 w-3.5" />{label}{c?.status === 'mismatch' && c.found.length > 0 && <span className="text-stone-500"> ({c.found.join(', ')})</span>}</div>
                   </div>
@@ -59,6 +61,7 @@ export function DomainsTab({ envId }: { envId: number }) {
           </form>
         )}
         <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? 'Vérification…' : 'Revérifier le DNS'}</button>
+        {can('settings') && <CloudflareCard envId={envId} />}
         <WebRulesSection envId={envId} />
       </div>
       <aside className="card h-fit p-4 text-sm">

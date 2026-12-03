@@ -104,6 +104,9 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 		case yamlNode:
 			fmt.Fprintf(b, "%s%s:\n", indent, kq)
 			v.render(b, indent+"  ")
+		case certList:
+			fmt.Fprintf(b, "%s%s:\n", indent, kq)
+			v.render(b, indent+"  ")
 		case []string, []map[string]string: // JSON flow sequences are valid YAML
 			q, _ := json.Marshal(v)
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
@@ -116,17 +119,25 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 
 // siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
 // router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
-// traefik.http.middlewares.gsm-<slug>-* keys). nil when the site has no domain.
-func siteRoutes(c EngineConfig, slug string, r runSpec) []byte {
+// traefik.http.middlewares.gsm-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
+// router without certificate resolver: the proxy serves that certificate from its TLS store (certs.go).
+// nil when the site has no domain.
+func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 	if len(r.Domains) == 0 {
 		return nil
 	}
 	svc := "gsm-" + slug
-	var public, wildcards []string // .localhost names (development) get no certificate
+	covered := map[string]bool{}
+	for _, d := range own {
+		covered[d] = true
+	}
+	var public, owned, wildcards []string // .localhost names (development) get no certificate
 	for _, d := range r.Domains {
 		switch {
 		case strings.HasPrefix(d, "*."):
 			wildcards = append(wildcards, d)
+		case covered[d]:
+			owned = append(owned, d)
 		case !strings.HasSuffix(d, ".localhost"):
 			public = append(public, d)
 		}
@@ -151,10 +162,14 @@ func siteRoutes(c EngineConfig, slug string, r runSpec) []byte {
 		root.set([]string{"http", "routers", name}, n)
 		return n
 	}
-	router(svc+"-http", ruleFor(r.Domains), c.EntryHTTP, chain(len(public)+len(wildcards) > 0))
+	router(svc+"-http", ruleFor(r.Domains), c.EntryHTTP, chain(len(public)+len(owned)+len(wildcards) > 0))
 	if len(public) > 0 {
 		n := router(svc+"-https", ruleFor(public), c.EntryHTTPS, chain(false))
 		n["tls"] = yamlNode{"certResolver": c.CertResolver}
+	}
+	if len(owned) > 0 {
+		n := router(svc+"-https-own", ruleFor(owned), c.EntryHTTPS, chain(false))
+		n["tls"] = yamlNode{"options": "default"}
 	}
 	for i, w := range wildcards {
 		n := router(fmt.Sprintf("%s-wildcard%d", svc, i+1), ruleFor([]string{w}), c.EntryHTTPS, chain(false))
@@ -176,7 +191,7 @@ func siteRoutes(c EngineConfig, slug string, r runSpec) []byte {
 func (a *Agent) writeRoutes(slug string, r runSpec) error {
 	c := a.ecfg()
 	file := routeFile(c, slug)
-	data := siteRoutes(c, slug, r)
+	data := siteRoutes(c, slug, r, a.ownDomains(slug)...)
 	if data == nil {
 		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
