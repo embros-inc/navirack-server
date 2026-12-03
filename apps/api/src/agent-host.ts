@@ -3,7 +3,7 @@
  * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
  */
 import http from 'node:http';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineSpec, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
@@ -101,6 +101,7 @@ export class HostAgent implements Agent {
   engineJob(envSlug: string, jobId: string) { return this.call<EngineJob>('engineJob', { envSlug, jobId }, 60_000); }
   engineCancel(envSlug: string, jobId: string) { return this.call<void>('engineCancel', { envSlug, jobId }, 60_000); }
   engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove') { return this.call<void>('engineAction', { envSlug, action }, 600_000); }
+  engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']) { return this.call<EngineRoutesResult>('engineRoutes', { envSlug, domains, middlewares }, 60_000); }
   engineStatus(envSlug: string) { return this.call<'running' | 'stopped' | 'error' | 'unknown'>('engineStatus', { envSlug }, 60_000); }
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number) {
     return this.call<{ ref: string; host: string }>('engineDbCreate', { envSlug, kind, password, memoryMb }, 900_000);

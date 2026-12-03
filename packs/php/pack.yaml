@@ -58,4 +58,6 @@ presets:
     settings: { php.memory_limit: 512M, php.max_execution_time: 300, php.max_input_vars: 10000 }
   laravel:
     label: Laravel
-    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false }
+    # Only public/ is served: .env, vendor/ and storage/ stay out of reach of the web.
+    variant: apache
+    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false, web.document_root: public }
