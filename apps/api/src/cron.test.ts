@@ -109,7 +109,9 @@ describe('tâches planifiées', () => {
     expect(u.body.description).toBe('Toutes les heures');
     const count = agent.execs.length;
     await schedulerTick(ctx, new Date(Date.now() + 3 * 3600_000), { awaitCron: true });
-    expect(agent.execs.length).toBe(count); // disabled: not run
+    // Disabled: not run. Only this job's command is checked: three hours ahead, the daily « Export » job
+    // (02:00) is due whenever the test runs between about 23:00 and 02:00 UTC.
+    expect(agent.execs.slice(count).filter((e) => e.command.includes('wp-cron.php'))).toEqual([]);
     expect((await call('DELETE', `/api/cron/${jobId}`)).status).toBe(200);
     const audit = (await call('GET', '/api/audit')).body.map((e: any) => e.action);
     expect(audit).toEqual(expect.arrayContaining(['cron.created', 'cron.updated', 'cron.deleted', 'cron.run']));
