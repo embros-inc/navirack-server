@@ -169,6 +169,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return map[string]string{"version": v}, err
 	case "systemStatus":
 		return a.systemStatus()
+	case "hostInfo":
+		return a.hostInfo()
 	case "intrusions":
 		return a.intrusions()
 	case "hostAuthEvents":
