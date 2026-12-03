@@ -23,6 +23,15 @@ export const CF_SETTINGS = {
 } as const;
 export type CfSetting = keyof typeof CF_SETTINGS;
 
+/** Cloudflare's edge addresses (https://www.cloudflare.com/ips-v4): a proxied name resolves to these. */
+const CF_V4 = ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20',
+  '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22'];
+const v4 = (ip: string) => ip.split('.').reduce((n, x) => n * 256 + Number(x), 0);
+export function isCloudflareIp(ip: string): boolean {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;
+  return CF_V4.some((c) => { const [base, bitsS] = c.split('/'); const size = 2 ** (32 - Number(bitsS)); return Math.floor(v4(ip) / size) === Math.floor(v4(base) / size); });
+}
+
 export interface DnsProvider {
   readonly kind: 'cloudflare' | 'local';
   /** Credentials valid; a short description of the account. */
@@ -37,7 +46,13 @@ export interface DnsProvider {
   getSettings?(zone: DnsZone): Promise<Partial<Record<CfSetting, string>>>;
   setSetting?(zone: DnsZone, setting: CfSetting, value: string): Promise<void>;
   purgeCache?(zone: DnsZone): Promise<void>;
+  /** Cloudflare Origin CA: a certificate trusted by Cloudflare's edge only, for "Full (strict)" behind the proxy. */
+  createOriginCert?(hosts: string[], csrPem: string, days: number): Promise<OriginCert>;
+  revokeOriginCert?(id: string): Promise<void>;
 }
+export interface OriginCert { id: string; certificate: string; expiresOn: string }
+/** 15 years: the longest validity Cloudflare offers (no renewal to plan). */
+export const ORIGIN_CERT_DAYS = 5475;
 
 const host = /^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.?$/i;
 /** Validates a record against its zone; names are returned fully qualified, without trailing dot. */
@@ -106,6 +121,18 @@ export class CloudflareDns implements DnsProvider {
   }
   async setSetting(zone: DnsZone, setting: CfSetting, value: string) { await this.call('PATCH', `/zones/${zone.ref}/settings/${setting}`, { value }); }
   async purgeCache(zone: DnsZone) { await this.call('POST', `/zones/${zone.ref}/purge_cache`, { purge_everything: true }); }
+  /** POST /certificates: needs the token permission "Zone > SSL and Certificates > Edit". */
+  async createOriginCert(hosts: string[], csrPem: string, days: number) {
+    try {
+      const r = await this.call<any>('POST', '/certificates', { hostnames: hosts, csr: csrPem, request_type: 'origin-ecc', requested_validity: days });
+      return { id: String(r.id), certificate: String(r.certificate), expiresOn: String(r.expires_on) };
+    } catch (e) {
+      const m = (e as Error).message;
+      if (/auth|permission|10000|unauthori[sz]ed/i.test(m)) throw new Error(`${m} (le jeton doit avoir le droit « Zone > SSL and Certificates > Edit »)`);
+      throw e;
+    }
+  }
+  async revokeOriginCert(id: string) { await this.call('DELETE', `/certificates/${encodeURIComponent(id)}`); }
 }
 
 // ------------------------------------------------------------------ local: PowerDNS authoritative (HTTP API)
@@ -202,4 +229,16 @@ export class FakeDns implements DnsProvider {
   async getSettings(zone: DnsZone) { return { ...this.z(zone).settings }; }
   async setSetting(zone: DnsZone, s: CfSetting, v: string) { this.z(zone).settings[s] = v; }
   async purgeCache(zone: DnsZone) { this.purged.push(zone.name); }
+  originCerts = new Map<string, { hosts: string[]; revoked: boolean }>();
+  private ca?: import('node:crypto').KeyObject;
+  async createOriginCert(hosts: string[], csrPem: string, days: number) {
+    if (this.kind !== 'cloudflare') throw new Error('Origin CA : zones Cloudflare seulement');
+    const { issue, newKey, spkiFromCsr } = await import('./x509.js');
+    this.ca ??= newKey().key;
+    const certificate = issue(this.ca, spkiFromCsr(csrPem), hosts, days, 'CloudFlare Origin Certificate Authority (simulation)');
+    const id = `oc${++this.seq}`;
+    this.originCerts.set(id, { hosts, revoked: false });
+    return { id, certificate, expiresOn: new Date(Date.now() + days * 86400_000).toISOString() };
+  }
+  async revokeOriginCert(id: string) { const c = this.originCerts.get(id); if (c) c.revoked = true; }
 }

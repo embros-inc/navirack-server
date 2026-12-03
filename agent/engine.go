@@ -1259,8 +1259,10 @@ func (a *Agent) engineAction(slug, action string) error {
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
 		}
 		if c := a.ecfg(); c.fileRoutes() {
-			if err := os.Remove(routeFile(c, slug)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+			for _, f := range []string{routeFile(c, slug), certFile(c, slug)} {
+				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 			}
 		}
 		return os.RemoveAll(a.engineDir(slug))

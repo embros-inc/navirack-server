@@ -22,6 +22,8 @@ export interface Ctx {
   probe?: import('./services/uptime.js').HttpProbe;
   /** HTTP/TLS diagnostic (tests inject a fake). */
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  /** Certificate served by a server for a name (Cloudflare Full strict check; tests inject a fake). */
+  originProbe?: import('./routes/certs.js').OriginProbe;
   /** Delay between engine polls while a deployment runs (ms). */
   pollMs: number;
   /** SSH gateway reached by the web terminal (ContainerSSH, or the development demo gateway). */
