@@ -1,4 +1,4 @@
-import { traefikMiddlewares, webRulesSchema } from '../lib/webrules.js';
+import { envMiddlewares } from './routes-live.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
 import { planOf } from '../app-context.js';
@@ -218,9 +218,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
           env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
           git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
-          middlewares: traefikMiddlewares(env.slug, env.domains ?? [], webRulesSchema.parse(env.web_rules ?? {}), env.name, {
-            wafAvailable: ctx.cfg.wafAvailable,
-            wordpress: (await ctx.db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0 }),
+          middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
           port: Number(art.env.PORT) || pack.contract?.default_port, volumePath: (env.git_repo && pack.contract?.git_persistent_paths?.[0]) || pack.contract?.persistent_paths?.[0], runAsUser: pack.contract?.user,
         });

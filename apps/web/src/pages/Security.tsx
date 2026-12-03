@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { get, post, queryClient } from '../api';
+import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
@@ -31,6 +31,7 @@ export function SecurityPage() {
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: 'immédiat', P1: '< 24 h', P2: '< 7 j', P3: 'régulier' } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
+      {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <Intrusions />}
       {isStaff(me) && <HostAccess />}
       {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
@@ -83,6 +84,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
         <p className="text-sm text-stone-600">Dernière analyse : {q.data.lastScan ? fmtDate(q.data.lastScan) : 'jamais'}. Une analyse complète a lieu chaque nuit.</p>
         <button className="btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>Analyser maintenant</button>
       </div>
+      <SensitiveFiles envId={envId} canEdit={can('settings')} />
       <section>
         <h3 className="mb-2 text-sm font-semibold">Alertes ouvertes</h3>
         {open.length === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
@@ -306,6 +308,101 @@ function HostAccess() {
           {kept.length > 0 && <> {kept.length} archive(s) : {fmtBytes(Number(ar.data.totals.original))} compressés en {fmtBytes(Number(ar.data.totals.compressed))} ({Math.round((100 * Number(ar.data.totals.compressed)) / Number(ar.data.totals.original))} %).</>}
         </p>
       )}
+    </section>
+  );
+}
+
+const SENSITIVE_EXAMPLES = ['.env', '.git/', '.htaccess', '.htpasswd', 'error_log', '*.log', '*.sql', '*.sql.gz', '*.bak', 'wp-config.php.old', 'composer.json'];
+
+/** Sensitive files of one site: blocked by the proxy unless the client chooses to serve them, with a disclaimer. */
+function SensitiveFiles({ envId, canEdit }: { envId: number; canEdit: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['env', envId, 'sensitive-files'], queryFn: () => get(`/environments/${envId}/sensitive-files`) });
+  const [asking, setAsking] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const save = useMutation({
+    mutationFn: (b: { mode: string; accept_waiver?: boolean }) => api('PUT', `/environments/${envId}/sensitive-files`, b),
+    onSuccess: (r: any) => {
+      setAsking(false); setAccepted(false);
+      queryClient.setQueryData(['env', envId, 'sensitive-files'], r);
+      toast(r.live ? 'Appliqué tout de suite, sans redémarrage' : r.deploymentId ? 'Appliqué au redéploiement en cours' : 'Enregistré : appliqué au prochain déploiement');
+    },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!q.data) return null;
+  const d = q.data;
+  const choices = [
+    { mode: 'inherit', label: `Réglage du serveur (${d.server_default ? 'bloqués' : 'accessibles'})` },
+    { mode: 'block', label: 'Toujours bloqués' },
+    { mode: 'allow', label: 'Accessibles' },
+  ];
+  return (
+    <section className="card p-4 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-2xl">
+          <h3 className="font-semibold">Fichiers sensibles</h3>
+          <p className="mt-1 text-stone-600">
+            {d.blocked
+              ? 'Bloqués : le serveur répond 403 à toute demande de ces fichiers, même s\'ils sont présents dans le site.'
+              : 'Accessibles : n\'importe qui peut télécharger ces fichiers s\'ils sont présents dans le site.'}
+          </p>
+          <p className="mt-2 flex flex-wrap gap-1">{SENSITIVE_EXAMPLES.map((x) => <code key={x} className="rounded bg-stone-100 px-1.5 py-0.5 text-xs">{x}</code>)}<span className="text-xs text-stone-500">et autres fichiers de configuration, de sauvegarde ou de clés.</span></p>
+        </div>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${d.blocked ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200' : 'bg-red-50 text-red-800 ring-1 ring-red-200'}`}>{d.blocked ? 'Protégé' : 'Non protégé'}</span>
+      </div>
+      {canEdit && (
+        <div role="radiogroup" aria-label="Fichiers sensibles" className="mt-3 flex flex-wrap gap-1">
+          {choices.map((c) => (
+            <button key={c.mode} type="button" role="radio" aria-checked={d.mode === c.mode} disabled={save.isPending}
+              onClick={() => { if (c.mode === 'allow') { if (d.mode !== 'allow') setAsking(true); } else if (c.mode !== d.mode) save.mutate({ mode: c.mode }); }}
+              className={`rounded-full border px-3 py-1 text-xs ${d.mode === c.mode ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600 hover:border-stone-300'}`}>{c.label}</button>
+          ))}
+        </div>
+      )}
+      {asking && (
+        <form className="mt-3 rounded-md border border-red-200 bg-red-50/60 p-3" onSubmit={(e) => { e.preventDefault(); save.mutate({ mode: 'allow', accept_waiver: true }); }}>
+          <p className="font-medium text-red-900">Nous vous recommandons de garder ces fichiers bloqués.</p>
+          <p className="mt-1 text-red-900/80">Ils contiennent souvent des mots de passe de base de données, des clés d'API ou des données personnelles. C'est votre site et votre choix : vous pouvez les rendre accessibles, mais vous en prenez la responsabilité.</p>
+          <label className="mt-3 flex items-start gap-2">
+            <input type="checkbox" className="mt-0.5" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} required />
+            <span>{d.waiver_text}</span>
+          </label>
+          <div className="mt-3 flex gap-2">
+            <button className="btn-ghost" type="button" onClick={() => { setAsking(false); setAccepted(false); }}>Garder bloqués</button>
+            <button className="btn-primary" disabled={!accepted || save.isPending}>Rendre accessibles</button>
+          </div>
+        </form>
+      )}
+      {d.mode === 'allow' && d.waiver && (
+        <p className="mt-3 text-xs text-stone-500">Décharge acceptée par {d.waiver.email} le {fmtDate(d.waiver.at)} (version {d.waiver.version}), enregistrée dans le journal d'audit.</p>
+      )}
+    </section>
+  );
+}
+
+/** Server setting (staff view, superadmin edit): sensitive files blocked on every site that did not choose otherwise. */
+function SensitiveFilesDefault({ superadmin }: { superadmin: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['settings', 'sensitive-files'], queryFn: () => get('/settings/sensitive-files') });
+  const save = useMutation({
+    mutationFn: (block: boolean) => api('PUT', '/settings/sensitive-files', { block }),
+    onSuccess: (r: any) => { queryClient.invalidateQueries({ queryKey: ['settings', 'sensitive-files'] }); toast(`Appliqué tout de suite sur ${r.live} site(s)${r.pending ? `, au prochain déploiement sur ${r.pending}` : ''}`); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!q.data) return null;
+  const d = q.data;
+  return (
+    <section className="card mb-6 flex flex-wrap items-center justify-between gap-3 p-4 text-sm">
+      <div className="max-w-2xl">
+        <h3 className="font-semibold">Fichiers sensibles bloqués par défaut</h3>
+        <p className="mt-1 text-stone-600">.env, .git, .htaccess, journaux, sauvegardes SQL, clés… Le serveur répond 403 sur tous les sites, sauf ceux dont le client a choisi de les rendre accessibles en acceptant une décharge.
+          {d.sites_allowing > 0 && <> <strong>{d.sites_allowing} site(s)</strong> les rendent accessibles.</>}</p>
+      </div>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={d.block} disabled={!superadmin || save.isPending}
+          onChange={(e) => { if (e.target.checked || confirm('Rendre les fichiers sensibles accessibles sur tous les sites qui suivent le réglage du serveur ? Ce n\'est pas recommandé.')) save.mutate(e.target.checked); }} />
+        <span>{d.block ? 'Activé' : 'Désactivé'}</span>
+      </label>
     </section>
   );
 }

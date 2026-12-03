@@ -154,6 +154,9 @@ type engineSpec struct {
 type middlewares struct {
 	Labels map[string]string `json:"labels"`
 	Chain  []string          `json:"chain"`
+	// BlockSensitive: the proxy answers 403 to sensitive files (.env, .git, logs, SQL dumps…, see
+	// sensitivePaths) before they reach the site, whatever its technology.
+	BlockSensitive bool `json:"blockSensitive"`
 }
 
 // runSpec is what the engine needs to (re)create the site container; stored next to the env file so
@@ -285,7 +288,7 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 // and the shared firewall: a label can never declare a router or a service, so a site cannot capture
 // another site's domain through its web rules.
 func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
-	out := middlewares{Labels: map[string]string{}, Chain: []string{}}
+	out := middlewares{Labels: map[string]string{}, Chain: []string{}, BlockSensitive: m.BlockSensitive}
 	prefix := "traefik.http.middlewares.gsm-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
@@ -409,6 +412,25 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 		l[httpsR+"tls.certresolver"] = c.CertResolver
 		if mw := chain(false); mw != "" {
 			l[httpsR+"middlewares"] = mw
+		}
+	}
+	if r.Middlewares.BlockSensitive {
+		deny := svc + "-sensitive-deny"
+		l["traefik.http.middlewares."+deny+".ipallowlist.sourcerange"] = denyAllRange
+		for _, x := range []struct{ name, entry, rule string }{{"http", c.EntryHTTP, hostRule(r.Domains)}, {"https", c.EntryHTTPS, hostRule(public)}} {
+			if x.name == "https" && len(public) == 0 {
+				continue
+			}
+			p := "traefik.http.routers." + deny + "-" + x.name + "."
+			l[p+"rule"] = sensitiveRule(x.rule)
+			l[p+"priority"] = sensitivePriority
+			l[p+"entrypoints"] = x.entry
+			l[p+"service"] = svc
+			l[p+"middlewares"] = deny
+			if x.name == "https" {
+				l[p+"tls"] = "true"
+				l[p+"tls.certresolver"] = c.CertResolver
+			}
 		}
 	}
 	return l

@@ -4,6 +4,7 @@
  * the GSM agent, see orchestrator-native.ts — the default), kubernetes (second supported engine, see
  * orchestrator-kubernetes.ts), coolify (optional connector), fake (simulation).
  */
+import { SENSITIVE_PATHS } from './lib/webrules.js';
 export interface DeploySpec {
   environmentSlug: string;
   projectRef: string | null;          // engine-side project (one per client)
@@ -19,7 +20,7 @@ export interface DeploySpec {
   /** HTTP health check of the container (path, internal port); null/absent: engine default. */
   healthcheck?: { path: string; port: number } | null;
   /** Traefik middlewares built from the environment's web rules (see lib/webrules.ts). */
-  middlewares?: { labels: Record<string, string>; chain: string[] };
+  middlewares?: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
   /** Engine-side server (and network destination) chosen by placement; null: the engine's default. */
   serverRef?: string | null;
   destinationRef?: string | null;
@@ -57,7 +58,7 @@ export interface Orchestrator {
   removeDatabase?(ref: string): Promise<void>;
   /** Domains and web rules applied live by the proxy (no restart, no rebuild). false: the engine needs a
    *  redeployment for them (labels routing, never deployed, or a container from before live routes). */
-  updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[] }): Promise<boolean>;
+  updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean }): Promise<boolean>;
   /** S3 storages already declared in the engine (credentials are not returned), to reuse them for GSM backups. */
   listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;
   /** Servers known to the engine, to link them to GSM servers. */
@@ -125,6 +126,23 @@ export class FakeOrchestrator implements Orchestrator {
 // Coolify engine (API v1). Endpoints marked [verified] were checked against the
 // official documentation on 2026-11-28; the others must be validated in phase P-1.
 // ---------------------------------------------------------------------------
+/** Labels of the routers that answer 403 to sensitive files on Coolify (labels routing). A router of higher
+ *  priority than the ones Coolify generates, sending to Traefik's internal noop service behind a deny-all list.
+ *  [P-1] Entry point names (http, https) and the certificate resolver (letsencrypt) are Coolify's defaults. */
+export function sensitiveDenyLabels(slug: string, domains: string[]): Record<string, string> {
+  const hosts = domains.filter((d) => /^[a-z0-9.-]+$/.test(d));
+  if (!hosts.length) return {};
+  const id = `gsm-${slug}-sensitive-deny`;
+  const rule = `(${hosts.map((h) => `Host(\`${h}\`)`).join(' || ')}) && PathRegexp(\`${SENSITIVE_PATHS}\`)`;
+  const l: Record<string, string> = { [`traefik.http.middlewares.${id}.ipallowlist.sourcerange`]: '255.255.255.255/32' };
+  for (const [suffix, ep] of [['http', 'http'], ['https', 'https']] as const) {
+    const r = `traefik.http.routers.${id}-${suffix}`;
+    Object.assign(l, { [`${r}.rule`]: rule, [`${r}.priority`]: '100000', [`${r}.entrypoints`]: ep, [`${r}.service`]: 'noop@internal', [`${r}.middlewares`]: id });
+    if (suffix === 'https') l[`${r}.tls.certresolver`] = 'letsencrypt';
+  }
+  return l;
+}
+
 export class CoolifyOrchestrator implements Orchestrator {
   readonly name = 'coolify';
   constructor(private baseUrl: string, private token: string, private opts: { serverUuid?: string; destinationUuid?: string } = {}) {}
@@ -187,10 +205,11 @@ export class CoolifyOrchestrator implements Orchestrator {
     } else {
       await this.call('PATCH', `/applications/${resourceRef}`, { dockerfile: spec.dockerfile, domains: spec.domains.map((d) => `https://${d}`).join(',') });
     }
-    if (spec.middlewares?.chain.length) {
+    if (spec.middlewares?.chain.length || spec.middlewares?.blockSensitive) {
       // [P-1] Custom labels: Coolify renders them into a compose file, hence $ doubled. The field name, its
       // encoding, and how the chain is attached to the routers Coolify names itself must be checked.
-      const lines = Object.entries(spec.middlewares.labels).map(([k, v]) => `${k}=${v.replace(/\$/g, '$$$$')}`);
+      const labels = { ...spec.middlewares.labels, ...(spec.middlewares.blockSensitive ? sensitiveDenyLabels(spec.environmentSlug, spec.domains) : {}) };
+      const lines = Object.entries(labels).map(([k, v]) => `${k}=${v.replace(/\$/g, '$$$$')}`);
       await this.call('PATCH', `/applications/${resourceRef}`, { custom_labels: Buffer.from(lines.join('\n')).toString('base64') });
     }
     if (spec.healthcheck) {

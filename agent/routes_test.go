@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +141,47 @@ func TestLiveRoutesWithoutRestart(t *testing.T) {
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatal("route file left after removal")
+	}
+}
+
+func TestSensitivePaths(t *testing.T) {
+	re := regexp.MustCompile(sensitivePaths)
+	for _, p := range []string{"/.env", "/.env.local", "/.ENV", "/app/.env.production", "/.git/config", "/.git/HEAD", "/.htaccess", "/wp-content/.htaccess",
+		"/.htpasswd", "/.user.ini", "/.DS_Store", "/.vscode/settings.json", "/storage/logs/laravel.log", "/debug.log", "/wp-content/debug.log",
+		"/dump.sql", "/backup/site.sql.gz", "/index.php.bak", "/wp-config.php.old", "/wp-config.php.save", "/wp-config.php~", "/wp-config.php.swp",
+		"/database.sqlite", "/server.key", "/error_log", "/composer.json", "/composer.lock", "/package-lock.json", "/docker-compose.yml", "/Dockerfile.gsm"} {
+		if !re.MatchString(p) {
+			t.Errorf("%s not blocked", p)
+		}
+	}
+	for _, p := range []string{"/", "/index.php", "/.well-known/acme-challenge/abc", "/.well-known/assetlinks.json", "/wp-login.php", "/wp-config.php",
+		"/css/app.css", "/blog/environment-tips", "/envoi", "/catalog.json", "/images/logo.png", "/api/logs", "/download/rapport.pdf", "/sitemap.xml", "/.gitignore-guide"} {
+		if re.MatchString(p) {
+			t.Errorf("%s blocked", p)
+		}
+	}
+}
+
+func TestSensitiveDenyRouters(t *testing.T) {
+	c := EngineConfig{RoutesDir: t.TempDir()}.withDefaults()
+	r := runSpec{Domains: []string{"boutique.ci"}, Port: 80, Middlewares: middlewares{BlockSensitive: true}}
+	y := string(siteRoutes(c, "boutique", r))
+	for _, want := range []string{`"gsm-boutique-sensitive-deny-http":`, `"gsm-boutique-sensitive-deny-https":`, `"priority": "100000"`,
+		`"sourceRange": ["255.255.255.255/32"]`, "(Host(`boutique.ci`)) && PathRegexp("} {
+		if !strings.Contains(y, want) {
+			t.Errorf("missing %s in\n%s", want, y)
+		}
+	}
+	r.Middlewares.BlockSensitive = false
+	if strings.Contains(string(siteRoutes(c, "boutique", r)), "sensitive-deny") {
+		t.Fatal("lifted block still routed")
+	}
+	// Labels routing (Coolify's proxy): same routers in labels.
+	l := siteLabels(EngineConfig{ProxyMode: "coolify"}.withDefaults(), "boutique", runSpec{Domains: []string{"boutique.ci"}, Port: 80, Middlewares: middlewares{BlockSensitive: true}})
+	if l["traefik.http.routers.gsm-boutique-sensitive-deny-https.priority"] != sensitivePriority || l["traefik.http.middlewares.gsm-boutique-sensitive-deny.ipallowlist.sourcerange"] != denyAllRange {
+		t.Fatalf("labels: %v", l)
+	}
+	if m, _ := checkMiddlewares("boutique", middlewares{BlockSensitive: true}); !m.BlockSensitive {
+		t.Fatal("flag lost in validation")
 	}
 }
