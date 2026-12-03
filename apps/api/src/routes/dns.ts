@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
+import { serverTarget } from './certs.js';
 import { CF_SETTINGS, normalizeRecord, type CfSetting, type DnsProvider, type DnsZone } from '../lib/dns.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
@@ -158,16 +159,18 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ environment_id: z.number().int(), proxied: z.boolean().default(false) }).parse(req.body);
     const env = await envFor(db, a, b.environment_id, 'settings');
     if (env.client_id !== row.client_id && !isStaff(a)) throw forbidden();
-    if (!ctx.dns.target) throw new HttpError(503, 'Adresse du serveur inconnue (DNS_TARGET)');
+    // The address of the server that hosts this environment (several servers: not always the panel's).
+    const target = await serverTarget(db, env.id, ctx.dns.target);
+    if (!target) throw new HttpError(503, 'Adresse publique du serveur de ce site inconnue : renseignez-la dans Serveurs');
     const names = (env.domains as string[]).filter((d) => d === row.name || d.endsWith(`.${row.name}`));
     if (!names.length) throw new HttpError(422, `Aucun domaine de cet environnement n'appartient à ${row.name}`);
     const existing = await wrap(() => provider.listRecords(zone));
     for (const n of names) {
       for (const r of existing.filter((x) => x.name === n && ['A', 'AAAA', 'CNAME'].includes(x.type))) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: ctx.dns.target!, ttl: 300, priority: null, proxied: row.provider === 'cloudflare' ? b.proxied : null }));
+      await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: target, ttl: 300, priority: null, proxied: row.provider === 'cloudflare' ? b.proxied : null }));
     }
     await log(a, row.client_id, 'dns.pointed', { zone: row.name, environment: env.name, names });
-    return { names, target: ctx.dns.target };
+    return { names, target };
   });
 
   // ---------------------------------------------------------------- Cloudflare security settings and cache

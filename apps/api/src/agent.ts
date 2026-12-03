@@ -111,6 +111,11 @@ export interface Agent {
   /** Live routes: new domains and web-rule middlewares served at once by GSM's proxy, without restarting or
    *  rebuilding the site. applied=false (reason proxy | undeployed | legacy) means a redeployment is needed. */
   engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult>;
+  /** Own certificates (Cloudflare Origin CA…): replaces the site's whole set (empty: removes them); their domains
+   *  are then served with them instead of the proxy's Let's Encrypt resolver. Routes only, no restart. */
+  engineCert(envSlug: string, certs: SiteCertInput[]): Promise<SiteCert[]>;
+  /** Own certificates installed on the site's server (fingerprints: to compare with the panel's). */
+  engineCertInfo(envSlug: string): Promise<SiteCert[] | null>;
   /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
@@ -136,6 +141,8 @@ export interface EngineSpec {
   runtimeTag: string;
 }
 export interface EngineJob { status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; logs: string[]; commitSha?: string; commitMessage?: string; image: string }
+export interface SiteCertInput { cert: string; key: string; domains: string[] }
+export interface SiteCert { domains: string[]; issuer: string; notAfter: string; fingerprint: string }
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
@@ -469,6 +476,21 @@ export class FakeAgent implements Agent {
     c.spec = { ...c.spec, domains, middlewares };
     return { applied: true };
   }
+  /** Own certificates per site (tests), with the checks of the agent: key matches, every domain covered. */
+  certs = new Map<string, SiteCert[]>();
+  async engineCert(envSlug: string, certs: SiteCertInput[]): Promise<SiteCert[]> {
+    const { X509Certificate, createPrivateKey } = await import('node:crypto');
+    const out: SiteCert[] = [];
+    for (const c of certs) {
+      const x = new X509Certificate(c.cert);
+      if (!x.checkPrivateKey(createPrivateKey(c.key))) throw new Error('certificate and key: private key does not match public key');
+      for (const d of c.domains) if (!x.checkHost(d)) throw new Error(`certificate does not cover ${d}`);
+      out.push({ domains: c.domains, issuer: /CN=([^\n]+)/.exec(x.issuer)?.[1] ?? '', notAfter: new Date(x.validTo).toISOString(), fingerprint: x.fingerprint256.replace(/:/g, '').toLowerCase() });
+    }
+    if (out.length) this.certs.set(envSlug, out); else this.certs.delete(envSlug);
+    return out;
+  }
+  async engineCertInfo(envSlug: string) { return this.certs.get(envSlug) ?? null; }
   async engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', _password: string, memoryMb: number) {
     const ref = `gsmdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }

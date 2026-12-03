@@ -96,6 +96,8 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     destination_ref: z.string().trim().min(3).max(100).nullable().optional(),
     capacity_sites: z.number().int().min(1).max(100_000).nullable().optional(),
     capacity_memory_mb: z.number().int().min(256).max(10_000_000).nullable().optional(),
+    // Public address DNS records point to (Cloudflare "point to the server"); empty: DNS_TARGET or the agent's address.
+    public_ip: z.union([z.ipv4(), z.ipv6()]).nullable().optional(),
   });
   const newToken = () => SERVER_TOKEN_PREFIX + randomBytes(30).toString('base64url');
   const joinHelp = (token: string) => ({
@@ -110,8 +112,8 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const b = body.parse(req.body);
     const token = newToken();
     try {
-      const s = (await db.query(`INSERT INTO servers (name, orchestrator_ref, destination_ref, capacity_sites, capacity_memory_mb, agent_token_hash) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-        [b.name, b.orchestrator_ref ?? null, b.destination_ref ?? null, b.capacity_sites ?? null, b.capacity_memory_mb ?? null, sha256(token)])).rows[0];
+      const s = (await db.query(`INSERT INTO servers (name, orchestrator_ref, destination_ref, capacity_sites, capacity_memory_mb, agent_token_hash, public_ip) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [b.name, b.orchestrator_ref ?? null, b.destination_ref ?? null, b.capacity_sites ?? null, b.capacity_memory_mb ?? null, sha256(token), b.public_ip ?? null])).rows[0];
       ctx.hub.onServersChanged();
       await audit(db, { actorId: a.id, ip: a.ip, action: 'server.created', details: { name: b.name, orchestrator_ref: b.orchestrator_ref ?? null } });
       return { server: publicServer(s), join: joinHelp(token) };
