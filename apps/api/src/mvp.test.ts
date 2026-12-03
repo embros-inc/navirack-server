@@ -64,10 +64,25 @@ describe('catalogue des runtimes', () => {
     expect(art.iniFile!.content).toContain('memory_limit = 384M');
     expect(art.iniFile!.content).toContain('extension=redis');
     expect(art.dockerfile).toContain('lsphp85');
+    // LiteSpeed packages are per family, not per extension (lsphp85-mysql holds mysqli and pdo_mysql).
+    expect(art.dockerfile).toContain('lsphp85-common');
+    expect(art.dockerfile).toContain('lsphp85-mysql');
+    expect(art.dockerfile).not.toContain('lsphp85-bcmath');
+    expect(art.dockerfile).not.toContain('lsphp85-pdo_mysql');
     const apache = buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'pin', pinned_patch: '8.4.15', settings: {}, env_vars: {} });
     expect(apache.dockerfile).toContain('FROM php:8.4.15-apache-bookworm');
     expect(apache.dockerfile).toContain('AllowOverride All');
+    expect(apache.dockerfile).toContain('COPY --chown=www-data:www-data . /var/www/html'); // Git mode: the code is in the image
     expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-gsm.ini');
+    expect(apache.dockerfile).toContain('DocumentRoot) /var/www/html$#\\1 /var/www/html#'); // default: the code's root
+    // Laravel preset: only public/ is served (.env and vendor/ out of reach); a path leaving the code is refused.
+    expect(php.presets.laravel.variant).toBe('apache');
+    const laravel = buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'track', pinned_patch: null, settings: php.presets.laravel.settings, env_vars: {} });
+    expect(laravel.dockerfile).toContain('#\\1 /var/www/html/public#');
+    expect(laravel.iniFile!.content).not.toContain('document_root');
+    for (const bad of ['../etc', '/etc', 'public;rm']) {
+      expect(() => buildArtifacts(php, plan, { runtime_branch: '8.4', runtime_variant: 'apache', version_policy: 'track', pinned_patch: null, settings: { 'web.document_root': bad }, env_vars: {} })).toThrow();
+    }
     const node = buildArtifacts(ctx.packs.get('node')!, plan, { runtime_branch: '24', runtime_variant: 'slim', version_policy: 'pin', pinned_patch: '24.20.0', settings: { 'node.package_manager': 'pnpm' }, env_vars: {} });
     expect(node.dockerfile).toContain('FROM node:24.20.0-slim');
     expect(node.dockerfile).toContain('pnpm install --frozen-lockfile');

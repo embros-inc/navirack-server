@@ -19,7 +19,7 @@ export function DomainsTab({ envId }: { envId: number }) {
   const [draft, setDraft] = useState('');
   const save = useMutation({
     mutationFn: (domains: string[]) => api('PUT', `/environments/${envId}/domains`, { domains, redeploy: true }),
-    onSuccess: (r: any) => { toast(r.deploymentId ? 'Domaines enregistrés, redéploiement lancé' : 'Domaines enregistrés'); setDraft(''); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
+    onSuccess: (r: any) => { toast(r.live ? 'Domaines en ligne, sans redémarrage du site' : r.deploymentId ? 'Domaines enregistrés, redéploiement lancé' : 'Domaines enregistrés'); setDraft(''); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
   });
   if (!q.data) return <Loading error={q.error} />;
   const domains: string[] = q.data.domains;
@@ -41,7 +41,7 @@ export function DomainsTab({ envId }: { envId: number }) {
                   </div>
                   {can('settings') && domains.length > 1 && (
                     <button className="rounded-md p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={`Retirer ${d}`} disabled={save.isPending}
-                      onClick={() => { if (confirm(`Retirer ${d} ? Le site ne répondra plus à cette adresse après le redéploiement.`)) save.mutate(domains.filter((x) => x !== d)); }}>
+                      onClick={() => { if (confirm(`Retirer ${d} ? Le site ne répondra plus à cette adresse.`)) save.mutate(domains.filter((x) => x !== d)); }}>
                       <Trash2 className="h-4 w-4" />
                     </button>
                   )}
@@ -177,7 +177,7 @@ export function WebRulesSection({ envId }: { envId: number }) {
       rules: { ...f, ip_allow: ips.split(/[\s,]+/).filter(Boolean) },
       users: users.filter((u) => u.user.trim()).map((u) => ({ user: u.user.trim(), ...(u.password ? { password: u.password } : {}) })),
     }),
-    onSuccess: (r: any) => { toast(r.deploymentId ? 'Règles enregistrées, redéploiement lancé' : 'Règles enregistrées'); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
+    onSuccess: (r: any) => { toast(r.live ? 'Règles appliquées, sans redémarrage du site' : r.deploymentId ? 'Règles enregistrées, redéploiement lancé' : 'Règles enregistrées'); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
   });
   if (!f) return <Loading error={q.error} />;
   const ro = !can('settings');

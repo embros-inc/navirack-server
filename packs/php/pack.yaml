@@ -18,7 +18,6 @@ variants:
   ols:
     label: OpenLiteSpeed + LSPHP
     dockerfile: images/Dockerfile.ols.tpl
-    default: true
     ini_path: /usr/local/lsws/lsphp{{branch_nodot}}/etc/php/{{branch}}/mods-available/99-gsm.ini
   fpm:
     label: Nginx + PHP-FPM
@@ -27,6 +26,7 @@ variants:
   apache:
     label: Apache + mod_php
     dockerfile: images/Dockerfile.apache.tpl
+    default: true   # the only PHP variant that starts as is (tested 2026-12-02); OpenLiteSpeed and Nginx + PHP-FPM: README, P-1 #11
     ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
 modes: [files, git]
 contract:
@@ -58,4 +58,6 @@ presets:
     settings: { php.memory_limit: 512M, php.max_execution_time: 300, php.max_input_vars: 10000 }
   laravel:
     label: Laravel
-    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false }
+    # Only public/ is served: .env, vendor/ and storage/ stay out of reach of the web.
+    variant: apache
+    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false, web.document_root: public }
