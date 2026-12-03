@@ -154,7 +154,7 @@ export function DnsZonePage() {
           {!sec.data ? <Loading error={sec.error} /> : (
             <div className="card divide-y divide-stone-100">{Object.entries(SETTING_LABEL).map(([k, [label, values]]) => (
               <div key={k} className="flex flex-wrap items-center gap-2 p-3 text-sm"><span className="flex-1">{label}</span>
-                <select aria-label={label} className="rounded-md border border-stone-200 bg-white px-2 py-1" value={sec.data.settings[k] ?? ''} onChange={(e) => setSec.mutate({ setting: k, value: e.target.value })}>
+                <select aria-label={label} className="rounded-md border border-stone-200 bg-surface px-2 py-1" value={sec.data.settings[k] ?? ''} onChange={(e) => setSec.mutate({ setting: k, value: e.target.value })}>
                   {sec.data.allowed[k].filter((v: string) => !(k === 'ssl' && (v === 'flexible' || v === 'off'))).map((v: string) => <option key={v} value={v}>{values[v] ?? v}</option>)}
                 </select></div>
             ))}</div>

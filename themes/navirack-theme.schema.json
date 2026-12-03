@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "navirack-theme.schema.json",
+  "title": "Thème Navirack",
+  "description": "Couleurs d'un thème Navirack, format 1. Les contrastes sont vérifiés à l'import (voir README.md) : ce schéma ne vérifie que la forme du fichier, pour l'autocomplétion des éditeurs.",
+  "type": "object",
+  "required": ["navirack", "name"],
+  "anyOf": [{ "required": ["light"] }, { "required": ["dark"] }],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string", "maxLength": 300 },
+    "navirack": { "const": 1, "description": "Version du format de thème." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Nom affiché. Il donne aussi l'identifiant : un thème du même nom remplace la version installée." },
+    "author": { "type": "string", "maxLength": 80 },
+    "version": { "type": "string", "maxLength": 20, "description": "Version du thème, par exemple 1.2.0." },
+    "description": { "type": "string", "maxLength": 280 },
+    "light": { "$ref": "#/$defs/palette", "description": "Mode clair. Les jetons absents reprennent ceux de Navirack." },
+    "dark": { "$ref": "#/$defs/palette", "description": "Mode sombre. Les jetons absents reprennent ceux de Navirack." }
+  },
+  "$defs": {
+    "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": { "$ref": "#/$defs/color", "description": "Fond de la page (60 %)." },
+        "surface": { "$ref": "#/$defs/color", "description": "Cartes, panneaux, champs." },
+        "line": { "$ref": "#/$defs/color", "description": "Bordures et séparateurs." },
+        "ink": { "$ref": "#/$defs/color", "description": "Texte principal." },
+        "ink-muted": { "$ref": "#/$defs/color", "description": "Texte secondaire." },
+        "shell": { "$ref": "#/$defs/color", "description": "Menu latéral et barre du haut (30 %)." },
+        "shell-ink": { "$ref": "#/$defs/color", "description": "Texte sur le menu." },
+        "shell-muted": { "$ref": "#/$defs/color", "description": "Texte secondaire sur le menu." },
+        "accent": { "$ref": "#/$defs/color", "description": "Bouton principal, élément actif (10 %)." },
+        "accent-ink": { "$ref": "#/$defs/color", "description": "Texte posé sur l'accent." },
+        "accent-text": { "$ref": "#/$defs/color", "description": "Accent utilisé comme texte ou lien, sur le fond et les cartes." },
+        "ok": { "$ref": "#/$defs/color", "description": "Statut réussi." },
+        "warn": { "$ref": "#/$defs/color", "description": "Statut attention." },
+        "err": { "$ref": "#/$defs/color", "description": "Statut erreur." },
+        "info": { "$ref": "#/$defs/color", "description": "Statut information." }
+      }
+    }
+  }
+}

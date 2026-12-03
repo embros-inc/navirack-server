@@ -1,14 +1,16 @@
 import type { Queryable } from '../db/index.js';
-import { mailFooter } from './branding.js';
+import { brandingFor, mailFooter } from './branding.js';
+import { renderMailHtml } from './mail-html.js';
 
 /** Platform (system) mail. Every message goes through the outbox table: retries, proof of sending, no lost alerts. */
+export interface MailMessage { to: string; subject: string; text: string; html?: string }
 export interface Mailer {
-  send(msg: { to: string; subject: string; text: string }): Promise<void>;
+  send(msg: MailMessage): Promise<void>;
 }
 
 export class LogMailer implements Mailer {
-  sent: { to: string; subject: string; text: string }[] = [];
-  async send(msg: { to: string; subject: string; text: string }) { this.sent.push(msg); }
+  sent: MailMessage[] = [];
+  async send(msg: MailMessage) { this.sent.push(msg); }
 }
 
 export function smtpMailer(url: string, from: string): Mailer {
@@ -16,7 +18,7 @@ export function smtpMailer(url: string, from: string): Mailer {
   let t: Promise<{ sendMail(o: object): Promise<unknown> }> | null = null;
   return { send: async (m) => {
     t ??= import('nodemailer').then((n) => n.default.createTransport(url));
-    await (await t).sendMail({ from, to: m.to, subject: m.subject, text: m.text });
+    await (await t).sendMail({ from, to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) });
   } };
 }
 
@@ -46,6 +48,7 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'deployment.succeeded': (v) => ({ subject: `Déploiement #${v.number} réussi — ${v.env}`, text: `Le déploiement #${v.number} de ${v.env} est en ligne.\n${v.link}` }),
   'backup.failed': (v) => ({ subject: `Sauvegarde échouée — ${v.env}`, text: `La sauvegarde de ${v.env} a échoué : ${v.error}`, critical: true }),
   'site.suspended': (v) => ({ subject: `Site suspendu — ${v.site}`, text: `Le site ${v.site} a été suspendu. Motif : ${v.reason}`, critical: true }),
+  'security.token_suspended': (v) => ({ subject: `Jeton d'API suspendu — ${v.token}`, text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis « Mon profil ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
   'security.alert': (v) => ({ subject: `Alerte de sécurité — ${v.count} site(s)`, text: `${v.summary}\n\nDétails : ${v.link}`, critical: true }),
 };
 
@@ -92,12 +95,17 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
     [to, template, m.subject, m.text + await mailFooter(q, to), !!m.critical]);
 }
 
-/** Sends queued mails; failed ones are retried up to 5 times. */
-export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20): Promise<number> {
+/**
+ * Sends queued mails; failed ones are retried up to 5 times. Each mail goes as plain text plus an HTML version in
+ * the recipient's branding (publicUrl serves the logo; without it the header shows the product name).
+ */
+export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publicUrl?: string): Promise<number> {
   const { rows } = await q.query(`SELECT * FROM mail_outbox WHERE status='queued' AND attempts < 5 ORDER BY id LIMIT $1`, [limit]);
   for (const m of rows) {
     try {
-      await mailer.send({ to: m.to_address, subject: m.subject, text: m.body });
+      const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [m.to_address])).rows[0];
+      const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u?.client_id ?? null), publicUrl);
+      await mailer.send({ to: m.to_address, subject: m.subject, text: m.body, html });
       await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1,
                        body=CASE WHEN template = ANY($2::text[]) THEN '[contenu masqué après envoi : code à usage unique]' ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND]);
     } catch (e) {

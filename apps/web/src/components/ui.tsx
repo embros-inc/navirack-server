@@ -1,35 +1,47 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { X, AlertTriangle, Ban, CheckCircle2, CircleDashed, Clock, Info, Loader2, Moon, PauseCircle, XCircle } from 'lucide-react';
 import { ApiError } from '../api';
 
 // ---------- status badges ----------
-const STATUS: Record<string, [string, string]> = {
-  running: ['En ligne', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
-  stopped: ['Arrêté', 'bg-stone-100 text-stone-600 ring-stone-200'],
-  sleeping: ['En veille', 'bg-sky-50 text-sky-700 ring-sky-200'],
-  deploying: ['Déploiement…', 'bg-amber-50 text-amber-700 ring-amber-200'],
-  provisioning: ['Création…', 'bg-amber-50 text-amber-700 ring-amber-200'],
-  suspended: ['Suspendu', 'bg-red-50 text-red-700 ring-red-200'],
-  error: ['Erreur', 'bg-red-50 text-red-700 ring-red-200'],
-  in_progress: ['En cours', 'bg-amber-50 text-amber-700 ring-amber-200'],
-  queued: ['En file', 'bg-stone-100 text-stone-600 ring-stone-200'],
-  pending: ['En attente', 'bg-stone-100 text-stone-500 ring-stone-200'],
-  succeeded: ['Réussi', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
-  failed: ['Échec', 'bg-red-50 text-red-700 ring-red-200'],
-  cancelled: ['Annulé', 'bg-stone-100 text-stone-500 ring-stone-200'],
-  skipped: ['Sautée', 'bg-stone-100 text-stone-400 ring-stone-200'],
-  active: ['Actif', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
-  managed: ['Gérée', 'bg-emerald-50 text-emerald-700 ring-emerald-200'],
-  legacy: ['Héritage', 'bg-amber-50 text-amber-700 ring-amber-200'],
-  eol: ['Fin de vie', 'bg-red-50 text-red-700 ring-red-200'],
-  candidate: ['Candidate', 'bg-sky-50 text-sky-700 ring-sky-200'],
+// Charter rule: a status is never shown by colour alone. Each one has a colour, an icon and a label.
+type Tone = 'ok' | 'warn' | 'err' | 'info' | 'idle';
+const TONE: Record<Tone, string> = {
+  ok: 'text-emerald-700 border-emerald-700/45',
+  warn: 'text-amber-700 border-amber-700/45',
+  err: 'text-red-700 border-red-700/45',
+  info: 'text-sky-700 border-sky-700/45',
+  idle: 'text-stone-600 border-stone-300',
+};
+const ICON: Record<Tone, typeof CheckCircle2> = { ok: CheckCircle2, warn: AlertTriangle, err: XCircle, info: Info, idle: CircleDashed };
+const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
+  running: ['En ligne', 'ok'],
+  stopped: ['Arrêté', 'idle', PauseCircle],
+  sleeping: ['En veille', 'info', Moon],
+  deploying: ['Déploiement…', 'warn', Loader2],
+  provisioning: ['Création…', 'warn', Loader2],
+  suspended: ['Suspendu', 'err', Ban],
+  error: ['Erreur', 'err'],
+  in_progress: ['En cours', 'warn', Loader2],
+  queued: ['En file', 'idle', Clock],
+  pending: ['En attente', 'idle', Clock],
+  succeeded: ['Réussi', 'ok'],
+  failed: ['Échec', 'err'],
+  cancelled: ['Annulé', 'idle', Ban],
+  skipped: ['Sautée', 'idle', CircleDashed],
+  active: ['Actif', 'ok'],
+  managed: ['Gérée', 'ok'],
+  legacy: ['Héritage', 'warn'],
+  eol: ['Fin de vie', 'err'],
+  candidate: ['Candidate', 'info'],
 };
 export function Status({ value, task }: { value: string; task?: boolean }) {
   if (task && value === 'running') value = 'in_progress';
-  const [label, cls] = STATUS[value] ?? [value, 'bg-stone-100 text-stone-600 ring-stone-200'];
-  const live = value === 'running' || value === 'deploying' || value === 'provisioning' || value === 'in_progress';
+  const [label, tone, icon] = STATUS[value] ?? [value, 'idle' as Tone];
+  const I = icon ?? ICON[tone];
+  const spin = I === Loader2;
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${cls}`}>
-      {live && <span className={`h-1.5 w-1.5 rounded-full ${value === 'running' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />}
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-sm border bg-surface py-px pl-1.5 pr-2 text-xs font-semibold ${TONE[tone]}`}>
+      <I aria-hidden className={`h-3.5 w-3.5 shrink-0 ${spin ? 'animate-spin motion-reduce:animate-none' : ''}`} />
       {label}
     </span>
   );
@@ -39,7 +51,7 @@ export function PageHeader({ title, subtitle, actions }: { title: ReactNode; sub
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight md:text-2xl">{title}</h1>
+        <h1 className="text-[22px] font-semibold leading-tight md:text-[28px]">{title}</h1>
         {subtitle && <p className="mt-0.5 text-sm text-stone-500">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -48,7 +60,7 @@ export function PageHeader({ title, subtitle, actions }: { title: ReactNode; sub
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="rounded-xl border border-dashed border-stone-300 bg-white/50 p-8 text-center text-sm text-stone-500">{children}</div>;
+  return <div className="rounded-xl border border-dashed border-stone-300 bg-surface/50 p-8 text-center text-sm text-stone-500">{children}</div>;
 }
 
 export function Loading({ error }: { error?: unknown } = {}) {
@@ -66,7 +78,7 @@ export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
   const e = error as ApiError;
   const details: [string, string][] | null = Array.isArray(e.details)
-    ? e.details.filter((d: any) => d?.message).map((d: any) => [d.path ?? '', d.message])
+    ? e.details.flatMap((d: any): [string, string][] => typeof d === 'string' ? [['', d]] : d?.message ? [[d.path ?? '', d.message]] : [])
     : e.details && typeof e.details === 'object' ? Object.entries(e.details).map(([k, v]) => [k, String(v)]) : null;
   return (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
@@ -100,7 +112,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="fixed bottom-4 left-4 right-4 z-50 flex flex-col items-end gap-2 sm:left-auto" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-lg ${t.tone === 'ok' ? 'bg-stone-900 text-white' : 'bg-red-600 text-white'}`}>{t.text}</div>
+          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-pop ${t.tone === 'ok' ? 'bg-inverse text-on-inverse' : 'bg-red-700 text-on-status'}`}>{t.text}</div>
         ))}
       </div>
     </ToastCtx.Provider>
@@ -111,11 +123,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-stone-900/40 backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-b-none p-5 shadow-xl sm:rounded-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-scrim backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-b-none p-5 shadow-pop sm:rounded-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-semibold">{title}</h2>
-          <button className="text-stone-400 hover:text-stone-700" onClick={onClose} aria-label="Fermer">✕</button>
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label="Fermer"><X className="h-4 w-4" /></button>
         </div>
         {children}
       </div>
@@ -130,7 +142,7 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
     <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
       <div className="mb-1 font-medium text-amber-900">{label} — affiché une seule fois</div>
       <div className="flex items-center gap-2">
-        <code className="flex-1 rounded bg-white px-2 py-1 font-mono text-xs">{value}</code>
+        <code className="flex-1 rounded bg-surface px-2 py-1 font-mono text-xs">{value}</code>
         <button className="btn-ghost" onClick={() => { navigator.clipboard.writeText(value); setCopied(true); }}>{copied ? 'Copié' : 'Copier'}</button>
       </div>
     </div>
@@ -156,7 +168,7 @@ export function ConfirmByName({ open, onClose, title, name, description, action,
           <input id="confirm-name" className="input" autoComplete="off" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></div>
         <ErrorBox error={error} />
         <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
+          <button className="btn bg-red-700 text-on-status hover:bg-red-800" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
       </form>
     </Modal>
   );

@@ -1,9 +1,11 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Gauge, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Package, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
-import '@fontsource-variable/inter';
+import '@fontsource/bai-jamjuree/600.css';
+import '@fontsource-variable/gantari/wght.css';
+import '@fontsource-variable/azeret-mono/wght.css';
 import { MeCtx, hasFeature, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
@@ -12,7 +14,8 @@ import './index.css';
 import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
-import { BrandMark, useBranding } from './components/Brand';
+import { BrandLogo, useBranding } from './components/Brand';
+import { bootTheme, storedMode, useAppearance, useSetAppearance, type Mode } from './theme';
 import { ExtensionPage, ExtensionsProvider, NAV_ICONS, useExtensionNav, useExtensions } from './extensions';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
@@ -39,9 +42,11 @@ const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
+const LegacyServerRedirect = page(() => import('./pages/Server'), 'LegacyServerRedirect');
 const AnnouncementsPage = page(() => import('./pages/Announcements'), 'AnnouncementsPage');
 const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
+const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -69,20 +74,19 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const extLink = (n: { path: string; label: string; icon: string | null }) => { const I = (n.icon && NAV_ICONS[n.icon]) || Puzzle; return <NavLink key={n.path} to={n.path} className={link}><I className={ICON} />{n.label}</NavLink>; };
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition ${isActive ? 'bg-white/10 font-medium text-white' : 'text-stone-300 hover:bg-white/5 hover:text-white'}`;
+    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${isActive ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
   const initials = me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const sidebar = (
-    <div className="flex h-full flex-col overflow-y-auto bg-stone-900 px-3 py-4 text-stone-100">
+    <div className="flex h-full flex-col overflow-y-auto bg-shell px-3 py-4 text-shell-ink">
       <div className="mb-6 flex items-center gap-2.5 px-2">
-        <BrandMark b={brand} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold tracking-tight">{brand.product_name}</div>
-          <div className="truncate text-xs text-stone-400">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          <BrandLogo b={brand} onDark className="h-7" />
+          <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? 'Administration' : me.client?.name}</div>
         </div>
         <div className="hidden lg:block"><NotificationBell /></div>
       </div>
-      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/5 px-3 py-2 text-sm text-stone-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-stone-200">
-        <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[10px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
+      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/6 px-3 py-2 text-sm text-shell-muted ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/10 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+        <Search className="h-4 w-4" /><span className="flex-1 text-left">Rechercher…</span><kbd className="rounded bg-white/10 px-1.5 text-[11px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
       </button>
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />Tableau de bord</NavLink>
@@ -91,15 +95,14 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
  {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />Intégrations</NavLink>}
-        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-full bg-red-500 px-1.5 text-[11px] font-semibold text-white">{urgent}</span>}</NavLink>
+        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">Sécurité</span>{urgent > 0 && <span className="rounded-sm bg-red-100 px-1.5 text-[11px] font-semibold text-red-800">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />Mon équipe</NavLink>}
         {extMain.map(extLink)}
       </nav>
       {isStaff(me) && (
         <>
-          <div className="mb-1 mt-6 px-3 text-[11px] font-medium uppercase tracking-wider text-stone-500">Administration</div>
+          <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">Administration</div>
           <nav className="space-y-0.5">
-            <NavLink to="/server" className={link}><Gauge className={ICON} />Serveur</NavLink>
             <NavLink to="/servers" className={link}><HardDrive className={ICON} />Serveurs</NavLink>
             <NavLink to="/backups" className={link}><DatabaseBackup className={ICON} />Sauvegardes</NavLink>
             <NavLink to="/announcements" className={link}><Megaphone className={ICON} />Annonces</NavLink>
@@ -110,23 +113,25 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
             <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
+            {me.role === 'superadmin' && <NavLink to="/themes" className={link}><Palette className={ICON} />Thèmes</NavLink>}
             {extAdmin.map(extLink)}
             {lic && (lic.state !== 'none' || lic.module_present) && <NavLink to="/licence" className={link}><BadgeCheck className={ICON} />Licence</NavLink>}
             {modMenu.data?.map((m: any) => <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className={link({ isActive: false })}><ExternalLink className={ICON} />{m.label}</a>)}
           </nav>
         </>
       )}
-      <div className="mt-auto rounded-lg bg-white/5 p-2.5">
+      <div className="mt-auto rounded-lg bg-white/6 p-2.5 ring-1 ring-shell-line">
         <div className="flex items-center gap-2.5">
-          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-stone-700 text-xs font-semibold">{initials}</div>
+          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/12 text-xs font-semibold">{initials}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium">{me.name}</div>
-            <div className="truncate text-xs text-stone-400">{me.email}</div>
+            <div className="truncate text-xs text-shell-muted">{me.email}</div>
           </div>
         </div>
         <div className="mt-2 flex gap-1">
-          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
-          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-stone-300 hover:bg-white/10 hover:text-white" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />Déconnexion</button>
+          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
+          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />Déconnexion</button>
+          <ModeButton />
         </div>
       </div>
     </div>
@@ -134,19 +139,19 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   return (
     <div className="min-h-screen lg:flex">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
-        <div className="flex items-center gap-2"><BrandMark b={brand} size="sm" /><span className="text-sm font-semibold">{brand.product_name}</span></div>
+      <header className="sticky top-0 z-30 flex items-center justify-between bg-shell px-4 py-2.5 text-shell-ink lg:hidden">
+        <BrandLogo b={brand} onDark className="h-6" />
         <div className="flex items-center gap-1">
-          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
+          <button className="rounded-md p-1.5 hover:bg-white/10" aria-label="Rechercher" onClick={() => setPalette(true)}><Search className="h-5 w-5" /></button>
           <NotificationBell tone="light" />
-          <button className="rounded-md p-1.5 hover:bg-stone-100" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
+          <button className="rounded-md p-1.5 hover:bg-white/10" aria-label="Ouvrir le menu" onClick={() => setOpen(true)}><Menu className="h-5 w-5" /></button>
         </div>
       </header>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setOpen(false)}>
-          <div className="absolute inset-0 bg-stone-900/40" />
-          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <button className="absolute right-3 top-4 z-10 rounded-md p-1 text-stone-300 hover:bg-white/10" aria-label="Fermer le menu" onClick={() => setOpen(false)}><X className="h-5 w-5" /></button>
+          <div className="absolute inset-0 bg-scrim" />
+          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-pop" onClick={(e) => e.stopPropagation()}>
+            <button className="absolute right-3 top-4 z-10 rounded-md p-1 text-shell-muted hover:bg-white/10" aria-label="Fermer le menu" onClick={() => setOpen(false)}><X className="h-5 w-5" /></button>
             {sidebar}
           </div>
         </div>
@@ -169,6 +174,22 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   );
 }
 
+const MODES: { m: Mode; label: string; Icon: typeof Sun }[] = [{ m: 'light', label: 'clair', Icon: Sun }, { m: 'dark', label: 'sombre', Icon: Moon }, { m: 'system', label: 'celui du système', Icon: Monitor }];
+/** Light, dark, system, in turn. The full choice (and the themes) is in « Mon profil ». */
+function ModeButton() {
+  const ap = useAppearance();
+  const set = useSetAppearance();
+  const mode = ap.data?.mode ?? storedMode();
+  const i = MODES.findIndex((x) => x.m === mode);
+  const { Icon, label } = MODES[i < 0 ? 0 : i];
+  const next = MODES[(i + 1) % MODES.length];
+  return (
+    <button className="grid w-8 shrink-0 place-items-center rounded-md py-1 text-shell-muted hover:bg-white/10 hover:text-shell-ink" title={`Mode ${label}. Passer au mode ${next.label}`} aria-label={`Mode ${label}. Passer au mode ${next.label}`} onClick={() => set.mutate({ mode: next.m })}>
+      <Icon className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
 function StaffOnly({ children }: { children: ReactNode }) {
   const me = useContext(MeCtx)!;
   if (!isStaff(me)) return <div className="card p-8 text-center text-sm text-stone-600">Cette page est réservée à l'équipe d'hébergement.</div>;
@@ -177,6 +198,9 @@ function StaffOnly({ children }: { children: ReactNode }) {
 
 function App() {
   const meQ = useQuery<Me>({ queryKey: ['me'], queryFn: () => get('/me'), retry: false });
+  useAppearance();
+  // Signing in or out changes whose theme applies.
+  useEffect(() => { queryClient.invalidateQueries({ queryKey: ['appearance'] }); }, [meQ.data?.id]);
   if (meQ.isLoading) return <Loading />;
   const unauth = meQ.error instanceof ApiError && meQ.error.status === 401;
   return (
@@ -196,7 +220,7 @@ function App() {
               <Route path="/clients/:id" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
-              <Route path="/server" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
               <Route path="/integrations" element={<WebhooksPage />} />
               <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
@@ -204,9 +228,11 @@ function App() {
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
+              <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
+              <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />
@@ -223,6 +249,7 @@ function App() {
   );
 }
 
+bootTheme();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

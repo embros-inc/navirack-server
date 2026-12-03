@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
 import { ApiError, get, post, queryClient } from '../api';
 import { ErrorBox } from '../components/ui';
-import { BrandMark, useBranding } from '../components/Brand';
+import { BrandMark, isDefaultBrand, useBranding } from '../components/Brand';
 
 type Methods = { password: boolean; emailCode: boolean; passkey: boolean; passkeyOrigin: string };
 type Factor = { totp: boolean; passkey: boolean; passkeyOptions?: any };
@@ -81,11 +81,12 @@ export function LoginPage() {
   const error = sendCode.error ?? passkeyLogin.error ?? secondPasskey.error ?? (waitingForTotp ? null : signIn.error);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-stone-100 via-stone-50 to-brand-50 p-4">
-      <form className="card w-full max-w-sm space-y-4 p-7 shadow-lg" onSubmit={(e) => { e.preventDefault(); if (mode === 'email') sendCode.mutate(); else signIn.mutate(); }}>
+    <div className="flex min-h-screen items-center justify-center bg-stone-50 p-4">
+      <form className="card w-full max-w-sm space-y-4 p-7" onSubmit={(e) => { e.preventDefault(); if (mode === 'email') sendCode.mutate(); else signIn.mutate(); }}>
         <div>
-          <div className="mb-4"><BrandMark b={brand} size="lg" /></div>
-          <h1 className="text-lg font-semibold">{brand.product_name}</h1>
+          {isDefaultBrand(brand)
+            ? <h1 className="mb-3"><img src="/brand/navirack-proue-logo-clair.svg" alt={brand.product_name} className="h-10 w-auto" /></h1>
+            : <><div className="mb-4"><BrandMark b={brand} size="lg" /></div><h1 className="text-xl font-semibold">{brand.product_name}</h1></>}
           <p className="text-sm text-stone-500">Connectez-vous pour gérer vos sites.</p>
         </div>
 
@@ -109,7 +110,7 @@ export function LoginPage() {
           <div className="space-y-3 rounded-md border border-stone-200 p-3">
             <p className="text-sm font-medium">Second facteur requis</p>
             {factor.totp && <CodeInput id="code" label="Code de l'application d'authentification" value={totp} onChange={setTotp} autoFocus />}
-            {factor.passkey && <button type="button" className="btn-ghost w-full justify-center border border-stone-200" onClick={() => secondPasskey.mutate()} disabled={pending}>{secondPasskey.isPending ? 'Vérification…' : 'Utiliser une clé d\'accès'}</button>}
+            {factor.passkey && <button type="button" className="btn-ghost w-full justify-center" onClick={() => secondPasskey.mutate()} disabled={pending}>{secondPasskey.isPending ? 'Vérification…' : 'Utiliser une clé d\'accès'}</button>}
           </div>
         )}
 

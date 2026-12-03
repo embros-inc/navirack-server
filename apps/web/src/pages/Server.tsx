@@ -1,27 +1,104 @@
 import { useState } from 'react';
+import { Link, Navigate, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { LineChart } from '../components/LineChart';
 import { CheckCircle2, CircleAlert } from 'lucide-react';
 import { get } from '../api';
 import { fmtDate, Loading, PageHeader } from '../components/ui';
 import { Gauge } from './Mail';
+import { Bar, JoinCommand, ServerAdmin, STATUS } from './Servers';
+import { useMe } from '../me';
 
 const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: 'Rétention des sauvegardes', reconcile: 'Réconciliation avec le moteur', catalog: 'Catalogue des versions', 'security-scan': 'Analyse de sécurité', scans: 'Analyse de sécurité', 'security-digest': 'Résumé sécurité', 'log-retention': 'Purge des journaux', usage: 'Mesure des ressources', uptime: 'Disponibilité des sites', 'wp-auto-update': 'Mises à jour WordPress automatiques', certificates: 'Certificats HTTPS', 'host-sample': 'Mesure du serveur et accès SSH', 'host-rollup': 'Moyennes horaires du serveur', 'log-archive': 'Archives compressées des journaux', cron: 'Tâches planifiées des sites' };
 
+/** Old address of the main server's page: now /servers/<id>. */
+export function LegacyServerRedirect() {
+  const q = useQuery({ queryKey: ['servers'], queryFn: () => get('/servers') });
+  if (!q.data) return <Loading error={q.error} />;
+  const local = q.data.find((s: any) => s.is_local);
+  return <Navigate to={local ? `/servers/${local.id}` : '/servers'} replace />;
+}
+
+/** One server: placement and administration, then the machine's health. */
 export function ServerPage() {
+  const { id } = useParams();
+  const me = useMe();
+  const [join, setJoin] = useState<any>(null);
+  const q = useQuery({ queryKey: ['servers', id], queryFn: () => get(`/servers/${id}`), refetchInterval: 30_000 });
+  if (!q.data) return <Loading error={q.error} />;
+  const s = q.data.server;
+  return (
+    <>
+      <div className="mb-1 text-xs text-stone-500"><Link to="/servers" className="hover:underline">Serveurs</Link> /</div>
+      <PageHeader title={<>{s.name}{s.is_local && <span className="ml-2 align-middle rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-600">principal</span>}</>}
+        subtitle={`${STATUS[s.status]} · ${s.is_local ? 'héberge le panneau' : s.agent_ok ? `agent ${s.agent_version ?? '—'} connecté` : s.agent_seen_at ? `agent déconnecté depuis le ${fmtDate(s.agent_seen_at)}` : 'agent jamais connecté'}`}
+        actions={me.role === 'superadmin' && <div className="flex flex-wrap items-center gap-1"><ServerAdmin s={s} onJoin={setJoin} /></div>} />
+      {join && <JoinCommand join={join} />}
+      <section className="card mb-6 grid gap-x-8 gap-y-3 p-4 md:grid-cols-2" aria-label="Placement des sites">
+        <Bar label="Environnements placés ici" used={s.sites} max={s.capacity_sites} unit="" />
+        <Bar label="Mémoire réservée par les forfaits" used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />
+      </section>
+      {s.is_local ? <LocalHealth /> : <RemoteHealth d={q.data} />}
+    </>
+  );
+}
+
+function Machine({ host }: { host: any }) {
+  const memUsed = host.mem_total_mb - host.mem_free_mb;
+  return (
+    <section className="card space-y-3 p-4"><h3 className="text-sm font-semibold">Machine</h3>
+      <Gauge label="Mémoire (Mo)" used={memUsed} max={host.mem_total_mb} />
+      {host.disk && <Gauge label="Disque (Go)" used={host.disk.total_gb - host.disk.free_gb} max={host.disk.total_gb} />}
+      <div className="text-xs text-stone-600">Charge 1 / 5 / 15 min : <span className="font-mono">{host.load.join(' · ')}</span> <span className="text-stone-400">({host.cpus} cœurs)</span></div>
+    </section>
+  );
+}
+
+function SystemSection({ system, className = 'mb-6' }: { system: any; className?: string }) {
+  return (
+    <section className={`card p-4 text-sm ${className}`}>
+      <h3 className="mb-2 text-sm font-semibold">Système d'exploitation</h3>
+      {!system ? <p className="text-stone-500">Disponible quand l'agent serveur est installé sur l'hôte (le panneau tourne dans un conteneur et ne voit pas les paquets du système).</p> : (
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-2">
+          <div><div className="text-stone-500">Système</div><div className="font-medium">{system.os}</div><div className="text-xs text-stone-500">noyau {system.kernel}</div></div>
+          <div><div className="text-stone-500">Mises à jour en attente</div><div className="font-medium">{system.updates}{system.security_updates > 0 && <span className="text-red-700"> dont {system.security_updates} de sécurité</span>}</div></div>
+          <div><div className="text-stone-500">Redémarrage</div><div className={system.reboot_required ? 'font-medium text-amber-700' : 'font-medium'}>{system.reboot_required ? 'nécessaire (noyau ou bibliothèques mis à jour)' : 'non nécessaire'}</div></div>
+          <div><div className="text-stone-500">Mises à jour de sécurité automatiques</div><div className={system.auto_security_updates === false ? 'font-medium text-amber-700' : 'font-medium'}>{system.auto_security_updates == null ? 'inconnu' : system.auto_security_updates ? 'activées' : 'désactivées'}</div>
+            {system.auto_security_updates === false && <div className="text-xs text-stone-500">Option <span className="font-mono">--security-updates</span> de l'installeur.</div>}</div>
+          <div className="text-xs text-stone-400 sm:ml-auto">Vérifié le {fmtDate(system.checked_at)}</div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A secondary server, as its agent reports it. */
+function RemoteHealth({ d }: { d: any }) {
+  if (!d.server.agent_ok) return <div className="card p-4 text-sm text-stone-600">L'agent de ce serveur ne s'est pas connecté récemment : son état ne peut pas être lu. Vérifiez que le service <span className="font-mono">gsm-agent</span> tourne sur la machine et qu'elle joint le panneau en HTTPS.</div>;
+  const old = d.error && /unknown method/.test(d.error);
+  return (
+    <>
+      {d.error && <div className="card mb-4 p-4 text-sm text-amber-800">{old ? "L'agent de ce serveur est trop ancien pour transmettre l'état de la machine. Relancez l'installeur avec --join pour le mettre à jour." : `Lecture incomplète : ${d.error}`}</div>}
+      {d.host && <p className="mb-3 text-sm text-stone-500">{d.host.hostname} · {d.host.cpus} processeur(s) · démarré depuis {d.host.uptime_h} h</p>}
+      <div className="mb-6 grid gap-4 md:grid-cols-3">
+        {d.host && <Machine host={d.host} />}
+        <SystemSection system={d.system} className={d.host ? 'md:col-span-2' : 'md:col-span-3'} />
+      </div>
+      <p className="text-xs text-stone-500">L'historique des ressources, les services reliés et les tâches automatiques concernent le serveur principal, qui fait tourner le panneau.</p>
+    </>
+  );
+}
+
+/** The panel's own host: machine, panel internals, history, services and scheduled jobs. */
+function LocalHealth() {
   const q = useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data;
-  const memUsed = d.host.mem_total_mb - d.host.mem_free_mb;
   return (
     <>
-      <PageHeader title="Serveur" subtitle={`${d.host.hostname} · ${d.host.cpus} processeur(s) · démarré depuis ${d.host.uptime_h} h · panneau ${d.panel.version} (schéma ${d.panel.schema})`} />
+      <p className="mb-3 text-sm text-stone-500">{d.host.hostname} · {d.host.cpus} processeur(s) · démarré depuis {d.host.uptime_h} h · panneau {d.panel.version} (schéma {d.panel.schema})</p>
       <div className="mb-6 grid gap-4 md:grid-cols-3">
-        <section className="card space-y-3 p-4"><h3 className="text-sm font-semibold">Machine</h3>
-          <Gauge label="Mémoire (Mo)" used={memUsed} max={d.host.mem_total_mb} />
-          {d.host.disk && <Gauge label="Disque (Go)" used={d.host.disk.total_gb - d.host.disk.free_gb} max={d.host.disk.total_gb} />}
-          <div className="text-xs text-stone-600">Charge 1 / 5 / 15 min : <span className="font-mono">{d.host.load.join(' · ')}</span> <span className="text-stone-400">({d.host.cpus} cœurs)</span></div>
-        </section>
+        <Machine host={d.host} />
         <section className="card p-4 text-sm"><h3 className="mb-2 text-sm font-semibold">Panneau</h3>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
             <dt className="text-stone-500">Mémoire</dt><dd>{d.panel.rss_mb} Mo</dd>
@@ -39,19 +116,7 @@ export function ServerPage() {
         </section>
       </div>
       <History />
-      <section className="card mb-6 p-4 text-sm">
-        <h3 className="mb-2 text-sm font-semibold">Système d'exploitation</h3>
-        {!d.system ? <p className="text-stone-500">Disponible quand l'agent serveur est installé sur l'hôte (le panneau tourne dans un conteneur et ne voit pas les paquets du système).</p> : (
-          <div className="flex flex-wrap items-start gap-x-8 gap-y-2">
-            <div><div className="text-stone-500">Système</div><div className="font-medium">{d.system.os}</div><div className="text-xs text-stone-500">noyau {d.system.kernel}</div></div>
-            <div><div className="text-stone-500">Mises à jour en attente</div><div className="font-medium">{d.system.updates}{d.system.security_updates > 0 && <span className="text-red-700"> dont {d.system.security_updates} de sécurité</span>}</div></div>
-            <div><div className="text-stone-500">Redémarrage</div><div className={d.system.reboot_required ? 'font-medium text-amber-700' : 'font-medium'}>{d.system.reboot_required ? 'nécessaire (noyau ou bibliothèques mis à jour)' : 'non nécessaire'}</div></div>
-            <div><div className="text-stone-500">Mises à jour de sécurité automatiques</div><div className={d.system.auto_security_updates === false ? 'font-medium text-amber-700' : 'font-medium'}>{d.system.auto_security_updates == null ? 'inconnu' : d.system.auto_security_updates ? 'activées' : 'désactivées'}</div>
-              {d.system.auto_security_updates === false && <div className="text-xs text-stone-500">Option <span className="font-mono">--security-updates</span> de l'installeur.</div>}</div>
-            <div className="text-xs text-stone-400 sm:ml-auto">Vérifié le {fmtDate(d.system.checked_at)}</div>
-          </div>
-        )}
-      </section>
+      <SystemSection system={d.system} />
       <div className="grid gap-4 md:grid-cols-2">
         <section><h3 className="mb-2 text-sm font-semibold">Services reliés</h3>
           <div className="card divide-y divide-stone-100">{d.services.map((s: any) => (
@@ -70,6 +135,7 @@ export function ServerPage() {
     </>
   );
 }
+
 
 const RANGES: [string, string][] = [['24h', '24 heures'], ['7d', '7 jours'], ['30d', '30 jours']];
 
