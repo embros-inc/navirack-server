@@ -55,6 +55,9 @@ export interface Orchestrator {
    *  and the host name the site reaches it by. */
   createDatabase?(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number; environmentSlug?: string }): Promise<{ ref: string; host: string }>;
   removeDatabase?(ref: string): Promise<void>;
+  /** Domains and web rules applied live by the proxy (no restart, no rebuild). false: the engine needs a
+   *  redeployment for them (labels routing, never deployed, or a container from before live routes). */
+  updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[] }): Promise<boolean>;
   /** S3 storages already declared in the engine (credentials are not returned), to reuse them for GSM backups. */
   listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;
   /** Servers known to the engine, to link them to GSM servers. */

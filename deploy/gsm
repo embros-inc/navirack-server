@@ -500,7 +500,8 @@ case "${1:-help}" in
   logs) shift; dc logs --tail 200 "$@" ;;
   start) dc up -d; if wait_healthy 90; then ok "Démarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus)."; fi ;;
   stop) dc stop && ok "Arrêté (données intactes)." ;;
-  restart) dc restart; if wait_healthy 90; then ok "Redémarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne redémarre pas (journaux ci-dessus)."; fi ;;
+  restart) dc up -d && dc up -d --force-recreate --no-deps gsm;   # gsm.env is read when the container is created: a plain restart would ignore its changes
+            if wait_healthy 90; then ok "Redémarré."; else dc logs --tail 15 gsm >&2 || true; die "le panneau ne redémarre pas (journaux ci-dessus)."; fi ;;
   backup) if [ "${2:-}" = --all ]; then cmd_backup_all; else cmd_backup; fi ;;
   restore-platform) shift; cmd_restore_platform "$@" ;;
   restore) shift; cmd_restore "${1:-}" ;;

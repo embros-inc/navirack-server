@@ -56,11 +56,12 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
   const real = domains.filter((d) => !d.endsWith('.localhost'));
   // The firewall comes first so that blocked requests cost nothing further down the chain.
   if (opts.wafAvailable && wafActive(r, !!opts.wordpress)) chain.push(WAF_MIDDLEWARE);
+  // HTTPS first: a password must never be asked for (and sent) over plain HTTP.
+  if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
   if (r.ip_allow.length) mw('ipallow', { 'ipallowlist.sourcerange': r.ip_allow.join(',') });
   if (r.basic_auth.enabled && r.basic_auth.users.length) {
     mw('auth', { 'basicauth.users': r.basic_auth.users.map((u) => `${u.user}:${u.hash}`).join(','), 'basicauth.realm': 'Acces restreint' });
   }
-  if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
   if (noindexActive(r, envName)) mw('noindex', { 'headers.customresponseheaders.X-Robots-Tag': 'noindex, nofollow' });
   if (r.hsts) mw('hsts', { 'headers.stsseconds': '31536000', 'headers.stsincludesubdomains': 'false' });
   if (r.canonical !== 'none' && real.length) {
