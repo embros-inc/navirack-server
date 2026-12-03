@@ -928,3 +928,7 @@ CREATE TABLE IF NOT EXISTS mail_export_files (
   deleted_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS mail_export_files_job ON mail_export_files (job_id);
+
+-- v25: API tokens suspended automatically after a burst of refusals (services/token-guard.ts)
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS suspended_reason TEXT;

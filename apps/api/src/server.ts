@@ -49,6 +49,7 @@ import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
 import { registerTokens } from './routes/tokens.js';
+import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
@@ -111,6 +112,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   const guarded = guardOrchestrator(orch, () => db);
   const ctx: Ctx = {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch: guarded,
+    tokenGuard: new TokenGuard({ readsPerMinute: cfg.tokenReadsPerMinute, writesPerHour: cfg.tokenWritesPerHour, failuresMax: cfg.tokenFailuresMax }),
     mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
     agent,
     hub,
