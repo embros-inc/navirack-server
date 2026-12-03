@@ -970,3 +970,12 @@ CREATE TABLE IF NOT EXISTS environment_certs (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS environment_certs_env ON environment_certs (environment_id);
+-- Let's Encrypt over DNS-01 (panel's own ACME client) beside Cloudflare Origin CA; one ACME account per directory.
+ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
+ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt'));
+CREATE TABLE IF NOT EXISTS acme_accounts (
+  directory  TEXT PRIMARY KEY,
+  key_enc    TEXT NOT NULL,
+  kid        TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

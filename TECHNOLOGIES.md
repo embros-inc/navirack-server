@@ -34,6 +34,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | node:crypto | intégré | AES-256-GCM (secrets), HMAC-SHA256 (webhooks), TOTP, clés DKIM RSA-2048, jetons |
 | ssh2 | 1 | Terminal web : client SSH vers la passerelle, génération des clés ed25519 (chargé à la demande) |
 | @fastify/websocket | 11 | Canal du terminal web entre le navigateur et le panneau |
+| ACME v2 (RFC 8555), client maison | — | Certificats Let's Encrypt validés par DNS-01 dans les zones gérées par le panneau, renouvelés 30 jours avant l'expiration (`lib/acme.ts`, sans dépendance) |
 | node:crypto (X.509) | intégré | Clé ECDSA P-256, demande de certificat PKCS#10 et lecture des certificats d'origine (`lib/x509.ts`, sans dépendance) |
 | node:tls, fetch | intégrés | Diagnostic HTTPS (certificat, HTTP/2 par ALPN, annonce HTTP/3), sondes de disponibilité |
 | node:os, node:fs | intégrés | Mesures du serveur (processeur, charge, mémoire, disque) |
