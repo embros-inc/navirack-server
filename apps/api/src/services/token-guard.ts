@@ -63,7 +63,20 @@ export class TokenGuard {
     return false;
   }
 
+  private daily = new Map<number, { day: string; n: number }>();
+  /** Counts one action against a daily budget (UTC day); false once the budget is spent. */
+  spend(tokenId: number, budget: number, now = Date.now()): boolean {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const d = this.daily.get(tokenId);
+    const cur = d && d.day === day ? d : { day, n: 0 };
+    if (cur.n >= budget) return false;
+    cur.n++;
+    this.daily.set(tokenId, cur);
+    return true;
+  }
+
   forget(tokenId: number) {
+    this.daily.delete(tokenId);
     this.reads.delete(tokenId);
     this.writes.delete(tokenId);
     this.failures.delete(tokenId);

@@ -5,6 +5,7 @@ import type { Queryable } from '../db/index.js';
 import type { Actor } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { verifyTotp } from './automation.js';
+import { ipAllowed } from '../lib/ai-policy.js';
 import { queueMail } from './mail.js';
 import { secondFactorOptions, verifyPasskey, type RelyingParty } from './passkeys.js';
 import { t } from '../lib/i18n.js';
@@ -177,19 +178,39 @@ export async function destroySession(q: Queryable, token: string) {
 }
 
 export const API_TOKEN_PREFIX = 'gsm_';
+/** AI accesses: a distinct prefix, so that secret scanners recognise one that leaks into a repository. */
+export const AI_TOKEN_PREFIX = 'nvk_ai_';
 
-/** Resolves a personal API token. Last use is recorded at most once a minute to keep writes rare. */
+/** Resolves a personal API token or an AI access. Last use is recorded at most once a minute to keep writes rare. */
 export async function actorFromApiToken(q: Queryable, token: string, ip: string | null): Promise<Actor | null> {
-  if (!token.startsWith(API_TOKEN_PREFIX)) return null;
+  const ai = token.startsWith(AI_TOKEN_PREFIX);
+  if (!ai && !token.startsWith(API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
-    `SELECT u.*, t.id AS token_id, t.read_only, t.last_used_at, t.suspended_at, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
+    `SELECT u.*, t.id AS token_id, t.name AS token_name, t.kind, t.read_only, t.last_used_at, t.suspended_at, t.max_level, t.permissions, t.client_ids, t.site_ids,
+            t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips,
+            EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
       WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
-  if (!u) return null;
+  // A token's kind must match its prefix: a personal token cannot pass for an AI access, nor the reverse.
+  if (!u || (u.kind === 'ai') !== ai) return null;
   if (u.suspended_at) throw new HttpError(403, t('This token is suspended after a series of refused accesses: its owner can reactivate it from “My profile”'), { suspended: true });
+  if (ai && !ipAllowed(ip, u.allowed_ips ?? [])) {
+    await audit(q, { actorId: u.id, clientId: u.client_id, ip, action: 'ai.ip_refused', details: { access: u.token_name, token: u.token_id } });
+    throw new HttpError(403, t('This AI access is not allowed from this IP address'));
+  }
+  if (ai && ip && !(u.seen_ips ?? []).includes(ip)) {
+    // First use from a new address: the owner is told (not on the very first use of the access).
+    await q.query(`UPDATE api_tokens SET seen_ips = (array_append(seen_ips, $2::text))[greatest(1, cardinality(seen_ips) - 18):] WHERE id=$1`, [u.token_id, ip]);
+    if ((u.seen_ips ?? []).length) {
+      await audit(q, { actorId: u.id, clientId: u.client_id, ip, action: 'ai.new_ip', details: { access: u.token_name, token: u.token_id } });
+      await queueMail(q, u.email, 'security.ai_new_ip', { name: u.name, access: u.token_name, ip });
+    }
+  }
   if (!u.last_used_at || Date.now() - new Date(u.last_used_at).getTime() > 60_000) {
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }
   return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
-    totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey, token: { id: u.token_id, readOnly: u.read_only }, service: !!u.is_service };
+    totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey, service: !!u.is_service,
+    token: { id: u.token_id, readOnly: u.read_only, ...(ai ? { ai: { maxLevel: u.max_level ?? 0, permissions: u.permissions ?? [], clientIds: u.client_ids ?? [],
+      siteIds: u.site_ids ?? [], nonProduction: !!u.non_production, dailyBudget: u.daily_budget ?? 20, name: u.token_name } } : {}) } };
 }
