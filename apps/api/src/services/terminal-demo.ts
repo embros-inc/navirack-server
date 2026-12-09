@@ -5,6 +5,7 @@
 import type { Ctx } from '../app-context.js';
 import { verifyTerminalKey } from './terminal.js';
 import { generateSshKeyPair } from '../lib/sshkeys.js';
+import { t } from '../lib/i18n.js';
 
 export async function startDemoGateway(ctx: Ctx): Promise<{ port: number; close: () => void }> {
   const { Server, utils } = await (await import('../lib/ssh2.js')).loadSsh2();
@@ -48,8 +49,8 @@ function fakeShell(stream: any, env: string) {
   const run = (cmd: string) => {
     const out: Record<string, string> = {
       pwd: '/workspace', whoami: 'www-data', ls: 'index.php  wp-config.php  wp-content  wp-includes',
-      'php -v': 'PHP 8.5.0 (cli) (démonstration)', 'wp --version': 'WP-CLI 2.12.0 (démonstration)', 'node -v': 'v24.0.0 (démonstration)',
-      help: 'Commandes simulées : pwd, whoami, ls, php -v, wp --version, node -v, clear, exit',
+      'php -v': t('PHP 8.5.0 (cli) (demo)'), 'wp --version': t('WP-CLI 2.12.0 (demo)'), 'node -v': t('v24.0.0 (demo)'),
+      help: t('Simulated commands: pwd, whoami, ls, php -v, wp --version, node -v, clear, exit'),
     };
     if (cmd === 'exit') { stream.write('déconnexion\r\n'); stream.exit(0); stream.end(); return false; }
     if (cmd === 'clear') { stream.write('\x1b[2J\x1b[H'); return true; }

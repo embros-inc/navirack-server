@@ -1,4 +1,5 @@
 import { ImapMailboxSession, MemoryMailboxSession, MemoryStore, type MailboxSession } from './lib/mailstore.js';
+import { t } from './lib/i18n.js';
 
 /**
  * Mail server driver. Accounts, passwords and aliases are read by the server from the panel's SQL views;
@@ -64,7 +65,7 @@ export class StalwartMailServer implements MailServer {
   readonly name = 'stalwart';
   constructor(private url: string, private token: string, private master?: StalwartMaster) {}
   private requireMaster() {
-    if (!this.master) throw new Error('Compte maître Stalwart non configuré (STALWART_MASTER_USER, STALWART_MASTER_PASSWORD)');
+    if (!this.master) throw new Error(t('Stalwart master account not configured (STALWART_MASTER_USER, STALWART_MASTER_PASSWORD)'));
     return this.master;
   }
   /**
@@ -94,7 +95,7 @@ export class StalwartMailServer implements MailServer {
     if (!sr.ok) throw new Error(`Stalwart JMAP session: HTTP ${sr.status}`);
     const session = await sr.json() as { apiUrl: string; uploadUrl: string; primaryAccounts: Record<string, string> };
     const accountId = session.primaryAccounts['urn:ietf:params:jmap:sieve'];
-    if (!accountId) throw new Error('JMAP for Sieve non disponible sur ce serveur');
+    if (!accountId) throw new Error(t('JMAP for Sieve not available on this server'));
     const using = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:sieve'];
     const call = async (methodCalls: unknown[]) => {
       const r = await fetch(session.apiUrl, { method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' }, body: JSON.stringify({ using, methodCalls }) });
@@ -116,7 +117,7 @@ export class StalwartMailServer implements MailServer {
     const res = await call([['SieveScript/set', set, 's']]);
     const r = res[0]?.[1] ?? {};
     const err = r.notCreated?.s ?? (existing ? r.notUpdated?.[existing] : undefined) ?? (res[0]?.[0] === 'error' ? r : undefined);
-    if (err) throw new Error(`Script Sieve refusé : ${err.description ?? err.type ?? 'erreur'}`);
+    if (err) throw new Error(t('Sieve script refused: {value}', { value: err.description ?? err.type ?? 'erreur' }));
   }
   private async call(method: string, path: string, body?: unknown) {
     const r = await fetch(`${this.url.replace(/\/$/, '')}${path}`, {

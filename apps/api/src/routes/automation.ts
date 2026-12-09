@@ -6,8 +6,9 @@ import { audit, HttpError, notFound } from '../lib/core.js';
 import { verifyPassword } from '../services/auth.js';
 import { createDeployment } from '../services/operations.js';
 import { newTotpSecret, newWebhookSecret, otpauthUrl, parsePush, syncCatalog, verifyTotp } from '../services/automation.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
@@ -16,9 +17,9 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ 2FA
   app.post('/api/me/2fa/setup', async (req) => {
     const a = me(req);
-    if (a.impersonatorId) throw new HttpError(403, 'Impossible pendant une impersonation');
+    if (a.impersonatorId) throw new HttpError(403, t('Not possible during an impersonation'));
     const u = (await db.query(`SELECT totp_confirmed FROM users WHERE id=$1`, [a.id])).rows[0];
-    if (u.totp_confirmed) throw new HttpError(409, 'Double authentification déjà active');
+    if (u.totp_confirmed) throw new HttpError(409, t('Two-factor authentication already on'));
     const secret = newTotpSecret();
     await db.query(`UPDATE users SET totp_secret=$2 WHERE id=$1`, [a.id, secret]);
     const url = otpauthUrl(a.email, secret);
@@ -29,9 +30,9 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const { code } = z.object({ code: z.string() }).parse(req.body);
     const u = (await db.query(`SELECT totp_secret, totp_confirmed FROM users WHERE id=$1`, [a.id])).rows[0];
-    if (!u.totp_secret) throw new HttpError(409, 'Commencez par générer un secret');
+    if (!u.totp_secret) throw new HttpError(409, t('Start by generating a secret'));
     const step = verifyTotp(u.totp_secret, code);
-    if (step == null) throw new HttpError(422, 'Code invalide — vérifiez l\'heure de votre téléphone');
+    if (step == null) throw new HttpError(422, t('Invalid code: check your phone\'s time'));
     await db.query(`UPDATE users SET totp_confirmed=TRUE, totp_last_step=$2 WHERE id=$1`, [a.id, step]);
     await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.totp_enabled', ip: a.ip });
     return { ok: true };
@@ -41,9 +42,9 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const { password } = z.object({ password: z.string() }).parse(req.body);
     // Staff keep a second factor: TOTP can only be turned off when a passkey remains.
-    if (ctx.cfg.requireStaff2fa && a.role !== 'client' && !(await db.query(`SELECT 1 FROM passkeys WHERE user_id=$1 LIMIT 1`, [a.id])).rows.length) throw new HttpError(403, 'Obligatoire pour le personnel');
+    if (ctx.cfg.requireStaff2fa && a.role !== 'client' && !(await db.query(`SELECT 1 FROM passkeys WHERE user_id=$1 LIMIT 1`, [a.id])).rows.length) throw new HttpError(403, t('Required for staff'));
     const u = (await db.query(`SELECT password_hash FROM users WHERE id=$1`, [a.id])).rows[0];
-    if (!(await verifyPassword(u.password_hash, password))) throw new HttpError(401, 'Mot de passe incorrect');
+    if (!(await verifyPassword(u.password_hash, password))) throw new HttpError(401, t('Incorrect password'));
     await db.query(`UPDATE users SET totp_secret=NULL, totp_confirmed=FALSE, totp_last_step=NULL WHERE id=$1`, [a.id]);
     await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.totp_disabled', ip: a.ip });
     return { ok: true };
@@ -83,7 +84,7 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
       const push = parsePush(req.headers as Record<string, unknown>, raw, env.webhook_secret);
       if (!push) return reply.code(401).send({ error: 'signature invalide' });
-      if (push.ping) return { ok: true, ignored: 'événement non déclencheur' };
+      if (push.ping) return { ok: true, ignored: t('non-triggering event') };
       if (env.client_status !== 'active') return reply.code(409).send({ error: 'client suspendu' });
       if (push.branch !== (env.git_branch ?? 'main')) return { ok: true, ignored: `branche ${push.branch} non suivie` };
       const dep = await createDeployment(ctx, env.id, { trigger: 'push', authorId: null, gitRef: push.sha ?? push.branch, commitSha: push.sha, commitMessage: push.message });

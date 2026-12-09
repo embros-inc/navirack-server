@@ -4,8 +4,9 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { HttpError, maskSecrets } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 export function registerObservability(app: FastifyInstance, ctx: Ctx) {

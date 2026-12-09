@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { Queryable } from '../db/index.js';
+import { t } from './i18n.js';
 
 // ---------- configuration ----------
 export interface Config {
@@ -145,7 +146,7 @@ export class HttpError extends Error {
   constructor(public status: number, message: string, public details?: unknown) { super(message); }
 }
 export const notFound = (what = 'Ressource') => new HttpError(404, `${what} introuvable`);
-export const forbidden = () => new HttpError(403, 'Accès refusé');
+export const forbidden = () => new HttpError(403, t('Access refused'));
 
 // ---------- audit ----------
 export interface AuditInput {

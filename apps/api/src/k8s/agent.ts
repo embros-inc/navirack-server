@@ -18,6 +18,7 @@ import type { Agent, FileEntry } from '../agent.js';
 import type { Queryable } from '../db/index.js';
 import { KubernetesOrchestrator } from '../orchestrator-kubernetes.js';
 import { clientNamespace, SITE_CONTAINER } from './manifests.js';
+import { t } from '../lib/i18n.js';
 
 /** Every operation receives its paths as positional arguments ($2…): they never reach a shell parser. */
 export const FS_SCRIPT = [
@@ -67,8 +68,8 @@ export function kubernetesAgent(base: Agent, orch: KubernetesOrchestrator, db: (
     if (r.exitCode === 0) return;
     if (r.exitCode === 2) throw enoent(p);
     const why = r.stderr.toString('utf8').trim().split('\n').pop() ?? '';
-    throw new Error(({ outside: `${p} : chemin hors du site`, root: 'la racine du site ne peut pas être déplacée ni supprimée', notdir: `${p} n'est pas un dossier`,
-      notfile: `${p} n'est pas un fichier`, isdir: `${p} est un dossier`, exists: `${p} existe déjà` } as Record<string, string>)[why] ?? `opération refusée sur ${p} (code ${r.exitCode})`);
+    throw new Error(({ outside: t('{p}: path outside the site', { p }), root: t('the site root cannot be moved or deleted'), notdir: t('{p} is not a folder', { p }),
+      notfile: t('{p} is not a file', { p }), isdir: t('{p} is a folder', { p }), exists: t('{p} already exists', { p }) } as Record<string, string>)[why] ?? t('operation refused on {p} (code {exitCode})', { p, exitCode: r.exitCode }));
   };
 
   const impl: Partial<Agent> = {
@@ -128,7 +129,7 @@ export function kubernetesAgent(base: Agent, orch: KubernetesOrchestrator, db: (
     get(target, prop, receiver) {
       if (typeof prop === 'string' && prop in impl) return (impl as any)[prop];
       if (typeof prop === 'string' && UNAVAILABLE.has(prop)) {
-        return async () => { throw new Error('Fonction non disponible avec le moteur Kubernetes pour le moment (voir README, « Kubernetes (support n°2) »)'); };
+        return async () => { throw new Error(t('Feature not available with the Kubernetes engine for now (see README, “Kubernetes (support n°2)”)')); };
       }
       const v = Reflect.get(target, prop, receiver);
       return typeof v === 'function' ? v.bind(target) : v;

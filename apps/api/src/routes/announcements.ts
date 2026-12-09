@@ -5,8 +5,9 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireStaff } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { queueMail } from '../services/mail.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const fmt = (d: Date) => d.toLocaleString('fr-FR', { dateStyle: 'full', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC';
 
 export function registerAnnouncements(app: FastifyInstance, ctx: Ctx) {
@@ -28,12 +29,12 @@ export function registerAnnouncements(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({
       level: z.enum(['info', 'maintenance', 'incident']), title: z.string().trim().min(3).max(140), body: z.string().trim().max(2000).default(''),
       starts_at: z.coerce.date().optional(), ends_at: z.coerce.date().nullable().optional(), notify: z.boolean().default(false),
-    }).refine((x) => !x.ends_at || x.ends_at > (x.starts_at ?? new Date()), { message: 'La fin doit être après le début', path: ['ends_at'] }).parse(req.body);
+    }).refine((x) => !x.ends_at || x.ends_at > (x.starts_at ?? new Date()), { message: t('The end must be after the start'), path: ['ends_at'] }).parse(req.body);
     const row = (await db.query(`INSERT INTO announcements (level, title, body, starts_at, ends_at, created_by) VALUES ($1,$2,$3,COALESCE($4, now()),$5,$6) RETURNING *`,
       [b.level, b.title, b.body, b.starts_at ?? null, b.ends_at ?? null, a.id])).rows[0];
     let notified = 0;
     if (b.notify) {
-      const when = row.ends_at ? `Du ${fmt(new Date(row.starts_at))} au ${fmt(new Date(row.ends_at))}.` : `À partir du ${fmt(new Date(row.starts_at))}.`;
+      const when = row.ends_at ? t('From {value} to {value2}.', { value: fmt(new Date(row.starts_at)), value2: fmt(new Date(row.ends_at)) }) : t('From {value}.', { value: fmt(new Date(row.starts_at)) });
       const users = (await db.query(`SELECT email FROM users WHERE NOT disabled AND client_id IS NOT NULL AND client_role='owner'`)).rows;
       for (const u of users) await queueMail(db, u.email, 'site.announcement', { level: b.level, title: b.title, body: b.body, when });
       notified = users.length;
@@ -46,7 +47,7 @@ export function registerAnnouncements(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const id = z.coerce.number().int().positive().parse((req.params as any).id);
     const r = (await db.query(`UPDATE announcements SET ends_at=now() WHERE id=$1 AND (ends_at IS NULL OR ends_at > now()) RETURNING title`, [id])).rows[0];
-    if (!r) throw new HttpError(404, 'Annonce introuvable ou déjà terminée');
+    if (!r) throw new HttpError(404, t('Announcement not found or already ended'));
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'announcement.ended', details: { title: r.title } });
     return { ok: true };
   });

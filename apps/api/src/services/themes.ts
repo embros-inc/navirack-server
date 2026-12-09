@@ -7,6 +7,7 @@
  * mixing in OKLab, exactly like the CSS of apps/web (color-mix(in oklab, …)). Validation computes those mixes
  * too, so a theme that passes cannot produce unreadable text anywhere in the panel.
  */
+import { t } from '../lib/i18n.js';
 
 export const TOKENS = [
   'bg', 'surface', 'line', 'ink', 'ink-muted',
@@ -107,7 +108,7 @@ export function checkPalette(p: Palette, mode: Mode): string[] {
   const errors: string[] = [];
   for (const [fn, fg, bn, bgc] of pairs(p)) {
     const c = contrast(fg, bgc);
-    if (c < MIN_TEXT_CONTRAST) errors.push(`${mode} : « ${fn} » sur « ${bn} » n'atteint que ${c.toFixed(2)}:1 (minimum ${MIN_TEXT_CONTRAST}:1).`);
+    if (c < MIN_TEXT_CONTRAST) errors.push(t('{mode}: “{fn}” on “{bn}” only reaches {value}:1 (minimum {MIN_TEXT_CONTRAST}:1).', { mode, fn, bn, value: c.toFixed(2), MIN_TEXT_CONTRAST }));
   }
   return errors;
 }
@@ -123,32 +124,32 @@ export function validateTheme(input: unknown): ThemeCheck {
   const warnings: string[] = [];
   let data: any = input;
   if (typeof input === 'string') {
-    if (Buffer.byteLength(input) > MAX_THEME_BYTES) return { ok: false, errors: [`Le fichier dépasse ${MAX_THEME_BYTES / 1024} Ko.`] };
-    try { data = JSON.parse(input); } catch { return { ok: false, errors: ["Le fichier n'est pas du JSON valide."] }; }
+    if (Buffer.byteLength(input) > MAX_THEME_BYTES) return { ok: false, errors: [t('The file is over {value} KB.', { value: MAX_THEME_BYTES / 1024 })] };
+    try { data = JSON.parse(input); } catch { return { ok: false, errors: [t('The file is not valid JSON.')] }; }
   } else if (Buffer.byteLength(JSON.stringify(input ?? null)) > MAX_THEME_BYTES) {
-    return { ok: false, errors: [`Le fichier dépasse ${MAX_THEME_BYTES / 1024} Ko.`] };
+    return { ok: false, errors: [t('The file is over {value} KB.', { value: MAX_THEME_BYTES / 1024 })] };
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, errors: ['Un thème est un objet JSON.'] };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, errors: [t('A theme is a JSON object.')] };
 
-  if (data.navirack !== FORMAT_VERSION) errors.push(`« navirack » doit valoir ${FORMAT_VERSION} (version du format).`);
-  if (typeof data.name !== 'string' || !data.name.trim()) errors.push('« name » est obligatoire.');
-  else if (!slugify(data.name)) errors.push('« name » doit contenir au moins une lettre ou un chiffre.');
+  if (data.navirack !== FORMAT_VERSION) errors.push(t('“navirack” must be {FORMAT_VERSION} (format version).', { FORMAT_VERSION }));
+  if (typeof data.name !== 'string' || !data.name.trim()) errors.push(t('“name” is required.'));
+  else if (!slugify(data.name)) errors.push(t('“name” must hold at least one letter or digit.'));
   for (const [k, max] of Object.entries(META)) {
     if (data[k] === undefined) continue;
-    if (typeof data[k] !== 'string') errors.push(`« ${k} » doit être un texte.`);
-    else if (data[k].length > max) errors.push(`« ${k} » dépasse ${max} caractères.`);
+    if (typeof data[k] !== 'string') errors.push(t('“{k}” must be a text.', { k }));
+    else if (data[k].length > max) errors.push(t('“{k}” is over {max} characters.', { k, max }));
   }
-  for (const k of Object.keys(data)) if (!(k in META) && !['navirack', 'light', 'dark'].includes(k)) errors.push(`Clé inconnue : « ${k} ».`);
-  if (data.light === undefined && data.dark === undefined) errors.push('Le thème doit définir « light », « dark », ou les deux.');
+  for (const k of Object.keys(data)) if (!(k in META) && !['navirack', 'light', 'dark'].includes(k)) errors.push(t('Unknown key: “{k}”.', { k }));
+  if (data.light === undefined && data.dark === undefined) errors.push(t('The theme must define “light”, “dark”, or both.'));
 
   const palettes = {} as Record<Mode, Palette>;
   for (const mode of ['light', 'dark'] as const) {
     const given = data[mode];
     if (given === undefined) { palettes[mode] = { ...NAVIRACK[mode] }; continue; }
-    if (!given || typeof given !== 'object' || Array.isArray(given)) { errors.push(`« ${mode} » doit être un objet de couleurs.`); continue; }
+    if (!given || typeof given !== 'object' || Array.isArray(given)) { errors.push(t('“{mode}” must be an object of colours.', { mode })); continue; }
     for (const [k, v] of Object.entries(given)) {
       if (!(TOKENS as readonly string[]).includes(k)) errors.push(`${mode} : jeton inconnu « ${k} ». Jetons possibles : ${TOKENS.join(', ')}.`);
-      else if (typeof v !== 'string' || !HEX.test(v)) errors.push(`${mode} : « ${k} » doit être une couleur #rrggbb (reçu ${JSON.stringify(v)}).`);
+      else if (typeof v !== 'string' || !HEX.test(v)) errors.push(t('{mode}: “{k}” must be a #rrggbb colour (got {value}).', { mode, k, value: JSON.stringify(v) }));
     }
     palettes[mode] = { ...NAVIRACK[mode], ...Object.fromEntries(Object.entries(given).filter(([k, v]) => (TOKENS as readonly string[]).includes(k) && typeof v === 'string' && HEX.test(v)).map(([k, v]) => [k, (v as string).toUpperCase()])) } as Palette;
   }
@@ -157,10 +158,10 @@ export function validateTheme(input: unknown): ThemeCheck {
   for (const mode of ['light', 'dark'] as const) errors.push(...checkPalette(palettes[mode], mode));
   if (errors.length) return { ok: false, errors };
 
-  if (data.light === undefined) warnings.push('Pas de mode clair : le mode clair Navirack sera utilisé.');
-  if (data.dark === undefined) warnings.push('Pas de mode sombre : le mode sombre Navirack sera utilisé.');
-  if (luminance(palettes.dark.bg) > luminance(palettes.dark.ink)) warnings.push('Le mode sombre a un fond plus clair que son texte.');
-  if (luminance(palettes.light.bg) < luminance(palettes.light.ink)) warnings.push('Le mode clair a un fond plus sombre que son texte.');
+  if (data.light === undefined) warnings.push(t('No light mode: the Navirack light mode will be used.'));
+  if (data.dark === undefined) warnings.push(t('No dark mode: the Navirack dark mode will be used.'));
+  if (luminance(palettes.dark.bg) > luminance(palettes.dark.ink)) warnings.push(t('The dark mode has a lighter background than its text.'));
+  if (luminance(palettes.light.bg) < luminance(palettes.light.ink)) warnings.push(t('The light mode has a darker background than its text.'));
 
   const trim = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   return {
@@ -170,4 +171,4 @@ export function validateTheme(input: unknown): ThemeCheck {
 }
 
 /** The Navirack theme written as a theme file: the reference example of the format. */
-export const NAVIRACK_THEME_FILE: ThemeFile = { navirack: FORMAT_VERSION, name: 'Navirack', author: 'Navirack', version: '1.0.0', description: 'Wax de Treichville : coton, indigo et safran.', light: NAVIRACK.light, dark: NAVIRACK.dark };
+export const NAVIRACK_THEME_FILE: ThemeFile = { navirack: FORMAT_VERSION, name: 'Navirack', author: 'Navirack', version: '1.0.0', description: t('Wax de Treichville: cotton, indigo and saffron.'), light: NAVIRACK.light, dark: NAVIRACK.dark };

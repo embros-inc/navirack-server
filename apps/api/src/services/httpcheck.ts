@@ -6,6 +6,7 @@
 import tls from 'node:tls';
 import type { Ctx } from '../app-context.js';
 import { envRecipients, queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 export interface HttpCheck {
   domain: string; ok: boolean; error?: string;
@@ -22,7 +23,7 @@ const tlsInfo = (domain: string) => new Promise<{ h2: boolean; cert: HttpCheck['
     resolve({ h2: s.alpnProtocol === 'h2', cert: validTo ? { issuer: String(c.issuer?.O ?? c.issuer?.CN ?? '?'), valid_to: validTo.toISOString(), days_left: Math.floor((validTo.getTime() - Date.now()) / 86400_000), trusted: s.authorized } : null });
     s.end();
   });
-  s.on('timeout', () => { s.destroy(); reject(new Error('délai dépassé (port 443)')); });
+  s.on('timeout', () => { s.destroy(); reject(new Error(t('timed out (port 443)'))); });
   s.on('error', reject);
 });
 

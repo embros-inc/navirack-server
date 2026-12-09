@@ -13,6 +13,7 @@
 import { createPublicKey, verify, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
 import type { Db } from '../db/index.js';
+import { t } from '../lib/i18n.js';
 
 export const LICENCE_FORMAT = 'gsm-licence-1';
 export const GRACE_DAYS = 14;
@@ -55,30 +56,30 @@ function toKey(k: string): KeyObject {
 
 /** Checks the signature and the fields of a licence file. Never throws; errors are in French (shown as-is). */
 export function verifyLicence(text: string, keys: LicenceKeys, now = new Date()): VerifyResult {
-  if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'Fichier de licence vide' };
-  if (Buffer.byteLength(text) > MAX_SIZE) return { ok: false, error: 'Fichier de licence trop volumineux' };
+  if (typeof text !== 'string' || !text.trim()) return { ok: false, error: t('Empty licence file') };
+  if (Buffer.byteLength(text) > MAX_SIZE) return { ok: false, error: t('Licence file too large') };
   let file: z.infer<typeof fileSchema>;
   try {
     const f = fileSchema.safeParse(JSON.parse(text));
-    if (!f.success) return { ok: false, error: 'Fichier de licence illisible (format inattendu)' };
+    if (!f.success) return { ok: false, error: t('Unreadable licence file (unexpected format)') };
     file = f.data;
-  } catch { return { ok: false, error: 'Fichier de licence illisible (JSON invalide)' }; }
+  } catch { return { ok: false, error: t('Unreadable licence file (invalid JSON)') }; }
   const pem = Object.prototype.hasOwnProperty.call(keys, file.kid) ? keys[file.kid] : undefined;
-  if (!pem) return { ok: false, error: 'Licence signée par une clé inconnue de cette version de GSM' };
+  if (!pem) return { ok: false, error: t('Licence signed by a key unknown to this GSM version') };
   let good = false;
   try {
     good = verify(null, Buffer.from(`${LICENCE_FORMAT}.${file.payload}`, 'ascii'), toKey(pem), Buffer.from(file.signature, 'base64url'));
   } catch { good = false; }
-  if (!good) return { ok: false, error: 'Signature de la licence invalide' };
+  if (!good) return { ok: false, error: t('Invalid licence signature') };
   let payload: LicencePayload;
   try {
     const p = payloadSchema.safeParse(JSON.parse(Buffer.from(file.payload, 'base64url').toString('utf8')));
-    if (!p.success) return { ok: false, error: 'Contenu de la licence invalide' };
+    if (!p.success) return { ok: false, error: t('Invalid licence content') };
     payload = p.data;
-  } catch { return { ok: false, error: 'Contenu de la licence invalide' }; }
-  if (Date.parse(payload.expires_at) <= Date.parse(payload.issued_at)) return { ok: false, error: 'Licence incohérente (échéance antérieure à l\'émission)' };
+  } catch { return { ok: false, error: t('Invalid licence content') }; }
+  if (Date.parse(payload.expires_at) <= Date.parse(payload.issued_at)) return { ok: false, error: t('Inconsistent licence (expiry before issue)') };
   // A licence issued in the future (beyond clock skew) is refused: it usually means a wrong server clock.
-  if (Date.parse(payload.issued_at) > now.getTime() + DAY) return { ok: false, error: 'Licence pas encore valide : vérifiez l\'horloge du serveur' };
+  if (Date.parse(payload.issued_at) > now.getTime() + DAY) return { ok: false, error: t('Licence not valid yet: check the server clock') };
   return { ok: true, licence: payload, kid: file.kid };
 }
 
@@ -116,13 +117,13 @@ export function computeState(lic: LicencePayload, now: Date, serversUsed: number
   const restricted = !!end && now.getTime() > end.getTime();
   const state: LicenceState = !end ? 'valid' : restricted ? 'restricted' : 'grace';
   const why = [
-    expired ? `la licence a expiré le ${fmt(exp)}` : null,
-    overLimit ? `${serversUsed} serveurs sont utilisés pour ${lic.max_servers} autorisé(s)` : null,
+    expired ? t('the licence expired on {value}', { value: fmt(exp) }) : null,
+    overLimit ? t('{serversUsed} servers are used for {max_servers} allowed', { serversUsed, max_servers: lic.max_servers }) : null,
   ].filter(Boolean).join(' et ');
   let message: string | null = null;
-  if (state === 'grace') message = `Attention : ${why}. Les actions d'administration du module resteront disponibles jusqu'au ${fmt(end!)}, puis seront désactivées. Les sites hébergés ne sont jamais arrêtés ni ralentis.`;
-  if (state === 'restricted') message = `Licence non conforme : ${why}. Depuis le ${fmt(end!)}, les actions d'administration du module sont désactivées (consultation seule). Les sites hébergés continuent de fonctionner normalement. Installez une licence à jour pour les rétablir.`;
-  if (state === 'valid' && exp.getTime() - now.getTime() < 30 * DAY) message = `La licence expire le ${fmt(exp)} : pensez à la renouveler.`;
+  if (state === 'grace') message = t('Warning: {why}. The module\'s admin actions will stay available until {value}, then will be turned off. Hosted sites are never stopped or slowed down.', { why, value: fmt(end!) });
+  if (state === 'restricted') message = t('Invalid licence: {why}. Since {value}, the module\'s admin actions are turned off (read-only). Hosted sites keep running normally. Install an up-to-date licence to restore them.', { why, value: fmt(end!) });
+  if (state === 'valid' && exp.getTime() - now.getTime() < 30 * DAY) message = t('The licence expires on {value}: remember to renew it.', { value: fmt(exp) });
   return { state, adminAllowed: state !== 'restricted', servers_used: serversUsed, expired, over_limit: overLimit, grace_until: end?.toISOString() ?? null, message };
 }
 
@@ -172,7 +173,7 @@ export class LicenceManager {
     if (!text) return { ...base, state: 'none', adminAllowed: false, message: null };
     const now = this.now();
     const v = verifyLicence(text, this.keys, now);
-    if (!v.ok) return { ...base, state: 'invalid', adminAllowed: false, error: v.error, message: `Licence installée refusée : ${v.error}.` };
+    if (!v.ok) return { ...base, state: 'invalid', adminAllowed: false, error: v.error, message: t('Installed licence refused: {error}.', { error: v.error }) };
     // Remember when the server limit was first exceeded: the grace period starts there, restarts after a fix.
     let since: Date | null = null;
     if (servers > v.licence.max_servers) {

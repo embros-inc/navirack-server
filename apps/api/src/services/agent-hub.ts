@@ -5,6 +5,7 @@
  * operations that made them report as failed.
  */
 import { randomUUID } from 'node:crypto';
+import { t } from '../lib/i18n.js';
 
 interface Pending { id: string; method: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 
@@ -22,11 +23,11 @@ export class AgentHub {
   online(serverId: number) { return Date.now() - (this.lastPoll.get(serverId) ?? 0) < this.offlineAfterMs; }
 
   call(serverId: number, serverName: string, method: string, args: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
-    if (!this.online(serverId)) return Promise.reject(new Error(`serveur « ${serverName} » injoignable : son agent ne s'est pas connecté depuis plus de ${Math.round(this.offlineAfterMs / 1000)} s`));
+    if (!this.online(serverId)) return Promise.reject(new Error(t('server “{serverName}” unreachable: its agent has not connected for more than {value} s', { serverName, value: Math.round(this.offlineAfterMs / 1000) })));
     return new Promise((resolve, reject) => {
       const p: Pending = { id: randomUUID(), method, args, resolve, reject, timer: setTimeout(() => {
         this.drop(serverId, p.id);
-        reject(new Error(`serveur « ${serverName} » : délai dépassé (${method})`));
+        reject(new Error(t('server “{serverName}”: timed out ({method})', { serverName, method })));
       }, timeoutMs) };
       p.timer.unref?.();
       const q = this.queued.get(serverId) ?? [];

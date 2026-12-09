@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { t } from '../lib/i18n.js';
 
 export const L_MANAGED = 'gsm.managed';
 export const L_ENV = 'gsm.env';
@@ -226,7 +227,7 @@ export function validateSite(s: { slug: string; domains: string[]; port: number;
   for (const d of s.domains) if (!HOST_RE.test(d)) throw new Error(`domaine invalide : ${d}`);
   if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) throw new Error(`port invalide : ${s.port}`);
   if (!s.volumePath.startsWith('/') || posix.normalize(s.volumePath) !== s.volumePath || s.volumePath === '/' || /[\s"'`$\\]/.test(s.volumePath)) throw new Error(`dossier persistant invalide : ${s.volumePath}`);
-  for (const k of Object.keys(s.env)) if (!ENV_KEY_RE.test(k)) throw new Error(`nom de variable invalide : ${k}`);
+  for (const k of Object.keys(s.env)) if (!ENV_KEY_RE.test(k)) throw new Error(t('invalid variable name: {k}', { k }));
 }
 
 export function envSecretManifest(slug: string, ns: string, name: string, env: Record<string, string>) {
@@ -414,10 +415,10 @@ export function dbManifests(slug: string, ns: string, kind: 'redis' | 'postgresq
 /** Same rule as the native engine (agent/engine.go contextPath): relative paths go into the context as they are,
  *  absolute paths under gsm/files/ and are copied to that path in the image. */
 export function contextPath(p: string): string {
-  if (!p || p.length > 300 || /[\n\r\0 \t\\"'`$]/.test(p)) throw new Error(`chemin de fichier invalide : ${p}`);
+  if (!p || p.length > 300 || /[\n\r\0 \t\\"'`$]/.test(p)) throw new Error(t('invalid file path: {p}', { p }));
   const clean = posix.normalize(p);
-  if (p.startsWith('/')) { if (clean === '/') throw new Error(`chemin de fichier invalide : ${p}`); return `gsm/files${clean}`; }
-  if (clean === '.' || clean.startsWith('..') || clean === 'Dockerfile.gsm') throw new Error(`chemin de fichier invalide : ${p}`);
+  if (p.startsWith('/')) { if (clean === '/') throw new Error(t('invalid file path: {p}', { p })); return `gsm/files${clean}`; }
+  if (clean === '.' || clean.startsWith('..') || clean === 'Dockerfile.gsm') throw new Error(t('invalid file path: {p}', { p }));
   return clean.replace(/\/+$/, '');
 }
 
@@ -452,8 +453,8 @@ export function buildManifests(b: BuildSpec, c: K8sConfig) {
   const labels = managedLabels(b.slug, 'build', { 'gsm.build': b.id });
   const annotations = { [A_SLUG]: b.slug, 'gsm.target-namespace': b.targetNs, 'gsm.image': b.image };
   if (b.git) {
-    if (!GIT_REPO_RE.test(b.git.repo)) throw new Error('dépôt Git invalide : seules les adresses https:// sont prises en charge par le moteur Kubernetes');
-    if (!GIT_REF_RE.test(b.git.ref)) throw new Error(`référence Git invalide : ${b.git.ref}`);
+    if (!GIT_REPO_RE.test(b.git.repo)) throw new Error(t('invalid Git repository: only https:// addresses are supported by the Kubernetes engine'));
+    if (!GIT_REF_RE.test(b.git.ref)) throw new Error(t('invalid Git reference: {ref}', { ref: b.git.ref }));
   }
   const items = [{ key: 'Dockerfile.gsm', path: 'Dockerfile.gsm' }, ...b.files.map((f, i) => ({ key: `f${i}`, path: contextPath(f.path) }))];
   const configMap = {

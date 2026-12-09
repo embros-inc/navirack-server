@@ -5,6 +5,7 @@
  * orchestrator-kubernetes.ts), coolify (optional connector), fake (simulation).
  */
 import { SENSITIVE_PATHS } from './lib/webrules.js';
+import { t } from './lib/i18n.js';
 export interface DeploySpec {
   environmentSlug: string;
   projectRef: string | null;          // engine-side project (one per client)
@@ -97,13 +98,13 @@ export class FakeOrchestrator implements Orchestrator {
     if (!d) throw new Error('unknown deployment');
     if (d.cancelled) return { status: 'cancelled', logs: d.logs };
     const script = [
-      'Récupération du code…', 'Installation des dépendances…', 'Construction de l\'image…',
-      'Démarrage du nouveau conteneur…', 'Contrôle de santé : HTTP 200', 'Bascule du trafic terminée',
+      t('Fetching the code…'), t('Installing dependencies…'), t('Building the image…'),
+      t('Starting the new container…'), t('Health check: HTTP 200'), t('Traffic switch done'),
     ];
     d.polls++;
     const n = Math.min(d.polls, script.length);
     d.logs = script.slice(0, n);
-    if (d.fail && d.polls >= 3) { d.logs.push('ERREUR : la construction a échoué (code 1)'); return { status: 'failed', logs: d.logs }; }
+    if (d.fail && d.polls >= 3) { d.logs.push(t('ERROR: the build failed (code 1)')); return { status: 'failed', logs: d.logs }; }
     if (n < script.length) return { status: 'running', logs: d.logs };
     const resRef = [...this.resources.keys()].find((k) => d.spec && (d.spec.resourceRef ?? `fake-res-${d.spec.environmentSlug}`) === k);
     if (resRef) this.resources.set(resRef, { state: 'running', image: d.spec?.imageTag });
@@ -162,7 +163,7 @@ export class CoolifyOrchestrator implements Orchestrator {
    *  response shape and the container host name (the uuid) are to confirm. */
   async createDatabase(spec: { kind: 'redis' | 'postgresql'; projectRef: string; serverRef: string | null; destinationRef: string | null; name: string; password: string; memoryMb: number }) {
     const server = spec.serverRef ?? this.opts.serverUuid;
-    if (!server) throw new Error('serveur Coolify inconnu (COOLIFY_SERVER_UUID ou serveur du site)');
+    if (!server) throw new Error(t('unknown Coolify server (COOLIFY_SERVER_UUID or site server)'));
     const common = { server_uuid: server, project_uuid: spec.projectRef, environment_name: 'production', destination_uuid: spec.destinationRef ?? this.opts.destinationUuid,
       name: spec.name, description: 'managed-by=gsm', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
     const r = await this.call<{ uuid: string }>('POST', `/databases/${spec.kind}`, spec.kind === 'redis'

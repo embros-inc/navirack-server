@@ -5,8 +5,9 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { API_TOKEN_PREFIX } from '../services/auth.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const MAX_TOKENS = 20;
 
 export function registerTokens(app: FastifyInstance, ctx: Ctx) {
@@ -19,12 +20,12 @@ export function registerTokens(app: FastifyInstance, ctx: Ctx) {
   });
   app.post('/api/me/tokens', async (req) => {
     const a = me(req);
-    if (a.impersonatorId) throw new HttpError(403, 'Impossible de créer un jeton en se faisant passer pour un autre utilisateur');
+    if (a.impersonatorId) throw new HttpError(403, t('Cannot create a token while acting as another user'));
     const body = z.object({ name: z.string().trim().min(2).max(60), read_only: z.boolean().default(true), expires_days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).default(90) }).parse(req.body);
     // A token that may change things always expires: a forgotten one cannot act forever.
-    if (!body.read_only && body.expires_days === null) throw new HttpError(422, 'Un jeton qui autorise les modifications doit avoir une durée de validité (1 an au plus)');
+    if (!body.read_only && body.expires_days === null) throw new HttpError(422, t('A token that allows changes must have a validity (1 year at most)'));
     const n = (await db.query(`SELECT count(*)::int AS n FROM api_tokens WHERE user_id=$1`, [a.id])).rows[0].n;
-    if (n >= MAX_TOKENS) throw new HttpError(422, `Limite de ${MAX_TOKENS} jetons atteinte : révoquez-en un d'abord`);
+    if (n >= MAX_TOKENS) throw new HttpError(422, t('Limit of {MAX_TOKENS} tokens reached: revoke one first', { MAX_TOKENS }));
     const token = API_TOKEN_PREFIX + randomBytes(24).toString('base64url');
     const { rows } = await db.query(
       `INSERT INTO api_tokens (user_id, name, token_hash, prefix, read_only, expires_at)
@@ -38,10 +39,10 @@ export function registerTokens(app: FastifyInstance, ctx: Ctx) {
   // everything under /api/me/tokens (routes/api.ts refuses API tokens there).
   app.post('/api/me/tokens/:id/resume', async (req) => {
     const a = me(req);
-    if (a.impersonatorId) throw new HttpError(403, 'Impossible de réactiver un jeton en se faisant passer pour un autre utilisateur');
+    if (a.impersonatorId) throw new HttpError(403, t('Cannot reactivate a token while acting as another user'));
     const id = z.coerce.number().int().positive().parse((req.params as any).id);
     const { rows } = await db.query(`UPDATE api_tokens SET suspended_at=NULL, suspended_reason=NULL WHERE id=$1 AND user_id=$2 AND suspended_at IS NOT NULL RETURNING name`, [id, a.id]);
-    if (!rows[0]) throw new HttpError(404, 'Jeton introuvable ou non suspendu');
+    if (!rows[0]) throw new HttpError(404, t('Token not found or not suspended'));
     ctx.tokenGuard.forget(id);
     await audit(db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'token.resume', details: { name: rows[0].name } });
     return { ok: true };

@@ -7,6 +7,7 @@ import { createHmac } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import type { Ctx } from '../app-context.js';
 import { decryptSecret } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
 
 const BACKOFF_S = [60, 300, 1800, 7200, 21600];
 
@@ -23,9 +24,9 @@ export function isPrivateAddress(ip: string): boolean {
 /** Refuses non-HTTPS URLs and hosts resolving to private, loopback or link-local addresses. */
 export async function assertPublicHttps(url: string) {
   const u = new URL(url);
-  if (u.protocol !== 'https:') throw new Error('seules les adresses https:// sont acceptées');
+  if (u.protocol !== 'https:') throw new Error(t('only https:// addresses are accepted'));
   const addrs = await lookup(u.hostname, { all: true });
-  if (!addrs.length || addrs.some((x) => isPrivateAddress(x.address))) throw new Error('adresse privée ou locale refusée');
+  if (!addrs.length || addrs.some((x) => isPrivateAddress(x.address))) throw new Error(t('private or local address refused'));
 }
 
 export const sign = (secret: string, body: string) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');

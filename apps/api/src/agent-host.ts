@@ -5,6 +5,7 @@
 import http from 'node:http';
 import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { t } from './lib/i18n.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
 export interface HostInfo {
@@ -33,13 +34,13 @@ export class HostAgent implements Agent {
         res.on('end', () => {
           try {
             const r = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (res.statusCode === 401) return reject(new Error('agent : jeton refusé (AGENT_TOKEN)'));
+            if (res.statusCode === 401) return reject(new Error(t('agent: token refused (AGENT_TOKEN)')));
             if (!r.ok) return reject(new Error(`agent : ${r.error}`));
             resolve((r.result ?? null) as T);
-          } catch (e) { reject(new Error(`agent : réponse illisible (${(e as Error).message})`)); }
+          } catch (e) { reject(new Error(t('agent: unreadable answer ({value})', { value: (e as Error).message }))); }
         });
       });
-      req.setTimeout(timeoutMs, () => req.destroy(new Error(`agent : délai dépassé (${method})`)));
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
       req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
