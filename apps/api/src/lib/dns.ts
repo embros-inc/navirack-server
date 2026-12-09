@@ -5,6 +5,7 @@
  * Both behind one interface; records are always read live from the provider (never copied here).
  */
 import { z } from 'zod';
+import { t } from './i18n.js';
 
 export const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'CAA', 'SRV', 'NS'] as const;
 export type RecordType = (typeof RECORD_TYPES)[number];
@@ -69,9 +70,9 @@ export function normalizeRecord(zoneName: string, r: unknown): RecordInput {
   const bad = (m: string) => new z.ZodError([{ code: 'custom', path: ['content'], message: m, input: b.content }]);
   if (b.type === 'A' && !/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(b.content)) throw bad('Adresse IPv4 attendue');
   if (b.type === 'AAAA' && !(/^[0-9a-f:]+$/i.test(b.content) && b.content.includes(':'))) throw bad('Adresse IPv6 attendue');
-  if (['CNAME', 'NS'].includes(b.type) && !host.test(b.content)) throw bad('Nom d\'hôte attendu');
-  if (b.type === 'MX' && (!host.test(b.content) || b.priority == null)) throw bad('Serveur de messagerie et priorité attendus');
-  if (b.type === 'CNAME' && name === zone) throw bad('Pas de CNAME à la racine du domaine : utilisez A/AAAA');
+  if (['CNAME', 'NS'].includes(b.type) && !host.test(b.content)) throw bad(t('Host name expected'));
+  if (b.type === 'MX' && (!host.test(b.content) || b.priority == null)) throw bad(t('Mail server and priority expected'));
+  if (b.type === 'CNAME' && name === zone) throw bad(t('No CNAME at the domain root: use A/AAAA'));
   return { type: b.type, name, content: b.content.replace(/\.$/, b.type === 'TXT' || b.type === 'CAA' ? '.' : ''), ttl: b.ttl,
     priority: b.type === 'MX' || b.type === 'SRV' ? b.priority ?? 10 : null, proxied: b.proxied ?? null };
 }
@@ -128,7 +129,7 @@ export class CloudflareDns implements DnsProvider {
       return { id: String(r.id), certificate: String(r.certificate), expiresOn: String(r.expires_on) };
     } catch (e) {
       const m = (e as Error).message;
-      if (/auth|permission|10000|unauthori[sz]ed/i.test(m)) throw new Error(`${m} (le jeton doit avoir le droit « Zone > SSL and Certificates > Edit »)`);
+      if (/auth|permission|10000|unauthori[sz]ed/i.test(m)) throw new Error(t('{m} (the token needs the “Zone > SSL and Certificates > Edit” right)', { m }));
       throw e;
     }
   }
@@ -193,7 +194,7 @@ export class PowerDns implements DnsProvider {
   async createRecord(zone: DnsZone, r: RecordInput) {
     const cur = await this.rrset(zone, r.name, r.type);
     const c = this.wire(r);
-    if (r.type === 'CNAME' && cur?.records.length) throw new Error('un CNAME existe déjà pour ce nom');
+    if (r.type === 'CNAME' && cur?.records.length) throw new Error(t('a CNAME already exists for this name'));
     await this.replace(zone, r.name, r.type, r.ttl, [...(cur?.records.map((x) => x.content) ?? []).filter((x) => x !== c), c]);
     return { ...r, id: PowerDns.id(r.type, r.name, c) };
   }

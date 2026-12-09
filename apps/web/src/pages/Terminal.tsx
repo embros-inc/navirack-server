@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { get, post, queryClient } from '../api';
 import { ErrorBox, fmtBytes, fmtDate } from '../components/ui';
+import { t } from '../i18n';
 
 type State = 'idle' | 'connecting' | 'open' | 'closed';
 
@@ -52,19 +53,19 @@ export function TerminalTab({ envId }: { envId: number }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-sm text-stone-600">Terminal dans un conteneur d'outils de cet environnement (même version que le site, dossier du site dans <span className="font-mono">/workspace</span>). Connexion par une clé SSH générée pour cette seule session, sans mot de passe ; la session est journalisée et se ferme après 15 minutes d'inactivité.</p>
         {state === 'open' || state === 'connecting'
-          ? <button className="btn-ghost" onClick={() => ws.current?.close()}>Fermer le terminal</button>
-          : <button className="btn-primary" disabled={open.isPending} onClick={() => open.mutate()}>{state === 'closed' ? 'Rouvrir le terminal' : 'Ouvrir le terminal'}</button>}
+          ? <button className="btn-ghost" onClick={() => ws.current?.close()}>{t('Close the terminal')}</button>
+          : <button className="btn-primary" disabled={open.isPending} onClick={() => open.mutate()}>{state === 'closed' ? t('Reopen the terminal') : t('Open the terminal')}</button>}
       </div>
       <ErrorBox error={open.error ?? (error ? new Error(error) : null)} />
       <div className={`overflow-hidden rounded-lg bg-[#1A1D45] p-2 ${state === 'idle' ? 'hidden' : ''}`}>
         <div ref={box} className="h-[420px] w-full" data-testid="terminal" />
       </div>
-      <div className="text-xs text-stone-500" role="status">{({ idle: '', connecting: 'Connexion par clé jetable…', open: 'Connecté — clé ed25519 jetable, session journalisée', closed: 'Session terminée' } as Record<State, string>)[state]}</div>
+      <div className="text-xs text-stone-500" role="status">{({ idle: '', connecting: t('Connecting with a one-time key…'), open: t('Connected: one-time ed25519 key, session logged'), closed: t('Session ended') } as Record<State, string>)[state]}</div>
       {history.data?.length > 0 && (
         <section>
-          <h3 className="mb-2 text-sm font-semibold">Sessions récentes</h3>
+          <h3 className="mb-2 text-sm font-semibold">{t('Recent sessions')}</h3>
           <div className="card overflow-x-auto"><table className="w-full text-sm">
-            <thead className="bg-stone-50"><tr><th className="th">Ouverte le</th><th className="th">Par</th><th className="th">Durée</th><th className="th">Échangé</th><th className="th">Fin</th></tr></thead>
+            <thead className="bg-stone-50"><tr><th className="th">{t('Opened on')}</th><th className="th">Par</th><th className="th">{t('Duration')}</th><th className="th">{t('Transferred')}</th><th className="th">Fin</th></tr></thead>
             <tbody>{history.data.map((s: any) => (
               <tr key={s.id}>
                 <td className="td">{fmtDate(s.created_at)}</td><td className="td">{s.user_name ?? '—'}</td>

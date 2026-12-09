@@ -7,8 +7,9 @@ import { isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError } from '../lib/core.js';
 import { assertPublicHttps } from '../services/webhooks.js';
 import { requireFeature } from './api.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 export function registerWebhooks(app: FastifyInstance, ctx: Ctx) {
@@ -37,8 +38,8 @@ export function registerWebhooks(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const client = await scope(a);
     const b = z.object({ url: z.string().url().max(500), events: z.array(z.string().regex(/^(\*|[a-z_]+(\.[a-z_]+)*)$/)).min(1).max(30).default(['*']) }).parse(req.body);
-    if (client) { try { await assertPublicHttps(b.url); } catch (e) { throw new HttpError(422, `Adresse refusée : ${(e as Error).message}`); } }
-    if ((await db.query(`SELECT count(*)::int AS n FROM webhooks WHERE client_id IS NOT DISTINCT FROM $1::int`, [client])).rows[0].n >= 10) throw new HttpError(422, 'Limite de 10 webhooks atteinte');
+    if (client) { try { await assertPublicHttps(b.url); } catch (e) { throw new HttpError(422, t('Address refused: {value}', { value: (e as Error).message })); } }
+    if ((await db.query(`SELECT count(*)::int AS n FROM webhooks WHERE client_id IS NOT DISTINCT FROM $1::int`, [client])).rows[0].n >= 10) throw new HttpError(422, t('Limit of 10 webhooks reached'));
     const secret = 'whsec_' + randomBytes(24).toString('base64url');
     const row = (await db.query(`INSERT INTO webhooks (client_id, url, secret_enc, events, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING id, url, events, active, created_at`,
       [client, b.url, encryptSecret(ctx.cfg.appKey, secret), b.events, a.id])).rows[0];
@@ -49,7 +50,7 @@ export function registerWebhooks(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const w = await owned(a, id.parse((req.params as any).id));
     await db.query(`INSERT INTO webhook_deliveries (webhook_id, event, payload) VALUES ($1,'webhook.test',$2)`,
-      [w.id, JSON.stringify({ event: 'webhook.test', at: new Date().toISOString(), client_id: w.client_id, details: { message: 'Événement de test' } })]);
+      [w.id, JSON.stringify({ event: 'webhook.test', at: new Date().toISOString(), client_id: w.client_id, details: { message: t('Test event') } })]);
     return { ok: true };
   });
   app.patch('/api/webhooks/:id', async (req) => {

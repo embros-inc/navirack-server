@@ -153,6 +153,7 @@ export interface LogArchive { name: string; originalBytes: number; compressedByt
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
 import type { TargetSpec } from './lib/backup-targets.js';
+import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
   os: string; kernel: string; updates: number; security_updates: number;
@@ -192,8 +193,8 @@ class MemoryVolume {
   write(p: string, data: Buffer, createParents = false) {
     const parent = this.nodes.get(parentOf(p));
     if (!parent) { if (!createParents) throw enoent(parentOf(p)); this.mkdirp(parentOf(p)); }
-    else if (parent.type !== 'dir') throw new Error(`${parentOf(p)} n'est pas un dossier`);
-    if (this.nodes.get(p)?.type === 'dir') throw new Error(`${p} est un dossier`);
+    else if (parent.type !== 'dir') throw new Error(t('{value} is not a folder', { value: parentOf(p) }));
+    if (this.nodes.get(p)?.type === 'dir') throw new Error(t('{p} is a folder', { p }));
     this.nodes.set(p, { type: 'file', data, mtime: new Date() });
   }
   children(p: string) {
@@ -230,7 +231,7 @@ export class FakeAgent implements Agent {
   async createDatabase(name: string) { this.databases.add(name); }
   async dropDatabase(name: string) { this.databases.delete(name); }
   async backup(envSlug: string) {
-    if (this.failNextBackup) { this.failNextBackup = false; throw new Error('dépôt de sauvegarde injoignable'); }
+    if (this.failNextBackup) { this.failNextBackup = false; throw new Error(t('backup repository unreachable')); }
     const ref = `snap-${envSlug}-${Date.now().toString(36)}-${this.snapshots.size}`;
     this.snapshots.set(ref, envSlug);
     return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024 };
@@ -240,7 +241,7 @@ export class FakeAgent implements Agent {
   failTarget = false;
   pathRestores: { env: string; ref: string; path: string }[] = [];
   async snapshotList(ref: string, path: string): Promise<FileEntry[]> {
-    if (!this.snapshots.has(ref)) throw new Error('instantané introuvable');
+    if (!this.snapshots.has(ref)) throw new Error(t('snapshot not found'));
     const v = this.vol(this.snapshots.get(ref)!);
     const dir = path === '/' ? '' : path.replace(/\/+$/, '');
     return [...v.nodes.keys()].filter((p) => p !== '/' && p.slice(0, p.lastIndexOf('/')) === dir)
@@ -248,15 +249,15 @@ export class FakeAgent implements Agent {
       .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
   }
   async restorePath(envSlug: string, ref: string, path: string) {
-    if (this.snapshots.get(ref) !== envSlug) throw new Error('instantané introuvable pour cet environnement');
+    if (this.snapshots.get(ref) !== envSlug) throw new Error(t('snapshot not found for this environment'));
     if (path === '/' || path.includes('..')) throw new Error('chemin invalide');
     this.pathRestores.push({ env: envSlug, ref, path });
   }
   async forget(refs: string[]) { for (const r of refs) { this.snapshots.delete(r); this.forgotten.push(r); } }
-  async checkTarget(t: TargetSpec) {
-    this.targetsChecked.push(t);
-    if (this.failTarget) return { ok: false, detail: 'Accès refusé (403) : vérifiez la clé et le bucket' };
-    return { ok: true, detail: `Dépôt ${t.repository} accessible (simulation)`, initialized: true };
+  async checkTarget(target: TargetSpec) {
+    this.targetsChecked.push(target);
+    if (this.failTarget) return { ok: false, detail: t('Access refused (403): check the key and the bucket') };
+    return { ok: true, detail: t('Repository {repository} reachable (simulation)', { repository: target.repository }), initialized: true };
   }
   async backupPanel() {
     const ref = `snap-panel-${Date.now().toString(36)}-${this.snapshots.size}`;
@@ -265,7 +266,7 @@ export class FakeAgent implements Agent {
   }
   restoredRefs: string[] = [];
   async restore(envSlug: string, snapshotRef: string) {
-    if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error('instantané introuvable pour cet environnement');
+    if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
     this.restoredRefs.push(snapshotRef);
   }
   async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
@@ -324,12 +325,12 @@ export class FakeAgent implements Agent {
     return this.decisions;
   }
   async unblock(decisionId: string) {
-    if (!this.decisions?.some((d) => d.id === decisionId)) throw new Error('décision introuvable');
+    if (!this.decisions?.some((d) => d.id === decisionId)) throw new Error(t('decision not found'));
     this.decisions = this.decisions.filter((d) => d.id !== decisionId);
   }
   installs: { envSlug: string; spec: AppInstallSpec }[] = [];
   async installApp(envSlug: string, spec: AppInstallSpec) {
-    if (this.installs.some((i) => i.envSlug === envSlug)) throw new Error('Un site est déjà installé à la racine');
+    if (this.installs.some((i) => i.envSlug === envSlug)) throw new Error(t('A site is already installed at the root'));
     const version = this.latest.get('core:wordpress') ?? '6.8.3';
     this.installs.push({ envSlug, spec });
     this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db.name}');\n$table_prefix = '${spec.tablePrefix}';\n`), true);
@@ -342,9 +343,9 @@ export class FakeAgent implements Agent {
     this.imports.push({ envSlug, spec });
     const v = this.vol(envSlug);
     const remote = spec.source.startsWith('https://');
-    if (!remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error('archive introuvable dans le site');
+    if (!remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error(t('archive not found in the site'));
     const name = spec.source.split('?')[0].split('/').pop() ?? '';
-    if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error('format d\'archive inconnu (attendu : .tar, .tar.gz ou .zip)');
+    if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error(t('unknown archive format (expected: .tar, .tar.gz or .zip)'));
     const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';
     for (const p of [...v.nodes.keys()].filter((x) => x !== '/').sort((a, b) => b.length - a.length)) v.nodes.delete(p);
     v.write('/index.php', Buffer.from('<?php // imported'), true);
@@ -369,7 +370,7 @@ export class FakeAgent implements Agent {
   }
   async restoreQuarantined(envSlug: string, storageRef: string) {
     const q = this.quarantined.get(storageRef);
-    if (!q || q.env !== envSlug) throw new Error('élément de quarantaine introuvable');
+    if (!q || q.env !== envSlug) throw new Error(t('quarantine item not found'));
     this.quarantined.delete(storageRef);
   }
   async healthCheck() { return !this.failHealth; }
@@ -377,7 +378,7 @@ export class FakeAgent implements Agent {
   execs: { env: string; command: string }[] = [];
   async exec(envSlug: string, command: string) {
     this.execs.push({ env: envSlug, command });
-    if (/\bfail\b|exit 1/.test(command)) return { exitCode: 1, output: `Erreur simulée pour : ${command}` };
+    if (/\bfail\b|exit 1/.test(command)) return { exitCode: 1, output: t('Simulated error for: {command}', { command }) };
     return { exitCode: 0, output: `$ ${command}\nTerminé.` };
   }
 
@@ -440,7 +441,7 @@ export class FakeAgent implements Agent {
     return { jobId, container: `gsm-${slug}`, image: img };
   }
   async engineDeploy(envSlug: string, spec: EngineSpec) {
-    if (Object.values(spec.env).some((v) => /[\n\r]/.test(v))) throw new Error('variable sur plusieurs lignes non prise en charge');
+    if (Object.values(spec.env).some((v) => /[\n\r]/.test(v))) throw new Error(t('multi-line variable not supported'));
     return this.newEngineJob(envSlug, null, spec);
   }
   async engineRollback(envSlug: string, image: string) {
@@ -450,11 +451,11 @@ export class FakeAgent implements Agent {
   async engineJob(envSlug: string, jobId: string): Promise<EngineJob> {
     const j = this.engineJobs.get(jobId);
     if (!j || j.slug !== envSlug) throw new Error(`unknown job ${jobId}`);
-    if (j.cancelled) return { status: 'cancelled', logs: ['Annulé.'], image: j.image };
-    const script = ['Récupération du code…', 'Construction de l\'image (priorité basse)…', 'Démarrage du nouveau conteneur…', 'Contrôle de santé : réponse HTTP reçue', 'Bascule du trafic terminée'];
+    if (j.cancelled) return { status: 'cancelled', logs: [t('Cancelled.')], image: j.image };
+    const script = [t('Fetching the code…'), t('Building the image (low priority)…'), t('Starting the new container…'), t('Health check: HTTP response received'), t('Traffic switch done')];
     j.polls++;
     const logs = script.slice(0, Math.min(j.polls, script.length));
-    if (j.fail && j.polls >= 3) return { status: 'failed', logs: [...logs, 'ERREUR : la construction a échoué (code 1)'], image: j.image };
+    if (j.fail && j.polls >= 3) return { status: 'failed', logs: [...logs, t('ERROR: the build failed (code 1)')], image: j.image };
     if (logs.length < script.length) return { status: 'running', logs, image: j.image };
     this.engine.set(envSlug, { state: 'running', image: j.image, spec: j.spec });
     return { status: 'succeeded', logs, image: j.image, commitSha: j.git ? 'a1b2c3d4e5f6' : undefined, commitMessage: j.git ? 'Simulated commit' : undefined };
@@ -508,28 +509,28 @@ export class FakeAgent implements Agent {
   async fsList(env: string, p: string) {
     const v = this.vol(env); const n = v.get(p);
     if (!n) throw enoent(p);
-    if (n.type !== 'dir') throw new Error(`${p} n'est pas un dossier`);
+    if (n.type !== 'dir') throw new Error(t('{p} is not a folder', { p }));
     return v.children(p).map((c) => this.entry(c, v.get(c)!));
   }
   async fsRead(env: string, p: string) {
     const n = this.vol(env).get(p);
     if (!n) throw enoent(p);
-    if (n.type !== 'file') throw new Error(`${p} est un dossier`);
+    if (n.type !== 'file') throw new Error(t('{p} is a folder', { p }));
     return n.data;
   }
   async fsWrite(env: string, p: string, data: Buffer) { this.vol(env).write(p, data); }
   async fsMkdir(env: string, p: string) {
     const v = this.vol(env);
-    if (v.get(p)) throw new Error(`${p} existe déjà`);
+    if (v.get(p)) throw new Error(t('{p} already exists', { p }));
     if (v.get(parentOf(p))?.type !== 'dir') throw enoent(parentOf(p));
     v.mkdirp(p);
   }
   async fsRename(env: string, from: string, to: string) {
     const v = this.vol(env);
     if (!v.get(from)) throw enoent(from);
-    if (v.get(to)) throw new Error(`${to} existe déjà`);
+    if (v.get(to)) throw new Error(t('{to} already exists', { to }));
     if (v.get(parentOf(to))?.type !== 'dir') throw enoent(parentOf(to));
-    if (to.startsWith(`${from}/`)) throw new Error('impossible de déplacer un dossier dans lui-même');
+    if (to.startsWith(`${from}/`)) throw new Error(t('cannot move a folder into itself'));
     for (const k of v.subtree(from)) { const n = v.nodes.get(k)!; v.nodes.delete(k); v.nodes.set(to + k.slice(from.length), n); }
   }
   async fsDelete(env: string, p: string) {

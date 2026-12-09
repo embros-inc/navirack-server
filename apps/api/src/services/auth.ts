@@ -7,6 +7,7 @@ import { audit, HttpError, sha256 } from '../lib/core.js';
 import { verifyTotp } from './automation.js';
 import { queueMail } from './mail.js';
 import { secondFactorOptions, verifyPasskey, type RelyingParty } from './passkeys.js';
+import { t } from '../lib/i18n.js';
 
 export const SESSION_COOKIE = 'gsm_session';
 
@@ -17,7 +18,7 @@ export const verifyPassword = async (h: string | null | undefined, p: string) =>
 };
 
 export function assertStrongPassword(p: string) {
-  if (p.length < 12) throw new HttpError(422, 'Le mot de passe doit contenir au moins 12 caractères');
+  if (p.length < 12) throw new HttpError(422, t('The password must hold at least 12 characters'));
 }
 
 export async function createSession(q: Queryable, userId: number, ip: string | null, ttlHours: number, impersonatorId: number | null = null) {
@@ -44,7 +45,7 @@ export async function checkSecondFactor(q: Queryable, rp: RelyingParty, user: an
   const details = async () => ({ secondFactor: true, totp: !!user.totp_confirmed, passkey: passkeys > 0,
     ...(passkeys ? { passkeyOptions: await secondFactorOptions(q, rp, user.id) } : {}) });
   if (f.passkey) {
-    if (!passkeys) throw new HttpError(401, 'Aucune clé d\'accès sur ce compte', await details());
+    if (!passkeys) throw new HttpError(401, t('No passkey on this account'), await details());
     await verifyPasskey(q, rp, f.passkey, 'second_factor', ip, user.id);
     return 'passkey';
   }
@@ -52,12 +53,12 @@ export async function checkSecondFactor(q: Queryable, rp: RelyingParty, user: an
     const step = verifyTotp(user.totp_secret, f.code.replace(/\s/g, ''), Date.now(), user.totp_last_step);
     if (step == null) {
       await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.totp_failed', ip });
-      throw new HttpError(401, 'Code de double authentification invalide', await details());
+      throw new HttpError(401, t('Invalid two-factor code'), await details());
     }
     await q.query(`UPDATE users SET totp_last_step=$2 WHERE id=$1`, [user.id, step]);
     return 'totp';
   }
-  throw new HttpError(401, user.totp_confirmed ? 'Code de double authentification requis' : 'Clé d\'accès requise', await details());
+  throw new HttpError(401, user.totp_confirmed ? t('Two-factor code required') : t('Passkey required'), await details());
 }
 
 export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
@@ -84,7 +85,7 @@ const hit = (q: Queryable, kind: string, key: string) => q.query(`INSERT INTO au
 /** Per-IP limit of unauthenticated sign-in requests (passkey challenges and the like). */
 export async function throttleIp(q: Queryable, kind: string, ip: string | null, max: number, windowSeconds: number) {
   const key = ip ?? 'unknown';
-  if (await overLimit(q, kind, key, max, windowSeconds)) throw new HttpError(429, 'Trop de tentatives depuis cette adresse : réessayez dans quelques minutes');
+  if (await overLimit(q, kind, key, max, windowSeconds)) throw new HttpError(429, t('Too many attempts from this address: try again in a few minutes'));
   await hit(q, kind, key);
 }
 
@@ -102,9 +103,9 @@ export async function requestEmailCode(q: Queryable, appKey: Buffer, email: stri
   const ipKey = ip ?? 'unknown';
   const addr = addressKey(email);
   await purgeThrottle(q);
-  if (await overLimit(q, 'email_code_ip', ipKey, EMAIL_CODE.perIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, 'Trop de demandes depuis cette adresse : réessayez dans quelques minutes');
-  if (await overLimit(q, 'email_code_addr', addr, 1, EMAIL_CODE.resendSeconds)) throw new HttpError(429, 'Un code vient d\'être demandé : patientez une minute avant d\'en redemander un', { retryAfter: EMAIL_CODE.resendSeconds });
-  if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour, 3600)) throw new HttpError(429, 'Trop de codes demandés pour cette adresse : réessayez plus tard');
+  if (await overLimit(q, 'email_code_ip', ipKey, EMAIL_CODE.perIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, t('Too many requests from this address: try again in a few minutes'));
+  if (await overLimit(q, 'email_code_addr', addr, 1, EMAIL_CODE.resendSeconds)) throw new HttpError(429, t('A code was just requested: wait a minute before asking for another one'), { retryAfter: EMAIL_CODE.resendSeconds });
+  if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour, 3600)) throw new HttpError(429, t('Too many codes requested for this address: try again later'));
   await hit(q, 'email_code_ip', ipKey);
   await hit(q, 'email_code_addr', addr);
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
@@ -126,12 +127,12 @@ export async function requestEmailCode(q: Queryable, appKey: Buffer, email: stri
  */
 export async function loginWithEmailCode(q: Queryable, rp: RelyingParty, email: string, code: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
   const ipKey = ip ?? 'unknown';
-  if (await overLimit(q, 'email_code_fail_ip', ipKey, EMAIL_CODE.failuresPerIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, 'Trop de tentatives depuis cette adresse : réessayez dans quelques minutes');
+  if (await overLimit(q, 'email_code_fail_ip', ipKey, EMAIL_CODE.failuresPerIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, t('Too many attempts from this address: try again in a few minutes'));
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
   const fail = async (details: Record<string, unknown>): Promise<never> => {
     await hit(q, 'email_code_fail_ip', ipKey);
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.email_code_failed', details: { email, ...details }, ip });
-    throw new HttpError(401, 'Code invalide ou expiré');
+    throw new HttpError(401, t('Invalid or expired code'));
   };
   const digits = code.replace(/\s/g, '');
   if (!user) return fail({ reason: 'unknown' });
@@ -185,7 +186,7 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
       WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
-  if (u.suspended_at) throw new HttpError(403, 'Ce jeton est suspendu après une série d\'accès refusés : son propriétaire peut le réactiver depuis « Mon profil »', { suspended: true });
+  if (u.suspended_at) throw new HttpError(403, t('This token is suspended after a series of refused accesses: its owner can reactivate it from “My profile”'), { suspended: true });
   if (!u.last_used_at || Date.now() - new Date(u.last_used_at).getTime() > 60_000) {
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }

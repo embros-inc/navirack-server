@@ -8,6 +8,7 @@ import type { Agent } from './agent.js';
 import type { Queryable } from './db/index.js';
 import { HostAgent } from './agent-host.js';
 import type { AgentHub } from './services/agent-hub.js';
+import { t } from './lib/i18n.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
@@ -61,7 +62,7 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
         }
         if (prop === 'syncEnvironment') {
           const [a, b] = [await serverOfEnv(args[0].slug), await serverOfEnv(args[1].slug)];
-          if ((a?.id ?? null) !== (b?.id ?? null)) throw new Error('copie entre environnements de serveurs différents non prise en charge');
+          if ((a?.id ?? null) !== (b?.id ?? null)) throw new Error(t('copy between environments on different servers not supported'));
           return (agentFor(a) as any).syncEnvironment(...args);
         }
         // forget: snapshots grouped by the server of their environment (panel snapshots are local).

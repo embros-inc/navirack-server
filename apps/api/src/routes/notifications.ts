@@ -4,8 +4,9 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { FAMILIES } from '../services/mail.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 
 export function registerNotifications(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -36,7 +37,7 @@ export function registerNotifications(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ family: z.string(), email: z.boolean() }).parse(req.body);
     const f = FAMILIES[b.family];
     if (!f) throw new HttpError(422, 'Famille inconnue');
-    if (f.locked && !b.email) throw new HttpError(422, 'Ces e-mails ne peuvent pas être désactivés (sécurité, compte)');
+    if (f.locked && !b.email) throw new HttpError(422, t('These e-mails cannot be turned off (security, account)'));
     await db.query(`INSERT INTO notification_prefs (user_id, family, email) VALUES ($1,$2,$3) ON CONFLICT (user_id, family) DO UPDATE SET email=EXCLUDED.email`, [a.id, b.family, b.email]);
     return { ok: true };
   });

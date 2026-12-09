@@ -3,8 +3,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, ShieldAlert } from 'lucide-react';
 import { get, post, queryClient } from '../api';
 import { fmtDate } from './ui';
+import { t } from '../i18n';
 
-const FAMILY: Record<string, string> = { account: 'Compte', security: 'Sécurité', operations: 'Exploitation', sites: 'Sites' };
+const FAMILY: Record<string, string> = { account: 'Compte', security: t('Security'), operations: 'Exploitation', sites: 'Sites' };
 
 export function useNotifications() {
   return useQuery({ queryKey: ['notifications'], queryFn: () => get('/notifications'), refetchInterval: 30_000 });
@@ -29,10 +30,10 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
           <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-surface text-stone-900 shadow-pop ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
             <div className="flex items-center justify-between border-b border-stone-100 px-4 py-2.5">
               <span className="text-sm font-semibold">Notifications</span>
-              {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>Tout marquer comme lu</button>}
+              {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>{t('Mark all as read')}</button>}
             </div>
             <ul className="max-h-96 divide-y divide-stone-100 overflow-y-auto">
-              {(q.data?.items ?? []).length === 0 && <li className="px-4 py-8 text-center text-sm text-stone-500">Rien de nouveau.</li>}
+              {(q.data?.items ?? []).length === 0 && <li className="px-4 py-8 text-center text-sm text-stone-500">{t('Nothing new.')}</li>}
               {(q.data?.items ?? []).map((n: any) => (
                 <li key={n.id} className={`px-4 py-3 ${n.read_at ? '' : 'bg-brand-50/40'}`}>
                   <div className="flex items-start gap-2">

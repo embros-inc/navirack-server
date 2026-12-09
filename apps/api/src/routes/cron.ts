@@ -6,8 +6,9 @@ import { envFor } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { describeCron, minIntervalMinutes, nextRun, parseCron } from '../lib/cron.js';
 import { runJob } from '../services/cron.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 export const MAX_JOBS = 20;
 export const MIN_INTERVAL_MIN = 5;
@@ -15,14 +16,14 @@ export const MIN_INTERVAL_MIN = 5;
 const jobBody = z.object({
   name: z.string().trim().min(2).max(80),
   schedule: z.string().trim().max(100),
-  command: z.string().trim().min(1).max(2000).refine((c) => !/[\0\r]/.test(c), 'Caractères interdits'),
+  command: z.string().trim().min(1).max(2000).refine((c) => !/[\0\r]/.test(c), t('Forbidden characters')),
   enabled: z.boolean().default(true),
   timeout_s: z.number().int().min(10).max(3600).default(300),
 });
 
 function checkSchedule(expr: string) {
   try { parseCron(expr); } catch (e) { throw new HttpError(422, `Planification invalide : ${(e as Error).message}`, { schedule: (e as Error).message }); }
-  if (minIntervalMinutes(expr) < MIN_INTERVAL_MIN) throw new HttpError(422, `Intervalle minimal : ${MIN_INTERVAL_MIN} minutes (hébergement mutualisé)`, { schedule: `toutes les ${MIN_INTERVAL_MIN} minutes au plus souvent` });
+  if (minIntervalMinutes(expr) < MIN_INTERVAL_MIN) throw new HttpError(422, t('Minimum interval: {MIN_INTERVAL_MIN} minutes (shared hosting)', { MIN_INTERVAL_MIN }), { schedule: t('every {MIN_INTERVAL_MIN} minutes at most', { MIN_INTERVAL_MIN }) });
 }
 
 const view = (j: any) => ({ ...j, description: describeCron(j.schedule) });
@@ -34,7 +35,7 @@ export function registerCron(app: FastifyInstance, ctx: Ctx) {
 
   async function jobFor(a: Actor, jobId: number, perm: 'view' | 'settings' | 'logs') {
     const job = (await db.query(`SELECT * FROM cron_jobs WHERE id=$1`, [jobId])).rows[0];
-    if (!job) throw notFound('Tâche');
+    if (!job) throw notFound(t('Task'));
     const env = await envFor(db, a, job.environment_id, perm);
     return { job, env };
   }
@@ -54,7 +55,7 @@ export function registerCron(app: FastifyInstance, ctx: Ctx) {
     const b = jobBody.parse(req.body);
     checkSchedule(b.schedule);
     const n = Number((await db.query(`SELECT count(*)::int AS n FROM cron_jobs WHERE environment_id=$1`, [env.id])).rows[0].n);
-    if (n >= MAX_JOBS) throw new HttpError(422, `${MAX_JOBS} tâches au maximum par environnement`);
+    if (n >= MAX_JOBS) throw new HttpError(422, t('{MAX_JOBS} tasks at most per environment', { MAX_JOBS }));
     const job = (await db.query(
       `INSERT INTO cron_jobs (environment_id, name, schedule, command, enabled, timeout_s, next_run_at, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [env.id, b.name, b.schedule, b.command, b.enabled, b.timeout_s, nextRun(b.schedule, new Date()).toISOString(), a.id])).rows[0];

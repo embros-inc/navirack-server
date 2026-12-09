@@ -62,6 +62,7 @@ import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserve
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
 import type { Ctx } from './app-context.js';
+import { t } from './lib/i18n.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -102,7 +103,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   const cfg = { ...loadConfig(), ...opts.cfg };
   const db = await openDb(cfg.databaseUrl);
   const mig = await migrate(db);
-  if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(`Reprise des données existantes : schéma ${mig.from} → ${mig.to}`);
+  if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
   const hub = new AgentHub();
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
   let agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
@@ -152,7 +153,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message, details: err.details });
-    if (err instanceof ZodError) return reply.code(422).send({ error: 'Données invalides', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
+    if (err instanceof ZodError) return reply.code(422).send({ error: t('Invalid data'), details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) });
     const status = (err as any).statusCode;
     if (status && status < 500) return reply.code(status).send({ error: (err as Error).message });
     app.log.error(err);

@@ -10,8 +10,9 @@ import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import type { ServerLoad } from '../lib/placement.js';
 import { HostAgent } from '../agent-host.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 export const SERVER_TOKEN_PREFIX = 'gsmsrv_';
 
@@ -31,9 +32,9 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
 
   // ---------------------------------------------------------------- agents of secondary servers
   const serverFromToken = async (req: FastifyRequest) => {
-    const t = /^Bearer (gsmsrv_[A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization ?? '')?.[1];
-    const s = t ? (await db.query(`SELECT id, name, status, agent_seen_at FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(t)])).rows[0] : null;
-    if (!s || s.status === 'disabled') throw new HttpError(401, 'Jeton de serveur invalide');
+    const token = /^Bearer (gsmsrv_[A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization ?? '')?.[1];
+    const s = token ? (await db.query(`SELECT id, name, status, agent_seen_at FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(token)])).rows[0] : null;
+    if (!s || s.status === 'disabled') throw new HttpError(401, t('Invalid server token'));
     return s;
   };
   app.post('/api/agent/poll', async (req) => {
@@ -49,7 +50,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     await serverFromToken(req);
     const path = process.env.AGENT_BINARY_PATH ?? '/app/bin/gsm-agent';
     const { createReadStream, existsSync } = await import('node:fs');
-    if (!existsSync(path)) throw new HttpError(404, 'Binaire de l\'agent absent de cette image');
+    if (!existsSync(path)) throw new HttpError(404, t('Agent binary missing from this image'));
     return reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store').send(createReadStream(path));
   });
   app.post('/api/agent/result', { bodyLimit: 192 * 1024 * 1024 }, async (req) => {
@@ -70,7 +71,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     requireStaff(me(req));
     const sid = id.parse((req.params as any).id);
     const s = (await serverLoads(ctx)).find((x) => x.id === sid);
-    if (!s) throw notFound('Serveur');
+    if (!s) throw notFound(t('Server'));
     if (s.is_local || !s.agent_ok) return { server: publicServer(s), host: null, system: null, error: null };
     const remote = HostAgent.over((m, args, t) => ctx.hub.call(s.id, s.name, m, args, t));
     const [host, system] = await Promise.allSettled([remote.hostInfo(), remote.systemStatus()]);
@@ -118,7 +119,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
       await audit(db, { actorId: a.id, ip: a.ip, action: 'server.created', details: { name: b.name, orchestrator_ref: b.orchestrator_ref ?? null } });
       return { server: publicServer(s), join: joinHelp(token) };
     } catch (e: any) {
-      if (e.code === '23505') throw new HttpError(409, 'Nom ou serveur Coolify déjà utilisé');
+      if (e.code === '23505') throw new HttpError(409, t('Name or Coolify server already in use'));
       throw e;
     }
   });
@@ -128,9 +129,9 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const sid = id.parse((req.params as any).id);
     const b = body.partial().extend({ status: z.enum(['active', 'draining', 'disabled']).optional() }).parse(req.body);
     const cur = (await db.query(`SELECT * FROM servers WHERE id=$1`, [sid])).rows[0];
-    if (!cur) throw notFound('Serveur');
-    if (b.status === 'disabled' && cur.is_local) throw new HttpError(422, 'Le serveur principal ne peut pas être désactivé');
-    if (b.status === 'disabled' && (await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, 'Des sites tournent encore sur ce serveur : mettez-le en retrait puis déplacez-les');
+    if (!cur) throw notFound(t('Server'));
+    if (b.status === 'disabled' && cur.is_local) throw new HttpError(422, t('The main server cannot be turned off'));
+    if (b.status === 'disabled' && (await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, t('Sites still run on this server: withdraw it then move them'));
     const cols = Object.keys(b) as (keyof typeof b)[];
     if (!cols.length) return publicServer(cur);
     const sets = cols.map((c, i) => `${c}=$${i + 2}`).join(', ');
@@ -139,7 +140,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
       await audit(db, { actorId: a.id, ip: a.ip, action: 'server.updated', details: { id: sid, ...b } });
       return publicServer(s);
     } catch (e: any) {
-      if (e.code === '23505') throw new HttpError(409, 'Nom ou serveur Coolify déjà utilisé');
+      if (e.code === '23505') throw new HttpError(409, t('Name or Coolify server already in use'));
       throw e;
     }
   });
@@ -149,7 +150,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const sid = id.parse((req.params as any).id);
     const token = newToken();
     const s = (await db.query(`UPDATE servers SET agent_token_hash=$2 WHERE id=$1 AND NOT is_local RETURNING id, name`, [sid, sha256(token)])).rows[0];
-    if (!s) throw notFound('Serveur');
+    if (!s) throw notFound(t('Server'));
     await audit(db, { actorId: a.id, ip: a.ip, action: 'server.token_rotated', details: { id: sid, name: s.name } });
     return joinHelp(token);
   });
@@ -158,9 +159,9 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireSuperadmin(a);
     const sid = id.parse((req.params as any).id);
     const s = (await db.query(`SELECT * FROM servers WHERE id=$1`, [sid])).rows[0];
-    if (!s) throw notFound('Serveur');
-    if (s.is_local) throw new HttpError(422, 'Le serveur principal ne peut pas être retiré');
-    if ((await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, 'Des sites tournent encore sur ce serveur');
+    if (!s) throw notFound(t('Server'));
+    if (s.is_local) throw new HttpError(422, t('The main server cannot be removed'));
+    if ((await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, t('Sites still run on this server'));
     await db.query(`DELETE FROM servers WHERE id=$1`, [sid]);
     ctx.hub.onServersChanged();
     await audit(db, { actorId: a.id, ip: a.ip, action: 'server.deleted', details: { name: s.name } });

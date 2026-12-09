@@ -11,8 +11,9 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { serverTarget } from './certs.js';
 import { CF_SETTINGS, normalizeRecord, type CfSetting, type DnsProvider, type DnsZone } from '../lib/dns.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 
@@ -38,7 +39,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const s = scope(a);
     if (!row || (s !== null && row.client_id !== s)) throw notFound('Zone DNS');
     const provider = row.provider === 'cloudflare' ? ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, row.credentials_enc)) : ctx.dns.local;
-    if (!provider) throw new HttpError(503, 'Le DNS du serveur n\'est pas installé (option --with-dns de l\'installeur)');
+    if (!provider) throw new HttpError(503, t('The server DNS is not installed (installer --with-dns option)'));
     return { row, zone: { ref: row.provider_ref, name: row.name, status: 'active', nameServers: [] }, provider };
   }
   const log = (a: Actor, clientId: number | null, action: string, details: Record<string, unknown>) =>
@@ -60,7 +61,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ label: z.string().trim().min(2).max(60), token: z.string().trim().min(20).max(200), client_id: z.number().int().nullable().optional() }).parse(req.body);
     const clientId = s ?? b.client_id ?? null;
     const check = await ctx.dns.cloudflare(b.token).verify();
-    if (!check.ok) throw new HttpError(422, `Jeton Cloudflare refusé : ${check.detail}`);
+    if (!check.ok) throw new HttpError(422, t('Cloudflare token refused: {detail}', { detail: check.detail }));
     const row = (await db.query(`INSERT INTO dns_accounts (client_id, provider, label, credentials_enc, last_check_ok, last_check_detail, created_by) VALUES ($1,'cloudflare',$2,$3,TRUE,$4,$5)
                                  RETURNING id, client_id, provider, label, last_check_ok, last_check_detail, created_at`, [clientId, b.label, encryptSecret(ctx.cfg.appKey, b.token), check.detail, a.id])).rows[0];
     await log(a, clientId, 'dns.account_connected', { label: b.label, provider: 'cloudflare' });
@@ -89,19 +90,19 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); const s = scope(a);
     const b = z.discriminatedUnion('provider', [
       z.object({ provider: z.literal('cloudflare'), account_id: z.number().int(), ref: z.string().min(1).max(100) }),
-      z.object({ provider: z.literal('local'), name: z.string().trim().toLowerCase().regex(DOMAIN, 'Nom de domaine invalide'), client_id: z.number().int().nullable().optional() }),
+      z.object({ provider: z.literal('local'), name: z.string().trim().toLowerCase().regex(DOMAIN, t('Invalid domain name')), client_id: z.number().int().nullable().optional() }),
     ]).parse(req.body);
     if (b.provider === 'cloudflare') {
       const { acc, provider } = await accountFor(a, b.account_id);
       const zn = (await wrap(() => provider.listZones())).find((x) => x.ref === b.ref);
       if (!zn) throw notFound('Zone Cloudflare');
-      if ((await db.query(`SELECT 1 FROM dns_zones WHERE name=$1`, [zn.name])).rows.length) throw new HttpError(409, `${zn.name} est déjà géré dans le panneau`);
+      if ((await db.query(`SELECT 1 FROM dns_zones WHERE name=$1`, [zn.name])).rows.length) throw new HttpError(409, t('{name} is already managed in the panel', { name: zn.name }));
       const row = (await db.query(`INSERT INTO dns_zones (client_id, provider, account_id, name, provider_ref, created_by) VALUES ($1,'cloudflare',$2,$3,$4,$5) RETURNING *`, [acc.client_id, acc.id, zn.name, zn.ref, a.id])).rows[0];
       await log(a, acc.client_id, 'dns.zone_linked', { zone: zn.name, provider: 'cloudflare' });
       return { ...row, nameServers: zn.nameServers };
     }
-    if (!ctx.dns.local) throw new HttpError(503, 'Le DNS du serveur n\'est pas installé (option --with-dns de l\'installeur)');
-    if ((await db.query(`SELECT 1 FROM dns_zones WHERE name=$1`, [b.name])).rows.length) throw new HttpError(409, `${b.name} est déjà géré dans le panneau`);
+    if (!ctx.dns.local) throw new HttpError(503, t('The server DNS is not installed (installer --with-dns option)'));
+    if ((await db.query(`SELECT 1 FROM dns_zones WHERE name=$1`, [b.name])).rows.length) throw new HttpError(409, t('{name} is already managed in the panel', { name: b.name }));
     const clientId = s ?? b.client_id ?? null;
     const zn = await wrap(() => ctx.dns.local!.createZone!(b.name));
     const row = (await db.query(`INSERT INTO dns_zones (client_id, provider, name, provider_ref, created_by) VALUES ($1,'local',$2,$3,$4) RETURNING *`, [clientId, zn.name, zn.ref, a.id])).rows[0];
@@ -113,7 +114,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const { row, provider } = await zoneFor(a, id.parse((req.params as any).id));
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
-    if (b.confirm !== row.name) throw new HttpError(422, `Tapez « ${row.name} » pour confirmer`);
+    if (b.confirm !== row.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: row.name }));
     // Local zones are deleted from the server; Cloudflare zones are only unlinked from the panel.
     if (row.provider === 'local') await wrap(() => provider.deleteZone!(row.provider_ref));
     await db.query(`DELETE FROM dns_zones WHERE id=$1`, [row.id]);
@@ -161,9 +162,9 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     if (env.client_id !== row.client_id && !isStaff(a)) throw forbidden();
     // The address of the server that hosts this environment (several servers: not always the panel's).
     const target = await serverTarget(db, env.id, ctx.dns.target);
-    if (!target) throw new HttpError(503, 'Adresse publique du serveur de ce site inconnue : renseignez-la dans Serveurs');
+    if (!target) throw new HttpError(503, t('Public address of this site\'s server unknown: fill it in under Servers'));
     const names = (env.domains as string[]).filter((d) => d === row.name || d.endsWith(`.${row.name}`));
-    if (!names.length) throw new HttpError(422, `Aucun domaine de cet environnement n'appartient à ${row.name}`);
+    if (!names.length) throw new HttpError(422, t('No domain of this environment belongs to {name}', { name: row.name }));
     const existing = await wrap(() => provider.listRecords(zone));
     for (const n of names) {
       for (const r of existing.filter((x) => x.name === n && ['A', 'AAAA', 'CNAME'].includes(x.type))) await wrap(() => provider.deleteRecord(zone, r.id));
@@ -176,17 +177,17 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
   // ---------------------------------------------------------------- Cloudflare security settings and cache
   app.get('/api/dns/zones/:id/security', async (req) => {
     const { row, zone, provider } = await zoneFor(me(req), id.parse((req.params as any).id));
-    if (row.provider !== 'cloudflare' || !provider.getSettings) throw new HttpError(422, 'Réglages de sécurité disponibles pour les zones Cloudflare');
+    if (row.provider !== 'cloudflare' || !provider.getSettings) throw new HttpError(422, t('Security settings available for Cloudflare zones'));
     return { settings: await wrap(() => provider.getSettings!(zone)), allowed: CF_SETTINGS };
   });
   app.put('/api/dns/zones/:id/security', async (req) => {
     const a = me(req);
     const { row, zone, provider } = await zoneFor(a, id.parse((req.params as any).id));
-    if (row.provider !== 'cloudflare' || !provider.setSetting) throw new HttpError(422, 'Réglages de sécurité disponibles pour les zones Cloudflare');
+    if (row.provider !== 'cloudflare' || !provider.setSetting) throw new HttpError(422, t('Security settings available for Cloudflare zones'));
     const b = z.object({ setting: z.enum(Object.keys(CF_SETTINGS) as [CfSetting, ...CfSetting[]]), value: z.string() }).parse(req.body);
-    if (!(CF_SETTINGS[b.setting] as readonly string[]).includes(b.value)) throw new HttpError(422, `Valeur refusée pour ${b.setting}`);
+    if (!(CF_SETTINGS[b.setting] as readonly string[]).includes(b.value)) throw new HttpError(422, t('Value refused for {setting}', { setting: b.setting }));
     // Flexible SSL sends visitors' traffic unencrypted between Cloudflare and the server: refused here.
-    if (b.setting === 'ssl' && (b.value === 'flexible' || b.value === 'off')) throw new HttpError(422, 'Mode SSL refusé : le serveur a un certificat, utilisez « full » ou « strict » (« flexible » laisse le trafic en clair jusqu\'au serveur)');
+    if (b.setting === 'ssl' && (b.value === 'flexible' || b.value === 'off')) throw new HttpError(422, t('SSL mode refused: the server has a certificate, use “full” or “strict” (“flexible” leaves traffic unencrypted up to the server)'));
     await wrap(() => provider.setSetting!(zone, b.setting, b.value));
     await log(a, row.client_id, 'dns.security_changed', { zone: row.name, ...b });
     return { ok: true };
@@ -194,7 +195,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/dns/zones/:id/purge', async (req) => {
     const a = me(req);
     const { row, zone, provider } = await zoneFor(a, id.parse((req.params as any).id));
-    if (!provider.purgeCache) throw new HttpError(422, 'Cache disponible pour les zones Cloudflare');
+    if (!provider.purgeCache) throw new HttpError(422, t('Cache available for Cloudflare zones'));
     await wrap(() => provider.purgeCache!(zone));
     await log(a, row.client_id, 'dns.cache_purged', { zone: row.name });
     return { ok: true };

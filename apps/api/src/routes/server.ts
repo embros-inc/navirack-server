@@ -7,17 +7,18 @@ import { requireStaff } from '../app-context.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { HttpError } from '../lib/core.js';
 import { HostAgent } from '../agent-host.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
 
 export function registerServer(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   app.get('/api/server', async (req) => {
     requireStaff(me(req));
-    const t = Date.now();
+    const startedAt0 = Date.now();
     await db.query('SELECT 1');
-    const dbMs = Date.now() - t;
+    const dbMs = Date.now() - startedAt0;
     let disk: { total_gb: number; free_gb: number } | null = null;
     try {
       const s = await statfs(process.env.GSM_DATA_PATH ?? '/');
@@ -36,7 +37,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const system = await ctx.agent.systemStatus().catch(() => null);
     const agentState = ctx.agent instanceof HostAgent
       ? await ctx.agent.health().then((h) => ({ ok: true, detail: `gsm-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
-      : { ok: true, detail: 'simulation (agent non installé)' };
+      : { ok: true, detail: t('simulation (agent not installed)') };
     const mem = process.memoryUsage();
     return {
       host: { hostname: os.hostname(), cpus: os.cpus().length, load: os.loadavg().map((x) => Math.round(x * 100) / 100), mem_total_mb: Math.round(os.totalmem() / 1048576),
@@ -45,10 +46,10 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       database: { ok: true, latency_ms: dbMs, size_mb: Math.round(Number(counts.db_bytes) / 1048576) },
       queue, outbox, scheduler, system,
       services: [
-        { name: 'Moteur de déploiement', driver: ctx.orch.name, ...orch },
+        { name: t('Deploy engine'), driver: ctx.orch.name, ...orch },
         { name: 'Agent serveur', driver: ctx.agent.name, ...agentState },
-        { name: 'Serveur de messagerie', driver: ctx.mailServer.name, ...mail },
-        { name: 'Envoi des e-mails du panneau', driver: ctx.cfg.smtpUrl ? 'smtp' : 'journal', ok: Number(outbox.failed) === 0, detail: ctx.cfg.smtpUrl ? `${outbox.failed} échec(s)` : 'SMTP_URL non configuré : e-mails écrits dans le journal' },
+        { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
+        { name: t('Panel e-mail sending'), driver: ctx.cfg.smtpUrl ? 'smtp' : 'journal', ok: Number(outbox.failed) === 0, detail: ctx.cfg.smtpUrl ? t('{failed} failure(s)', { failed: outbox.failed }) : t('SMTP_URL not configured: e-mails written to the log') },
       ],
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
     };

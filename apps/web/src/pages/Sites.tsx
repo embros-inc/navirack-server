@@ -4,6 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
+import { t } from '../i18n';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
 const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -18,11 +19,11 @@ export function SitesPage() {
   return (
     <>
       <PageHeader title="Sites" subtitle={`${q.data?.length ?? 0} site(s)`} actions={canCreate && <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau site</button>} />
-      <input className="input mb-4 max-w-xs" placeholder="Rechercher un site, un domaine…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <input className="input mb-4 max-w-xs" placeholder={t('Search a site, a domain…')} value={filter} onChange={(e) => setFilter(e.target.value)} />
       {!q.data ? <Loading error={q.error} /> : rows.length === 0 ? <Empty>Aucun site.</Empty> : (
         <div className="card overflow-x-auto">
           <table className="w-full">
-            <thead className="bg-stone-50"><tr><th className="th">Site</th>{isStaff(me) && <th className="th">Client</th>}<th className="th">Technologie</th><th className="th">Environnements</th></tr></thead>
+            <thead className="bg-stone-50"><tr><th className="th">Site</th>{isStaff(me) && <th className="th">{t('Customer')}</th>}<th className="th">Technologie</th><th className="th">Environnements</th></tr></thead>
             <tbody>
               {rows.map((s: any) => (
                 <tr key={s.id} className="hover:bg-stone-50">
@@ -74,15 +75,15 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
     }),
     onSuccess: (r: any) => {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
-      toast('Site créé : premier déploiement lancé');
+      toast(t('Site created: first deploy started'));
       if (r.app) setCreated(r); else goToDeployment(r);
     },
   });
   if (created) return (
     <Modal open={open} onClose={() => goToDeployment(created)} title="WordPress en cours d'installation">
       <p className="mb-3 text-sm text-stone-600">L'installation démarre juste après le premier déploiement. Connectez-vous ensuite sur <span className="font-mono text-xs">{created.app.admin_url}</span> avec l'identifiant <strong>{created.app.admin_user}</strong>.</p>
-      <SecretOnce label={`Mot de passe de ${created.app.admin_user}`} value={created.app.admin_password} />
-      <p className="mt-2 text-xs text-stone-500">Tables de la base préfixées <span className="font-mono">{created.app.table_prefix}</span> (pas le préfixe par défaut wp_). Accès SFTP : onglet Fichiers du site.</p>
+      <SecretOnce label={t('Password of {admin_user}', { admin_user: created.app.admin_user })} value={created.app.admin_password} />
+      <p className="mt-2 text-xs text-stone-500">{t('Database tables prefixed')}{' '}<span className="font-mono">{created.app.table_prefix}</span>{' '}{t('(not the default wp_ prefix). SFTP access: the site\'s Files tab.')}</p>
       <div className="flex justify-end pt-4"><button className="btn-primary" onClick={() => goToDeployment(created)}>J'ai noté le mot de passe — suivre le déploiement</button></div>
     </Modal>
   );
@@ -90,14 +91,14 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
     <Modal open={open} onClose={onClose} title="Nouveau site">
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
         {isStaff(me) && (
-          <div><label className="label">Client</label>
+          <div><label className="label">{t('Customer')}</label>
             <select className="input" value={f.client_id ?? ''} onChange={(e) => set('client_id', e.target.value)} required>
               <option value="">Choisir…</option>
               {clients.data?.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
         )}
-        <div><label className="label">Nom du site</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} required minLength={2} /></div>
+        <div><label className="label">{t('Site name')}</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} required minLength={2} /></div>
         <div className="grid grid-cols-2 gap-3">
           <div><label className="label">Technologie</label>
             <select className="input" value={f.runtime_pack} onChange={(e) => { const p = catalog.data?.find((x: any) => x.id === e.target.value); setF((x: any) => ({ ...x, runtime_pack: e.target.value, runtime_branch: '', runtime_variant: '', preset: '', mode: p?.modes.includes(x.mode) ? x.mode : p?.modes[0] })); }}>
@@ -118,14 +119,14 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
             </div>
           )}
           {pack && pack.presets.length > 0 && (
-            <div><label className="label">Préréglage</label>
+            <div><label className="label">{t('Preset')}</label>
               <select className="input" value={f.preset} onChange={(e) => {
                 // A preset may name its variant (FastAPI → Uvicorn): select it, '' standing for the default variant.
                 const pr = pack.presets.find((x: any) => x.key === e.target.value);
                 const v = pr?.variant ? pack.variants.find((x: any) => x.key === pr.variant) : null;
                 setF((x: any) => ({ ...x, preset: e.target.value, runtime_variant: v ? (v.default ? '' : v.key) : x.runtime_variant }));
               }}>
-                <option value="">Aucun</option>
+                <option value="">{t('None')}</option>
                 {pack.presets.map((p: any) => <option key={p.key} value={p.key}>{p.label}</option>)}
               </select>
             </div>
@@ -136,30 +137,30 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
             {pack?.modes.filter((mo: string) => mo !== 'git' || hasFeature(me, 'git')).map((mo: string) => (
               <button type="button" key={mo} onClick={() => set('mode', mo)} className={`flex-1 rounded-md border px-3 py-2 text-left text-sm ${f.mode === mo ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
                 <div className="font-medium">{mo === 'git' ? 'Git' : 'Fichiers'}</div>
-                <div className="text-xs text-stone-500">{mo === 'git' ? 'Déployé depuis un dépôt' : 'Modifié par SFTP / gestionnaire de fichiers'}</div>
+                <div className="text-xs text-stone-500">{mo === 'git' ? t('Deployed from a repository') : t('Changed through SFTP / file manager')}</div>
               </button>
             ))}
           </div>
         </div>
         {f.mode === 'git' && (
           <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2"><label className="label">Dépôt Git (URL)</label><input className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
+            <div className="col-span-2"><label className="label">{t('Git repository (URL)')}</label><input className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
             <div><label className="label">Branche</label><input className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
           </div>
         )}
         {canWp && (
           <div className="rounded-md border border-stone-200 p-3">
-            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => { const on = e.target.checked; setWp((w) => ({ ...w, on, admin_user: on && !w.admin_user ? suggestLogin() : w.admin_user })); }} /> Installer WordPress (dernière version)</label>
+            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => { const on = e.target.checked; setWp((w) => ({ ...w, on, admin_user: on && !w.admin_user ? suggestLogin() : w.admin_user })); }} />{' '}{t('Install WordPress (latest version)')}</label>
             {wp.on && (
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">Titre du site</label><input id="wp-title" className="input" placeholder={f.name || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
-                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{4,40}" title="4 à 40 lettres, chiffres, . _ - (pas admin, root, test…)" /></div>
+                <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">{t('Site title')}</label><input id="wp-title" className="input" placeholder={f.name || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
+                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{4,40}" title={t('4 to 40 letters, digits, . _ - (not admin, root, test…)')} /></div>
                 <div><label className="label" htmlFor="wp-email">E-mail administrateur</label><input id="wp-email" className="input" type="email" value={wp.admin_email} onChange={(e) => setWp((w) => ({ ...w, admin_email: e.target.value }))} required /></div>
                 <div><label className="label" htmlFor="wp-locale">Langue</label>
                   <select id="wp-locale" className="input" value={wp.locale} onChange={(e) => setWp((w) => ({ ...w, locale: e.target.value }))}>
                     <option value="fr_FR">Français</option><option value="en_US">English</option><option value="es_ES">Español</option><option value="de_DE">Deutsch</option><option value="pt_PT">Português</option><option value="it_IT">Italiano</option>
                   </select></div>
-                <p className="text-xs text-stone-500 sm:col-span-2 sm:self-end">Un mot de passe fort est généré et affiché une seule fois.</p>
+                <p className="text-xs text-stone-500 sm:col-span-2 sm:self-end">{t('A strong password is generated and shown only once.')}</p>
               </div>
             )}
           </div>
@@ -167,8 +168,8 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
         <div><label className="label">Domaine (facultatif)</label><input className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
-          <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Création…' : 'Créer et déployer'}</button>
+          <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+          <button className="btn-primary" disabled={m.isPending}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
         </div>
       </form>
     </Modal>
@@ -182,14 +183,14 @@ export function SitePage() {
   const [name, setName] = useState('staging');
   const addEnv = useMutation({
     mutationFn: () => post(`/sites/${id}/environments`, { name, clone_from: q.data?.environments[0]?.id }),
-    onSuccess: () => { toast('Environnement créé'); queryClient.invalidateQueries({ queryKey: ['site', Number(id)] }); },
+    onSuccess: () => { toast(t('Environment created')); queryClient.invalidateQueries({ queryKey: ['site', Number(id)] }); },
   });
   const nav = useNavigate();
   const me = useMe();
   const [deleting, setDeleting] = useState(false);
   const del = useMutation({
     mutationFn: () => api('DELETE', `/sites/${id}`, { confirm: q.data.name }),
-    onSuccess: () => { toast('Site supprimé. Une sauvegarde finale a été conservée.'); queryClient.invalidateQueries({ queryKey: ['sites'] }); nav('/sites'); },
+    onSuccess: () => { toast(t('Site deleted. A final backup was kept.')); queryClient.invalidateQueries({ queryKey: ['sites'] }); nav('/sites'); },
   });
   const [moving, setMoving] = useState(false);
   const [target, setTarget] = useState('');
@@ -216,14 +217,14 @@ export function SitePage() {
         ))}
         <form className="card flex min-w-0 flex-wrap items-end gap-2 border-dashed p-4" onSubmit={(ev) => { ev.preventDefault(); addEnv.mutate(); }}>
           <div className="min-w-0 flex-1 basis-48"><label className="label" htmlFor="new-env-name">Nouvel environnement (copie de la configuration de « {q.data.environments[0]?.name} »)</label><input id="new-env-name" className="input" value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z][a-z0-9-]{1,19}" /></div>
-          <button className="btn-ghost" disabled={addEnv.isPending}>Ajouter</button>
+          <button className="btn-ghost" disabled={addEnv.isPending}>{t('Add')}</button>
         </form>
       </div>
       <div className="mt-3"><ErrorBox error={addEnv.error} /></div>
-      {isStaff(me) && <DangerZone title="Transférer à un autre client" text="Le site passe avec ses environnements, domaines, sauvegardes et historique. Les accès des collaborateurs de l'ancien client sont retirés." action="Transférer…" onClick={() => setMoving(true)} />}
-      <ConfirmByName open={moving} onClose={() => { setMoving(false); setTarget(''); }} title="Transférer le site" name={q.data.name} action="Transférer" pendingLabel="Transfert…" ready={!!target}
+      {isStaff(me) && <DangerZone title={t('Transfer to another customer')} text={t('The site moves with its environments, domains, backups and history. The collaborators of the previous customer lose their access.')} action={t('Transfer…')} onClick={() => setMoving(true)} />}
+      <ConfirmByName open={moving} onClose={() => { setMoving(false); setTarget(''); }} title={t('Transfer the site')} name={q.data.name} action={t('Transfer')} pendingLabel="Transfert…" ready={!!target}
         description={<>
-          <p className="mb-3">Actuellement chez <b>{q.data.client_name}</b>. Les deux propriétaires seront prévenus par e-mail.</p>
+          <p className="mb-3">{t('Currently with')}{' '}<b>{q.data.client_name}</b>{t('. Both owners will be told by e-mail.')}</p>
           <label className="label" htmlFor="transfer-client">Nouveau client</label>
           <select id="transfer-client" className="input" value={target} onChange={(e) => setTarget(e.target.value)}>
             <option value="">Choisir…</option>
@@ -231,9 +232,9 @@ export function SitePage() {
           </select>
         </>}
         pending={move.isPending} error={move.error} onConfirm={() => move.mutate()} />
-      {canDelete && <DangerZone title="Supprimer le site" text="Tous ses environnements, fichiers et bases sont supprimés. Une sauvegarde finale de chacun est conservée." action="Supprimer le site" onClick={() => setDeleting(true)} />}
-      <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer le site" name={q.data.name} action="Supprimer définitivement"
-        description={<>Les {q.data.environments.length} environnement(s) de <b>{q.data.name}</b> seront arrêtés et supprimés après une sauvegarde finale.</>}
+      {canDelete && <DangerZone title={t('Delete the site')} text={t('All its environments, files and databases are deleted. A final backup of each one is kept.')} action={t('Delete the site')} onClick={() => setDeleting(true)} />}
+      <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title={t('Delete the site')} name={q.data.name} action={t('Delete for good')}
+        description={<>Les {q.data.environments.length} environnement(s) de <b>{q.data.name}</b>{' '}{t('will be stopped and deleted after a final backup.')}</>}
         pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
     </>
   );

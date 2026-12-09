@@ -23,8 +23,9 @@ import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } f
 import { ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
 import { certInfo, csr, newKey } from '../lib/x509.js';
 import type { Queryable } from '../db/index.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 /** Certificate served at address:443 for a server name (SHA-256 of the leaf, hex). */
@@ -35,7 +36,7 @@ export const defaultOriginProbe: OriginProbe = (address, servername) => new Prom
     resolve({ fingerprint: c?.fingerprint256 ? c.fingerprint256.replace(/:/g, '').toLowerCase() : null });
     s.end();
   });
-  s.on('timeout', () => { s.destroy(); resolve({ fingerprint: null, error: 'délai dépassé (port 443)' }); });
+  s.on('timeout', () => { s.destroy(); resolve({ fingerprint: null, error: t('timed out (port 443)') }); });
   s.on('error', (e) => resolve({ fingerprint: null, error: e.message }));
 });
 
@@ -88,7 +89,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
         .filter((c) => c.domains.length));
     } catch (e) {
       const m = (e as Error).message;
-      throw new HttpError(409, /GSM's proxy/.test(m) ? 'Certificats propres : il faut le moteur natif avec le proxy GSM sur le serveur de ce site' : `Installation du certificat sur le serveur : ${m}`);
+      throw new HttpError(409, /GSM's proxy/.test(m) ? 'Certificats propres : il faut le moteur natif avec le proxy GSM sur le serveur de ce site' : t('Installing the certificate on the server: {m}', { m }));
     }
   };
   const log = (a: Actor, env: any, action: string, details: Record<string, unknown>) =>
@@ -133,12 +134,12 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await load(a, id.parse((req.params as any).id));
     const b = z.object({ zone_id: z.number().int(), confirm_zone: z.boolean().default(false) }).parse(req.body);
-    if (!ctx.orch.updateRoutes) throw new HttpError(409, 'Certificats propres : il faut le moteur natif avec le proxy GSM sur le serveur de ce site');
+    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the GSM proxy'));
     const target = await serverTarget(db, env.id, ctx.dns.target);
-    if (!target) throw new HttpError(503, 'Adresse publique du serveur de ce site inconnue : renseignez-la dans Serveurs');
+    if (!target) throw new HttpError(503, t('Public address of this site\'s server unknown: fill it in under Servers'));
     const { zones } = await zonesOf(a, env);
     const zn = zones.find((x) => x.row.id === b.zone_id);
-    if (!zn) throw notFound('Zone Cloudflare de ce site');
+    if (!zn) throw notFound(t('Cloudflare zone of this site'));
     const { zone, provider, names } = zn;
     const steps: { step: string; ok: boolean; detail: string }[] = [];
 
@@ -151,16 +152,16 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     // 1. Certificate: reuse the zone's when it still covers every name, otherwise a new one.
     const current = (await certsOf(env.id)).filter((c: any) => c.zone_id === zn.row.id);
     let cert = current.find((c: any) => names.every((d) => (c.domains as string[]).includes(d)) && new Date(c.not_after).getTime() > Date.now() + 30 * 86400_000);
-    if (cert) steps.push({ step: 'certificate', ok: true, detail: `Certificat existant (jusqu'au ${new Date(cert.not_after).toLocaleDateString('fr-FR')})` });
+    if (cert) steps.push({ step: 'certificate', ok: true, detail: t('Existing certificate (until {value})', { value: new Date(cert.not_after).toLocaleDateString('fr-FR') }) });
     else {
-      if (!provider.createOriginCert) throw new HttpError(422, 'Ce fournisseur ne délivre pas de certificat d\'origine');
+      if (!provider.createOriginCert) throw new HttpError(422, t('This provider does not issue origin certificates'));
       const k = newKey();
       const oc = await wrap(() => provider.createOriginCert!(names, csr(k.key, names), ORIGIN_CERT_DAYS));
       const info = certInfo(oc.certificate);
       cert = (await db.query(`INSERT INTO environment_certs (environment_id, zone_id, kind, domains, cert_pem, key_enc, provider_ref, fingerprint, not_after, created_by)
                               VALUES ($1,$2,'cloudflare_origin',$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
         [env.id, zn.row.id, JSON.stringify(names), oc.certificate, encryptSecret(ctx.cfg.appKey, k.pem), oc.id, info.fingerprint, info.notAfter, a.id])).rows[0];
-      steps.push({ step: 'certificate', ok: true, detail: `Certificat Cloudflare Origin CA émis pour ${names.join(', ')}, valable jusqu'au ${info.notAfter.toLocaleDateString('fr-FR')}` });
+      steps.push({ step: 'certificate', ok: true, detail: t('Cloudflare Origin CA certificate issued for {value}, valid until {value2}', { value: names.join(', '), value2: info.notAfter.toLocaleDateString('fr-FR') }) });
     }
     // The replaced certificates of this zone leave the panel (and are revoked) once the new one is installed.
     const replaced = current.filter((c: any) => c.id !== cert.id);
@@ -173,7 +174,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
       return { status: 'failed', steps };
     }
     for (const c of replaced) if (c.provider_ref) await provider.revokeOriginCert?.(c.provider_ref).catch(() => undefined);
-    steps.push({ step: 'install', ok: true, detail: 'Installé sur le serveur du site, sans redémarrage' });
+    steps.push({ step: 'install', ok: true, detail: t('Installed on the site\'s server, without a restart') });
 
     // 3. DNS: each name → the server, through Cloudflare's proxy (A/AAAA/CNAME of those names replaced).
     for (const n of names) {
@@ -182,7 +183,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
       for (const r of cur) await wrap(() => provider.deleteRecord(zone, r.id));
       await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: target, ttl: 1, priority: null, proxied: true }));
     }
-    steps.push({ step: 'dns', ok: true, detail: `${names.join(', ')} → ${target}, via le proxy Cloudflare` });
+    steps.push({ step: 'dns', ok: true, detail: t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) });
 
     // 4. The server answers each name with that certificate.
     const sim = ctx.agent.name === 'fake' && !ctx.originProbe;
@@ -190,14 +191,14 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     for (const n of names) {
       if (sim) { const i = await ctx.agent.engineCertInfo(env.slug); if (!i?.some((x) => x.fingerprint === cert.fingerprint && x.domains.includes(n))) bad.push(`${n} (certificat absent)`); continue; }
       const p = await probe()(target, n);
-      if (p.fingerprint !== cert.fingerprint) bad.push(`${n} (${p.error ?? 'un autre certificat est présenté'})`);
+      if (p.fingerprint !== cert.fingerprint) bad.push(t('{n} ({value})', { n, value: p.error ?? 'un autre certificat est présenté' }));
     }
     if (bad.length) {
-      steps.push({ step: 'verify', ok: false, detail: `Le serveur ne présente pas encore le certificat : ${bad.join(', ')}. La zone n'a pas été passée en strict.` });
+      steps.push({ step: 'verify', ok: false, detail: t('The server does not present the certificate yet: {value}. The zone was not switched to strict.', { value: bad.join(', ') }) });
       await log(a, env, 'cloudflare.strict_failed', { zone: zn.row.name, step: 'verify' });
       return { status: 'failed', steps };
     }
-    steps.push({ step: 'verify', ok: true, detail: sim ? 'Certificat présent sur le serveur (simulation)' : `${target} présente bien le certificat pour ${names.join(', ')}` });
+    steps.push({ step: 'verify', ok: true, detail: sim ? t('Certificate present on the server (simulation)') : t('{target} does present the certificate for {value}', { target, value: names.join(', ') }) });
 
     // 5. Zone in Full (strict).
     await wrap(() => provider.setSetting!(zone, 'ssl', 'strict'));

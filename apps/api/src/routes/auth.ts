@@ -12,8 +12,9 @@ import { brandingFor } from '../services/branding.js';
 import { queueMail } from '../services/mail.js';
 import { loginOptions, registerPasskey, registrationOptions, rpFor as rpOf } from '../services/passkeys.js';
 import { setCookie } from './api.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 // WebAuthn JSON objects are checked by the verification library itself; only their outer shape is checked here.
 const credentialJson = z.object({ id: z.string().min(1).max(1024), rawId: z.string().max(1024), type: z.string(), response: z.record(z.string(), z.any()) }).passthrough();
@@ -29,7 +30,7 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
   }));
 
   // ---------------------------------------------------------------- e-mail code
-  const requireEmailCode = () => { if (!ctx.cfg.authEmailCode) throw new HttpError(403, 'La connexion par code e-mail est désactivée'); };
+  const requireEmailCode = () => { if (!ctx.cfg.authEmailCode) throw new HttpError(403, t('E-mail code sign-in is turned off')); };
 
   app.post('/api/auth/email-code', async (req) => {
     requireEmailCode();
@@ -62,8 +63,8 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
 
   // ---------------------------------------------------------------- own passkeys
   const ownSession = (a: Actor) => {
-    if (a.impersonatorId) throw new HttpError(403, 'Impossible pendant une connexion « en tant que »');
-    if (a.token || a.service) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+    if (a.impersonatorId) throw new HttpError(403, t('Not possible while signed in “as” someone else'));
+    if (a.token || a.service) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
   };
 
   app.get('/api/me/passkeys', async (req) => {
@@ -90,7 +91,7 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); ownSession(a);
     const b = z.object({ name: z.string().trim().min(1).max(60) }).parse(req.body);
     const r = (await db.query(`UPDATE passkeys SET name=$3 WHERE id=$1 AND user_id=$2 RETURNING id, name, device_type, backed_up, created_at, last_used_at`, [id.parse((req.params as any).id), a.id, b.name])).rows[0];
-    if (!r) throw notFound('Clé d\'accès');
+    if (!r) throw notFound(t('Passkey'));
     return r;
   });
 
@@ -98,11 +99,11 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); ownSession(a);
     const pid = id.parse((req.params as any).id);
     const pk = (await db.query(`SELECT id, name FROM passkeys WHERE id=$1 AND user_id=$2`, [pid, a.id])).rows[0];
-    if (!pk) throw notFound('Clé d\'accès');
+    if (!pk) throw notFound(t('Passkey'));
     // Staff must keep a second factor: the last passkey of a member without TOTP cannot be removed.
     if (ctx.cfg.requireStaff2fa && isStaff(a) && !a.totp) {
       const n = Number((await db.query(`SELECT count(*)::int AS n FROM passkeys WHERE user_id=$1`, [a.id])).rows[0].n);
-      if (n <= 1) throw new HttpError(422, 'Dernier second facteur : activez la double authentification par code ou ajoutez une autre clé avant de supprimer celle-ci');
+      if (n <= 1) throw new HttpError(422, t('Last second factor: turn on two-factor authentication by code or add another key before deleting this one'));
     }
     await db.query(`DELETE FROM passkeys WHERE id=$1`, [pk.id]);
     await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.passkey_removed', details: { passkey: pk.name }, ip: req.ip });

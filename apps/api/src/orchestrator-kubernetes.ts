@@ -24,6 +24,7 @@ import {
   pullSecretManifest, pvcManifest, quotaManifest, tenantRoleBindingManifest, serviceManifest, siteName, siteNetworkPolicy, SLUG_RE, validateSite, type K8sConfig, type SiteSpec,
 } from './k8s/manifests.js';
 import type { DeployHandle, DeploySpec, EngineDeployment, Orchestrator } from './orchestrator.js';
+import { t } from './lib/i18n.js';
 
 const NS = 'gsm-[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?';
 const SLUG = '[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?';
@@ -65,20 +66,20 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   private parseResource(ref: string): [string, string] {
     const m = K8S_RESOURCE_RE.exec(ref);
-    if (!m) throw new K8sIsolationError(`référence du moteur Kubernetes invalide : ${ref} (ressource d'un autre moteur ?)`);
+    if (!m) throw new K8sIsolationError(t('invalid Kubernetes engine reference: {ref} (resource of another engine?)', { ref }));
     return [m[1], m[3]];
   }
 
   private parseDeployment(ref: string): [string, string, string] {
     const m = K8S_DEPLOYMENT_RE.exec(ref);
-    if (!m) throw new K8sIsolationError(`déploiement du moteur Kubernetes invalide : ${ref}`);
+    if (!m) throw new K8sIsolationError(t('invalid Kubernetes engine deployment: {ref}', { ref }));
     return [m[1], m[3], m[5]];
   }
 
   /** The namespace exists and GSM created it (second barrier: never act in a namespace without gsm.managed=true). */
   private async managedNamespace(ns: string): Promise<Obj | null> {
     const n = await this.k.get<Obj>(P.ns(ns));
-    if (n && n.metadata?.labels?.[L_MANAGED] !== 'true') throw new K8sIsolationError(`Isolement : l'espace de noms ${ns} n'a pas été créé par GSM, il n'est pas touché`);
+    if (n && n.metadata?.labels?.[L_MANAGED] !== 'true') throw new K8sIsolationError(t('Isolation: the namespace {ns} was not created by GSM, it is not touched', { ns }));
     return n;
   }
 
@@ -87,7 +88,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const cur = await this.k.get<Obj>(path);
     if (cur) {
       const ok = slug === null ? cur.metadata?.labels?.[L_MANAGED] === 'true' : owned(cur, slug);
-      if (!ok) throw new K8sIsolationError(`Isolement : ${obj.kind} ${obj.metadata?.namespace}/${obj.metadata?.name} existe sans les étiquettes de GSM, il n'est pas touché`);
+      if (!ok) throw new K8sIsolationError(t('Isolation: {kind} {namespace}/{name} exists without the GSM labels, it is not touched', { kind: obj.kind, namespace: obj.metadata?.namespace, name: obj.metadata?.name }));
     }
     return this.k.apply(path, obj, secrets);
   }
@@ -95,13 +96,13 @@ export class KubernetesOrchestrator implements Orchestrator {
   /** Created once, never re-applied (a PersistentVolumeClaim's spec is immutable). */
   private async ensureOnce(path: string, obj: Obj, slug: string) {
     const cur = await this.k.get<Obj>(path);
-    if (cur) { if (!owned(cur, slug)) throw new K8sIsolationError(`Isolement : ${obj.kind} ${obj.metadata?.name} existe sans les étiquettes de GSM`); return cur; }
+    if (cur) { if (!owned(cur, slug)) throw new K8sIsolationError(t('Isolation: {kind} {name} exists without the GSM labels', { kind: obj.kind, name: obj.metadata?.name })); return cur; }
     return this.k.create(path.slice(0, path.lastIndexOf('/')), obj);
   }
 
   private async siteDeployment(ns: string, slug: string): Promise<Obj | null> {
     const d = await this.k.get<Obj>(P.apps(ns, 'deployments', siteName(slug)));
-    if (d && !owned(d, slug)) throw new K8sIsolationError(`Isolement : le Deployment ${ns}/${siteName(slug)} n'a pas été créé par GSM`);
+    if (d && !owned(d, slug)) throw new K8sIsolationError(t('Isolation: the Deployment {ns}/{value} was not created by GSM', { ns, value: siteName(slug) }));
     return d;
   }
 
@@ -123,10 +124,10 @@ export class KubernetesOrchestrator implements Orchestrator {
   }
 
   async deploy(spec: DeploySpec): Promise<DeployHandle> {
-    if (!this.c.registry) throw new Error('K8S_REGISTRY manquant : le moteur Kubernetes construit les images dans un registre');
+    if (!this.c.registry) throw new Error(t('K8S_REGISTRY missing: the Kubernetes engine builds images into a registry'));
     const slug = spec.environmentSlug;
     const ns = spec.projectRef && K8S_PROJECT_RE.test(spec.projectRef) ? spec.projectRef : null;
-    if (!ns) throw new Error(`espace de noms du client inconnu (${spec.projectRef})`);
+    if (!ns) throw new Error(t('unknown customer namespace ({projectRef})', { projectRef: spec.projectRef }));
     await this.requireNamespace(ns);
     const port = spec.port ?? spec.healthcheck?.port ?? (Number(spec.env.PORT) || 8080);
     const volumePath = spec.volumePath ?? '/app/storage';
@@ -172,7 +173,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   }
 
   private async requireNamespace(ns: string) {
-    if (!(await this.managedNamespace(ns))) throw new Error(`l'espace de noms ${ns} n'existe pas (projet du client à recréer)`);
+    if (!(await this.managedNamespace(ns))) throw new Error(t('the namespace {ns} does not exist (customer project to recreate)', { ns }));
   }
 
   /** Build Job → apply the Deployment → rollout; derived from the cluster's objects (no state in the panel). */
@@ -183,10 +184,10 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (id.startsWith('b')) {
       const bns = this.c.buildNamespace;
       const job = await this.k.get<Obj>(P.batch(bns, buildName(id)));
-      if (job && !owned(job, slug)) throw new K8sIsolationError(`Isolement : la construction ${buildName(id)} n'a pas été lancée par GSM`);
+      if (job && !owned(job, slug)) throw new K8sIsolationError(t('Isolation: the build {value} was not started by GSM', { value: buildName(id) }));
       const dep = await this.siteDeployment(ns, slug);
       const applied = dep?.metadata?.annotations?.[A_DEPLOYMENT] === ref;
-      if (!job && !applied) return { status: 'cancelled', logs: ['Construction introuvable (annulée ou expirée)'] };
+      if (!job && !applied) return { status: 'cancelled', logs: [t('Build not found (cancelled or expired)')] };
       if (job) {
         const pod = (await this.k.list<Obj>(P.core(bns, 'pods'), `job-name=${buildName(id)}`))[0];
         if (pod) {
@@ -200,19 +201,19 @@ export class KubernetesOrchestrator implements Orchestrator {
             } catch { /* container not started yet, or no such container (no git step) */ }
           }
           if (pod.status?.phase === 'Pending' && (pod.status?.conditions ?? []).some((x: any) => x.type === 'PodScheduled' && x.status === 'False')) {
-            logs.push('En attente de ressources pour la construction (priorité basse : les sites passent d\'abord)…');
+            logs.push(t('Waiting for resources for the build (low priority: sites come first)…'));
           }
-        } else logs.push('Construction en file d\'attente (priorité basse)…');
+        } else logs.push(t('Build queued (low priority)…'));
         const cond = (t: string) => (job.status?.conditions ?? []).find((x: any) => x.type === t && x.status === 'True');
         const failed = cond('Failed');
         if (failed) { logs.push(`ERREUR : la construction a échoué (${failed.reason ?? 'échec'}${failed.message ? ` : ${maskAll(failed.message, [])}` : ''}) ; la version précédente reste en ligne`); return { status: 'failed', logs, commitSha, commitMessage }; }
         if (!cond('Complete')) return { status: job.status?.active ? 'running' : 'queued', logs, commitSha, commitMessage };
       }
       if (!applied) {
-        logs.push('Image poussée dans le registre ; mise à jour du site…');
+        logs.push(t('Image pushed to the registry; updating the site…'));
         const cm = await this.k.get<Obj>(P.core(bns, 'configmaps', `${buildName(id)}-ctx`));
         const plan = cm?.data?.['gsm-plan.json'] ? JSON.parse(cm.data['gsm-plan.json']) : null;
-        if (!plan || !owned(cm, slug)) { logs.push('ERREUR : plan de déploiement introuvable'); return { status: 'failed', logs, commitSha, commitMessage }; }
+        if (!plan || !owned(cm, slug)) { logs.push(t('ERROR: deployment plan not found')); return { status: 'failed', logs, commitSha, commitMessage }; }
         await this.ensure(P.apps(ns, 'deployments', siteName(slug)), plan, slug);
         await this.pruneEnvSecrets(ns, slug, plan);
       }
@@ -225,7 +226,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   private async rollout(ns: string, slug: string, ref: string, logs: string[]): Promise<EngineDeployment['status']> {
     const d = await this.siteDeployment(ns, slug);
     if (!d) { logs.push('ERREUR : Deployment introuvable'); return 'failed'; }
-    if (d.metadata?.annotations?.[A_DEPLOYMENT] !== ref) { logs.push('Un déploiement plus récent a remplacé celui-ci'); return 'cancelled'; }
+    if (d.metadata?.annotations?.[A_DEPLOYMENT] !== ref) { logs.push(t('A more recent deploy replaced this one')); return 'cancelled'; }
     const st = d.status ?? {};
     const want = d.spec?.replicas ?? 1;
     const progressing = (st.conditions ?? []).find((x: any) => x.type === 'Progressing');
@@ -236,21 +237,21 @@ export class KubernetesOrchestrator implements Orchestrator {
       .map((s: any) => ({ reason: s.state?.waiting?.reason as string | undefined, restarts: s.restartCount ?? 0 }))
       .find((s) => s.reason && (['ErrImagePull', 'ImagePullBackOff', 'CreateContainerConfigError', 'InvalidImageName'].includes(s.reason) || (s.reason === 'CrashLoopBackOff' && s.restarts >= 3)));
     if (stuck || (progressing?.status === 'False' && progressing?.reason === 'ProgressDeadlineExceeded')) {
-      logs.push(`ERREUR : la nouvelle version ne démarre pas (${stuck?.reason ?? 'délai de déploiement dépassé'})`);
+      logs.push(t('ERROR: the new version does not start ({value})', { value: stuck?.reason ?? 'délai de déploiement dépassé' }));
       await this.revert(ns, slug, d, logs);
       return 'failed';
     }
     const done = (st.observedGeneration ?? 0) >= (d.metadata?.generation ?? 0) && (st.updatedReplicas ?? 0) >= want && (st.availableReplicas ?? 0) >= want && (st.replicas ?? 0) <= want;
-    if (!done) { logs.push(`Démarrage de la nouvelle version (${st.updatedReplicas ?? 0}/${want} à jour, ${st.availableReplicas ?? 0} prête(s))…`); return 'running'; }
-    logs.push('Bascule du trafic terminée');
+    if (!done) { logs.push(t('Starting the new version ({value}/{want} up to date, {value2} ready)…', { value: st.updatedReplicas ?? 0, want, value2: st.availableReplicas ?? 0 })); return 'running'; }
+    logs.push(t('Traffic switch done'));
     return 'succeeded';
   }
 
   private async revert(ns: string, slug: string, d: Obj, logs: string[]) {
     const prev = parsePrevious(d.metadata?.annotations?.[A_PREVIOUS]);
-    if (!prev) { logs.push('Aucune version précédente : le site reste arrêté sur cette version'); return; }
+    if (!prev) { logs.push(t('No previous version: the site stays stopped on this version')); return; }
     await this.patchSite(ns, slug, prev.image, prev.secret, `${ns}/${slug}@reverted`);
-    logs.push('La version précédente reste en ligne');
+    logs.push(t('The previous version stays online'));
   }
 
   private async patchSite(ns: string, slug: string, image: string, secret: string | null, ref: string) {
@@ -283,9 +284,9 @@ export class KubernetesOrchestrator implements Orchestrator {
   async rollback(resourceRef: string, imageTag: string): Promise<DeployHandle> {
     const [ns, slug] = this.parseResource(resourceRef);
     const d = await this.siteDeployment(ns, slug);
-    if (!d) throw new Error('environnement jamais déployé sur Kubernetes');
+    if (!d) throw new Error(t('environment never deployed on Kubernetes'));
     const images = parseList(d.metadata?.annotations?.[A_IMAGES]);
-    if (!images.includes(imageTag)) throw new Error(`image ${imageTag} non conservée (seules les ${this.c.keepImages} dernières le sont)`);
+    if (!images.includes(imageTag)) throw new Error(t('image {imageTag} not kept (only the last {keepImages} are)', { imageTag, keepImages: this.c.keepImages }));
     const ref = `${ns}/${slug}@${newId('r')}`;
     await this.patchSite(ns, slug, imageTag, null, ref);
     return { resourceRef, deploymentRef: ref, imageTag };
@@ -296,7 +297,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const [ns, slug] = this.parseResource(ref);
     await this.requireNamespace(ns);
     const d = await this.siteDeployment(ns, slug);
-    if (!d) throw new Error('environnement jamais déployé sur Kubernetes');
+    if (!d) throw new Error(t('environment never deployed on Kubernetes'));
     for (const s of await this.k.list<Obj>(P.apps(ns, 'statefulsets'), envSelector(slug))) {
       if (owned(s, slug)) await this.k.mergePatch(P.apps(ns, 'statefulsets', s.metadata!.name!), { spec: { replicas } });
     }
@@ -309,7 +310,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   /** Same annotation as `kubectl rollout restart`: pods replaced one by one, the site stays online. */
   async restart(ref: string) {
     const [ns, slug] = this.parseResource(ref);
-    if (!(await this.siteDeployment(ns, slug))) throw new Error('environnement jamais déployé sur Kubernetes');
+    if (!(await this.siteDeployment(ns, slug))) throw new Error(t('environment never deployed on Kubernetes'));
     await this.k.mergePatch(P.apps(ns, 'deployments', siteName(slug)), { spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } } } } });
   }
 
@@ -348,17 +349,17 @@ export class KubernetesOrchestrator implements Orchestrator {
     try {
       const v = await this.k.request<{ gitVersion?: string }>('GET', '/version');
       const b = await this.k.get<Obj>(P.ns(this.c.buildNamespace));
-      const problems = [!this.c.registry && 'K8S_REGISTRY manquant', !b && `espace de noms ${this.c.buildNamespace} absent (deploy/kubernetes/build.yaml)`].filter(Boolean);
-      const where = this.k.conn.source === 'in-cluster' ? 'dans le cluster' : 'hors du cluster';
+      const problems = [!this.c.registry && 'K8S_REGISTRY manquant', !b && t('namespace {buildNamespace} missing (deploy/kubernetes/build.yaml)', { buildNamespace: this.c.buildNamespace })].filter(Boolean);
+      const where = this.k.conn.source === 'in-cluster' ? t('in the cluster') : t('outside the cluster');
       return { ok: problems.length === 0, detail: `Kubernetes ${v.gitVersion ?? '?'} (${where}) · registre ${this.c.registry || '—'} · constructions dans ${this.c.buildNamespace}${problems.length ? ` · ${problems.join(', ')}` : ''}` };
     } catch (e) { return { ok: false, detail: (e as Error).message }; }
   }
 
   async createDatabase(spec: { kind: 'redis' | 'postgresql'; projectRef: string; name: string; password: string; memoryMb: number; environmentSlug?: string }) {
     const slug = spec.environmentSlug;
-    if (!slug || !SLUG_RE.test(slug)) throw new Error('environnement de la base inconnu');
+    if (!slug || !SLUG_RE.test(slug)) throw new Error(t('unknown database environment'));
     const ns = spec.projectRef;
-    if (!K8S_PROJECT_RE.test(ns)) throw new Error(`espace de noms du client invalide : ${ns}`);
+    if (!K8S_PROJECT_RE.test(ns)) throw new Error(t('invalid customer namespace: {ns}', { ns }));
     await this.requireNamespace(ns);
     const m = dbManifests(slug, ns, spec.kind, spec.password, spec.memoryMb, this.c);
     await this.ensure(P.net(ns, 'networkpolicies', `${siteName(slug)}-db`), dbNetworkPolicy(slug, ns), slug);
@@ -370,12 +371,12 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   async removeDatabase(ref: string) {
     const m = K8S_DATABASE_RE.exec(ref);
-    if (!m) throw new K8sIsolationError(`base du moteur Kubernetes invalide : ${ref}`);
+    if (!m) throw new K8sIsolationError(t('invalid Kubernetes engine database: {ref}', { ref }));
     const [ns, name] = [m[1], m[3]];
     if (!(await this.managedNamespace(ns))) return;
     const sts = await this.k.get<Obj>(P.apps(ns, 'statefulsets', name));
     const isOurs = (o: Obj | null) => !!o && o.metadata?.labels?.[L_MANAGED] === 'true' && o.metadata?.labels?.[L_COMPONENT] === 'db' && o.metadata?.labels?.[L_DB] === name;
-    if (sts && !isOurs(sts)) throw new K8sIsolationError(`Isolement : la base ${ref} n'a pas été créée par GSM`);
+    if (sts && !isOurs(sts)) throw new K8sIsolationError(t('Isolation: the database {ref} was not created by GSM', { ref }));
     for (const [path, kind] of ENV_KINDS) {
       if (!['StatefulSet', 'Service', 'Secret', 'PersistentVolumeClaim'].includes(kind)) continue;
       for (const o of await this.k.list<Obj>(path(ns), `${L_MANAGED}=true,${L_DB}=${name}`)) if (isOurs(o)) await this.k.delete(path(ns, o.metadata!.name!));
@@ -388,12 +389,12 @@ export class KubernetesOrchestrator implements Orchestrator {
   /** A ready pod of the environment's site, and where its volume is mounted. */
   async sitePod(ns: string, slug: string): Promise<{ pod: string; volumePath: string }> {
     const d = await this.siteDeployment(ns, slug);
-    if (!d) throw new Error('environnement jamais déployé sur Kubernetes');
-    if ((d.spec?.replicas ?? 1) === 0) throw new Error('le site est arrêté : démarrez-le pour accéder à ses fichiers');
+    if (!d) throw new Error(t('environment never deployed on Kubernetes'));
+    if ((d.spec?.replicas ?? 1) === 0) throw new Error(t('the site is stopped: start it to reach its files'));
     const pods = (await this.k.list<Obj>(P.core(ns, 'pods'), `${L_ENV}=${envKey(slug)},${L_COMPONENT}=site`)).filter((p) => owned(p, slug));
     const ready = pods.find((p) => p.status?.phase === 'Running' && (p.status?.conditions ?? []).some((x: any) => x.type === 'Ready' && x.status === 'True'))
       ?? pods.find((p) => p.status?.phase === 'Running');
-    if (!ready) throw new Error('aucun conteneur du site en marche');
+    if (!ready) throw new Error(t('no site container running'));
     return { pod: ready.metadata!.name!, volumePath: d.metadata?.annotations?.[A_VOLUME_PATH] || '/app/storage' };
   }
 

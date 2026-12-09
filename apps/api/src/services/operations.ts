@@ -6,6 +6,7 @@ import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { envRecipients, queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
 
@@ -17,7 +18,7 @@ export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload
   return rows[0];
 }
 
-export const DEPLOY_STEPS = ['Préparation', 'Construction et déploiement', 'Contrôle de santé', 'Finalisation'];
+export const DEPLOY_STEPS = [t('Preparation'), t('Build and deploy'), t('Health check'), 'Finalisation'];
 
 /** Creates a deployment record (+ its steps) and queues it. A newer deployment cancels queued older ones. */
 export async function createDeployment(ctx: Ctx, envId: number, opts: {
@@ -27,7 +28,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
   await beforeHook(ctx, 'before:deploy', { environment_id: envId, trigger: opts.trigger, git_ref: opts.gitRef ?? null, commit_sha: opts.commitSha ?? null, rollback_of: opts.rollbackOf ?? null, actor_id: opts.authorId });
   return ctx.db.tx(async (q) => {
     const env = (await q.query(`SELECT * FROM environments WHERE id=$1 FOR UPDATE`, [envId])).rows[0];
-    if (env.deploy_frozen) throw new HttpError(409, 'Déploiements gelés pendant un incident de sécurité ou un nettoyage');
+    if (env.deploy_frozen) throw new HttpError(409, t('Deploys frozen during a security incident or a cleanup'));
     const cancelled = await q.query(
       `UPDATE deployments SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued' RETURNING id`, [envId]);
     if (cancelled.rows.length) {
@@ -115,7 +116,7 @@ async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 async function runOperation(ctx: Ctx, op: any) {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
-    throw new Error(`opération de plateforme inconnue : ${op.kind}`);
+    throw new Error(t('unknown platform operation: {kind}', { kind: op.kind }));
   }
   const env = await envRow(ctx, op.environment_id);
   switch (op.kind as OpKind) {
@@ -123,7 +124,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'start':
     case 'stop':
     case 'restart': {
-      if (!env.orchestrator_ref) throw new Error('environnement jamais déployé');
+      if (!env.orchestrator_ref) throw new Error(t('environment never deployed'));
       await ctx.orch[op.kind as 'start' | 'stop' | 'restart'](env.orchestrator_ref);
       await setEnvStatus(ctx, env, op.kind === 'stop' ? 'stopped' : 'running');
       await audit(ctx.db, { actorId: op.requested_by, clientId: env.client_id, environmentId: env.id, action: `environment.${op.kind}` });
@@ -198,11 +199,11 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     // 1. Preparation: generate the image definition and runtime configuration from the pack.
     await setStep(ctx, env, depId, 1, 'running');
     const pack = ctx.packs.get(env.runtime_pack);
-    if (!pack) return fail(`Pack de runtime « ${env.runtime_pack} » introuvable`);
+    if (!pack) return fail(t('Runtime pack “{runtime_pack}” not found', { runtime_pack: env.runtime_pack }));
     const art = buildArtifacts(pack, planOf(env), env);
     const imageTag = dep.image_tag ?? art.imageTag;
     await log(ctx, env, depId, 1, `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
-    if (art.iniFile) await log(ctx, env, depId, 1, `Configuration PHP générée (${art.iniFile.content.split('\n').length - 2} directives)`);
+    if (art.iniFile) await log(ctx, env, depId, 1, t('PHP configuration generated ({value} directives)', { value: art.iniFile.content.split('\n').length - 2 }));
     if (env.git_repo) await log(ctx, env, depId, 1, `Source : ${env.git_repo} @ ${dep.git_ref ?? env.git_branch ?? 'main'}`);
     const projectRef = await ctx.orch.ensureProject(env.client_slug, env.project_ref);
     if (projectRef !== env.project_ref) await ctx.db.query(`UPDATE clients SET orchestrator_ref=$2 WHERE id=$1`, [env.client_id, projectRef]);
@@ -228,13 +229,13 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     const deadline = Date.now() + 30 * 60_000;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
-      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, 'Déploiement annulé par un utilisateur', 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
+      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
       const d = await ctx.orch.getDeployment(handle.deploymentRef);
       for (const line of d.logs.slice(seen)) await log(ctx, env, depId, 2, line, /erreur|error/i.test(line) ? 'error' : 'info', secrets);
       seen = d.logs.length;
       if (d.status === 'succeeded') { if (d.commitSha && !dep.commit_sha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
-      if (d.status === 'failed' || d.status === 'cancelled') return fail('Le moteur a signalé un échec ; la version précédente reste en ligne.');
-      if (Date.now() > deadline) return fail('Délai dépassé (30 min)');
+      if (d.status === 'failed' || d.status === 'cancelled') return fail(t('The engine reported a failure; the previous version stays online.'));
+      if (Date.now() > deadline) return fail(t('Timed out (30 min)'));
       if (ctx.pollMs) await new Promise((r) => setTimeout(r, ctx.pollMs));
     }
     await setStep(ctx, env, depId, 2, 'succeeded');
@@ -243,8 +244,8 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     step = 3;
     await setStep(ctx, env, depId, 3, 'running');
     const st = await ctx.orch.status(handle.resourceRef);
-    if (st !== 'running') return fail(`Contrôle de santé : le conteneur est « ${st} »`);
-    await log(ctx, env, depId, 3, 'Contrôle de santé réussi');
+    if (st !== 'running') return fail(t('Health check: the container is “{st}”', { st }));
+    await log(ctx, env, depId, 3, t('Health check succeeded'));
     await setStep(ctx, env, depId, 3, 'succeeded');
 
     // 4. Finalize.
@@ -253,7 +254,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     await setDeployment(ctx, env, depId, { status: 'succeeded', finished_at: new Date().toISOString() });
     await setEnvStatus(ctx, env, 'running');
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: dep.rollback_of ? 'deployment.rollback' : 'deployment.succeeded', details: { number: dep.number, imageTag } });
-    await log(ctx, env, depId, 4, `Déploiement #${dep.number} en ligne`);
+    await log(ctx, env, depId, 4, t('Deploy #{number} online', { number: dep.number }));
     await setStep(ctx, env, depId, 4, 'succeeded');
   } catch (e) {
     await fail(`Erreur interne : ${(e as Error).message}`);
@@ -292,7 +293,7 @@ async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | nul
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   // Safety net: snapshot the current state first. It is what "revert" brings back.
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, `Avant restauration de la sauvegarde #${backupId}`, by, b.target_id])).rows[0];
+    [env.id, t('Before restoring backup #{backupId}', { backupId }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
   const { DECIDE_DAYS, targetSpec } = await import('./backups.js');
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
@@ -309,7 +310,7 @@ async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: s
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [p.backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, `Avant restauration de ${p.path.slice(0, 150)}`, by, b.target_id])).rows[0];
+    [env.id, t('Before restoring {value}', { value: p.path.slice(0, 150) }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
   const { targetSpec } = await import('./backups.js');
   await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await targetSpec(ctx, b.target_id));
@@ -319,10 +320,10 @@ async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: s
 /** Undo a restore: the state restored is saved (in case), then the safety snapshot taken just before is restored. */
 async function runRestoreRevert(ctx: Ctx, env: any, restoreId: number, by: number | null) {
   const r = (await ctx.db.query(`SELECT r.*, b.snapshot_ref, b.target_id FROM restores r JOIN backups b ON b.id=r.safety_backup_id WHERE r.id=$1 AND r.environment_id=$2`, [restoreId, env.id])).rows[0];
-  if (!r || r.status !== 'reverting') throw new Error('restauration introuvable ou déjà décidée');
+  if (!r || r.status !== 'reverting') throw new Error(t('restore not found or already decided'));
   try {
     const keep = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-      [env.id, `État restauré abandonné (restauration #${restoreId})`, by, r.target_id])).rows[0];
+      [env.id, t('Restored state discarded (restore #{restoreId})', { restoreId }), by, r.target_id])).rows[0];
     await runBackup(ctx, env, keep.id);
     const { targetSpec } = await import('./backups.js');
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
@@ -369,17 +370,17 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
   const todo = available.filter((u) => (p.items ? p.items.some((i) => i.type === u.type && i.slug === u.slug) : true) && (p.scope !== 'minor' || minorOnly(u.current, u.latest)));
   if (!todo.length) return;
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
-    [env.id, `Avant mise à jour WordPress (${todo.length} élément(s))`, by])).rows[0];
+    [env.id, t('Before WordPress update ({length} item(s))', { length: todo.length }), by])).rows[0];
   await runBackup(ctx, env, pre.id);
   const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name ?? null;
   try {
     for (const u of todo) await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest);
-    if (!(await ctx.agent.healthCheck(env.slug))) throw new Error('le site ne répond plus après la mise à jour');
+    if (!(await ctx.agent.healthCheck(env.slug))) throw new Error(t('the site no longer answers after the update'));
   } catch (e) {
     const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
     if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbName);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.update_rolled_back', details: { items: todo.map((u) => `${u.type}:${u.slug}`), error: (e as Error).message } });
-    throw new Error(`Mise à jour annulée, état précédent restauré : ${(e as Error).message}`);
+    throw new Error(t('Update cancelled, previous state restored: {value}', { value: (e as Error).message }));
   }
   const { refreshInventory, matchFindings } = await import('./security.js');
   await refreshInventory(ctx, env);
@@ -395,9 +396,9 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
 async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
   const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string };
   try {
-    if (!p.password_enc) throw new Error('mot de passe administrateur absent (opération déjà exécutée)');
+    if (!p.password_enc) throw new Error(t('admin password missing (operation already run)'));
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    if (!dbRow) throw new Error('aucune base de données pour cet environnement');
+    if (!dbRow) throw new Error(t('no database for this environment'));
     const host = (env.domains as string[])[0];
     const { version } = await ctx.agent.installApp(env.slug, {
       app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email, tablePrefix: p.table_prefix ?? 'wp_',
@@ -422,7 +423,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
   const by = op.requested_by;
   const setImport = (fields: string, vals: unknown[]) => ctx.db.query(`UPDATE site_imports SET ${fields} WHERE id=$1`, [p.importId, ...vals]);
   try {
-    if (!p.source_enc) throw new Error('source absente (opération déjà exécutée)');
+    if (!p.source_enc) throw new Error(t('source missing (operation already run)'));
     const source = decryptSecret(ctx.cfg.appKey, p.source_enc);
     await setImport(`status='running'`, []);
     const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change','Avant import de site',$2) RETURNING id`, [env.id, by])).rows[0];
@@ -435,7 +436,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
         source, url: `https://${main}`,
         db: dbRow ? { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
       });
-      if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push('Le site ne répond pas encore correctement : vérifiez le journal d\'erreurs (extensions PHP, version de PHP).');
+      if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push(t('The site does not answer correctly yet: check the error log (PHP extensions, PHP version).'));
       await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
       if (report.kind !== 'files') {
         const { refreshInventory, matchFindings } = await import('./security.js');
@@ -447,7 +448,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
     } catch (e) {
       const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
       if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbRow?.name ?? null);
-      throw new Error(`Import annulé, état précédent restauré : ${(e as Error).message}`);
+      throw new Error(t('Import cancelled, previous state restored: {value}', { value: (e as Error).message }));
     }
   } catch (e) {
     await setImport(`status='failed', error=$2, finished_at=now()`, [String((e as Error).message).slice(0, 1000)]);
@@ -466,7 +467,7 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   const source = await envRow(ctx, p.fromId);
   if (!source || source.site_id !== target.site_id) throw new Error('source invalide');
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
-    [target.id, `Avant copie depuis « ${source.name} »`, by])).rows[0];
+    [target.id, t('Before copying from “{name}”', { name: source.name }), by])).rows[0];
   await runBackup(ctx, target, pre.id);
   const dbOf = async (id: number) => (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [id])).rows[0]?.name ?? null;
   const [srcDb, dstDb] = [await dbOf(source.id), await dbOf(target.id)];
@@ -480,14 +481,14 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
       const [from, to] = [main(source.domains), main(target.domains)];
       if (from && to && from !== to) replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
     }
-    if (!(await ctx.agent.healthCheck(target.slug))) throw new Error('le site ne répond plus après la copie');
+    if (!(await ctx.agent.healthCheck(target.slug))) throw new Error(t('the site no longer answers after the copy'));
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.synced',
       details: { from: source.name, files: p.files, database, urlReplacements: replaced, safetyBackupId: pre.id } });
   } catch (e) {
     const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
     if (snap?.snapshot_ref) await ctx.agent.restore(target.slug, snap.snapshot_ref, dstDb);
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.sync_rolled_back', details: { from: source.name, error: (e as Error).message } });
-    throw new Error(`Copie annulée, état précédent restauré : ${(e as Error).message}`);
+    throw new Error(t('Copy cancelled, previous state restored: {value}', { value: (e as Error).message }));
   }
 }
 

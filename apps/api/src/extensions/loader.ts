@@ -24,6 +24,7 @@ import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
 import { EXTENSION_API_VERSION, type CoreApi, type ExtensionHost, type ExtensionMigration, type ExtensionNavEntry, type GsmExtension } from './types.js';
+import { t } from '../lib/i18n.js';
 
 export interface ExtensionOptions {
   /** Module directory; null disables discovery (default: GSM_PRO_DIR, else /opt/gsm-pro). */
@@ -50,14 +51,14 @@ const NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const ASSET = /^[A-Za-z0-9._-]+\.(js|css)$/;
 const NAV_ICONS = new Set(['store', 'palette', 'plug', 'users', 'credit-card', 'building', 'key', 'globe']);
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 
 /** A path given by the module's package.json, kept inside the module directory. */
 function inside(dir: string, rel: string): string {
   if (typeof rel !== 'string' || !rel || isAbsolute(rel)) throw new Error(`chemin invalide : ${rel}`);
   const p = resolve(dir, rel);
   const r = relative(dir, realpathSync(p));
-  if (r.startsWith('..') || isAbsolute(r)) throw new Error(`chemin hors du module : ${rel}`);
+  if (r.startsWith('..') || isAbsolute(r)) throw new Error(t('path outside the module: {rel}', { rel }));
   return p;
 }
 
@@ -66,12 +67,12 @@ export function readModulePackage(dir: string): ModulePackage {
   const root = realpathSync(dir);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const g = pkg?.gsm;
-  if (!g || typeof g !== 'object') throw new Error('package.json sans champ « gsm »');
-  if (g.apiVersion !== EXTENSION_API_VERSION) throw new Error(`module écrit pour l'interface ${g.apiVersion}, ce GSM fournit l'interface ${EXTENSION_API_VERSION}`);
-  if (!NAME.test(g.name ?? '') || !NAME.test(g.edition ?? '')) throw new Error('nom ou édition du module invalide');
+  if (!g || typeof g !== 'object') throw new Error(t('package.json without a “gsm” field'));
+  if (g.apiVersion !== EXTENSION_API_VERSION) throw new Error(t('module written for interface {apiVersion}, this GSM provides interface {EXTENSION_API_VERSION}', { apiVersion: g.apiVersion, EXTENSION_API_VERSION }));
+  if (!NAME.test(g.name ?? '') || !NAME.test(g.edition ?? '')) throw new Error(t('invalid module name or edition'));
   const entry = inside(root, g.entry);
   // Code loaded into the panel must not be writable by anyone but its owner (read-only mount in production).
-  if (statSync(entry).mode & 0o022) throw new Error(`${g.entry} est modifiable par d'autres utilisateurs : refusé`);
+  if (statSync(entry).mode & 0o022) throw new Error(t('{entry} can be modified by other users: refused', { entry: g.entry }));
   return { dir: root, name: g.name, title: String(g.title ?? g.name).slice(0, 60), version: String(pkg.version ?? '0.0.0').slice(0, 40), edition: g.edition, entry, web: g.web ? inside(root, g.web) : null };
 }
 
@@ -91,7 +92,7 @@ export async function runExtensionMigrations(ctx: Ctx, name: string, migrations:
   const key = `ext:${name}:schema_version`;
   const seen = new Set<number>();
   for (const m of migrations) {
-    if (!Number.isInteger(m.version) || m.version < 1 || seen.has(m.version) || typeof m.sql !== 'string') throw new Error('migrations du module invalides');
+    if (!Number.isInteger(m.version) || m.version < 1 || seen.has(m.version) || typeof m.sql !== 'string') throw new Error(t('invalid module migrations'));
     seen.add(m.version);
   }
   const current = Number((await ctx.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [key])).rows[0]?.value ?? 0);
@@ -138,8 +139,8 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
       const text = readFileSync(file, 'utf8').trim();
       if (text && text !== (await licence.raw())) {
         const r = await licence.install(text);
-        if (r.ok) app.log.info(`Licence ${r.status.licence!.id} installée depuis ${file}`);
-        else app.log.warn(`Licence de ${file} refusée : ${r.error}`);
+        if (r.ok) app.log.info(t('Licence {value} installed from {file}', { value: r.status.licence!.id, file }));
+        else app.log.warn(t('Licence from {file} refused: {error}', { file, error: r.error }));
       }
     } catch (e) { app.log.warn(`Licence ${file} illisible : ${(e as Error).message}`); }
   }
@@ -154,13 +155,13 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
       pkg = readModulePackage(dir!);
       Object.assign(rt.module, { name: pkg.name, title: pkg.title, version: pkg.version, edition: pkg.edition });
       const st = await licence.status();
-      if (st.state === 'none') throw new Error('aucune licence installée');
+      if (st.state === 'none') throw new Error(t('no licence installed'));
       if (st.state === 'invalid') throw new Error(st.error ?? 'licence invalide');
-      if (st.licence!.edition !== pkg.edition) throw new Error(`licence de l'édition « ${st.licence!.edition} », module de l'édition « ${pkg.edition} »`);
+      if (st.licence!.edition !== pkg.edition) throw new Error(t('licence for the “{value}” edition, module for the “{edition}” edition', { value: st.licence!.edition, edition: pkg.edition }));
       const mod = await import(pathToFileURL(pkg.entry).href);
       const ext: GsmExtension = mod.default ?? mod;
-      if (!ext?.meta || ext.meta.apiVersion !== EXTENSION_API_VERSION || typeof ext.register !== 'function') throw new Error('point d\'entrée du module invalide');
-      if (ext.meta.name !== pkg.name) throw new Error('nom du module incohérent avec package.json');
+      if (!ext?.meta || ext.meta.apiVersion !== EXTENSION_API_VERSION || typeof ext.register !== 'function') throw new Error(t('invalid module entry point'));
+      if (ext.meta.name !== pkg.name) throw new Error(t('module name does not match package.json'));
       await runExtensionMigrations(ctx, pkg.name, ext.migrations);
       if (pkg.web) web = readManifest(pkg.web);
       const payload = st.licence!;
@@ -169,16 +170,16 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
       await app.register(async (scope) => {
         // Restricted licence: module administration actions are refused; reads, and hosted sites, are not affected.
         scope.addHook('onRequest', async (req) => {
-          if (failed) throw new HttpError(503, 'Module indisponible : voir les journaux du panneau');
+          if (failed) throw new HttpError(503, t('Module unavailable: see the panel logs'));
           if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
           const s = await licence.status();
-          if (!s.adminAllowed) throw new HttpError(403, s.message ?? 'Licence du module absente ou non conforme : actions d\'administration désactivées', { licence: s.state });
+          if (!s.adminAllowed) throw new HttpError(403, s.message ?? t('Module licence missing or invalid: admin actions turned off'), { licence: s.state });
         });
         const host: ExtensionHost = {
           app: scope, db: ctx.db, ctx, core: coreApi(ctx),
           licence: { licensee: payload.licensee, edition: payload.edition, features: [...payload.features], payload, has: (f) => payload.features.includes(f), state: async () => (await licence.status()).state },
           nav: (e) => {
-            if (typeof e?.path !== 'string' || !/^\/[a-z0-9/_-]{1,60}$/.test(e.path) || typeof e.label !== 'string') throw new Error('entrée de navigation invalide');
+            if (typeof e?.path !== 'string' || !/^\/[a-z0-9/_-]{1,60}$/.test(e.path) || typeof e.label !== 'string') throw new Error(t('invalid navigation entry'));
             nav.push({ ...e, label: e.label.slice(0, 40), icon: e.icon && NAV_ICONS.has(e.icon) ? e.icon : undefined, section: e.section === 'admin' ? 'admin' : 'main' });
           },
           hooks: {
@@ -191,15 +192,15 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
           },
           log: { info: (m) => app.log.info(`[${name}] ${m}`), warn: (m) => app.log.warn(`[${name}] ${m}`) },
         };
-        try { await ext.register(host); } catch (e) { failed = e as Error; app.log.error(e as Error, `module ${name} : échec de l'enregistrement`); }
+        try { await ext.register(host); } catch (e) { failed = e as Error; app.log.error(e as Error, t('module {name}: registration failed', { name })); }
       });
       if (failed) throw failed;
       rt.module.loaded = true;
       loadedFeatures = [...payload.features];
-      app.log.info(`Module ${pkg.title} ${pkg.version} chargé (licence ${payload.id}, ${payload.licensee})`);
+      app.log.info(t('Module {title} {version} loaded (licence {id}, {licensee})', { title: pkg.title, version: pkg.version, id: payload.id, licensee: payload.licensee }));
     } catch (e) {
       rt.module.reason = (e as Error).message;
-      app.log.warn(`Module présent dans ${dir} mais non chargé : ${rt.module.reason}`);
+      app.log.warn(t('Module present in {dir} but not loaded: {reason}', { dir, reason: rt.module.reason }));
     }
   }
 
@@ -215,7 +216,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
   });
   app.put('/api/licence', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    if (a.token || a.impersonatorId) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+    if (a.token || a.impersonatorId) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
     const b = z.object({ licence: z.string().min(10).max(16 * 1024) }).parse(req.body);
     const r = await licence.install(b.licence);
     if (!r.ok) throw new HttpError(422, r.error);
@@ -225,7 +226,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
   });
   app.delete('/api/licence', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    if (a.token || a.impersonatorId) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
+    if (a.token || a.impersonatorId) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
     await licence.remove();
     await audit(ctx.db, { actorId: a.id, ip: a.ip, action: 'licence.removed' });
     return { ok: true };

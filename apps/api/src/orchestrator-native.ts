@@ -10,6 +10,7 @@
  */
 import type { Agent } from './agent.js';
 import type { DeployHandle, DeploySpec, EngineDeployment, Orchestrator } from './orchestrator.js';
+import { t } from './lib/i18n.js';
 
 const SLUG = '[a-z0-9][a-z0-9-]{0,99}';
 export const NATIVE_RESOURCE_RE = new RegExp(`^gsm-(${SLUG})$`);
@@ -25,13 +26,13 @@ export class NativeOrchestrator implements Orchestrator {
 
   private slugOf(ref: string): string {
     const m = NATIVE_RESOURCE_RE.exec(ref);
-    if (!m) throw new Error(`référence du moteur natif invalide : ${ref} (ressource d'un autre moteur ?)`);
+    if (!m) throw new Error(t('invalid native engine reference: {ref} (resource of another engine?)', { ref }));
     return m[1];
   }
 
   private job(ref: string): [string, string] {
     const m = NATIVE_DEPLOYMENT_RE.exec(ref);
-    if (!m) throw new Error(`déploiement du moteur natif invalide : ${ref}`);
+    if (!m) throw new Error(t('invalid native engine deployment: {ref}', { ref }));
     return [m[1], m[2]];
   }
 
@@ -73,7 +74,7 @@ export class NativeOrchestrator implements Orchestrator {
   async status(ref: string) { return this.agent().engineStatus(this.slugOf(ref)); }
   async updateRoutes(ref: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean }) {
     const slug = this.slugOf(ref);
-    if (slug !== environmentSlug) throw new Error(`référence ${ref} d'un autre environnement que ${environmentSlug}`);
+    if (slug !== environmentSlug) throw new Error(t('reference {ref} of another environment than {environmentSlug}', { ref, environmentSlug }));
     return (await this.agent().engineRoutes(slug, domains, middlewares)).applied;
   }
 
@@ -82,21 +83,21 @@ export class NativeOrchestrator implements Orchestrator {
     const agent = this.agent();
     try {
       const i = await agent.engineInfo();
-      const proxy = i.proxyMode === 'gsm' ? `proxy GSM (gsm-proxy) ${i.proxyRunning ? 'actif' : 'arrêté'}`
-        : i.proxyMode === 'coolify' ? `proxy de Coolify (interconnexion) ${i.proxyRunning ? 'actif' : 'arrêté'}` : 'sans proxy';
-      const sim = agent.name === 'fake' ? 'simulation (agent non installé) · ' : '';
+      const proxy = i.proxyMode === 'gsm' ? t('GSM proxy (gsm-proxy) {value}', { value: i.proxyRunning ? 'actif' : 'arrêté' })
+        : i.proxyMode === 'coolify' ? t('Coolify proxy (interconnection) {value}', { value: i.proxyRunning ? 'actif' : 'arrêté' }) : t('no proxy');
+      const sim = agent.name === 'fake' ? t('simulation (agent not installed) ·') : '';
       return { ok: i.proxyMode === 'none' || i.proxyRunning, detail: `${sim}Docker ${i.docker} · ${proxy} · ${i.sites} site(s) en marche` };
     } catch (e) { return { ok: false, detail: (e as Error).message }; }
   }
 
   async createDatabase(spec: { kind: 'redis' | 'postgresql'; name: string; password: string; memoryMb: number; environmentSlug?: string }) {
-    if (!spec.environmentSlug) throw new Error('environnement de la base inconnu');
+    if (!spec.environmentSlug) throw new Error(t('unknown database environment'));
     return this.agent().engineDbCreate(spec.environmentSlug, spec.kind, spec.password, spec.memoryMb);
   }
 
   async removeDatabase(ref: string) {
     const m = NATIVE_DATABASE_RE.exec(ref);
-    if (!m) throw new Error(`base du moteur natif invalide : ${ref}`);
+    if (!m) throw new Error(t('invalid native engine database: {ref}', { ref }));
     await this.agent().engineDbRemove(m[2], m[1] as 'redis' | 'postgresql');
   }
 }

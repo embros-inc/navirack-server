@@ -16,8 +16,9 @@ import { serverTarget } from './certs.js';
 import bcrypt from 'bcryptjs';
 import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 /** Variables written by the platform (database credentials); visible by name, never editable. */
@@ -76,11 +77,11 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const domains = [...new Set(b.domains.map(normalizeDomain))];
     const invalid = domains.filter((d) => !DOMAIN.test(d));
     if (invalid.length) throw new HttpError(422, `Domaine invalide : ${invalid.join(', ')}`);
-    if (!domains.length) throw new HttpError(422, 'Gardez au moins un domaine');
+    if (!domains.length) throw new HttpError(422, t('Keep at least one domain'));
     // A domain belongs to one environment only: otherwise a client could capture another client's traffic.
     const taken = (await db.query(
       `SELECT d AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1 AND d = ANY($2::text[])`, [env.id, domains])).rows.map((r: any) => r.domain);
-    if (taken.length) throw new HttpError(409, `Déjà utilisé par un autre site : ${taken.join(', ')}`);
+    if (taken.length) throw new HttpError(409, t('Already used by another site: {value}', { value: taken.join(', ') }));
     const before: string[] = env.domains;
     await db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [env.id, JSON.stringify(domains)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.domains',
@@ -88,7 +89,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
     // Live first: adding a customer's domain or subdomain must not restart the site (SaaS).
     const live = await applyLive(env, domains, webRulesSchema.parse(env.web_rules ?? {}));
-    const deploymentId = !live && b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Domaines modifiés') : null;
+    const deploymentId = !live && b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Domains changed')) : null;
     return { domains, deploymentId, live };
   });
 
@@ -109,16 +110,16 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     }).parse(req.body);
     const keys = [...Object.keys(b.set), ...b.remove];
     const bad = keys.filter((k) => !VAR_KEY.test(k));
-    if (bad.length) throw new HttpError(422, `Nom invalide : ${bad.join(', ')} (majuscules, chiffres et _ ; commence par une lettre ou _)`);
+    if (bad.length) throw new HttpError(422, t('Invalid name: {value} (capitals, digits and _; starts with a letter or _)', { value: bad.join(', ') }));
     const sys = keys.filter((k) => SYSTEM_VARS.has(k) || RESERVED_PREFIXES.some((p) => k.startsWith(p)));
-    if (sys.length) throw new HttpError(422, `Variable gérée par la plateforme : ${sys.join(', ')}`);
+    if (sys.length) throw new HttpError(422, t('Variable managed by the platform: {value}', { value: sys.join(', ') }));
     const next = { ...(env.env_vars ?? {}), ...b.set };
     for (const k of b.remove) delete next[k];
-    if (Object.keys(next).length > 100) throw new HttpError(422, '100 variables au maximum');
+    if (Object.keys(next).length > 100) throw new HttpError(422, t('100 variables at most'));
     await db.query(`UPDATE environments SET env_vars=$2 WHERE id=$1`, [env.id, JSON.stringify(next)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.variables',
       details: { set: Object.keys(b.set), removed: b.remove } }); // names only, never values
-    const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Variables modifiées') : null;
+    const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Variables changed')) : null;
     return { ok: true, deploymentId };
   });
 
@@ -148,22 +149,22 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     for (const u of body.users) {
       const kept = current.basic_auth.users.find((x) => x.user === u.user);
       if (u.password) {
-        if (u.password.length < 8) throw new HttpError(422, `Mot de passe de ${u.user} : 8 caractères minimum`);
+        if (u.password.length < 8) throw new HttpError(422, t('Password of {user}: 8 characters minimum', { user: u.user }));
         users.push({ user: u.user, hash: await bcrypt.hash(u.password, 10) });
       } else if (kept) users.push(kept);
-      else throw new HttpError(422, `Mot de passe requis pour ${u.user}`);
+      else throw new HttpError(422, t('Password required for {user}', { user: u.user }));
     }
     // Sensitive files have their own endpoint (with the disclaimer): the general form cannot change them.
     const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users },
       sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver });
     if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     const rules = parsed.data;
-    if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, 'Ajoutez au moins un utilisateur pour protéger le site par mot de passe');
+    if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, t('Add at least one user to protect the site with a password'));
     await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.web_rules',
       details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled } });
     const live = await applyLive(env, env.domains ?? [], rules);
-    const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, 'Règles web modifiées') : null;
+    const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Web rules changed')) : null;
     return { rules: publicRules(rules), deploymentId, live };
   });
 
@@ -184,7 +185,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
     const b = z.object({ mode: z.enum(['inherit', 'block', 'allow']), accept_waiver: z.boolean().default(false), redeploy: z.boolean().default(true) }).parse(req.body);
-    if (b.mode === 'allow' && !b.accept_waiver) throw new HttpError(422, 'Acceptez la décharge pour rendre les fichiers sensibles accessibles');
+    if (b.mode === 'allow' && !b.accept_waiver) throw new HttpError(422, t('Accept the waiver to make sensitive files accessible'));
     const current = webRulesSchema.parse(env.web_rules ?? {});
     const waiver = b.mode === 'allow' ? { by: a.id, email: a.email, at: new Date().toISOString(), version: SENSITIVE_WAIVER_VERSION } : null;
     const rules: WebRules = { ...current, sensitive_files: b.mode, sensitive_waiver: waiver };
@@ -203,7 +204,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
     const b = z.object({ minutes: z.number().int().min(5).max(1440).nullable() }).parse(req.body);
-    if (b.minutes && !env.allow_sleep) throw new HttpError(422, 'La mise en veille automatique n\'est pas incluse dans ce forfait');
+    if (b.minutes && !env.allow_sleep) throw new HttpError(422, t('Automatic sleep is not included in this plan'));
     await db.query(`UPDATE environments SET sleep_after_min=$2 WHERE id=$1`, [env.id, b.minutes]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.sleep', details: b });
     return { ok: true };

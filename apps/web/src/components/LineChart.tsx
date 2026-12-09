@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../i18n';
 
 /**
  * Single-series line/area chart in plain SVG (no chart library): own y-axis, recessive grid, 2px line,
@@ -37,7 +38,7 @@ export function LineChart({ title, points, unit, max, reference, referenceLabel,
     <figure className="min-w-0">
       <figcaption className="mb-1 flex items-baseline justify-between gap-2 text-xs">
         <span className="font-medium text-stone-700">{title}</span>
-        <span className="text-stone-500">{last != null ? <>actuel <b className="text-stone-800">{format(last)} {unit}</b>{peak != null && <> · pic {format(peak)} {unit}</>}</> : 'pas encore de mesures'}</span>
+        <span className="text-stone-500">{last != null ? <>actuel <b className="text-stone-800">{format(last)} {unit}</b>{peak != null && <> · pic {format(peak)} {unit}</>}</> : t('no measurements yet')}</span>
       </figcaption>
       <div ref={box} className="relative select-none" onMouseMove={(e) => onMove(e.clientX)} onMouseLeave={() => setHover(null)} onTouchMove={(e) => onMove(e.touches[0].clientX)} onTouchEnd={() => setHover(null)}>
         <svg width={w} height={H} role="img" aria-label={`${title} : ${vals.length} mesures${last != null ? `, actuel ${format(last)} ${unit}, pic ${format(peak!)} ${unit}` : ''}${reference ? `, capacité ${format(reference)} ${unit}` : ''}`}>
@@ -46,7 +47,7 @@ export function LineChart({ title, points, unit, max, reference, referenceLabel,
               <text x={L - 6} y={y(v) + 3} textAnchor="end" className="fill-stone-400 text-[10px] tabular-nums">{format(Math.round(v * 10) / 10)}</text></g>
           ))}
           {reference != null && <g><line x1={L} x2={w - R} y1={y(reference)} y2={y(reference)} stroke="currentColor" className="text-stone-400" strokeDasharray="4 3" strokeWidth={1} />
-            <text x={w - R} y={y(reference) - 4} textAnchor="end" className="fill-stone-500 text-[10px]">{referenceLabel ?? 'capacité'}</text></g>}
+            <text x={w - R} y={y(reference) - 4} textAnchor="end" className="fill-stone-500 text-[10px]">{referenceLabel ?? t('capacity')}</text></g>}
           {area && <path d={area} className="fill-chart/8" />}
           {d && <path d={d} fill="none" stroke="currentColor" className="text-chart" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />}
           {points.length > 1 && <>

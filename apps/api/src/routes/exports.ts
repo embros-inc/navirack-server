@@ -9,8 +9,9 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const MAX_ROWS = 50_000;
 
 // Each kind: columns and the SQL; $1 = client scope (null for the team), $2/$3 = period, $4 = environment.
@@ -20,17 +21,17 @@ export const EXPORTS: Record<string, { label: string; staffOnly?: boolean; time:
   audit: { label: 'Journal d\'audit', time: 'at', sql: `SELECT t.id, t.at, u.email AS actor, iu.email AS impersonator, c.name AS client, t.environment_id, t.action, t.details::text AS details, t.ip
       FROM audit_events t LEFT JOIN users u ON u.id=t.actor_id LEFT JOIN users iu ON iu.id=t.impersonator_id LEFT JOIN clients c ON c.id=t.client_id
      WHERE ${SCOPE('t.client_id')}` },
-  deployments: { label: 'Déploiements', time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.number, t.trigger, u.email AS author, t.git_ref, t.commit_sha, t.commit_message, t.status, t.image_tag, t.started_at, t.finished_at
+  deployments: { label: t('Deploys'), time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.number, t.trigger, u.email AS author, t.git_ref, t.commit_sha, t.commit_message, t.status, t.image_tag, t.started_at, t.finished_at
       FROM deployments t ${ENV_JOIN} LEFT JOIN users u ON u.id=t.author_id WHERE ${SCOPE('s.client_id')}` },
   backups: { label: 'Sauvegardes', time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.kind, t.status, t.size_bytes, t.note, t.retain_until, t.finished_at
       FROM backups t ${ENV_JOIN} WHERE ${SCOPE('s.client_id')}` },
-  operations: { label: 'Opérations', time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.kind, t.status, t.attempts, t.error, t.started_at, t.finished_at
+  operations: { label: t('Operations'), time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.kind, t.status, t.attempts, t.error, t.started_at, t.finished_at
       FROM operations t ${ENV_JOIN} WHERE ${SCOPE('s.client_id')}` },
-  terminal: { label: 'Sessions de terminal', time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, u.email AS user_email, t.status, t.ip, t.opened_at, t.closed_at, t.bytes_in, t.bytes_out, t.close_reason
+  terminal: { label: t('Terminal sessions'), time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, u.email AS user_email, t.status, t.ip, t.opened_at, t.closed_at, t.bytes_in, t.bytes_out, t.close_reason
       FROM terminal_sessions t ${ENV_JOIN} LEFT JOIN users u ON u.id=t.user_id WHERE ${SCOPE('s.client_id')}` },
-  mail: { label: 'E-mails envoyés par les sites', time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.sender, t.first_rcpt, t.recipients, t.size_bytes, t.action, t.reason
+  mail: { label: t('E-mails sent by sites'), time: 'created_at', sql: `SELECT t.id, t.created_at, s.name AS site, e.name AS environment, t.sender, t.first_rcpt, t.recipients, t.size_bytes, t.action, t.reason
       FROM mail_log t ${ENV_JOIN} WHERE ${SCOPE('s.client_id')}` },
-  host_logins: { label: 'Connexions SSH au serveur', staffOnly: true, time: 'at', sql: `SELECT t.id, t.at, t.username, t.ip, t.method, t.new_ip FROM host_logins t
+  host_logins: { label: t('SSH logins to the server'), staffOnly: true, time: 'at', sql: `SELECT t.id, t.at, t.username, t.ip, t.method, t.new_ip FROM host_logins t
      WHERE $1::int IS NULL AND t.at >= $2 AND t.at < $3 AND $4::int IS NULL` },
 };
 
@@ -65,7 +66,7 @@ export function registerExports(app: FastifyInstance, ctx: Ctx) {
     const to = q.to ?? new Date(Date.now() + 60_000), from = q.from ?? new Date(to.getTime() - 90 * 86400_000);
     const sql = def.sql.replace(/\$TIME/g, def.time) + ` ORDER BY t.${def.time} DESC LIMIT ${MAX_ROWS + 1}`;
     const rows = (await db.query(sql, [isStaff(a) ? null : a.clientId, from, to, q.environment_id ?? null])).rows;
-    if (rows.length > MAX_ROWS) throw new HttpError(413, `Plus de ${MAX_ROWS} lignes : réduisez la période`);
+    if (rows.length > MAX_ROWS) throw new HttpError(413, t('Over {MAX_ROWS} lines: shorten the period', { MAX_ROWS }));
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: isStaff(a) ? null : a.clientId, action: 'export.downloaded', details: { kind, format: q.format, rows: rows.length } });
     const name = `gsm-${kind}-${from.toISOString().slice(0, 10)}_${to.toISOString().slice(0, 10)}.${q.format}`;
     reply.header('content-disposition', `attachment; filename="${name}"`).header('cache-control', 'no-store');

@@ -17,6 +17,7 @@ import type { Orchestrator } from './orchestrator.js';
 import { NATIVE_DATABASE_RE, NATIVE_DEPLOYMENT_RE, NATIVE_RESOURCE_RE } from './orchestrator-native.js';
 import { clientNamespace } from './k8s/manifests.js';
 import { K8S_DATABASE_RE, K8S_DEPLOYMENT_RE, K8S_PROJECT_RE, K8S_RESOURCE_RE } from './orchestrator-kubernetes.js';
+import { t } from './lib/i18n.js';
 
 export class IsolationError extends Error {}
 
@@ -28,25 +29,25 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
   const shapes = native ? { resource: NATIVE_RESOURCE_RE, deployment: NATIVE_DEPLOYMENT_RE, database: NATIVE_DATABASE_RE }
     : k8s ? { resource: K8S_RESOURCE_RE, deployment: K8S_DEPLOYMENT_RE, database: K8S_DATABASE_RE } : null;
   const shape = (re: RegExp | undefined, ref: string, what: string) => {
-    if (re && !re.test(String(ref))) throw new IsolationError(`Isolement : ${what} ${ref} n'est pas une ressource du moteur ${native ? 'natif' : 'Kubernetes'} de GSM`);
+    if (re && !re.test(String(ref))) throw new IsolationError(t('Isolation: {what} {ref} is not a resource of the GSM {value} engine', { what, ref, value: native ? 'natif' : 'Kubernetes' }));
   };
   const environment = async (slug: unknown) => {
-    if (shapes && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(`Isolement : l'environnement ${slug} n'existe pas dans GSM`);
+    if (shapes && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(t('Isolation: the environment {slug} does not exist in GSM', { slug: String(slug) }));
   };
   // Kubernetes: the namespace of a call must be the recorded namespace of a client of the panel.
   const namespace = async (ns: unknown) => {
     if (!k8s) return;
-    if (!K8S_PROJECT_RE.test(String(ns)) || !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, String(ns)))) throw new IsolationError(`Isolement : l'espace de noms ${ns} n'appartient pas à GSM`);
+    if (!K8S_PROJECT_RE.test(String(ns)) || !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, String(ns)))) throw new IsolationError(t('Isolation: the namespace {ns} does not belong to GSM', { ns: String(ns) }));
   };
   const resource = async (ref: string, db_ = false) => {
-    shape(db_ ? shapes?.database : shapes?.resource, ref, 'la ressource');
+    shape(db_ ? shapes?.database : shapes?.resource, ref, t('the resource'));
     if (!(await owned(`SELECT 1 FROM environments WHERE orchestrator_ref=$1 UNION ALL SELECT 1 FROM coolify_services WHERE orchestrator_ref=$1 LIMIT 1`, ref))) {
-      throw new IsolationError(`Isolement : la ressource ${ref} n'a pas été créée par GSM, elle n'est pas touchée`);
+      throw new IsolationError(t('Isolation: the resource {ref} was not created by GSM, it is not touched', { ref }));
     }
   };
   const deployment = async (ref: string) => {
-    shape(shapes?.deployment, ref, 'le déploiement');
-    if (!(await owned(`SELECT 1 FROM deployments WHERE orchestrator_ref=$1 LIMIT 1`, ref))) throw new IsolationError(`Isolement : le déploiement ${ref} n'a pas été lancé par GSM`);
+    shape(shapes?.deployment, ref, t('the deploy'));
+    if (!(await owned(`SELECT 1 FROM deployments WHERE orchestrator_ref=$1 LIMIT 1`, ref))) throw new IsolationError(t('Isolation: the deploy {ref} was not started by GSM', { ref }));
   };
   return new Proxy(orch, {
     get(target, prop, receiver) {
@@ -71,9 +72,9 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
           };
         case 'ensureProject':
           return async (slug: string, existing: string | null) => {
-            if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(`Isolement : le projet ${existing} n'appartient pas à GSM`);
+            if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(t('Isolation: the project {existing} does not belong to GSM', { existing }));
             // Kubernetes: a namespace only ever comes from the client's own slug (gsm-<client>), never from elsewhere.
-            if (k8s && existing && K8S_PROJECT_RE.test(existing) && existing !== clientNamespace(slug)) throw new IsolationError(`Isolement : l'espace de noms ${existing} n'est pas celui du client ${slug}`);
+            if (k8s && existing && K8S_PROJECT_RE.test(existing) && existing !== clientNamespace(slug)) throw new IsolationError(t('Isolation: the namespace {existing} is not the one of customer {slug}', { existing, slug }));
             return v.call(target, slug, existing);
           };
         default:

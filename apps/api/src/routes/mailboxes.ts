@@ -11,8 +11,9 @@ import { isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
 import { mergeSpf } from './mail.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 const LOCAL = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
@@ -25,13 +26,13 @@ export function mailRecords(domain: string, selector: string, publicKeyB64: stri
   const host = mailHost();
   const spfExtra = process.env.MAIL_SPF_INCLUDE ? ` ${process.env.MAIL_SPF_INCLUDE}` : '';
   return [
-    { type: 'MX', name: '@', value: `10 ${host}`, purpose: 'Réception des e-mails' },
-    { type: 'TXT', name: '@', value: mergeSpf(existingSpf, `mx${spfExtra}`), purpose: 'SPF : serveurs autorisés à envoyer' },
-    { type: 'TXT', name: `${selector}._domainkey`, value: `v=DKIM1; k=rsa; p=${publicKeyB64}`, purpose: 'DKIM : signature des messages' },
-    { type: 'TXT', name: '_dmarc', value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${domain}`, purpose: 'DMARC : politique en cas d\'échec' },
+    { type: 'MX', name: '@', value: `10 ${host}`, purpose: t('Incoming e-mail') },
+    { type: 'TXT', name: '@', value: mergeSpf(existingSpf, `mx${spfExtra}`), purpose: t('SPF: servers allowed to send') },
+    { type: 'TXT', name: `${selector}._domainkey`, value: `v=DKIM1; k=rsa; p=${publicKeyB64}`, purpose: t('DKIM: message signature') },
+    { type: 'TXT', name: '_dmarc', value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${domain}`, purpose: t('DMARC: policy on failure') },
     { type: 'CNAME', name: 'autoconfig', value: host, purpose: 'Configuration automatique (Thunderbird…)' },
     { type: 'CNAME', name: 'autodiscover', value: host, purpose: 'Configuration automatique (Outlook…)' },
-    { type: 'SRV', name: '_submissions._tcp', value: `0 1 465 ${host}`, purpose: 'Envoi (logiciels de messagerie)' },
+    { type: 'SRV', name: '_submissions._tcp', value: `0 1 465 ${host}`, purpose: t('Sending (mail apps)') },
     { type: 'SRV', name: '_imaps._tcp', value: `0 1 993 ${host}`, purpose: 'Lecture IMAP' },
   ];
 }
@@ -47,7 +48,7 @@ export async function checkMailDomain(domain: string, selector: string, publicKe
   return {
     mx: { ok: mx.some((m) => m.exchange.toLowerCase().replace(/\.$/, '') === host), found: mx.map((m) => `${m.priority} ${m.exchange}`) },
     spf: { ok: spfs.length === 1 && /\bmx\b/.test(spfs[0]), found: spfs, duplicate: spfs.length > 1 },
-    dkim: { ok: dkim.replace(/\s/g, '').includes(publicKeyB64.slice(0, 60)), found: dkim ? 'présent' : null },
+    dkim: { ok: dkim.replace(/\s/g, '').includes(publicKeyB64.slice(0, 60)), found: dkim ? t('present') : null },
     dmarc: { ok: !!dmarc, found: dmarc ?? null },
     spfExisting: spfs[0],
   };
@@ -96,11 +97,11 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     canManage(a, clientId);
     const domain = b.domain.trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN.test(domain)) throw new HttpError(422, 'Domaine invalide');
-    if ((await db.query(`SELECT 1 FROM mail_domains WHERE domain=$1`, [domain])).rows.length) throw new HttpError(409, 'Ce domaine de messagerie existe déjà');
+    if ((await db.query(`SELECT 1 FROM mail_domains WHERE domain=$1`, [domain])).rows.length) throw new HttpError(409, t('This mail domain already exists'));
     // A domain used by another client's site cannot get mailboxes here (it would capture their mail).
     const other = (await db.query(`SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id, jsonb_array_elements_text(e.domains) x
                                     WHERE s.client_id <> $1 AND (x = $2 OR x LIKE '%.' || $2)`, [clientId, domain])).rows.length;
-    if (other) throw new HttpError(409, 'Ce domaine est utilisé par le site d\'un autre client');
+    if (other) throw new HttpError(409, t('This domain is used by another customer\'s site'));
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
     const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -135,7 +136,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const a = me(req);
     const d = await domainFor(a, id.parse((req.params as { id: string }).id));
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
-    if (b.confirm !== d.domain) throw new HttpError(422, `Saisissez « ${d.domain} » pour confirmer`);
+    if (b.confirm !== d.domain) throw new HttpError(422, t('Type “{domain}” to confirm', { domain: d.domain }));
     const boxes = (await db.query(`SELECT address FROM mailboxes WHERE domain_id=$1`, [d.id])).rows.map((r: any) => r.address);
     await db.query(`DELETE FROM mail_domains WHERE id=$1`, [d.id]);
     for (const addr of boxes) await ms().purgeAccount(addr);
@@ -151,7 +152,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     let address: string | null = null;
     if (b.mailbox_id) {
       address = (await db.query(`SELECT address FROM mailboxes WHERE id=$1 AND domain_id=$2`, [b.mailbox_id, d.id])).rows[0]?.address ?? null;
-      if (!address) throw new HttpError(422, 'Boîte inconnue sur ce domaine');
+      if (!address) throw new HttpError(422, t('Unknown mailbox on this domain'));
     }
     await ms().setCatchAll(d.domain, address);
     await db.query(`UPDATE mail_domains SET catch_all=$2 WHERE id=$1`, [d.id, address]);
@@ -161,7 +162,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
 
   // ---------------------------------------------------------------- mailboxes
   const mailboxBody = z.object({
-    local: z.string().trim().toLowerCase().regex(LOCAL, 'Partie avant @ invalide (lettres, chiffres, . _ + -)'),
+    local: z.string().trim().toLowerCase().regex(LOCAL, t('Invalid part before @ (letters, digits, . _ + -)')),
     display_name: z.string().trim().max(120).default(''),
     password: z.string().max(200),
     quota_mb: z.number().int().min(100),
@@ -174,11 +175,11 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = mailboxBody.parse(req.body);
     const plan = await planOfClient(d.client_id);
     const used = Number((await db.query(`SELECT count(*)::int AS n FROM mailboxes m JOIN mail_domains x ON x.id=m.domain_id WHERE x.client_id=$1`, [d.client_id])).rows[0].n);
-    if (used >= plan.mailboxes_max) throw new HttpError(422, `Le forfait permet ${plan.mailboxes_max} boîtes ; elles sont toutes utilisées.`);
-    if (b.quota_mb > plan.mailbox_quota_mb) throw new HttpError(422, `Taille maximale d'une boîte dans ce forfait : ${plan.mailbox_quota_mb} Mo`, { quota_mb: `≤ ${plan.mailbox_quota_mb}` });
+    if (used >= plan.mailboxes_max) throw new HttpError(422, t('The plan allows {mailboxes_max} mailboxes; they are all in use.', { mailboxes_max: plan.mailboxes_max }));
+    if (b.quota_mb > plan.mailbox_quota_mb) throw new HttpError(422, t('Maximum mailbox size in this plan: {mailbox_quota_mb} MB', { mailbox_quota_mb: plan.mailbox_quota_mb }), { quota_mb: `≤ ${plan.mailbox_quota_mb}` });
     assertStrongPassword(b.password);
     const address = `${b.local}@${d.domain}`;
-    if (await addressTaken(address)) throw new HttpError(409, `${address} existe déjà`);
+    if (await addressTaken(address)) throw new HttpError(409, t('{address} already exists', { address }));
     const m = (await db.query(`INSERT INTO mailboxes (domain_id, address, display_name, password_hash, quota_mb) VALUES ($1,$2,$3,$4,$5) RETURNING id, address, display_name, quota_mb, active`,
       [d.id, address, b.display_name, await hashPassword(b.password), b.quota_mb])).rows[0];
     await ms().setQuota(address, b.quota_mb);
@@ -188,7 +189,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
 
   async function mailboxFor(a: Actor, mailboxId: number) {
     const m = (await db.query(`SELECT m.*, d.client_id, d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=$1`, [mailboxId])).rows[0];
-    if (!m) throw notFound('Boîte');
+    if (!m) throw notFound(t('Mailbox'));
     canManage(a, m.client_id);
     return m;
   }
@@ -199,7 +200,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = z.object({ display_name: z.string().trim().max(120).optional(), quota_mb: z.number().int().min(100).optional(), active: z.boolean().optional(), password: z.string().max(200).optional() }).parse(req.body);
     if (b.quota_mb) {
       const plan = await planOfClient(m.client_id);
-      if (b.quota_mb > plan.mailbox_quota_mb) throw new HttpError(422, `Taille maximale d'une boîte dans ce forfait : ${plan.mailbox_quota_mb} Mo`);
+      if (b.quota_mb > plan.mailbox_quota_mb) throw new HttpError(422, t('Maximum mailbox size in this plan: {mailbox_quota_mb} MB', { mailbox_quota_mb: plan.mailbox_quota_mb }));
       await ms().setQuota(m.address, b.quota_mb);
     }
     let hash: string | null = null;
@@ -214,7 +215,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const a = me(req);
     const m = await mailboxFor(a, id.parse((req.params as { id: string }).id));
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
-    if (b.confirm !== m.address) throw new HttpError(422, `Saisissez « ${m.address} » pour confirmer`);
+    if (b.confirm !== m.address) throw new HttpError(422, t('Type “{address}” to confirm', { address: m.address }));
     await db.tx(async (q) => {
       await q.query(`UPDATE mail_aliases SET mailbox_ids = array_remove(mailbox_ids, $1) WHERE $1 = ANY(mailbox_ids)`, [m.id]);
       await q.query(`DELETE FROM mail_aliases WHERE cardinality(mailbox_ids) = 0`);
@@ -233,9 +234,9 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = z.object({ local: z.string().trim().toLowerCase().regex(LOCAL), mailbox_ids: z.array(z.number().int()).min(1).max(100) }).parse(req.body);
     const ids = [...new Set(b.mailbox_ids)];
     const ok = Number((await db.query(`SELECT count(*)::int AS n FROM mailboxes m JOIN mail_domains x ON x.id=m.domain_id WHERE m.id = ANY($1::int[]) AND x.client_id=$2`, [ids, d.client_id])).rows[0].n);
-    if (ok !== ids.length) throw new HttpError(422, 'Destinataires invalides (boîtes de ce client uniquement)');
+    if (ok !== ids.length) throw new HttpError(422, t('Invalid recipients (this customer\'s mailboxes only)'));
     const address = `${b.local}@${d.domain}`;
-    if (await addressTaken(address)) throw new HttpError(409, `${address} existe déjà`);
+    if (await addressTaken(address)) throw new HttpError(409, t('{address} already exists', { address }));
     const r = (await db.query(`INSERT INTO mail_aliases (domain_id, address, mailbox_ids) VALUES ($1,$2,$3) RETURNING id, address, mailbox_ids`, [d.id, address, ids])).rows[0];
     await log(a, d.client_id, 'alias_created', { address, targets: ids.length }, req.ip);
     return r;

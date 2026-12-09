@@ -3,6 +3,7 @@ import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
 import type { WpComponent } from '../agent.js';
 import { envRecipients, queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 // ---------------------------------------------------------------------------
 // Versions
@@ -54,7 +55,7 @@ export function normalizeWordfence(feed: Record<string, any>): Vuln[] {
       const patched = Array.isArray(sw.patched_versions) && sw.patched_versions.length ? [...sw.patched_versions].sort(compareVersions).pop() : null;
       for (const r of Object.values<any>(sw.affected_versions ?? {})) {
         out.push({
-          id: `${v.id ?? key}:${sw.slug}:${r.to_version}`, source: 'wordfence', title: v.title ?? 'Vulnérabilité',
+          id: `${v.id ?? key}:${sw.slug}:${r.to_version}`, source: 'wordfence', title: v.title ?? t('Vulnerability'),
           type: sw.type, slug: sw.slug, affected_from: r.from_version ?? null, affected_to: r.to_version ?? '*',
           to_inclusive: r.to_inclusive !== false, patched_in: patched, cvss: v.cvss?.score ?? null,
           kev: false, unauthenticated,
@@ -145,13 +146,13 @@ export async function notifyFindings(ctx: Ctx) {
 // ---------------------------------------------------------------------------
 export async function fixFinding(ctx: Ctx, findingId: number, by: number | null) {
   const f = (await ctx.db.query(`SELECT f.*, e.slug, e.orchestrator_ref, s.client_id FROM findings f JOIN environments e ON e.id=f.environment_id JOIN sites s ON s.id=e.site_id WHERE f.id=$1`, [findingId])).rows[0];
-  if (!f || !['open', 'fixing'].includes(f.status)) return { ok: false, reason: 'déjà traité' };
-  if (!f.fixed_version) return { ok: false, reason: 'aucun correctif publié : appliquer une protection temporaire (WAF)' };
+  if (!f || !['open', 'fixing'].includes(f.status)) return { ok: false, reason: t('already handled') };
+  if (!f.fixed_version) return { ok: false, reason: t('no fix published: apply a temporary protection (WAF)') };
   const [type, slug] = String(f.component).split(':');
-  if (f.details?.premium) return { ok: false, reason: 'extension premium : mise à jour par archive de licence requise' };
+  if (f.details?.premium) return { ok: false, reason: t('premium plugin: update through a licence archive required') };
   await ctx.db.query(`UPDATE findings SET status='fixing' WHERE id=$1`, [f.id]);
   const backup = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, status) VALUES ($1,'pre-change',$2,$3,'running') RETURNING id`,
-    [f.environment_id, `Avant correctif ${f.component} ${f.fixed_version}`, by])).rows[0];
+    [f.environment_id, t('Before fix {component} {fixed_version}', { component: f.component, fixed_version: f.fixed_version }), by])).rows[0];
   try {
     const snap = await ctx.agent.backup(f.slug, null);
     await ctx.db.query(`UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(), retain_until=now() + interval '14 days' WHERE id=$1`, [backup.id, snap.snapshotRef, snap.sizeBytes]);
@@ -161,7 +162,7 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
       await ctx.agent.restore(f.slug, snap.snapshotRef, null);
       await ctx.db.query(`UPDATE findings SET status='open', details = details || '{"last_fix":"rolled_back"}' WHERE id=$1`, [f.id]);
       await audit(ctx.db, { actorId: by, clientId: f.client_id, environmentId: f.environment_id, action: 'security.fix_rolled_back', details: { finding: f.id, component: f.component } });
-      return { ok: false, reason: 'contrôle de santé échoué : retour à l\'état précédent' };
+      return { ok: false, reason: t('health check failed: back to the previous state') };
     }
     await refreshInventory(ctx, { id: f.environment_id, slug: f.slug });
     await matchFindings(ctx, [f.environment_id]);
@@ -232,7 +233,7 @@ export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; 
   }
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'security.scan_infected', details: result });
   for (const to of await envRecipients(ctx.db, env.client_id)) {
-    await queueMail(ctx.db, to, 'security.alert', { count: 1, summary: `${env.slug} : ${result.detected} fichier(s) suspect(s) — ${result.quarantined} en quarantaine, ${result.repaired} réparé(s), ${result.needsReview} à valider.`, link: `${ctx.cfg.publicUrl}/environments/${env.id}/security` });
+    await queueMail(ctx.db, to, 'security.alert', { count: 1, summary: t('{slug}: {detected} suspicious file(s): {quarantined} quarantined, {repaired} repaired, {needsReview} to approve.', { slug: env.slug, detected: result.detected, quarantined: result.quarantined, repaired: result.repaired, needsReview: result.needsReview }), link: `${ctx.cfg.publicUrl}/environments/${env.id}/security` });
   }
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
   return result;

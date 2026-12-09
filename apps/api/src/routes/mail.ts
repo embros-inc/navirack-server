@@ -15,8 +15,9 @@ import type { Queryable } from '../db/index.js';
 import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
 import { hashPassword, verifyPassword } from '../services/auth.js';
 import { envRecipients, queueMail } from '../services/mail.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 export const gateway = () => ({ host: process.env.MAIL_GATEWAY_HOST ?? 'smtp-relay', port: Number(process.env.MAIL_GATEWAY_PORT ?? 587) });
@@ -66,9 +67,9 @@ export async function checkMailDns(domain: string, resolver: TxtResolver = dnsp)
   return {
     domain,
     spf: spfs.length > 1
-      ? { ok: false, found: spfs.join(' | '), expected: `un seul enregistrement SPF : fusionnez-les en ${mergeSpf(spfs[0], include)}`, duplicate: true }
-      : { ok: !!spf && (!spfInclude || spf.includes(spfInclude)), found: spf ?? null, expected: spf ? `remplacez l'enregistrement SPF existant par : ${mergeSpf(spf, include)}` : mergeSpf(undefined, include) },
-    dkim: { ok: !!dkim, found: dkim ? 'présent' : null, expected: selector ? `${selector}._domainkey : clé publique fournie par le fournisseur d'envoi` : 'sélecteur DKIM non configuré (MAIL_DKIM_SELECTOR)' },
+      ? { ok: false, found: spfs.join(' | '), expected: t('a single SPF record: merge them into {value}', { value: mergeSpf(spfs[0], include) }), duplicate: true }
+      : { ok: !!spf && (!spfInclude || spf.includes(spfInclude)), found: spf ?? null, expected: spf ? t('replace the existing SPF record with: {value}', { value: mergeSpf(spf, include) }) : mergeSpf(undefined, include) },
+    dkim: { ok: !!dkim, found: dkim ? t('present') : null, expected: selector ? t('{selector}._domainkey: public key provided by the sending provider', { selector }) : t('DKIM selector not configured (MAIL_DKIM_SELECTOR)') },
     dmarc: { ok: !!dmarc, found: dmarc ?? null, expected: `_dmarc : v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}` },
   };
 }
@@ -116,24 +117,24 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
       return { action, message: reason ?? 'OK' };
     };
     if (acc.client_status !== 'active') return log('reject', 'Client suspendu');
-    if (acc.status === 'blocked') return log('reject', `Envois bloqués : ${acc.blocked_reason}`);
-    if (acc.mode === 'disabled') return log('reject', 'Envoi désactivé pour cet environnement');
+    if (acc.status === 'blocked') return log('reject', t('Sending blocked: {blocked_reason}', { blocked_reason: acc.blocked_reason }));
+    if (acc.mode === 'disabled') return log('reject', t('Sending turned off for this environment'));
     // Anti-spoofing: the sender must belong to one of the environment's domains.
     const senderDomain = b.sender.split('@')[1]?.toLowerCase() ?? '';
     const domains: string[] = acc.domains;
     if (!domains.some((d) => senderDomain === d || senderDomain.endsWith(`.${d}`) || d.endsWith(`.${senderDomain}`))) {
-      return log('reject', `Expéditeur non autorisé : utilisez une adresse de ${domains.filter((d) => !d.endsWith('.localhost')).join(', ') || 'votre domaine'}`);
+      return log('reject', t('Sender not allowed: use an address of {value}', { value: domains.filter((d) => !d.endsWith('.localhost')).join(', ') || 'votre domaine' }));
     }
     const u = await usage(acc.env_id);
     if (u.day + b.recipients.length > acc.mail_per_day) {
       // Daily quota blown in one go is the classic sign of a compromised site sending spam: block and alert.
-      await db.query(`UPDATE mail_accounts SET status='blocked', blocked_reason=$2, blocked_at=now() WHERE environment_id=$1`, [acc.env_id, `quota journalier dépassé (${acc.mail_per_day})`]);
+      await db.query(`UPDATE mail_accounts SET status='blocked', blocked_reason=$2, blocked_at=now() WHERE environment_id=$1`, [acc.env_id, t('daily quota exceeded ({mail_per_day})', { mail_per_day: acc.mail_per_day })]);
       for (const to of await envRecipients(db, acc.client_id)) await queueMail(db, to, 'mail.blocked', { site: acc.site_name, environment: acc.env_name, limit: acc.mail_per_day });
       await audit(db, { clientId: acc.client_id, environmentId: acc.env_id, action: 'mail.blocked', details: { sentToday: u.day, limit: acc.mail_per_day } });
-      return log('reject', 'Quota journalier dépassé : envois bloqués, contactez le support');
+      return log('reject', t('Daily quota exceeded: sending blocked, contact support'));
     }
-    if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', `Quota horaire atteint (${acc.mail_per_hour}/h) : nouvel essai plus tard`);
-    return log(acc.mode === 'capture' ? 'capture' : 'accept', acc.mode === 'capture' ? 'Capturé (environnement hors production, non délivré)' : null);
+    if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', t('Hourly quota reached ({mail_per_hour}/h): try again later', { mail_per_hour: acc.mail_per_hour }));
+    return log(acc.mode === 'capture' ? 'capture' : 'accept', acc.mode === 'capture' ? t('Captured (non-production environment, not delivered)') : null);
   });
 
   // ---------------------------------------------------------------- panel
@@ -180,6 +181,6 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     await db.query(`UPDATE mail_accounts SET password_hash=$2 WHERE environment_id=$1`, [env.id, await hashPassword(password)]);
     await setMailVars(db, env, acc.username, password);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.password_reset' });
-    return { username: acc.username, password, note: 'Les variables SMTP du site sont mises à jour : redéployez pour appliquer.' };
+    return { username: acc.username, password, note: t('The site\'s SMTP variables are updated: redeploy to apply.') };
   });
 }
