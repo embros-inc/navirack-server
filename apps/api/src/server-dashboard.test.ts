@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('tableau de bord serveur', () => {
-  it('ressources de la machine, état interne du panneau et services reliés ; réservé à l\'équipe', async () => {
+  it('machine resources, internal panel state and linked services; staff only', async () => {
     const r = await admin.call('GET', '/api/server');
     expect(r.status).toBe(200);
     expect(r.body.host.cpus).toBeGreaterThan(0);
@@ -42,16 +42,16 @@ describe('tableau de bord serveur', () => {
     expect(r.body.system).toBeNull();
     expect((await owner.call('GET', '/api/server')).status).toBe(403);
   });
-  it('signale un moteur injoignable', async () => {
+  it('reports an unreachable engine', async () => {
     orch.ping = async () => ({ ok: false, detail: 'HTTP 401' });
     const s = (await admin.call('GET', '/api/server')).body.services[0];
     expect(s).toMatchObject({ ok: false, detail: 'HTTP 401' });
   });
-  it('état du système hôte remonté par l\'agent (mises à jour, redémarrage)', async () => {
+  it('host system state reported by the agent (updates, reboot)', async () => {
     agent.system = { os: 'Ubuntu 24.04', kernel: '6.8', updates: 3, security_updates: 1, reboot_required: true, auto_security_updates: false, checked_at: new Date().toISOString() };
     expect((await admin.call('GET', '/api/server')).body.system).toMatchObject({ os: 'Ubuntu 24.04', security_updates: 1, reboot_required: true });
   });
-  it('intrusions bloquées : liste, déblocage motivé et journalisé, réservé à l\'équipe', async () => {
+  it('blocked intrusions: list, justified and audited unblocking, staff only', async () => {
     expect((await admin.call('GET', '/api/security/intrusions')).body).toMatchObject({ available: false });
     agent.decisions = [{ id: '7', ip: '203.0.113.9', scenario: 'crowdsecurity/ssh-bf', origin: 'crowdsec', until: new Date(Date.now() + 3600_000).toISOString(), events: 5 }];
     const r = (await admin.call('GET', '/api/security/intrusions')).body;

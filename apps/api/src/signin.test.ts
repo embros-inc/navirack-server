@@ -77,7 +77,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('connexion par code e-mail', () => {
-  it('envoie un code par e-mail seulement, et ouvre une session', async () => {
+  it('sends a code by e-mail only, and opens a session', async () => {
     const u = client(() => app);
     expect((await u.call('GET', '/api/auth/methods')).body).toMatchObject({ password: true, emailCode: true, passkey: true, passkeyOrigin: ORIGIN });
     const r = await u.call('POST', '/api/auth/email-code', { email: 'Ama@Atelier.test' });
@@ -104,7 +104,7 @@ describe('connexion par code e-mail', () => {
     expect((ctx.mailer as LogMailer).sent.some((m) => m.text.includes(code))).toBe(true);
   });
 
-  it('invalide le code après 5 essais erronés', async () => {
+  it('invalidates the code after 5 wrong attempts', async () => {
     await forgetThrottle(ctx.db);
     const u = client(() => app, '10.0.0.2');
     await u.call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' });
@@ -116,7 +116,7 @@ describe('connexion par code e-mail', () => {
     expect(r.body.error).toBe('Code invalide ou expiré');
   });
 
-  it('refuse un code expiré (10 minutes)', async () => {
+  it('rejects an expired code (10 minutes)', async () => {
     await forgetThrottle(ctx.db);
     const u = client(() => app, '10.0.0.3');
     await u.call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' });
@@ -125,7 +125,7 @@ describe('connexion par code e-mail', () => {
     expect((await u.call('POST', '/api/auth/email-code/verify', { email: 'ama@atelier.test', code })).status).toBe(401);
   });
 
-  it('limite les envois (60 s par adresse, plafond par IP) et répond pareil pour une adresse inconnue', async () => {
+  it('rate-limits sends (60 s per address, cap per IP) and answers the same for an unknown address', async () => {
     await forgetThrottle(ctx.db);
     const u = client(() => app, '10.0.0.4');
     const known = await u.call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' });
@@ -149,14 +149,14 @@ describe('connexion par code e-mail', () => {
     expect(statuses[11]).toBe(429);
   });
 
-  it("aucun code pour un compte désactivé ou de service", async () => {
+  it("no code for a disabled or service account", async () => {
     await forgetThrottle(ctx.db);
     await ctx.db.query(`INSERT INTO users (email, name, password_hash, role, is_service) VALUES ('svc@gsm.test', 'Module', 'x', 'superadmin', TRUE)`);
     expect((await client(() => app, '10.0.0.5').call('POST', '/api/auth/email-code', { email: 'svc@gsm.test' })).status).toBe(200);
     expect((await ctx.db.query(`SELECT 1 FROM mail_outbox WHERE to_address='svc@gsm.test'`)).rows.length).toBe(0);
   });
 
-  it('demande encore le code TOTP après le code e-mail', async () => {
+  it('still asks for the TOTP code after the e-mail code', async () => {
     await forgetThrottle(ctx.db);
     const setup = await admin.call('POST', '/api/me/2fa/setup');
     expect((await admin.call('POST', '/api/me/2fa/enable', { code: totp(setup.body.secret, currentStep()) })).status).toBe(200);
@@ -175,11 +175,11 @@ describe('connexion par code e-mail', () => {
   });
 });
 
-describe('clés d\'accès', () => {
+describe('passkeys', () => {
   const owner = client(() => app, '10.0.1.1');
   const authr = new SoftAuthenticator();
 
-  it('enregistre plusieurs clés depuis le profil et les liste', async () => {
+  it('registers several keys from the profile and lists them', async () => {
     expect((await owner.login('ama@atelier.test', ownerPassword)).status).toBe(200);
     const opts = await owner.call('POST', '/api/me/passkeys/register/options');
     expect(opts.status).toBe(200);
@@ -206,7 +206,7 @@ describe('clés d\'accès', () => {
     expect((await owner.call('GET', '/api/me/passkeys')).body.length).toBe(1);
   });
 
-  it('se connecte avec une clé seule (identifiants découvrables), sans rejeu', async () => {
+  it('signs in with a key alone (discoverable credentials), without replay', async () => {
     const u = client(() => app, '10.0.1.2');
     const opts = await u.call('POST', '/api/auth/passkey/options');
     expect(opts.body.rpId).toBe(RP_ID);
@@ -230,7 +230,7 @@ describe('clés d\'accès', () => {
     expect((await ctx.db.query(`SELECT 1 FROM audit_events WHERE action='auth.passkey_failed'`)).rows.length).toBeGreaterThan(0);
   });
 
-  it('accepte une clé comme second facteur (mot de passe et code e-mail)', async () => {
+  it('accepts a key as a second factor (password and e-mail code)', async () => {
     const u = client(() => app, '10.0.1.3');
     const first = await u.login('ama@atelier.test', ownerPassword);
     expect(first.status).toBe(401);
@@ -255,7 +255,7 @@ describe('clés d\'accès', () => {
     expect((await w.call('POST', '/api/auth/email-code/verify', { email: 'ama@atelier.test', code, passkey: authr.get(f.body.details.passkeyOptions) })).status).toBe(200);
   });
 
-  it("une session ne peut gérer que ses propres clés ; un jeton d'API jamais", async () => {
+  it("a session can only manage its own keys; an API token never can", async () => {
     const list = await owner.call('GET', '/api/me/passkeys');
     const adminList = await admin.call('GET', '/api/me/passkeys');
     expect((await owner.call('DELETE', `/api/me/passkeys/${adminList.body[0].id}`)).status).toBe(404);
@@ -274,7 +274,7 @@ describe('options de configuration', () => {
   });
   afterAll(async () => { await app2.close(); await ctx2.db.close(); });
 
-  it('AUTH_PASSWORD=off refuse le mot de passe ; une clé d\'accès satisfait la 2FA obligatoire du personnel', async () => {
+  it('AUTH_PASSWORD=off rejects passwords; a passkey satisfies the mandatory staff 2FA', async () => {
     const u = client(() => app2);
     expect((await u.call('GET', '/api/auth/methods')).body.password).toBe(false);
     const r = await u.login('admin@gsm.test', 'admin-password-123');
@@ -295,7 +295,7 @@ describe('options de configuration', () => {
     expect((await u.call('DELETE', `/api/me/passkeys/${pk.id}`)).status).toBe(422);
   });
 
-  it('AUTH_EMAIL_CODE=off refuse les codes', async () => {
+  it('AUTH_EMAIL_CODE=off rejects codes', async () => {
     const { loadConfig } = await import('./lib/core.js');
     expect(loadConfig({ AUTH_EMAIL_CODE: 'off', AUTH_PASSWORD: 'off' } as any)).toMatchObject({ authEmailCode: false, authPassword: false });
     expect(loadConfig({} as any)).toMatchObject({ authEmailCode: true, authPassword: true });

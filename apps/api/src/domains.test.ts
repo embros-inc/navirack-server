@@ -48,14 +48,14 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); delete process.env.DNS_TARGET; });
 
 describe('domaines', () => {
-  it('normalise et vérifie le DNS', async () => {
+  it('normalises and checks DNS', async () => {
     expect(normalizeDomain(' HTTPS://Boutique.Exemple.ci/accueil ')).toBe('boutique.exemple.ci');
     expect((await checkDomain('boutique.exemple.ci', '203.0.113.10', resolver)).status).toBe('ok');
     expect((await checkDomain('ailleurs.exemple.ci', '203.0.113.10', resolver)).status).toBe('mismatch');
     expect((await checkDomain('inconnu.exemple.ci', '203.0.113.10', resolver)).status).toBe('unresolved');
   });
 
-  it('enregistre les domaines, redéploie et indique l\'état DNS', async () => {
+  it('saves the domains, redeploys and reports the DNS state', async () => {
     const r = await a.call('PUT', `/api/environments/${envA}/domains`, { domains: ['Boutique.exemple.ci', 'www.boutique.exemple.ci', 'boutique.exemple.ci'] });
     expect(r.status).toBe(200);
     expect(r.body.domains).toEqual(['boutique.exemple.ci', 'www.boutique.exemple.ci']);
@@ -66,7 +66,7 @@ describe('domaines', () => {
     expect(g.target).toBe('203.0.113.10');
   });
 
-  it('refuse un domaine déjà utilisé par un autre client, les domaines invalides et la liste vide', async () => {
+  it('rejects a domain already used by another client, invalid domains and an empty list', async () => {
     expect((await b.call('PUT', `/api/environments/${envB}/domains`, { domains: ['boutique.exemple.ci'] })).status).toBe(409);
     expect((await b.call('PUT', `/api/environments/${envB}/domains`, { domains: ['pas un domaine'] })).status).toBe(422);
     expect((await b.call('PUT', `/api/environments/${envB}/domains`, { domains: [] })).status).toBe(422);
@@ -75,7 +75,7 @@ describe('domaines', () => {
 });
 
 describe('variables', () => {
-  it('ajoute, modifie, supprime par fusion ; ne renvoie jamais les valeurs ; protège les variables système', async () => {
+  it('adds, edits, deletes by merge; never returns values; protects system variables', async () => {
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { STRIPE_KEY: 'sk_live_secret', APP_ENV: 'production' } })).status).toBe(200);
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { APP_ENV: 'staging' }, remove: [] })).status).toBe(200);
     const list = (await a.call('GET', `/api/environments/${envA}/variables`)).body;
@@ -93,7 +93,7 @@ describe('variables', () => {
     expect(JSON.stringify(audit)).not.toContain('sk_live_secret');
   });
 
-  it('mise en veille selon le forfait', async () => {
+  it('sleep mode according to the plan', async () => {
     expect((await a.call('PUT', `/api/environments/${envA}/sleep`, { minutes: 30 })).status).toBe(200);
     expect((await a.call('PUT', `/api/environments/${envA}/sleep`, { minutes: 2 })).status).toBe(422);
     expect((await a.call('GET', `/api/environments/${envA}`)).body.sleep_after_min).toBe(30);

@@ -37,8 +37,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('transfert d\'un site entre clients', () => {
-  it('refusé tant que la messagerie du domaine appartient à l\'ancien client ; confirmation par le nom', async () => {
+describe('site transfer between clients', () => {
+  it('refused while the domain\'s mail belongs to the former client; confirmation by name', async () => {
     const d = await admin.call('POST', '/api/mail/domains', { client_id: agencyId, domain: 'boutique-ama.ci' });
     expect(d.status).toBe(200);
     expect((await admin.call('POST', `/api/sites/${siteId}/transfer`, { client_id: shopId, confirm: 'non' })).status).toBe(422);
@@ -47,7 +47,7 @@ describe('transfert d\'un site entre clients', () => {
     expect(r.body.error).toContain('boutique-ama.ci');
     await admin.call('DELETE', `/api/mail/domains/${d.body.id}`, { confirm: 'boutique-ama.ci' });
   });
-  it('le site, ses environnements et son historique passent au nouveau client ; l\'ancien n\'y a plus accès', async () => {
+  it('the site, its environments and its history move to the new client; the former one loses access', async () => {
     expect((await agency.call('POST', `/api/sites/${siteId}/transfer`, { client_id: shopId, confirm: 'Boutique en ligne' })).status).toBe(403);
     const r = await admin.call('POST', `/api/sites/${siteId}/transfer`, { client_id: shopId, confirm: 'Boutique en ligne' });
     expect(r.status).toBe(200);

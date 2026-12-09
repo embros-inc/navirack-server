@@ -33,7 +33,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('expressions cron', () => {
-  it('calcule la prochaine exécution', () => {
+  it('computes the next run', () => {
     const t = new Date('2026-11-28T10:07:30Z');
     expect(nextRun('*/15 * * * *', t).toISOString()).toBe('2026-11-28T10:15:00.000Z');
     expect(nextRun('0 3 * * *', t).toISOString()).toBe('2026-11-29T03:00:00.000Z');
@@ -42,7 +42,7 @@ describe('expressions cron', () => {
     expect(nextRun('0 12 * * 7', t).toISOString()).toBe('2026-11-29T12:00:00.000Z'); // 7 = Sunday
     expect(nextRun('0 9 1-7 * 1', t).toISOString()).toBe('2026-11-30T09:00:00.000Z'); // dom OR dow
   });
-  it('refuse les expressions invalides et mesure l\'intervalle minimal', () => {
+  it('rejects invalid expressions and measures the minimum interval', () => {
     expect(() => parseCron('* * *')).toThrow();
     expect(() => parseCron('61 * * * *')).toThrow(/minute/);
     expect(() => parseCron('*/0 * * * *')).toThrow();
@@ -54,9 +54,9 @@ describe('expressions cron', () => {
   });
 });
 
-describe('tâches planifiées', () => {
+describe('cron jobs', () => {
   let jobId: number;
-  it('crée une tâche avec contrôle de la planification', async () => {
+  it('creates a job with schedule checks', async () => {
     expect((await call('POST', `/api/environments/${envId}/cron`, { name: 'Trop', schedule: '* * * * *', command: 'php wp-cron.php' })).status).toBe(422);
     expect((await call('POST', `/api/environments/${envId}/cron`, { name: 'Faux', schedule: 'tous les jours', command: 'x' })).status).toBe(422);
     const r = await call('POST', `/api/environments/${envId}/cron`, { name: 'WP-Cron', schedule: '*/15 * * * *', command: 'php wp-cron.php && echo tok-tres-secret' });
@@ -66,7 +66,7 @@ describe('tâches planifiées', () => {
     jobId = r.body.id;
   });
 
-  it("s'exécute à l'heure prévue via le planificateur, masque les secrets, ne se chevauche pas", async () => {
+  it("runs at the scheduled time through the scheduler, masks secrets, never overlaps", async () => {
     const due = new Date(Date.now() + 16 * 60_000);
     await schedulerTick(ctx, due, { awaitCron: true });
     const runs = (await call('GET', `/api/cron/${jobId}/runs`)).body;
@@ -83,7 +83,7 @@ describe('tâches planifiées', () => {
     await ctx.db.query(`DELETE FROM cron_runs WHERE job_id=$1 AND status='running'`, [jobId]);
   });
 
-  it('saute l\'exécution quand le site est arrêté', async () => {
+  it('skips the run when the site is stopped', async () => {
     await call('POST', `/api/environments/${envId}/actions/stop`);
     for (let i = 0; i < 10 && (await workOnce(ctx)) > 0; i++);
     expect((await call('POST', `/api/cron/${jobId}/run`)).body.status).toBe('skipped');
@@ -91,7 +91,7 @@ describe('tâches planifiées', () => {
     for (let i = 0; i < 10 && (await workOnce(ctx)) > 0; i++);
   });
 
-  it('prévient le propriétaire une seule fois quand une tâche se met à échouer', async () => {
+  it('warns the owner only once when a job starts failing', async () => {
     const r = await call('POST', `/api/environments/${envId}/cron`, { name: 'Export', schedule: '0 2 * * *', command: 'php export.php || exit 1' });
     const before = mailer.sent.length;
     await call('POST', `/api/cron/${r.body.id}/run`);
@@ -103,7 +103,7 @@ describe('tâches planifiées', () => {
     expect(list.find((j: any) => j.name === 'Export').failures).toBe(2);
   });
 
-  it('modifie, désactive, supprime ; journalise', async () => {
+  it('edits, disables, deletes; audited', async () => {
     const u = await call('PUT', `/api/cron/${jobId}`, { name: 'WP-Cron', schedule: '0 * * * *', command: 'php wp-cron.php', enabled: false });
     expect(u.body.enabled).toBe(false);
     expect(u.body.description).toBe('Toutes les heures');

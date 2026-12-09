@@ -347,7 +347,7 @@ export class FakeAgent implements Agent {
     if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error('format d\'archive inconnu (attendu : .tar, .tar.gz ou .zip)');
     const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';
     for (const p of [...v.nodes.keys()].filter((x) => x !== '/').sort((a, b) => b.length - a.length)) v.nodes.delete(p);
-    v.write('/index.php', Buffer.from('<?php // importé'), true);
+    v.write('/index.php', Buffer.from('<?php // imported'), true);
     if (kind !== 'files') {
       v.write('/wp-config.php', Buffer.from(`<?php\ndefine('DB_NAME', '${spec.db?.name ?? ''}');\n$table_prefix = 'bk_';\n`), true);
       v.write('/wp-content/uploads/2026/01/photo.jpg', Buffer.from('jpg'), true);

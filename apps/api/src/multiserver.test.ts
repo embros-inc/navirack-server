@@ -64,7 +64,7 @@ describe('plusieurs serveurs', () => {
   let token = '', serverId = 0, stopRemote: () => void = () => {};
   const remote = new FakeAgent();
 
-  it('le serveur principal existe ; un serveur secondaire reçoit un jeton montré une fois (stocké haché) et la commande pour rejoindre', async () => {
+  it('the main server exists; a secondary server gets a token shown once (stored hashed) and the join command', async () => {
     const list = (await admin.call('GET', '/api/servers')).body;
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ is_local: true, agent_ok: true });
@@ -79,7 +79,7 @@ describe('plusieurs serveurs', () => {
     expect((await admin.call('GET', '/api/servers/engine')).body.map((s: any) => s.linked)).toEqual([false, true]);
   });
 
-  it('sans agent connecté, le serveur secondaire ne reçoit aucun site ; une fois connecté, il prend le site (plus de mémoire libre) et ses appels y vont', async () => {
+  it('without a connected agent, the secondary server gets no site; once connected, it takes the site (more free memory) and its calls go there', async () => {
     const localId = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
     expect((await admin.call('PATCH', `/api/servers/${localId}`, { capacity_memory_mb: 4096 })).status).toBe(200);
     const s1 = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Vitrine', runtime_pack: 'php', mode: 'files' });
@@ -105,7 +105,7 @@ describe('plusieurs serveurs', () => {
     if (st.status === 200) expect((await ctx.db.query(`SELECT server_id FROM environments WHERE id=$1`, [st.body.id ?? st.body.environment?.id])).rows[0]?.server_id ?? serverId).toBe(serverId);
   });
 
-  it('page d\'un serveur : le principal renvoie vers /api/server ; un secondaire donne son état machine et système via son agent', async () => {
+  it('server page: the main one points to /api/server; a secondary one gives its machine and system state through its agent', async () => {
     const localId = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
     const l = await admin.call('GET', `/api/servers/${localId}`);
     expect(l.status).toBe(200);
@@ -129,7 +129,7 @@ describe('plusieurs serveurs', () => {
     expect((await owner.call('GET', `/api/servers/${serverId}`)).status).toBe(403);
   });
 
-  it('serveur en retrait : plus de nouveaux sites ; désactivation refusée tant que des sites y tournent', async () => {
+  it('draining server: no new sites; disabling refused while sites run on it', async () => {
     await admin.call('PATCH', `/api/servers/${serverId}`, { status: 'draining' });
     const s3 = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'php', mode: 'files' });
     expect((await ctx.db.query(`SELECT s.is_local FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.id=$1`, [s3.body.environment.id])).rows[0].is_local).toBe(true);
@@ -137,7 +137,7 @@ describe('plusieurs serveurs', () => {
     expect((await admin.call('DELETE', `/api/servers/${serverId}`)).status).toBe(409);
   });
 
-  it('agent déconnecté : erreur claire au lieu d\'attendre', async () => {
+  it('disconnected agent: clear error instead of waiting', async () => {
     stopRemote();
     const { AgentHub } = await import('./services/agent-hub.js');
     const hub = new AgentHub(10);
@@ -146,8 +146,8 @@ describe('plusieurs serveurs', () => {
   });
 });
 
-describe('isolement vis-à-vis de Coolify', () => {
-  it('toute action sur une ressource ou un projet que GSM n\'a pas créé est refusée', async () => {
+describe('isolation from Coolify', () => {
+  it('any action on a resource or project that GSM did not create is rejected', async () => {
     await expect(ctx.orch.stop('appli-existante-du-client')).rejects.toThrow('Isolement');
     await expect(ctx.orch.remove('appli-existante-du-client')).rejects.toThrow('Isolement');
     await expect(ctx.orch.getDeployment('deploiement-etranger')).rejects.toThrow('Isolement');
@@ -158,8 +158,8 @@ describe('isolement vis-à-vis de Coolify', () => {
   });
 });
 
-describe('bases Coolify pour un site et destinations S3 de Coolify', () => {
-  it('Redis ajouté à un environnement : variable REDIS_URL, redéploiement ; suppression confirmée', async () => {
+describe('Coolify databases for a site and Coolify S3 targets', () => {
+  it('Redis added to an environment: REDIS_URL variable, redeploy; deletion confirmed', async () => {
     const env = (await ctx.db.query(`SELECT id FROM environments WHERE orchestrator_ref IS NOT NULL ORDER BY id LIMIT 1`)).rows[0];
     const r = await owner.call('POST', `/api/environments/${env.id}/services`, { kind: 'redis' });
     expect(r.status).toBe(200);
@@ -173,7 +173,7 @@ describe('bases Coolify pour un site et destinations S3 de Coolify', () => {
     expect((await owner.call('DELETE', `/api/environments/${env.id}/services/${list[0].id}`, { confirm: 'REDIS_URL' })).status).toBe(200);
     expect(orch.databases.size).toBe(0);
   });
-  it('destinations S3 déjà déclarées dans Coolify proposées à l\'équipe (sans clés)', async () => {
+  it('S3 targets already declared in Coolify offered to staff (without keys)', async () => {
     const s = (await admin.call('GET', '/api/backup-targets/engine-storages')).body;
     expect(s[0]).toMatchObject({ name: 'R2 sauvegardes Coolify', bucket: 'coolify-backups' });
     expect(JSON.stringify(s)).not.toMatch(/secret|key/i);

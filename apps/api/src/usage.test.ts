@@ -31,7 +31,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('ressources', () => {
-  it('échantillonne CPU, mémoire et disque avec les limites du forfait', async () => {
+  it('samples CPU, memory and disk with the plan\'s limits', async () => {
     await sampleUsage(ctx, new Date());
     const u = (await call('GET', `/api/environments/${env.id}/usage`)).body;
     expect(u.current.cpu_pct).toBeGreaterThan(0);
@@ -40,7 +40,7 @@ describe('ressources', () => {
     expect((await call('GET', '/api/usage/top')).body[0].site).toBe('Blog');
   });
 
-  it("un site arrêté ne consomme ni CPU ni mémoire (le disque reste)", async () => {
+  it("a stopped site uses no CPU or memory (disk remains)", async () => {
     await call('POST', `/api/environments/${env.id}/actions/stop`); await drain();
     await sampleUsage(ctx, new Date(Date.now() + 5 * 60_000));
     const u = (await call('GET', `/api/environments/${env.id}/usage`)).body;
@@ -49,7 +49,7 @@ describe('ressources', () => {
     expect(u.history).toHaveLength(2);
   });
 
-  it('prévient une fois par jour au-delà de 90 % du disque', async () => {
+  it('warns once a day beyond 90% of disk', async () => {
     agent.diskOverride.set(env.slug, 4800);
     const t = Date.now() + 10 * 60_000;
     await sampleUsage(ctx, new Date(t));

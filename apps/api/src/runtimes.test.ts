@@ -30,8 +30,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('packs Python, Go et Java', () => {
-  it('se chargent avec leurs branches, variantes et préréglages', () => {
+describe('Python, Go and Java packs', () => {
+  it('load with their branches, variants and presets', () => {
     const packs = loadPacks();
     for (const id of ['php', 'node', 'static', 'python', 'go', 'java']) expect(packs.has(id)).toBe(true);
     const py = branchViews(packs.get('python')!, TODAY);
@@ -46,13 +46,13 @@ describe('packs Python, Go et Java', () => {
     expect(Object.keys(packs.get('java')!.variants)).toEqual(['spring-boot', 'jar']);
   });
 
-  it('les préréglages respectent leur propre schéma', () => {
+  it('presets follow their own schema', () => {
     for (const pack of ctx.packs.values() as Iterable<Pack>) {
       for (const [, p] of Object.entries(pack.presets)) expect(() => validateSettings(pack, pro, 'superadmin', p.settings)).not.toThrow();
     }
   });
 
-  it('apparaissent dans GET /api/catalog', async () => {
+  it('show in GET /api/catalog', async () => {
     const r = await call('GET', '/api/catalog');
     expect(r.status).toBe(200);
     const by = Object.fromEntries(r.body.map((p: any) => [p.id, p]));
@@ -69,8 +69,8 @@ describe('packs Python, Go et Java', () => {
   });
 });
 
-describe('Dockerfiles générés', () => {
-  it('Python : image slim de la branche, utilisateur non root, commande sans shell', () => {
+describe('generated Dockerfiles', () => {
+  it('Python: slim image of the branch, non-root user, command without a shell', () => {
     const py = ctx.packs.get('python')!;
     const g = render(py, '3.13', 'gunicorn', { 'python.app_module': 'config.wsgi:application', 'python.workers': 3 });
     expect(g.dockerfile).toContain('FROM python:3.13-slim AS build');
@@ -91,7 +91,7 @@ describe('Dockerfiles générés', () => {
     expect(dj.env.STATIC_ROOT).toBe('/app/staticfiles');
   });
 
-  it('Go : construction golang, exécution Alpine non root', () => {
+  it('Go: golang build, non-root Alpine runtime', () => {
     const go = ctx.packs.get('go')!;
     const a = render(go, '1.25', 'alpine', { 'go.main_package': './cmd/app', 'go.build_flags': '-trimpath -ldflags=-s' });
     expect(a.dockerfile).toContain('FROM golang:1.25-alpine AS build');
@@ -103,7 +103,7 @@ describe('Dockerfiles générés', () => {
     expect(render(go, '1.24', 'alpine', { 'go.cgo': true }).dockerfile).toContain('RUN apk add --no-cache build-base');
   });
 
-  it('Java : JDK Temurin pour construire, JRE pour exécuter, tas en % de la mémoire du forfait', () => {
+  it('Java: Temurin JDK to build, JRE to run, heap as a % of the plan\'s memory', () => {
     const java = ctx.packs.get('java')!;
     const sb = render(java, '21', 'spring-boot', { 'java.heap_percent': 60, 'java.opts': '-Dspring.profiles.active=prod -XX:+UseG1GC' });
     expect(sb.dockerfile).toContain('FROM eclipse-temurin:21-jdk AS build');
@@ -125,8 +125,8 @@ describe('Dockerfiles générés', () => {
   });
 });
 
-describe('paramètres : bornes du forfait et refus des valeurs dangereuses', () => {
-  it('le nombre de workers Python est borné par le processeur et la mémoire du forfait', () => {
+describe('settings: plan bounds and rejection of dangerous values', () => {
+  it('the number of Python workers is bounded by the plan\'s processor and memory', () => {
     const py = ctx.packs.get('python')!;
     expect(planBounds(pro).workers_max).toBe(3);
     expect(planBounds(small).workers_max).toBe(2);
@@ -140,7 +140,7 @@ describe('paramètres : bornes du forfait et refus des valeurs dangereuses', () 
     expect(render(py, '3.13', 'gunicorn', { 'python.workers': 3 }, small).env.WEB_CONCURRENCY).toBe('2');
   });
 
-  it('le tas Java et les ports sont bornés ; le port est réservé au technicien', () => {
+  it('the Java heap and ports are bounded; the port is reserved for technicians', () => {
     const java = ctx.packs.get('java')!;
     expect(() => validateSettings(java, pro, 'client', { 'java.heap_percent': 95 })).toThrow();
     expect(() => validateSettings(java, pro, 'client', { 'java.heap_percent': 10 })).toThrow();
@@ -167,7 +167,7 @@ describe('paramètres : bornes du forfait et refus des valeurs dangereuses', () 
     }
   });
 
-  it('refuse aussi les chemins sortants et options interdites', () => {
+  it('also rejects escaping paths and forbidden options', () => {
     const py = ctx.packs.get('python')!, go = ctx.packs.get('go')!, java = ctx.packs.get('java')!;
     expect(() => validateSettings(py, pro, 'client', { 'python.requirements_file': '../secrets.txt' })).toThrow();
     expect(() => validateSettings(py, pro, 'client', { 'python.requirements_file': '/etc/passwd' })).toThrow();
@@ -177,7 +177,7 @@ describe('paramètres : bornes du forfait et refus des valeurs dangereuses', () 
     expect(() => validateSettings(java, pro, 'client', { 'java.jar_path': 'target/app.war' })).toThrow();
   });
 
-  it('un réglage dangereux déjà enregistré est refusé au rendu (défense en profondeur)', () => {
+  it('a dangerous setting already saved is rejected at render time (defence in depth)', () => {
     const py = ctx.packs.get('python')!;
     expect(() => render(py, '3.13', 'gunicorn', { 'python.start_command': 'gunicorn app:app; curl evil' })).toThrow(/refusé/);
     expect(() => render(ctx.packs.get('go')!, '1.25', 'alpine', { 'go.build_flags': '-x $(id)' })).toThrow(/refusé/);
@@ -186,9 +186,9 @@ describe('paramètres : bornes du forfait et refus des valeurs dangereuses', () 
   });
 });
 
-describe('création de sites', () => {
+describe('site creation', () => {
   let clientId: number;
-  it('crée un site Python FastAPI (variante du préréglage), Go et Java Spring Boot sur le moteur simulé', async () => {
+  it('creates a Python FastAPI site (preset variant), Go and Java Spring Boot on the simulated engine', async () => {
     const plan = (await call('GET', '/api/plans')).body.find((p: any) => p.name === 'Pro');
     const c = await call('POST', '/api/clients', { name: 'Atelier Polyglotte', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@poly.test' } });
     clientId = c.body.client.id;
@@ -216,12 +216,12 @@ describe('création de sites', () => {
     expect(javaSpec.healthcheck?.path).toBe('/actuator/health');
   });
 
-  it('refuse le mode fichiers pour ces packs', async () => {
+  it('rejects files mode for these packs', async () => {
     const r = await call('POST', '/api/sites', { client_id: clientId, name: 'Fichiers Python', runtime_pack: 'python', mode: 'files' });
     expect(r.status).toBe(422);
   });
 
-  it('les bornes du formulaire de paramètres viennent du forfait ; une injection est refusée par l\'API', async () => {
+  it('the settings form bounds come from the plan; an injection is rejected by the API', async () => {
     const env = (await call('GET', '/api/sites')).body.find((s: any) => s.runtime_pack === 'python').environments[0];
     const s = (await call('GET', `/api/environments/${env.id}/settings`)).body;
     const workers = s.settings.find((x: any) => x.key === 'python.workers');

@@ -49,7 +49,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); delete process.env.MAIL_HOSTNAME; });
 
 describe('domaines de messagerie', () => {
-  it('ajoute un domaine : clé DKIM, domaine déclaré au serveur ; refuse le domaine du site d\'un autre client', async () => {
+  it('adds a domain: DKIM key, domain declared to the server; rejects the site domain of another client', async () => {
     const r = await owner.call('POST', '/api/mail/domains', { domain: 'Cabinet-Diallo.ci' });
     expect(r.status).toBe(200);
     domainId = r.body.id;
@@ -60,7 +60,7 @@ describe('domaines de messagerie', () => {
     expect((await other.call('GET', `/api/mail/domains/${domainId}`)).status).toBe(404);
   });
 
-  it('donne les enregistrements DNS et les vérifie (MX, SPF fusionné, DKIM, DMARC)', async () => {
+  it('gives the DNS records and checks them (MX, merged SPF, DKIM, DMARC)', async () => {
     let d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect(d.records.find((r: any) => r.type === 'MX').value).toBe('10 mail.hebergeur.test');
     expect(Object.values(d.dns).filter((x: any) => x?.ok === true)).toHaveLength(0);
@@ -77,8 +77,8 @@ describe('domaines de messagerie', () => {
   });
 });
 
-describe('boîtes, alias, listes', () => {
-  it('crée des boîtes dans les limites du forfait', async () => {
+describe('mailboxes, aliases, lists', () => {
+  it('creates mailboxes within the plan\'s limits', async () => {
     const mk = (local: string, quota = 512) => owner.call('POST', `/api/mail/domains/${domainId}/mailboxes`, { local, display_name: local, password: `mot-de-passe-${local}-42`, quota_mb: quota });
     expect((await mk('trop', 4096)).status).toBe(422);
     expect((await mk('Bad Name')).status).toBe(400 + 22);
@@ -91,14 +91,14 @@ describe('boîtes, alias, listes', () => {
     expect((await mk('quatrieme')).status).toBe(422); // plan: 3 mailboxes
   });
 
-  it('expose au serveur de messagerie exactement le schéma attendu, mot de passe vérifiable', async () => {
+  it('exposes exactly the expected schema to the mail server, verifiable password', async () => {
     const acc = (await ctx.db.query(`SELECT * FROM gsm_mail_accounts WHERE name='ama@cabinet-diallo.ci'`)).rows[0];
     expect(acc).toMatchObject({ name: 'ama@cabinet-diallo.ci', description: 'ama', type: 'individual', active: true });
     expect(acc.secret.startsWith('$argon2')).toBe(true);
     expect(await verify(acc.secret, 'mot-de-passe-ama-42')).toBe(true);
   });
 
-  it('alias simple = adresse supplémentaire ; plusieurs destinataires = liste', async () => {
+  it('single alias = extra address; several recipients = list', async () => {
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'contact', mailbox_ids: [ama.id] })).status).toBe(200);
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'equipe', mailbox_ids: [ama.id, compta.id] })).status).toBe(200);
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'ama', mailbox_ids: [compta.id] })).status).toBe(409);
@@ -108,7 +108,7 @@ describe('boîtes, alias, listes', () => {
     expect((await ctx.db.query(`SELECT type FROM gsm_mail_accounts WHERE name='equipe@cabinet-diallo.ci'`)).rows[0].type).toBe('group');
   });
 
-  it('désactiver une boîte la désactive pour le serveur ; changer mot de passe et quota', async () => {
+  it('disabling a mailbox disables it for the server; change password and quota', async () => {
     await owner.call('PATCH', `/api/mailboxes/${compta.id}`, { active: false });
     expect((await ctx.db.query(`SELECT active FROM gsm_mail_accounts WHERE name='compta@cabinet-diallo.ci'`)).rows[0].active).toBe(false);
     await owner.call('PATCH', `/api/mailboxes/${compta.id}`, { active: true, password: 'nouveau-secret-compta-1', quota_mb: 1024 });
@@ -117,7 +117,7 @@ describe('boîtes, alias, listes', () => {
     expect(ms.quotas.get('compta@cabinet-diallo.ci')).toBe(1024);
   });
 
-  it('adresse attrape-tout, puis suppression d\'une boîte avec confirmation', async () => {
+  it('catch-all address, then mailbox deletion with confirmation', async () => {
     await owner.call('PUT', `/api/mail/domains/${domainId}/catch-all`, { mailbox_id: compta.id });
     expect(ms.domains.get('cabinet-diallo.ci')!.catchAll).toBe('compta@cabinet-diallo.ci');
     expect((await owner.call('DELETE', `/api/mailboxes/${compta.id}`, { confirm: 'compta' })).status).toBe(422);
@@ -128,7 +128,7 @@ describe('boîtes, alias, listes', () => {
     expect(d.aliases.find((x: any) => x.address === 'equipe@cabinet-diallo.ci').targets).toEqual(['ama@cabinet-diallo.ci']);
   });
 
-  it('supprime le domaine entier avec confirmation ; journal', async () => {
+  it('deletes the whole domain with confirmation; audit log', async () => {
     expect((await owner.call('DELETE', `/api/mail/domains/${domainId}`, { confirm: 'oui' })).status).toBe(422);
     const r = await owner.call('DELETE', `/api/mail/domains/${domainId}`, { confirm: 'cabinet-diallo.ci' });
     expect(r.body.deletedMailboxes).toBe(2);

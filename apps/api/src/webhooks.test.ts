@@ -42,7 +42,7 @@ beforeAll(async () => {
 afterAll(async () => { server.close(); await app.close(); await ctx.db.close(); });
 
 describe('webhooks sortants', () => {
-  it('événements filtrés, signés HMAC, réessayés puis livrés', async () => {
+  it('filtered events, HMAC-signed, retried then delivered', async () => {
     const w = await admin.call('POST', '/api/webhooks', { url, events: ['site'] });
     expect(w.status).toBe(200);
     expect(w.body.secret).toMatch(/^whsec_/);
@@ -63,7 +63,7 @@ describe('webhooks sortants', () => {
     expect(JSON.parse(last.body)).toMatchObject({ event: 'site.created', client_id: clientId, details: { name: 'Vitrine' } });
     expect(last.body).not.toContain('"ip"');
   });
-  it('un client ne voit que ses webhooks, ne peut viser une adresse privée ni du http', async () => {
+  it('a client only sees its own webhooks, cannot target a private address or plain http', async () => {
     expect((await owner.call('GET', '/api/webhooks')).body).toEqual([]);
     expect((await owner.call('POST', '/api/webhooks', { url })).status).toBe(422);
     expect((await owner.call('POST', '/api/webhooks', { url: 'https://127.0.0.1/x' })).status).toBe(422);

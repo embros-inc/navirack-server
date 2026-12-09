@@ -30,7 +30,7 @@ afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 
 describe('annonces de service', () => {
-  it('l\'équipe publie, les clients voient le bandeau et reçoivent l\'e-mail si demandé, fin et suppression', async () => {
+  it('staff publish, clients see the banner and get the e-mail if requested, end and deletion', async () => {
     const start = new Date(Date.now() + 3600_000), end = new Date(Date.now() + 7200_000);
     const c = await admin.call('POST', '/api/announcements', { level: 'maintenance', title: 'Mise à jour du serveur', body: 'Coupure de 10 minutes.', starts_at: start, ends_at: end, notify: true });
     expect(c.status).toBe(200);
@@ -47,7 +47,7 @@ describe('annonces de service', () => {
     expect((await admin.call('GET', '/api/announcements')).body[0].ended).toBe(true);
     expect((await admin.call('DELETE', `/api/announcements/${c.body.id}`)).status).toBe(200);
   });
-  it('validation : fin avant début refusée ; annonce lointaine pas encore affichée', async () => {
+  it('validation: end before start rejected; distant announcement not shown yet', async () => {
     expect((await admin.call('POST', '/api/announcements', { level: 'info', title: 'Test', starts_at: new Date(Date.now() + 7200_000), ends_at: new Date(Date.now() + 3600_000) })).status).toBe(422);
     await admin.call('POST', '/api/announcements', { level: 'info', title: 'Dans un mois', starts_at: new Date(Date.now() + 30 * 86400_000) });
     expect((await owner.call('GET', '/api/announcements/active')).body).toHaveLength(0);

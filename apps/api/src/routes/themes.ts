@@ -78,7 +78,7 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
     return { theme: view(row), updated: !!row.updated, warnings: r.warnings };
   });
 
-  // Installation default; « navirack » goes back to the built-in theme.
+  // Installation default; "navirack" goes back to the built-in theme.
   app.post('/api/themes/:slug/default', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const slug = SLUG.parse((req.params as any).slug);

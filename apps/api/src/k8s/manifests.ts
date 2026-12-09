@@ -1,7 +1,7 @@
 /**
  * Pure builders of the Kubernetes objects of the Kubernetes engine (unit-tested without a cluster).
  *
- * Mapping (see README « Kubernetes (support n°2) »):
+ * Mapping (see README "Kubernetes (support no. 2)"):
  *  - one namespace per client, gsm-<client>, labelled gsm.managed=true, with a ResourceQuota, a LimitRange and a
  *    default-deny NetworkPolicy;
  *  - per environment: Deployment, Service, Ingress, PersistentVolumeClaim, Secret (variables) and NetworkPolicies,

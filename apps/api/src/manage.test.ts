@@ -43,8 +43,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('équipe et comptes', () => {
-  it('le dialogue des droits part des droits existants', async () => {
+describe('team and accounts', () => {
+  it('the permissions dialog starts from the existing permissions', async () => {
     await owner.call('PUT', `/api/sites/${siteId}/permissions/${collabId}`, { permissions: ['view', 'files'] });
     const perms = (await owner.call('GET', `/api/clients/${clientId}/permissions`)).body;
     expect(perms).toEqual([{ user_id: collabId, site_id: siteId, permissions: ['view', 'files'] }]);
@@ -56,7 +56,7 @@ describe('équipe et comptes', () => {
     expect((await stranger.call('GET', `/api/clients/${clientId}/permissions`)).status).toBe(404);
   });
 
-  it('réinitialise le mot de passe d\'un membre et coupe ses sessions', async () => {
+  it('resets a member\'s password and ends their sessions', async () => {
     const r = await owner.call('POST', `/api/clients/${clientId}/users/${collabId}/reset-password`);
     expect(r.status).toBe(200);
     expect((await collab.call('GET', '/api/me')).status).toBe(401);
@@ -64,7 +64,7 @@ describe('équipe et comptes', () => {
     expect((await owner.call('POST', `/api/clients/${clientId}/users/${(await owner.call('GET', '/api/me')).body.id}/reset-password`)).status).toBe(422);
   });
 
-  it('change son propre mot de passe : vérifie l\'actuel, garde la session courante, coupe les autres', async () => {
+  it('changes one\'s own password: checks the current one, keeps the current session, ends the others', async () => {
     await owner2.login('ama@imp.test', ownerPw);
     expect((await owner.call('POST', '/api/me/password', { current: 'faux', next: 'nouveau-mot-de-passe-1' })).status).toBe(422);
     expect((await owner.call('POST', '/api/me/password', { current: ownerPw, next: 'court' })).status).toBe(422);
@@ -75,7 +75,7 @@ describe('équipe et comptes', () => {
     expect((await owner.login('ama@imp.test', 'nouveau-mot-de-passe-1')).status).toBe(200);
   });
 
-  it('retire un collaborateur, jamais le dernier propriétaire', async () => {
+  it('removes a collaborator, never the last owner', async () => {
     const meId = (await owner.call('GET', '/api/me')).body.id;
     expect((await owner.call('DELETE', `/api/clients/${clientId}/users/${meId}`)).status).toBe(422);
     expect((await admin.call('DELETE', `/api/clients/${clientId}/users/${meId}`)).status).toBe(422);
@@ -86,7 +86,7 @@ describe('équipe et comptes', () => {
     expect(journal.some((e: any) => e.action === 'user.removed')).toBe(true);
   });
 
-  it('change le forfait seulement si le nombre de sites le permet', async () => {
+  it('changes the plan only if the number of sites allows it', async () => {
     const blog = (await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'static', mode: 'files' })).body;
     expect(blog.site?.id).toBeTruthy();
     const tiny = (await admin.call('POST', '/api/plans', { name: 'Mini', max_sites: 1, cpu_limit: 0.25, memory_mb: 256, disk_mb: 1024, php_memory_max: '128M', backup_retention_days: 3 })).body;
@@ -99,7 +99,7 @@ describe('équipe et comptes', () => {
 });
 
 describe('forfaits', () => {
-  it('modifie un forfait sans passer sous l\'usage réel ; réservé au super-administrateur', async () => {
+  it('edits a plan without going below real usage; super administrator only', async () => {
     const pro = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Business');
     expect(pro.clients).toBeGreaterThanOrEqual(1);
     const body = { name: 'Business', max_sites: 1, cpu_limit: 2, memory_mb: 2048, disk_mb: 51200, php_memory_max: '1G', backup_retention_days: 30, allow_sleep: false, mail_per_hour: 1000, mail_per_day: 5000 };
@@ -114,7 +114,7 @@ describe('forfaits', () => {
 });
 
 describe('noms uniques', () => {
-  it('deux environnements aux noms longs proches ne se télescopent pas (slug, compte SFTP)', async () => {
+  it('two environments with close long names do not collide (slug, SFTP account)', async () => {
     const c = await admin.call('POST', '/api/clients', { name: 'Boulangerie Pâtisserie Kouadio et Fils', plan_id: plans.find((p) => p.name === 'Pro').id, owner: { name: 'Awa', email: 'awa@bpk.test' } });
     const s = await admin.call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Site vitrine principal de la boutique', runtime_pack: 'php', mode: 'files' });
     expect(s.status).toBe(200);
@@ -139,7 +139,7 @@ describe('noms uniques', () => {
 });
 
 describe('copie entre environnements', () => {
-  it('copie la préproduction vers la production : sauvegarde de sécurité, remplacement des URL, confirmation exigée', async () => {
+  it('copies staging to production: safety backup, URL replacement, confirmation required', async () => {
     const pre = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'recette', clone_from: prodId })).body;
     await drain();
     await owner.call('PUT', `/api/environments/${prodId}/domains`, { domains: ['catalogue.exemple.ci'], redeploy: false });
@@ -162,7 +162,7 @@ describe('copie entre environnements', () => {
     await owner.call('DELETE', `/api/environments/${pre.id}`, { confirm: 'recette' });
   });
 
-  it('restaure la destination si le site ne répond plus après la copie', async () => {
+  it('restores the target if the site stops answering after the copy', async () => {
     const pre = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'essai', clone_from: prodId })).body;
     await drain();
     agent.failHealth = true;
@@ -179,7 +179,7 @@ describe('copie entre environnements', () => {
 });
 
 describe('suppression', () => {
-  it('supprime un environnement après une sauvegarde finale, avec confirmation par le nom', async () => {
+  it('deletes an environment after a final backup, confirmed by name', async () => {
     const staging = (await owner.call('POST', `/api/sites/${siteId}/environments`, { name: 'preprod', clone_from: prodId })).body;
     await drain();
     const ref = (await owner.call('GET', `/api/environments/${staging.id}`)).body.orchestrator_ref;
@@ -194,13 +194,13 @@ describe('suppression', () => {
     expect((await owner.call('DELETE', `/api/environments/${prodId}`, { confirm: 'production' })).status).toBe(422);
   });
 
-  it('annule la suppression si la sauvegarde finale échoue', async () => {
+  it('cancels the deletion if the final backup fails', async () => {
     agent.failNextBackup = true;
     expect((await owner.call('DELETE', `/api/sites/${siteId}`, { confirm: 'Catalogue' })).status).toBe(409);
     expect((await owner.call('GET', `/api/sites/${siteId}`)).status).toBe(200);
   });
 
-  it('supprime le site entier ; un autre client ne peut pas', async () => {
+  it('deletes the whole site; another client cannot', async () => {
     expect((await stranger.call('DELETE', `/api/sites/${siteId}`, { confirm: 'Catalogue' })).status).toBe(404);
     const r = await owner.call('DELETE', `/api/sites/${siteId}`, { confirm: 'Catalogue' });
     expect(r.status).toBe(200);

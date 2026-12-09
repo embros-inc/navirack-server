@@ -1,30 +1,30 @@
 #!/bin/sh
-# Installation du gestionnaire de sites mutualisé (GSM) sur tout serveur Linux avec Docker, seul ou à côté de Coolify.
+# Installs the shared hosting manager (GSM) on any Linux server with Docker, alone or next to Coolify.
 #   curl -fsSL <url>/install.sh | sudo sh
 #   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
-#                      [--acme-email moi@exemple.ci]   (Let's Encrypt du proxy GSM ; par défaut l'e-mail de l'administrateur)
-#                      [--no-proxy]   (pas de proxy GSM sur 80/443 : les sites ne sont pas publiés par GSM)
-#                      [--no-builder] (constructions avec le constructeur de Docker, sans le constructeur à faible priorité)
-#                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <jeton d'API Coolify>]   (connecteur Coolify optionnel ;
-#                       par défaut, moteur natif : GSM pilote Docker lui-même, sans Coolify)
-#                      [--with-mail --mail-hostname mail.exemple.ci]   (serveur de messagerie complet, Stalwart)
-#                      [--with-webmail]   (webmail SnappyMail sur webmail.<mail-hostname>, avec --with-mail)
-#                      [--image <registre/image>] [--no-build]   (par défaut, depuis un clone du dépôt : image construite sur le serveur)
-#                      [--no-mariadb] (pas de base MariaDB partagée pour les sites)  [--with-antivirus] (ClamAV sur l'hôte)
-#                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]]   (DNS faisant autorité sur ce serveur)
+#                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the GSM proxy; defaults to the administrator's e-mail)
+#                      [--no-proxy]   (no GSM proxy on 80/443: sites are not published by GSM)
+#                      [--no-builder] (builds with Docker's builder, without the low-priority builder)
+#                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <Coolify API token>]   (optional Coolify connector;
+#                       default is the native engine: GSM drives Docker itself, without Coolify)
+#                      [--with-mail --mail-hostname mail.exemple.ci]   (full mail server, Stalwart)
+#                      [--with-webmail]   (SnappyMail webmail on webmail.<mail-hostname>, with --with-mail)
+#                      [--image <registry/image>] [--no-build]   (default, from a clone of the repository: image built on the server)
+#                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host)
+#                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <public IP>]]   (authoritative DNS on this server)
 #                      [--security-updates]
-#                      [--pro <gsm-pro-x.y.z.tar.gz|dossier> [--licence <fichier>]]   (module Hébergeurs sous licence : revendeurs,
-#                       marque blanche, provisionnement WHMCS ; facultatif, le panneau fonctionne sans)
-#   Serveur secondaire (agent seul, relié au panneau) : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb] [--no-proxy] [--acme-email …]
-#   (mises à jour de sécurité automatiques du système : Debian/Ubuntu, Red Hat)
-# Si des données existent déjà (désinstallation avec conservation), elles sont reprises telles quelles.
+#                      [--pro <gsm-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
+#                       white label, WHMCS provisioning; optional, the panel works without it)
+#   Secondary server (agent only, joined to the panel): GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb] [--no-proxy] [--acme-email …]
+#   (automatic security updates of the system: Debian/Ubuntu, Red Hat)
+# Existing data (uninstalled with keep) is reused as is.
 set -eu
 
 GSM_HOME=${GSM_HOME:-/opt/gsm}
 GSM_DATA=${GSM_DATA:-/var/lib/gsm}
 GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
-GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [à définir] image publiée par la CI du dépôt
-GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [à définir]
+GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [to be defined] image published by the repository's CI
+GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [to be defined]
 VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
@@ -84,7 +84,7 @@ if [ -z "$ENGINE" ] && [ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ]; then
 fi
 ENGINE=${ENGINE:-native}
 
-# ------------------------------------------------------------------ source : dépôt cloné → image construite ici
+# ------------------------------------------------------------------ source: cloned repository → image built here
 SRC_DIR=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || echo /nonexistent)
 BUILD=0
 if [ "${IMAGE_SET:-0}" != 1 ] && [ "${NO_BUILD:-0}" != 1 ] && [ -f "$SRC_DIR/Dockerfile" ] && [ -f "$SRC_DIR/apps/api/package.json" ]; then
@@ -95,7 +95,7 @@ if [ "${IMAGE_SET:-0}" != 1 ] && [ "${NO_BUILD:-0}" != 1 ] && [ -f "$SRC_DIR/Doc
   fi
 fi
 
-# ------------------------------------------------------------------ système
+# ------------------------------------------------------------------ system
 ETC=${GSM_ETC:-/etc}
 OS_ID=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID:-inconnu}") || echo inconnu)
 OS_LIKE=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID_LIKE:-}") || true)
@@ -127,7 +127,7 @@ enable_security_updates() {
   esac
 }
 
-# ------------------------------------------------------------------ prérequis
+# ------------------------------------------------------------------ prerequisites
 [ "$(id -u)" = 0 ] || [ "${GSM_TEST:-0}" = 1 ] || die "lancez l'installation en root (sudo)."
 if ! command -v docker >/dev/null 2>&1; then
   [ "$INSTALL_DOCKER" = 1 ] || die "Docker est requis. Relancez avec --install-docker pour l'installer (script officiel get.docker.com)."
@@ -162,7 +162,7 @@ port_busy() {
   hex=$(printf '%04X' "$1"); cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }'
 }
 
-# ------------------------------------------------------------------ moteur natif : réseau des sites, proxy GSM, constructeur
+# ------------------------------------------------------------------ native engine: sites network, GSM proxy, builder
 # Proxy choice, per server (recorded in install.json and agent.env):
 #   gsm     : 80/443 free → GSM's own Traefik (gsm-proxy, Let's Encrypt HTTP-01) routes the gsm.managed=true containers;
 #   coolify : Coolify's proxy already owns 80/443 → gsm-proxy is not started, the sites also join the "coolify"
@@ -188,7 +188,7 @@ ensure_edge_network() {
   docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label gsm.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
 }
 # Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
-# file provider for the shared middlewares (gsm-waf@file, written by « gsm waf-setup ») and the panel's route.
+# file provider for the shared middlewares (gsm-waf@file, written by "gsm waf-setup") and the panel's route.
 write_proxy_config() {
   mkdir -p "$GSM_DATA/proxy/dynamic" "$GSM_DATA/proxy/acme" "$GSM_DATA/proxy/plugins"
   chmod 700 "$GSM_DATA/proxy/acme"
@@ -286,7 +286,7 @@ http:
 EOT
 }
 # gsm-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
-# The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by « gsm proxy start|restart » and « gsm waf-setup ».
+# The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by "gsm proxy start|restart" and "gsm waf-setup".
 start_proxy() {
   write_proxy_config
   cat > "$GSM_DATA/proxy/run.sh" <<EOR
@@ -341,7 +341,7 @@ setup_native_engine() {
   return 0
 }
 
-# ------------------------------------------------------------------ serveur secondaire : agent seul, relié au panneau
+# ------------------------------------------------------------------ secondary server: agent only, joined to the panel
 # The agent calls the panel (outbound HTTPS only, nothing to open here). The token comes from the
 # environment or a hidden prompt, never from the command line, and is only written to agent.env (600).
 if [ -n "$JOIN_URL" ]; then
@@ -464,7 +464,7 @@ if [ "$WITH_WEBMAIL" = 1 ]; then
   [ "$WITH_MAIL" = 1 ] || die "--with-webmail demande --with-mail."
 fi
 
-# ------------------------------------------------------------------ fichiers du programme
+# ------------------------------------------------------------------ program files
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
@@ -476,8 +476,8 @@ install -m 755 "$GSM_HOME/gsm" "$GSM_BIN"
 # Terminal tool images are built from tools/ (gsm tools-build).
 [ -d "$here/../tools" ] && { rm -rf "$GSM_HOME/tools"; cp -r "$here/../tools" "$GSM_HOME/tools"; }
 
-# ------------------------------------------------------------------ module Hébergeurs (facultatif, sous licence)
-# Unpacked on the host, owned by root and read-only for the panel (stack.pro.yml). Same code as « gsm pro install ».
+# ------------------------------------------------------------------ hosting providers module (optional, licensed)
+# Unpacked on the host, owned by root and read-only for the panel (stack.pro.yml). Same code as "gsm pro install".
 install_pro() { # install_pro <tarball|dir> <dest>
   src=$1 dest=$2 tmp="$2.new"
   rm -rf "$tmp"; mkdir -p "$tmp"
@@ -505,14 +505,14 @@ elif [ -f "$GSM_PRO_HOST_DIR/package.json" ]; then
 fi
 [ -z "$LICENCE_FILE" ] || [ -r "$LICENCE_FILE" ] || die "fichier de licence illisible : $LICENCE_FILE"
 
-# ------------------------------------------------------------------ secrets (créés une fois, conservés pour toujours)
+# ------------------------------------------------------------------ secrets (created once, kept forever)
 if [ -f "$GSM_DATA/secrets.env" ]; then
   ok "Données existantes trouvées dans $GSM_DATA : reprise (mêmes secrets, mêmes comptes, même configuration)."
 else
   [ "$EXISTING" = 1 ] && die "$GSM_DATA/install.json existe mais secrets.env manque : les données chiffrées seraient illisibles. Restaurez secrets.env."
   umask 077
   cat > "$GSM_DATA/secrets.env" <<EOF
-# Ne jamais modifier ni perdre : sans APP_KEY, les mots de passe stockés deviennent illisibles.
+# Never change or lose: without APP_KEY, stored passwords become unreadable.
 APP_KEY=$(rand 48)
 HOOK_SECRET=$(rand 40)
 POSTGRES_PASSWORD=$(rand 32)
@@ -551,7 +551,7 @@ EOF
 for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD PDNS_API_KEY STALWART_MASTER_PASSWORD; do   # added by later versions
   grep -q "^$k=" "$GSM_DATA/secrets.env" || echo "$k=$(rand 40)" >> "$GSM_DATA/secrets.env"
 done
-# Settings of the panel itself; edit then « gsm restart ». Not overwritten by updates.
+# Settings of the panel itself; edit then "gsm restart". Not overwritten by updates.
 [ -f "$GSM_HOME/gsm.env" ] || cat > "$GSM_HOME/gsm.env" <<EOF
 PUBLIC_URL=$PUBLIC_URL
 ORCHESTRATOR=$ENGINE
@@ -571,7 +571,7 @@ if [ "$WITH_MAIL" = 1 ]; then
   if [ "$WITH_WEBMAIL" = 1 ] && ! grep -q '^MAIL_WEBMAIL_URL=' "$GSM_HOME/gsm.env"; then echo "MAIL_WEBMAIL_URL=https://webmail.$MAIL_HOSTNAME" >> "$GSM_HOME/gsm.env"; fi
 fi
 
-# ------------------------------------------------------------------ démarrage
+# ------------------------------------------------------------------ start
 export GSM_HOME GSM_BIN
 if [ "$BUILD" = 1 ]; then
   say "Construction de l'image depuis les sources ($SRC_DIR, version $VERSION) : quelques minutes la première fois…"
@@ -669,7 +669,7 @@ ok "Panneau en ligne : $health"
 if [ "$PROXY_MODE" = gsm ]; then write_panel_route "$DOMAIN"; write_webmail_route; start_proxy; fi
 if [ "$WITH_WEBMAIL" = 1 ] && [ "$PROXY_MODE" = none ]; then warn "Webmail : aucun proxy géré ; publiez 127.0.0.1:${WEBMAIL_PORT:-8092} avec votre propre proxy (webmail.$MAIL_HOSTNAME)."; fi
 
-# ------------------------------------------------------------------ messagerie : rôle en lecture seule pour Stalwart
+# ------------------------------------------------------------------ mail: read-only role for Stalwart
 if [ "$WITH_MAIL" = 1 ]; then
   mkdir -p "$GSM_DATA/stalwart"
   ro=$(sed -n 's/^MAIL_RO_PASSWORD=//p' "$GSM_DATA/secrets.env")
@@ -678,7 +678,7 @@ if [ "$WITH_MAIL" = 1 ]; then
   ok "Messagerie : rôle gsm_mail_ro créé (lecture des boîtes uniquement)."
 fi
 
-# ------------------------------------------------------------------ premier administrateur (première installation seulement)
+# ------------------------------------------------------------------ first administrator (first install only)
 ADMIN_PASSWORD=
 if [ "$EXISTING" = 0 ]; then
   if [ -z "$ADMIN_EMAIL" ]; then

@@ -27,8 +27,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('monitoring du serveur', () => {
-  it('mesure réelle de l\'hôte (processeur, mémoire, disque)', async () => {
+describe('server monitoring', () => {
+  it('real host measurement (processor, memory, disk)', async () => {
     cpuPercent();
     for (let i = 0; i < 2e6; i++) Math.sqrt(i);
     const s = await readHost();
@@ -37,7 +37,7 @@ describe('monitoring du serveur', () => {
     expect(s.cpu_pct).toBeLessThanOrEqual(100);
     expect(s.panel_rss_mb).toBeGreaterThan(10);
   });
-  it('historique : détail à la minute, moyennes et pics par heure, purge', async () => {
+  it('history: per-minute detail, hourly averages and peaks, purge', async () => {
     const now = new Date();
     const base = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()) - 2 * 3600_000;
     for (let m = 0; m < 120; m += 5) await recordSample(ctx, new Date(base + m * 60_000), sample({ cpu_pct: m < 60 ? 10 : 50, mem_used_mb: 1000 + m }));
@@ -50,14 +50,14 @@ describe('monitoring du serveur', () => {
     expect(day.body.points.length).toBeGreaterThan(10);
     expect((await call('GET', '/api/server/metrics?range=7d')).body.points.length).toBeGreaterThanOrEqual(2);
   });
-  it('alertes : processeur saturé, disque plein, une seule fois par 6 heures', async () => {
+  it('alerts: saturated processor, full disk, only once every 6 hours', async () => {
     const now = new Date();
     for (let m = 9; m >= 0; m--) await recordSample(ctx, new Date(Math.floor((now.getTime() - m * 60_000) / 60_000) * 60_000), sample({ cpu_pct: 97, disk_used_gb: 75 }));
     expect((await resourceAlerts(ctx, now)).sort()).toEqual(['cpu', 'disk']);
     expect(await resourceAlerts(ctx, new Date(now.getTime() + 60_000))).toEqual([]);
     expect(await mails('server.alert')).toBe(2);
   });
-  it('SSH : compteurs par adresse et par jour, connexions gardées, alerte sur une nouvelle adresse', async () => {
+  it('SSH: counters per address and per day, logins kept, alert on a new address', async () => {
     const t = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
     agent.authEvents = [
       { at: t(30), kind: 'success', user: 'deploy', ip: '41.202.219.10', method: 'publickey' },
@@ -76,7 +76,7 @@ describe('monitoring du serveur', () => {
     expect(r.logins.map((l: any) => [l.ip, l.new_ip])).toEqual([['102.67.1.9', true], ['41.202.219.10', false]]);
     expect(r.perDay.at(-1).failures).toBe(40);
   });
-  it('archives quotidiennes compressées, une fois par jour, supprimées après la durée de conservation', async () => {
+  it('daily compressed archives, once a day, deleted after the retention period', async () => {
     const now = new Date();
     expect(await archiveYesterday(ctx, now)).toHaveLength(2);
     expect(await archiveYesterday(ctx, now)).toHaveLength(0);

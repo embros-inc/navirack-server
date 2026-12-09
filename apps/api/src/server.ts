@@ -191,7 +191,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServices(app, ctx);
   registerExports(app, ctx);
   registerMcp(app, ctx);
-  // Private modules (e.g. "Hébergeurs"): loaded only when present and licensed; the core works the same without.
+  // Private modules (e.g. hosting providers): loaded only when present and licensed; the core works the same without.
   ctx.extensions = await setupExtensions(app, ctx, opts.extensions);
   await applyCatalogOverrides(ctx);
 

@@ -33,7 +33,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('serveur MCP', () => {
-  it('jeton obligatoire ; initialisation ; outils d\'action absents pour un jeton en lecture seule', async () => {
+  it('token required; initialisation; action tools absent for a read-only token', async () => {
     expect((await app.inject({ method: 'POST', url: '/api/mcp', payload: { jsonrpc: '2.0', id: 1, method: 'initialize' } })).statusCode).toBe(401);
     const i = await rpc(rw, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
     expect(i.body.result.serverInfo.name).toBe('gsm');
@@ -44,7 +44,7 @@ describe('serveur MCP', () => {
     expect(readOnly).toContain('list_sites');
     expect(readOnly).not.toContain('deploy');
   });
-  it('les outils passent par l\'API avec les droits du jeton, et sont journalisés', async () => {
+  it('tools go through the API with the token\'s permissions, and are audited', async () => {
     const sites = await rpc(ro, 'tools/call', { name: 'list_sites', arguments: {} });
     expect(sites.body.result.isError).toBe(false);
     expect(sites.body.result.content[0].text).toContain('Vitrine');

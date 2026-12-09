@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('notifications', () => {
-  it("chaque e-mail destiné à un utilisateur apparaît aussi dans le panneau ; pas les invitations", async () => {
+  it("every e-mail sent to a user also shows in the panel; not invitations", async () => {
     await queueMail(ctx.db, 'ama@atelier.test', 'backup.failed', { env: 'boutique-production', error: 'disque plein' });
     const n = (await owner.call('GET', '/api/notifications')).body;
     expect(n.unread).toBe(1);
@@ -43,7 +43,7 @@ describe('notifications', () => {
     expect((await owner.call('GET', '/api/notifications')).body.unread).toBe(0);
   });
 
-  it("désactiver une famille coupe l'e-mail mais garde la notification ; sécurité et compte non désactivables", async () => {
+  it("disabling a family stops the e-mail but keeps the notification; security and account cannot be disabled", async () => {
     const prefs = (await owner.call('GET', '/api/me/notification-prefs')).body;
     expect(prefs.find((p: any) => p.family === 'security')).toMatchObject({ locked: true, email: true });
     expect((await owner.call('PUT', '/api/me/notification-prefs', { family: 'security', email: false })).status).toBe(422);

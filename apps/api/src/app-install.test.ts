@@ -27,8 +27,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('installation d\'application en un clic', () => {
-  it('WordPress : mot de passe montré une fois, installé après le premier déploiement avec la base du site, jamais conservé en clair', async () => {
+describe('one-click app install', () => {
+  it('WordPress: password shown once, installed after the first deployment with the site\'s database, never kept in clear', async () => {
     const r = await call('POST', '/api/sites', { client_id: clientId, name: 'Vitrine', runtime_pack: 'php', mode: 'files', app: wp });
     expect(r.status).toBe(200);
     expect(r.body.app).toMatchObject({ kind: 'wordpress', admin_user: 'awa.k' });
@@ -49,7 +49,7 @@ describe('installation d\'application en un clic', () => {
     expect(env.wordpress).toBe(true);
     expect((await call('GET', `/api/audit?action=app.installed`)).status).toBe(200);
   });
-  it('refus : identifiant « admin », technologie non PHP, mode Git', async () => {
+  it('rejected: "admin" login, non-PHP stack, Git mode', async () => {
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Deux', runtime_pack: 'php', mode: 'files', app: { ...wp, admin_user: 'Admin' } })).status).toBe(422);
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Deux bis', runtime_pack: 'php', mode: 'files', app: { ...wp, admin_user: 'Administrator' } })).status).toBe(422);
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Trois', runtime_pack: 'node', mode: 'files', app: wp })).status).toBe(422);
