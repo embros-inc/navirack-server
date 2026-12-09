@@ -36,8 +36,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('restauration d\'un seul fichier ou dossier', () => {
-  it('parcourir une sauvegarde, dossier par dossier ; refusé à un autre client', async () => {
+describe('restoring a single file or directory', () => {
+  it('browse a backup, directory by directory; denied to another client', async () => {
     const root = await owner.call('GET', `/api/backups/${backupId}/files?path=/`);
     expect(root.status).toBe(200);
     expect(root.body.entries.map((e: any) => e.name)).toContain('wp-content');
@@ -45,7 +45,7 @@ describe('restauration d\'un seul fichier ou dossier', () => {
     expect((await owner.call('GET', `/api/backups/${backupId}/files?path=/../etc`)).status).toBe(422);
     expect((await other.call('GET', `/api/backups/${backupId}/files?path=/`)).status).toBe(404);
   });
-  it('restaurer un fichier : sauvegarde de l\'état actuel d\'abord, puis ce chemin seulement ; la racine est refusée', async () => {
+  it('restore a file: backup of the current state first, then that path only; the root is rejected', async () => {
     expect((await owner.call('POST', `/api/backups/${backupId}/restore-path`, { path: '/' })).status).toBe(422);
     const r = await owner.call('POST', `/api/backups/${backupId}/restore-path`, { path: '/wp-config.php' });
     expect(r.status).toBe(200);

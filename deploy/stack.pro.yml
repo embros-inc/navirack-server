@@ -1,7 +1,7 @@
-# Overlay of the private "Hébergeurs" module (added by « install.sh --pro » or « gsm pro install »).
+# Overlay of the private hosting providers module (added by "install.sh --pro" or "gsm pro install").
 # The module (a built tarball, never part of this repository) is unpacked on the host in GSM_PRO_HOST_DIR
 # (default /opt/gsm-pro, owned by root) and mounted READ-ONLY in the panel; the panel loads it only with a valid
-# licence (« gsm licence install <fichier> »). Without this overlay the panel runs the free core only.
+# licence ("gsm licence install <file>"). Without this overlay the panel runs the free core only.
 services:
   gsm:
     volumes:

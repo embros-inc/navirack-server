@@ -35,7 +35,7 @@ const bearer = async (token: string, method: string, url: string, payload?: unkn
 };
 
 describe('jetons d\'API', () => {
-  it('création (montré une fois, haché), lecture seule respectée, révocation immédiate', async () => {
+  it('creation (shown once, hashed), read-only enforced, immediate revocation', async () => {
     const c = await owner.call('POST', '/api/me/tokens', { name: 'Script de suivi' });
     expect(c.status).toBe(200);
     expect(c.body.token).toMatch(/^gsm_/);
@@ -55,7 +55,7 @@ describe('jetons d\'API', () => {
     await owner.call('DELETE', `/api/me/tokens/${c.body.id}`);
     expect((await bearer(c.body.token, 'GET', '/api/sites')).status).toBe(401);
   });
-  it('un jeton ne gère jamais le compte et reste limité aux droits de son propriétaire', async () => {
+  it('a token never manages the account and stays limited to its owner\'s permissions', async () => {
     const t = (await owner.call('POST', '/api/me/tokens', { name: 'Déploiement CI', read_only: false, expires_days: 30 })).body.token;
     expect((await bearer(t, 'POST', '/api/me/tokens', { name: 'autre' })).status).toBe(403);
     expect((await bearer(t, 'POST', '/api/me/password', { current: 'x', password: 'y' })).status).toBe(403);
@@ -64,7 +64,7 @@ describe('jetons d\'API', () => {
     expect((await bearer(t, 'GET', '/api/clients')).status).toBe(403);
     expect((await bearer('gsm_inconnu', 'GET', '/api/sites')).status).toBe(401);
   });
-  it('un jeton expiré est refusé ; validation des entrées', async () => {
+  it('an expired token is rejected; input validation', async () => {
     const c = (await admin.call('POST', '/api/me/tokens', { name: 'Ancien', expires_days: 30 })).body;
     await ctx.db.query(`UPDATE api_tokens SET expires_at = now() - interval '1 minute' WHERE id=$1`, [c.id]);
     expect((await bearer(c.token, 'GET', '/api/sites')).status).toBe(401);

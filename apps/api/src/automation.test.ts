@@ -28,7 +28,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('TOTP', () => {
-  it('respecte le vecteur de test RFC 6238 et refuse le rejeu', () => {
+  it('follows the RFC 6238 test vector and rejects replays', () => {
     const secret = base32Encode(Buffer.from('12345678901234567890'));
     expect(totp(secret, Math.floor(59 / 30))).toBe('287082');
     expect(totp(secret, Math.floor(1111111109 / 30))).toBe('081804');
@@ -40,7 +40,7 @@ describe('TOTP', () => {
     expect(verifyTotp(secret, '000000', now)).toBeNull();
   });
 
-  it("le personnel doit activer la double authentification avant d'utiliser le panneau", async () => {
+  it("staff must enable two-factor authentication before using the panel", async () => {
     expect((await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' })).status).toBe(200);
     expect((await call('GET', '/api/me')).body.require2fa).toBe(true);
     const blocked = await call('GET', '/api/clients');
@@ -61,7 +61,7 @@ describe('TOTP', () => {
 });
 
 describe('webhooks Git', () => {
-  it('prépare un site Node en mode Git', async () => {
+  it('prepares a Node site in Git mode', async () => {
     const plan = (await call('GET', '/api/plans')).body[1];
     const c = await call('POST', '/api/clients', { name: 'Startup Abidjan', plan_id: plan.id, owner: { name: 'Kofi', email: 'kofi@startup.test' } });
     const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'API', runtime_pack: 'node', mode: 'git', git_repo: 'https://github.com/example/api.git', git_branch: 'main' });
@@ -71,7 +71,7 @@ describe('webhooks Git', () => {
     await drain();
   });
 
-  it('un push signé sur la branche suivie déclenche un déploiement avec le commit', async () => {
+  it('a signed push on the tracked branch triggers a deployment with the commit', async () => {
     const wh = (await call('GET', `/api/environments/${envId}/webhook`)).body;
     expect(wh.url).toBe(`https://panel.test/hooks/git/${envSlug}`);
     const payload = JSON.stringify({ ref: 'refs/heads/main', after: 'abc1234def5678', head_commit: { message: 'Fix checkout\n\ndetails', author: { name: 'Kofi' } } });
@@ -87,7 +87,7 @@ describe('webhooks Git', () => {
     expect(deps[0]).toMatchObject({ trigger: 'push', commit_sha: 'abc1234def5678', commit_message: 'Fix checkout', status: 'succeeded' });
   });
 
-  it('reconnaît GitLab et Gitea', () => {
+  it('recognises GitLab and Gitea', () => {
     const body = Buffer.from(JSON.stringify({ ref: 'refs/heads/main', checkout_sha: 'c0ffee', commits: [{ message: 'msg', author: { name: 'A' } }] }));
     expect(parsePush({ 'x-gitlab-event': 'Push Hook', 'x-gitlab-token': 's3cret' }, body, 's3cret')).toMatchObject({ provider: 'gitlab', branch: 'main', sha: 'c0ffee' });
     expect(parsePush({ 'x-gitlab-event': 'Push Hook', 'x-gitlab-token': 'nope' }, body, 's3cret')).toBeNull();
@@ -97,7 +97,7 @@ describe('webhooks Git', () => {
 });
 
 describe('planificateur', () => {
-  it('sauvegarde quotidienne à l\'heure prévue, une seule fois', async () => {
+  it('daily backup at the scheduled hour, only once', async () => {
     const at = new Date('2026-11-29T02:10:00Z');
     expect(await schedulerTick(ctx, at, { fetcher: async () => ({ result: { releases: [] } }) })).toContain('backups');
     await drain();
@@ -108,7 +108,7 @@ describe('planificateur', () => {
     expect((await call('GET', `/api/environments/${envId}/backups`)).body.filter((x: any) => x.kind === 'scheduled')).toHaveLength(1);
   });
 
-  it("réconcilie l'état réel du moteur (dérive)", async () => {
+  it("reconciles the engine's real state (drift)", async () => {
     const env = (await call('GET', `/api/environments/${envId}`)).body;
     await orch.stop(env.orchestrator_ref);
     await schedulerTick(ctx, new Date('2026-11-29T03:00:00Z'));
@@ -116,7 +116,7 @@ describe('planificateur', () => {
     expect((await call('GET', `/api/environments/${envId}/journal`)).body.some((e: any) => e.action === 'environment.drift')).toBe(true);
   });
 
-  it('synchronise le catalogue : nouvelle branche en candidate, puis publiée', async () => {
+  it('syncs the catalog: new branch as candidate, then published', async () => {
     const fetcher = async (url: string) => url.endsWith('/php') ? { result: { releases: [
       { name: '8.7', releaseDate: '2027-11-25', isLts: false, isEol: false, eolFrom: '2031-12-31', latest: { name: '8.7.0' } },
       { name: '8.5', releaseDate: '2025-11-20', isLts: false, isEol: false, eolFrom: '2029-12-31', latest: { name: '8.5.14' } },

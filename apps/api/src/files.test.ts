@@ -39,7 +39,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('gestionnaire de fichiers', () => {
-  it('normalise les chemins et refuse les sorties du volume', () => {
+  it('normalises paths and rejects escapes from the volume', () => {
     expect(safePath('')).toBe('/');
     expect(safePath('wp-content//themes/')).toBe('/wp-content/themes');
     expect(() => safePath('/wp-content/../../etc/passwd')).toThrow();
@@ -47,14 +47,14 @@ describe('gestionnaire de fichiers', () => {
     expect(() => safePath('C:\\windows')).toThrow();
   });
 
-  it('liste les dossiers avant les fichiers', async () => {
+  it('lists directories before files', async () => {
     const r = await owner.call('GET', F());
     expect(r.status).toBe(200);
     expect(r.body.entries[0].type).toBe('dir');
     expect(r.body.entries.map((e: any) => e.name)).toContain('wp-config.php');
   });
 
-  it("édite un fichier texte avec verrou optimiste, et refuse d'écraser une version plus récente", async () => {
+  it("edits a text file with optimistic locking, and refuses to overwrite a newer version", async () => {
     const open = await owner.call('GET', `${F('/content')}?path=/wp-content/themes/vitrine/style.css`);
     expect(open.body.editable).toBe(true);
     const save = await owner.call('PUT', F('/content'), { path: '/wp-content/themes/vitrine/style.css', content: open.body.content + 'h1{color:red}\n', expectedMtime: open.body.mtime });
@@ -64,7 +64,7 @@ describe('gestionnaire de fichiers', () => {
     expect(stale.status).toBe(409);
   });
 
-  it('crée un dossier, téléverse, renomme, télécharge puis supprime — tout est journalisé', async () => {
+  it('creates a directory, uploads, renames, downloads then deletes, all audited', async () => {
     expect((await owner.call('POST', F('/mkdir'), { path: '/docs' })).status).toBe(200);
     const up = await owner.call('POST', F('/upload'), { dir: '/docs', name: 'tarifs.pdf', dataBase64: Buffer.from('%PDF-1.7\0binaire').toString('base64') });
     expect(up.status).toBe(200);
@@ -85,7 +85,7 @@ describe('gestionnaire de fichiers', () => {
     expect(journal.some((e: any) => e.action === 'files.delete')).toBe(true);
   });
 
-  it("un autre client ne voit même pas l'environnement", async () => {
+  it("another client does not even see the environment", async () => {
     expect((await stranger.call('GET', F())).status).toBe(404);
     expect((await stranger.call('GET', `${F('/download')}?path=/wp-config.php`)).status).toBe(404);
   });

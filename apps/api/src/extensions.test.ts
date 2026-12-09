@@ -21,7 +21,7 @@ const keys = { 'test-1': pem(k1.publicKey) };
 function licenceText(over: Record<string, unknown> = {}, key = k1.privateKey, kid = 'test-1') {
   const now = Date.now();
   const payload = Buffer.from(JSON.stringify({
-    v: 1, id: 'L-TEST-1', licensee: 'Hébergeur Test SARL', edition: 'hebergeurs', max_servers: 2, features: ['demo'],
+    v: 1, id: 'L-TEST-1', licensee: 'Hébergeur Test SARL', edition: 'hosting', max_servers: 2, features: ['demo'],
     issued_at: new Date(now - DAY).toISOString(), expires_at: new Date(now + 30 * DAY).toISOString(), ...over,
   })).toString('base64url');
   const signature = sign(null, Buffer.from(`${LICENCE_FORMAT}.${payload}`), key).toString('base64url');
@@ -29,7 +29,7 @@ function licenceText(over: Record<string, unknown> = {}, key = k1.privateKey, ki
 }
 
 /** A minimal module written at test time: one route, one migration, a nav entry, a branding hook and a web bundle. */
-function fakeModule(edition = 'hebergeurs') {
+function fakeModule(edition = 'hosting') {
   const dir = mkdtempSync(join(tmpdir(), 'gsm-ext-'));
   mkdirSync(join(dir, 'dist/web'), { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.2.3', type: 'module',
@@ -76,14 +76,14 @@ async function start(ext: Parameters<typeof buildApp>[0] extends infer O ? O ext
   return { app, ctx, call, close: async () => { await app.close(); await ctx.db.close(); } };
 }
 
-describe('vérification des licences (Ed25519, hors ligne)', () => {
-  it('accepte une licence signée par une clé intégrée', () => {
+describe('licence verification (Ed25519, offline)', () => {
+  it('accepts a licence signed by an embedded key', () => {
     const v = verifyLicence(licenceText(), keys);
     expect(v.ok).toBe(true);
     if (v.ok) { expect(v.licence.licensee).toBe('Hébergeur Test SARL'); expect(v.kid).toBe('test-1'); }
   });
 
-  it('refuse une signature invalide, une clé inconnue et un contenu modifié', () => {
+  it('rejects an invalid signature, an unknown key and modified content', () => {
     expect(verifyLicence(licenceText({}, k2.privateKey), keys)).toEqual({ ok: false, error: 'Signature de la licence invalide' });
     expect(verifyLicence(licenceText({}, k2.privateKey, 'autre'), keys)).toMatchObject({ ok: false, error: expect.stringContaining('clé inconnue') });
     const f = JSON.parse(licenceText());
@@ -95,11 +95,11 @@ describe('vérification des licences (Ed25519, hors ligne)', () => {
     expect(verifyLicence(licenceText({ issued_at: new Date(Date.now() + 5 * DAY).toISOString(), expires_at: new Date(Date.now() + 9 * DAY).toISOString() }), keys).ok).toBe(false);
   });
 
-  it('aucune clé de test n\'est intégrée à la version publiée', () => {
+  it('no test key is embedded in the release build', () => {
     expect(Object.keys(LICENCE_PUBLIC_KEYS).some((k) => /test/i.test(k))).toBe(false);
   });
 
-  it('expirée : grâce de 14 jours, puis actions du module désactivées', () => {
+  it('expired: 14-day grace, then the module\'s actions are disabled', () => {
     const v = verifyLicence(licenceText(), keys);
     if (!v.ok) throw new Error(v.error);
     const exp = Date.parse(v.licence.expires_at);
@@ -113,7 +113,7 @@ describe('vérification des licences (Ed25519, hors ligne)', () => {
     expect(r.message).toContain('Les sites hébergés continuent de fonctionner normalement');
   });
 
-  it('serveurs au-delà de la licence : grâce depuis le premier dépassement constaté', () => {
+  it('servers beyond the licence: grace from the first recorded overrun', () => {
     const v = verifyLicence(licenceText({ max_servers: 2 }), keys);
     if (!v.ok) throw new Error(v.error);
     const now = new Date();
@@ -125,7 +125,7 @@ describe('vérification des licences (Ed25519, hors ligne)', () => {
 });
 
 describe('chargeur de modules', () => {
-  it('sans module ni licence : le cœur fonctionne, rien n\'apparaît', async () => {
+  it('without module or licence: the core works, nothing shows', async () => {
     const t = await start({ dir: null });
     expect((await t.call('GET', '/api/extensions')).body).toEqual({ extensions: [], licence: { state: 'none', message: null, module_present: false } });
     expect((await t.call('GET', '/api/licence')).body).toMatchObject({ state: 'none', module: { present: false, loaded: false }, restart_required: false });
@@ -136,7 +136,7 @@ describe('chargeur de modules', () => {
     await t.close();
   });
 
-  it('module présent sans licence : non chargé, installation par l\'API puis redémarrage demandé', async () => {
+  it('module present without licence: not loaded, install through the API then restart requested', async () => {
     const t = await start({ dir: fakeModule() });
     expect((await t.call('GET', '/api/demo/items')).status).toBe(404);
     const st = (await t.call('GET', '/api/licence')).body;
@@ -149,7 +149,7 @@ describe('chargeur de modules', () => {
     await t.close();
   });
 
-  it('module présent et licence valide : routes, migrations, navigation, marque et fichiers web', async () => {
+  it('module present with a valid licence: routes, migrations, navigation, brand and web files', async () => {
     const t = await start({ dir: fakeModule() }, licenceText());
     expect(t.ctx.extensions!.module).toMatchObject({ present: true, loaded: true, name: 'demo', version: '1.2.3' });
     expect((await t.call('GET', '/api/demo/items')).body).toEqual([{ label: 'un' }]);
@@ -176,7 +176,7 @@ describe('chargeur de modules', () => {
     expect(await mailFooter({ query: async () => ({ rows: [] }) }, 'x@y.test')).toContain('Navirack');
   });
 
-  it('licence d\'une autre édition : module non chargé', async () => {
+  it('licence of another edition: module not loaded', async () => {
     const t = await start({ dir: fakeModule('autre') }, licenceText());
     expect(t.ctx.extensions!.module.loaded).toBe(false);
     expect(t.ctx.extensions!.module.reason).toContain('édition');
@@ -184,7 +184,7 @@ describe('chargeur de modules', () => {
     await t.close();
   });
 
-  it('code du module modifiable par d\'autres utilisateurs : refusé', async () => {
+  it('module code writable by other users: rejected', async () => {
     const dir = fakeModule();
     chmodSync(join(dir, 'dist/index.js'), 0o666);
     const t = await start({ dir }, licenceText());
@@ -193,7 +193,7 @@ describe('chargeur de modules', () => {
     await t.close();
   });
 
-  it('licence échue au-delà de la grâce : écritures du module refusées, lectures et cœur intacts', async () => {
+  it('licence expired beyond the grace: module writes rejected, reads and core untouched', async () => {
     const dir = fakeModule();
     const t = await start({ dir, now: () => new Date(Date.now() + 50 * DAY) }, licenceText());
     expect(t.ctx.extensions!.module.loaded).toBe(true);
@@ -205,7 +205,7 @@ describe('chargeur de modules', () => {
     await t.close();
   });
 
-  it('serveurs au-delà de la licence : grâce enregistrée au premier constat', async () => {
+  it('servers beyond the licence: grace recorded on first detection', async () => {
     const t = await start({ dir: fakeModule() }, licenceText({ max_servers: 1 }));
     await t.ctx.db.query(`INSERT INTO servers (name) VALUES ('Serveur 2')`);
     t.ctx.extensions!.licence.invalidate();
@@ -230,7 +230,7 @@ describe('API de licence', () => {
   beforeAll(async () => { t = await start({ dir: null }); });
   afterAll(async () => { await t.close(); });
 
-  it('réservée à l\'équipe ; installation par le super-admin en session seulement', async () => {
+  it('staff only; install by the super admin in a session only', async () => {
     const c = await t.call('POST', '/api/clients', { name: 'Client Lambda', plan_id: (await t.call('GET', '/api/plans')).body[0].id, owner: { name: 'Lambda', email: 'lambda@x.test' } });
     const r = await t.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'lambda@x.test', password: c.body.initialPassword } });
     const cookie = String(r.headers['set-cookie']).split(';')[0];

@@ -42,15 +42,15 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('base de données', () => {
-  it('reconnaît un export SQL', () => {
+describe('database', () => {
+  it('recognises an SQL dump', () => {
     expect(looksLikeSql(Buffer.from('-- MySQL dump 10.13\nCREATE TABLE x (id int);'))).toBe(true);
     expect(looksLikeSql(gzipSync('INSERT INTO x VALUES (1);'))).toBe(true);
     expect(looksLikeSql(Buffer.from('<?php system($_GET["c"]);'))).toBe(false);
     expect(looksLikeSql(Buffer.from('PK\u0003\u0004zip'))).toBe(false);
   });
 
-  it('exporte la base en .sql.gz ; droit « base de données » requis', async () => {
+  it('exports the database as .sql.gz; "database" permission required', async () => {
     const r = await owner.call('GET', `/api/environments/${prod.id}/database/export`);
     expect(r.status).toBe(200);
     expect(r.headers['content-disposition']).toMatch(/\.sql\.gz"/);
@@ -58,7 +58,7 @@ describe('base de données', () => {
     expect((await collab.call('GET', `/api/environments/${prod.id}/database/export`)).status).toBe(403);
   });
 
-  it('importe après une sauvegarde de sécurité, avec confirmation en production', async () => {
+  it('imports after a safety backup, with confirmation in production', async () => {
     const sql = '-- import\nCREATE TABLE wp_posts (id int);\nINSERT INTO wp_posts VALUES (1);\n';
     expect((await owner.call('POST', `/api/environments/${prod.id}/database/import`, { dataBase64: b64(sql), filename: 'site.sql' })).status).toBe(422);
     expect((await owner.call('POST', `/api/environments/${prod.id}/database/import`, { dataBase64: b64('<?php echo 1;'), filename: 'x.sql', confirm: 'production' })).status).toBe(422);
@@ -70,7 +70,7 @@ describe('base de données', () => {
     expect(backups[0].note).toContain('site.sql.gz');
   });
 
-  it("remet la base en l'état si l'import échoue", async () => {
+  it("restores the database if the import fails", async () => {
     agent.failNextImport = true;
     const r = await owner.call('POST', `/api/environments/${prod.id}/database/import`, { dataBase64: b64('-- x\nCREATE TABL broken;'), filename: 'casse.sql', confirm: 'production' });
     expect(r.status).toBe(422);

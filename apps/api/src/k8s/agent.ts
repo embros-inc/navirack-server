@@ -6,7 +6,7 @@
  *     site's own non-root user): file manager, command execution, volume size; pods/log for the application log;
  *     metrics.k8s.io for CPU and memory;
  *   - not yet available (explicit error, never a silent fallback to the Docker host): backups and restores, WP-CLI,
- *     malware scans and quarantine, imports, copies between environments. See README « Kubernetes (support n°2) ».
+ *     malware scans and quarantine, imports, copies between environments. See README "Kubernetes (support no. 2)".
  * Host-level calls (system state, SSH events, panel backup…) and the shared MariaDB calls go to the host agent as
  * before.
  *

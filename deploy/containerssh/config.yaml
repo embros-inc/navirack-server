@@ -1,8 +1,8 @@
-# Extrait de configuration ContainerSSH (v0.5).
-# Clés vérifiées sur containerssh.io/v0.5/reference : auth.password|publicKey.method/webhook.url, configserver.url.
-# ContainerSSH ajoute /password et /pubkey à l'URL d'authentification. Faute d'option d'en-tête documentée,
-# le secret partagé passe dans le chemin (/hooks/k/<HOOK_SECRET>/…) : le panneau le masque dans ses journaux.
-# Restreindre l'accès réseau à ces URL au seul conteneur ContainerSSH.
+# ContainerSSH configuration excerpt (v0.5).
+# Keys checked against containerssh.io/v0.5/reference: auth.password|publicKey.method/webhook.url, configserver.url.
+# ContainerSSH appends /password and /pubkey to the authentication URL. With no documented header option,
+# the shared secret goes in the path (/hooks/k/<HOOK_SECRET>/…); the panel masks it in its logs.
+# Restrict network access to these URLs to the ContainerSSH container only.
 ssh:
   listen: 0.0.0.0:2222
 auth:

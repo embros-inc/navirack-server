@@ -3,13 +3,13 @@ import { placeEnvironment, type ServerLoad } from './placement.js';
 
 const s = (o: Partial<ServerLoad>): ServerLoad => ({ id: 1, name: 'a', is_local: false, status: 'active', capacity_sites: null, capacity_memory_mb: null, sites: 0, memory_mb: 0, agent_ok: true, ...o });
 
-describe('placement des environnements', () => {
-  it('garde un site sur son serveur, même en retrait (draining), jamais sur un serveur désactivé', () => {
+describe('environment placement', () => {
+  it('keeps a site on its server, even when draining, never on a disabled server', () => {
     const list = [s({ id: 1, status: 'draining' }), s({ id: 2 })];
     expect(placeEnvironment(list, 512, 1)).toEqual({ serverId: 1 });
     expect(placeEnvironment([s({ id: 1, status: 'disabled' }), s({ id: 2 })], 512, 1)).toEqual({ serverId: 2 });
   });
-  it('choisit le serveur actif avec le plus de mémoire libre, en respectant les capacités', () => {
+  it('picks the active server with the most free memory, within capacities', () => {
     const list = [
       s({ id: 1, is_local: true, capacity_memory_mb: 8192, memory_mb: 6000 }),
       s({ id: 2, capacity_memory_mb: 16384, memory_mb: 4000 }),
@@ -20,7 +20,7 @@ describe('placement des environnements', () => {
     expect(placeEnvironment(list, 512, null)).toEqual({ serverId: 2 });
     expect(placeEnvironment([s({ id: 1, capacity_memory_mb: 1024, memory_mb: 900 })], 512, null)).toHaveProperty('error');
   });
-  it('à égalité : moins d\'environnements, puis le serveur local', () => {
+  it('on a tie: fewer environments, then the local server', () => {
     expect(placeEnvironment([s({ id: 1, sites: 4 }), s({ id: 2, sites: 2 })], 256, null)).toEqual({ serverId: 2 });
     expect(placeEnvironment([s({ id: 1 }), s({ id: 2, is_local: true })], 256, null)).toEqual({ serverId: 2 });
   });

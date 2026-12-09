@@ -49,15 +49,15 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('boîte à outils WordPress', () => {
-  it('inventaire et mises à jour disponibles', async () => {
+describe('WordPress toolkit', () => {
+  it('inventory and available updates', async () => {
     const w = (await owner.call('GET', `/api/environments/${env.id}/wordpress`)).body;
     expect(w.installed).toBe(true);
     expect(w.updates.map((u: any) => u.slug).sort()).toEqual(['contact-form-7', 'woocommerce', 'wordpress']);
     expect(w.admins).toEqual([{ login: 'admin', email: `admin@${env.slug}.test` }]);
   });
 
-  it('met à jour un élément après une sauvegarde ; un collaborateur sans droit ne peut pas', async () => {
+  it('updates an item after a backup; a collaborator without permission cannot', async () => {
     expect((await collab.call('POST', `/api/environments/${env.id}/wordpress/update`, {})).status).toBe(403);
     await owner.call('POST', `/api/environments/${env.id}/wordpress/update`, { items: [{ type: 'plugin', slug: 'contact-form-7' }] });
     await drain();
@@ -67,7 +67,7 @@ describe('boîte à outils WordPress', () => {
     expect(b.note).toContain('Avant mise à jour WordPress (1');
   });
 
-  it('restaure tout si le site ne répond plus après la mise à jour', async () => {
+  it('restores everything if the site stops answering after the update', async () => {
     agent.failHealth = true;
     await owner.call('POST', `/api/environments/${env.id}/wordpress/update`, {});
     await drain();
@@ -77,7 +77,7 @@ describe('boîte à outils WordPress', () => {
     expect(op.error).toContain('état précédent restauré');
   });
 
-  it('mise à jour automatique « mineures seulement » : 6.8.1 → 6.8.3 oui, WooCommerce 9 → 10 non', async () => {
+  it('"minor only" automatic update: 6.8.1 → 6.8.3 yes, WooCommerce 9 → 10 no', async () => {
     expect((await owner.call('PUT', `/api/environments/${env.id}/wordpress/auto-update`, { policy: 'minor' })).status).toBe(200);
     expect(await autoUpdateWordpress(ctx)).toBe(1);
     expect(await autoUpdateWordpress(ctx)).toBe(0); // already queued: not twice
@@ -86,7 +86,7 @@ describe('boîte à outils WordPress', () => {
     expect(inv().find((c) => c.slug === 'woocommerce')!.version).toBe('9.1.0');
   });
 
-  it('maintenance, extension désactivée, mot de passe administrateur (montré une fois, jamais stocké)', async () => {
+  it('maintenance, plugin disabled, administrator password (shown once, never stored)', async () => {
     expect((await owner.call('POST', `/api/environments/${env.id}/wordpress/maintenance`, { on: true })).body.maintenance).toBe(true);
     await owner.call('POST', `/api/environments/${env.id}/wordpress/plugins/woocommerce`, { active: false });
     expect(inv().find((c) => c.slug === 'woocommerce')!.active).toBe(false);
@@ -99,7 +99,7 @@ describe('boîte à outils WordPress', () => {
     expect(audit).not.toContain(r.body.password);
   });
 
-  it('vue d\'ensemble des sites WordPress et mise à jour de toute la flotte (équipe)', async () => {
+  it('overview of WordPress sites and fleet-wide update (staff)', async () => {
     const fleet = (await admin.call('GET', '/api/wordpress')).body;
     expect(fleet[0]).toMatchObject({ site: 'Blog', core: '6.8.3', updates: 1 });
     expect((await owner.call('POST', '/api/wordpress/update-all')).status).toBe(403);

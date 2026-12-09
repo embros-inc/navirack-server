@@ -1,4 +1,4 @@
-# Gestionnaire de sites mutualisé (GSM) — API + interface web dans une seule image.
+# Shared hosting manager (GSM): API and web interface in a single image.
 # Host agent (Go, standard library only): shipped inside the image, installed on the host by install.sh.
 FROM golang:1.24-alpine AS agent
 WORKDIR /src

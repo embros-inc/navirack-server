@@ -24,12 +24,12 @@ run('agent serveur réel (Go)', () => {
   });
   afterAll(() => { proc?.kill(); try { execFileSync('docker', ['volume', 'rm', '-f', vol]); } catch { /* ignore */ } });
 
-  it('santé, jeton refusé, méthode inconnue', async () => {
+  it('health, rejected token, unknown method', async () => {
     expect((await agent.health()).version).toMatch(/^\d+\.\d+\.\d+$/);
     await expect(new HostAgent((agent as any).socketPath, 'mauvais-jeton').fsList('it-node', '/')).rejects.toThrow('jeton refusé');
     await expect(agent.call('inconnue')).rejects.toThrow('unknown method');
   });
-  it('fichiers du site sur un vrai volume Docker, refus de sortir du volume', async () => {
+  it('site files on a real Docker volume, refuses to leave the volume', async () => {
     await agent.fsMkdir('it-node', '/wp-content');
     await agent.fsWrite('it-node', '/wp-content/a.txt', Buffer.from('bonjour'));
     expect((await agent.fsRead('it-node', '/wp-content/a.txt')).toString()).toBe('bonjour');
@@ -37,7 +37,7 @@ run('agent serveur réel (Go)', () => {
     expect(await agent.fsStat('it-node', '/absent')).toBeNull();
     await expect(agent.fsList('../etc', '/')).rejects.toThrow('invalid environment slug');
   });
-  it('sauvegarde restic réelle vers une destination, restauration, oubli', async () => {
+  it('real restic backup to a target, restore, forget', async () => {
     const repo = join(dir, 'repo');
     const target = { id: 1, provider: 'local' as const, repository: repo, repoPassword: 'mot-de-passe-du-depot' };
     expect(await agent.checkTarget(target)).toMatchObject({ ok: true, initialized: true });
@@ -50,7 +50,7 @@ run('agent serveur réel (Go)', () => {
     await agent.forget([snap.snapshotRef], target);
     await expect(agent.restore('it-node', snap.snapshotRef, null, target)).rejects.toThrow();
   });
-  it('archives et état du système sans erreur', async () => {
+  it('archives and system state without errors', async () => {
     const s = await agent.systemStatus();
     expect(s?.os).toBeTruthy();
     writeFileSync(join(dir, 'x'), '');

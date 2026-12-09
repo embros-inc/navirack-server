@@ -341,7 +341,7 @@ CREATE TABLE IF NOT EXISTS quarantine (
   expires_at     TIMESTAMPTZ NOT NULL DEFAULT now() + interval '30 days'
 );
 
--- DSA notice & action (contrôles I1, I2)
+-- DSA notice & action (controls I1, I2)
 CREATE TABLE IF NOT EXISTS abuse_reports (
   id           SERIAL PRIMARY KEY,
   url          TEXT NOT NULL,
@@ -970,3 +970,8 @@ CREATE TABLE IF NOT EXISTS environment_certs (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS environment_certs_env ON environment_certs (environment_id);
+-- v28: the private module's id became "hosting" (was "hebergeurs"): move its settings and schema version keys.
+INSERT INTO gsm_meta (key, value, updated_at)
+  SELECT 'ext:hosting:' || substr(key, 16), value, updated_at FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%'
+  ON CONFLICT (key) DO NOTHING;
+DELETE FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%';

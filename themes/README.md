@@ -9,7 +9,7 @@ du système.
 
 | Carène | Forêt du Banco | Lagune Ébrié |
 | --- | --- | --- |
-| ![Carène](exemples/carene.apercu.svg) | ![Forêt du Banco](exemples/foret-du-banco.apercu.svg) | ![Lagune Ébrié](exemples/lagune-ebrie.apercu.svg) |
+| ![Carène](examples/carene.preview.svg) | ![Forêt du Banco](examples/foret-du-banco.preview.svg) | ![Lagune Ébrié](examples/lagune-ebrie.preview.svg) |
 
 ## Le fichier en 30 secondes
 
@@ -62,7 +62,7 @@ Chaque mode (`light`, `dark`) accepte exactement ces clés :
 | `info` | Statut information | `#0A46A2` | `#54A2CD` |
 
 Une clé inconnue est refusée, pour qu'une faute de frappe ne passe pas inaperçue. Le fichier
-[`exemples/navirack.json`](exemples/navirack.json) contient le thème complet. C'est le meilleur point de départ.
+[`examples/navirack.json`](examples/navirack.json) contient le thème complet. C'est le meilleur point de départ.
 
 ### Pourquoi 15 couleurs seulement
 
@@ -105,11 +105,11 @@ lisibles.
 Il faut Node 20 ou plus récent. Aucune installation n'est nécessaire :
 
 ```sh
-node outils/verifier.mjs mon-theme.json
-node outils/verifier.mjs --apercu mon-theme.json   # écrit aussi mon-theme.apercu.svg (clair et sombre)
+node tools/verify.mjs mon-theme.json
+node tools/verify.mjs --preview mon-theme.json   # écrit aussi mon-theme.preview.svg (clair et sombre)
 ```
 
-Le script `outils/navirack-theme.mjs` est généré à partir du code de validation du panneau. Il donne donc
+Le script `tools/navirack-theme.mjs` est généré à partir du code de validation du panneau. Il donne donc
 exactement le même verdict que l'import. Le schéma [`navirack-theme.schema.json`](navirack-theme.schema.json)
 apporte l'autocomplétion dans VS Code et les autres éditeurs. Il ne vérifie que la forme du fichier, pas les
 contrastes.
@@ -139,10 +139,10 @@ choisi. En mode sombre, les gris prennent aussi une légère teinte de sa couleu
 ## Proposer un thème
 
 Les thèmes et le schéma de ce dépôt sont publiés sous licence CC0 : chacun peut les reprendre et les modifier. Les
-outils (`outils/`) sont tirés du panneau et restent sous sa licence, l'AGPL-3.0. Pour proposer un thème :
+outils (`tools/`) sont tirés du panneau et restent sous sa licence, l'AGPL-3.0. Pour proposer un thème :
 
-1. Ajoutez votre fichier dans `exemples/`, sous un nom en minuscules avec des tirets (`mon-theme.json`).
-2. Lancez `node outils/verifier.mjs --apercu exemples/mon-theme.json` et ajoutez l'aperçu SVG produit.
+1. Ajoutez votre fichier dans `examples/`, sous un nom en minuscules avec des tirets (`mon-theme.json`).
+2. Lancez `node tools/verify.mjs --preview examples/mon-theme.json` et ajoutez l'aperçu SVG produit.
 3. Ouvrez une pull request avec une phrase sur l'intention du thème.
 
 ## Évolution du format

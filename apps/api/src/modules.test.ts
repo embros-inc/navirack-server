@@ -35,7 +35,7 @@ beforeAll(async () => {
 afterAll(async () => { guard?.close(); await app.close(); await ctx.db.close(); });
 
 describe('modules', () => {
-  it('installé depuis son adresse par le super-admin seulement, désactivé, secret montré une fois', async () => {
+  it('installed from its address by the super admin only, disabled, secret shown once', async () => {
     expect((await owner.call('POST', '/api/modules', { base_url: 'http://127.0.0.1:1' })).status).toBe(403);
     expect((await admin.call('POST', '/api/modules', { base_url: 'http://127.0.0.1:1' })).body.error).toContain('Manifeste illisible');
     // The module needs the secret before it can verify anything: start it once the panel has given it.
@@ -52,7 +52,7 @@ describe('modules', () => {
     expect((await admin.call('POST', '/api/modules', { base_url: base })).status).toBe(409);
   });
 
-  it('désactivé : aucun effet ; activé : refuse une porte dérobée, laisse passer le code ordinaire', async () => {
+  it('disabled: no effect; enabled: rejects a backdoor, lets ordinary code through', async () => {
     const put = (b: any) => owner.call('PUT', `/api/environments/${envId}/files/content`, b);
     expect((await put(php('<?php eval(base64_decode($_POST["x"]));'))).status).toBe(200);
     await admin.call('PATCH', '/api/modules/upload-guard', { enabled: true });
@@ -68,7 +68,7 @@ describe('modules', () => {
     expect((await admin.call('GET', '/api/modules/menu')).body).toEqual([{ id: 'upload-guard', label: 'Garde des envois', url: base + '/' }]);
   });
 
-  it('module en panne : mode « open » laisse passer et note l\'erreur ; mode « closed » suspend l\'action', async () => {
+  it('module down: "open" mode lets through and records the error; "closed" mode holds the action', async () => {
     await new Promise<void>((r) => guard.close(() => r()));
     const put = () => owner.call('PUT', `/api/environments/${envId}/files/content`, { path: '/a.php', content: '<?php echo 1;' });
     expect((await put()).status).toBe(200);
@@ -81,7 +81,7 @@ describe('modules', () => {
     expect((await put()).status).toBe(200);
   });
 
-  it('un module avec accès API reçoit un compte de service : jeton sans 2FA, jamais de connexion au panneau, coupé quand le module est désactivé', async () => {
+  it('a module with API access gets a service account: token without 2FA, never signs in to the panel, cut off when the module is disabled', async () => {
     const http = await import('node:http');
     const man = { id: 'rapports', name: 'Rapports', version: '0.1.0', api: 'read', events: [], hooks: [] };
     const srv = http.createServer((_q, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(man)); });

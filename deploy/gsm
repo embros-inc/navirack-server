@@ -1,6 +1,6 @@
 #!/bin/sh
-# gsm — administration du gestionnaire de sites mutualisé installé par install.sh.
-# Programmes : $GSM_HOME (/opt/gsm). Données : $GSM_DATA (/var/lib/gsm) — base, secrets, sauvegardes.
+# gsm: administration of the shared hosting manager installed by install.sh.
+# Programs: $GSM_HOME (/opt/gsm). Data: $GSM_DATA (/var/lib/gsm): database, secrets, backups.
 set -eu
 
 GSM_HOME=${GSM_HOME:-/opt/gsm}
@@ -430,7 +430,7 @@ cmd_doctor() {
   df -h "$GSM_DATA" 2>/dev/null | awk 'NR==2 {print "Disque (données) : " $4 " libres"}'
 }
 
-# ------------------------------------------------------------------ module Hébergeurs et licence
+# ------------------------------------------------------------------ hosting providers module and licence
 json_field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9][0-9]*\).*/\1/p" | head -n 1; }   # number
 json_str() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p" | head -n 1; }          # string (no quotes inside)
 

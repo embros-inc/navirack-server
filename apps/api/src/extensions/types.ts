@@ -3,7 +3,7 @@
  *
  * A module is a directory (GSM_PRO_DIR, default /opt/gsm-pro) holding a package.json with a "gsm" field:
  *   { "name": "@gsm/pro", "version": "1.2.0", "type": "module",
- *     "gsm": { "apiVersion": 1, "name": "hebergeurs", "title": "Module Hébergeurs", "edition": "hebergeurs",
+ *     "gsm": { "apiVersion": 1, "name": "hosting", "title": "Hosting providers", "edition": "hosting",
  *              "entry": "dist/server/index.js", "web": "dist/web/manifest.json" } }
  * The core imports `entry` (ESM, self-contained: it must not import the core's files or packages) only when a
  * licence of the same edition, signed with a key embedded in the core, is installed. Its default export is a

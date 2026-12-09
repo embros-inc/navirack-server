@@ -49,8 +49,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('X.509 sans dépendance', () => {
-  it('demande de certificat et certificat lisibles par node:crypto, clé conservée', () => {
+describe('X.509 without dependencies', () => {
+  it('certificate request and certificate readable by node:crypto, key kept', () => {
     const k = newKey(), ca = newKey();
     const req = csr(k.key, ['kouadio.ci', 'www.kouadio.ci']);
     const pem = issue(ca.key, spkiFromCsr(req), ['kouadio.ci', 'www.kouadio.ci'], 5475);
@@ -68,7 +68,7 @@ describe('X.509 sans dépendance', () => {
 });
 
 describe('Cloudflare Full (strict)', () => {
-  it('état du widget : domaines par zone, hors zone, rien d\'installé', async () => {
+  it('widget state: domains per zone, outside a zone, nothing installed', async () => {
     const r = await owner.call('GET', `/api/environments/${envId}/cloudflare`);
     expect(r.status).toBe(200);
     expect(r.body.supported).toBe(true);
@@ -81,14 +81,14 @@ describe('Cloudflare Full (strict)', () => {
     expect((await other.call('GET', `/api/environments/${envId}/cloudflare`)).status).toBe(404);
   });
 
-  it('demande confirmation quand d\'autres noms proxifiés de la zone vivent ailleurs, sans rien changer', async () => {
+  it('asks for confirmation when other proxied names of the zone live elsewhere, without changing anything', async () => {
     const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: zoneId });
     expect(r.body).toMatchObject({ status: 'confirm', others: ['blog.kouadio.ci'] });
     expect(agent.certs.size).toBe(0);
     expect((await ctx.db.query(`SELECT count(*)::int AS n FROM environment_certs`)).rows[0].n).toBe(0);
   });
 
-  it('en un clic : certificat d\'origine émis, installé, DNS proxifié vers le serveur, vérifié, zone en strict', async () => {
+  it('in one click: origin certificate issued, installed, DNS proxied to the server, checked, zone set to strict', async () => {
     const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: zoneId, confirm_zone: true });
     expect(r.body.status).toBe('ok');
     expect(r.body.steps.map((s: any) => s.step)).toEqual(['certificate', 'install', 'dns', 'verify', 'strict']);
@@ -110,7 +110,7 @@ describe('Cloudflare Full (strict)', () => {
     expect(cf.originCerts.size).toBe(1);
   });
 
-  it('le serveur présente un autre certificat : la zone n\'est pas passée en strict', async () => {
+  it('the server presents another certificate: the zone is not switched to strict', async () => {
     ctx.originProbe = async () => ({ fingerprint: 'ff'.repeat(32) });
     try {
       const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: otherZoneId });
@@ -120,7 +120,7 @@ describe('Cloudflare Full (strict)', () => {
     } finally { delete ctx.originProbe; }
   });
 
-  it('adresse du serveur de chaque site, et retrait d\'un certificat (révoqué chez Cloudflare)', async () => {
+  it('server address of each site, and removal of a certificate (revoked at Cloudflare)', async () => {
     await ctx.db.query(`UPDATE servers SET public_ip='192.0.2.44' WHERE is_local`);
     expect((await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.target).toBe('192.0.2.44');
     await ctx.db.query(`UPDATE servers SET public_ip=NULL WHERE is_local`);

@@ -233,7 +233,7 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     const m = /SUGGESTION:\s*([\w.]+)\s*=\s*(.+)\s*$/m.exec(text);
     const suggestion = m && settingKeys.includes(m[1]) ? { key: m[1], value: m[2].trim() } : null;
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'ai.explain', details: { deployment: dep.number, suggestion } });
-    // The suggestion is never applied automatically: the UI asks for explicit confirmation (contrôle K4).
+    // The suggestion is never applied automatically: the UI asks for explicit confirmation (control K4).
     return { explanation: text.replace(/^SUGGESTION:.*$/m, '').trim(), suggestion };
   });
 }

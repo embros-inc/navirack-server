@@ -45,8 +45,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('logs du site', () => {
-  it('accès, erreurs, filtre, téléchargement ; secrets masqués ; droit « logs » requis', async () => {
+describe('site logs', () => {
+  it('access, errors, filter, download; secrets masked; "logs" permission required', async () => {
     const acc = (await owner.call('GET', `/api/environments/${env.id}/logs?kind=access&lines=50`)).body;
     expect(acc.lines.length).toBe(50);
     expect((await owner.call('GET', `/api/environments/${env.id}/logs?kind=access&q=wp-login`)).body.lines.every((l: string) => l.includes('wp-login'))).toBe(true);
@@ -59,8 +59,8 @@ describe('logs du site', () => {
   });
 });
 
-describe('surveillance de disponibilité', () => {
-  it('mesure, ne déclare « hors ligne » qu\'après 2 échecs, prévient à la panne et au retour', async () => {
+describe('uptime monitoring', () => {
+  it('measures, only reports "offline" after 2 failures, warns on outage and recovery', async () => {
     const t = Date.now();
     await checkUptime(ctx, probe, new Date(t));
     let u = (await owner.call('GET', `/api/environments/${env.id}/uptime`)).body;

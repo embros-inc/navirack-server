@@ -39,12 +39,12 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('destinations de sauvegarde', () => {
-  it('adresse du dépôt restic pour S3, R2 et disque local', () => {
+  it('restic repository address for S3, R2 and local disk', () => {
     expect(repositoryOf({ provider: 'r2', endpoint: 'abc123.r2.cloudflarestorage.com', bucket: 'sauvegardes', prefix: 'gsm' })).toBe('s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/gsm');
     expect(repositoryOf({ provider: 'minio', endpoint: 'http://minio.local:9000', bucket: 'b1', prefix: 'prod' })).toBe('s3:http://minio.local:9000/b1/prod');
     expect(repositoryOf({ provider: 'local', prefix: 'gsm' })).toBe('/var/lib/gsm/backups/restic/gsm');
   });
-  it('création (secrets chiffrés, jamais renvoyés), test de connexion, kit de reprise, destination par défaut', async () => {
+  it('creation (encrypted secrets, never returned), connection test, recovery kit, default target', async () => {
     const r = await admin.call('POST', '/api/backup-targets', { provider: 'r2', name: 'R2 principal', endpoint: 'abc123.r2.cloudflarestorage.com', bucket: 'sauvegardes', access_key: 'AKIA-R2-KEY', secret_key: 'tres-secret-123' });
     expect(r.status).toBe(200);
     expect(r.body.check.ok).toBe(true);
@@ -64,7 +64,7 @@ describe('destinations de sauvegarde', () => {
     agent.failTarget = false;
     expect((await admin.call('POST', '/api/backup-targets', { provider: 'aws', name: 'Mauvais', endpoint: 's3.amazonaws.com/chemin', bucket: 'b', access_key: 'x', secret_key: 'y' })).status).toBe(422);
   });
-  it('les sauvegardes vont vers la destination par défaut', async () => {
+  it('backups go to the default target', async () => {
     await owner.call('POST', `/api/environments/${envId}/backups`, {});
     await drain();
     const b = (await ctx.db.query(`SELECT target_id FROM backups WHERE environment_id=$1 AND kind='manual'`, [envId])).rows[0];
@@ -72,8 +72,8 @@ describe('destinations de sauvegarde', () => {
   });
 });
 
-describe('planning et conservation', () => {
-  it('jusqu\'au maximum du forfait par jour ; une sauvegarde par créneau horaire', async () => {
+describe('schedule and retention', () => {
+  it('up to the plan\'s daily maximum; one backup per hourly slot', async () => {
     expect(spread(4)).toEqual([2, 8, 14, 20]);
     expect((await owner.call('PUT', `/api/environments/${envId}/backup-settings`, { hours: spread(6), keep_last: 10 })).status).toBe(422);
     const ok = await owner.call('PUT', `/api/environments/${envId}/backup-settings`, { hours: [2, 8, 14, 20], keep_last: 2 });
@@ -97,7 +97,7 @@ describe('planning et conservation', () => {
 });
 
 describe('restauration : garder ou revenir', () => {
-  it('restaurer, puis revenir à l\'état d\'avant ; puis restaurer et garder', async () => {
+  it('restore, then go back to the previous state; then restore and keep', async () => {
     const backups = (await owner.call('GET', `/api/environments/${envId}/backups`)).body;
     const target = backups.find((b: any) => b.status === 'succeeded' && b.kind === 'scheduled');
     await owner.call('POST', `/api/backups/${target.id}/restore`);
@@ -122,7 +122,7 @@ describe('restauration : garder ou revenir', () => {
     expect((await owner.call('POST', `/api/restores/${again.id}/keep`)).status).toBe(200);
     expect((await owner.call('GET', `/api/environments/${envId}/restores/open`)).body).toBeNull();
   });
-  it('sans décision, la restauration est gardée après le délai', async () => {
+  it('without a decision, the restore is kept after the delay', async () => {
     const b = (await ctx.db.query(`SELECT id FROM backups WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 1`, [envId])).rows[0];
     await owner.call('POST', `/api/backups/${b.id}/restore`);
     await drain();
@@ -132,7 +132,7 @@ describe('restauration : garder ou revenir', () => {
 });
 
 describe('sauvegarde globale', () => {
-  it('base du panneau + tous les sites, puis restauration de tout et retour en arrière groupé', async () => {
+  it('panel database + all sites, then restore everything and grouped rollback', async () => {
     const p = await admin.call('POST', '/api/platform-backups', { note: 'Avant migration' });
     expect(p.status).toBe(200);
     expect((await admin.call('POST', '/api/platform-backups', {})).status).toBe(409);
@@ -155,8 +155,8 @@ describe('sauvegarde globale', () => {
   });
 });
 
-describe('commandes gsm (dans le conteneur)', () => {
-  it('backup --all met en file une sauvegarde globale ; restore-platform-sites restaure la dernière', async () => {
+describe('gsm commands (in the container)', () => {
+  it('backup --all queues a global backup; restore-platform-sites restores the latest', async () => {
     const { platformBackup, restorePlatformSites } = await import('./cli.js');
     const id = await platformBackup(ctx.db);
     await expect(platformBackup(ctx.db)).rejects.toThrow('déjà en cours');

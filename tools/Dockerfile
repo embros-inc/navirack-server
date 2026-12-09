@@ -1,5 +1,5 @@
 # Tool image of the web terminal and SFTP/SSH sessions: the site's runtime (php, node, python…)
-# plus a comfortable shell. Built per runtime and version by « gsm tools-build ».
+# plus a comfortable shell. Built per runtime and version by "gsm tools-build".
 #   docker build --build-arg BASE=php:8.4-cli --build-arg TOOLS_USER=www-data -t gsm/tools-php:8.4 tools/
 ARG BASE=debian:stable-slim
 FROM ${BASE}
