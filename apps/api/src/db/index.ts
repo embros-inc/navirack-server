@@ -94,6 +94,10 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   for (const stmt of sql.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean)) {
     await db.query(stmt);
   }
+  // v29: existing plans do not include AI agents until the team turns the option on (once, on upgrade).
+  if (from !== null && from < 29) {
+    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
+  }
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
     await db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);

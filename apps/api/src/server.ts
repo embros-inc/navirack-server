@@ -57,6 +57,7 @@ import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
 import { registerTokens } from './routes/tokens.js';
+import { registerAiAccess } from './routes/ai-access.js';
 import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerThemes } from './routes/themes.js';
@@ -205,6 +206,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWordpress(app, ctx);
   registerServer(app, ctx);
   registerTokens(app, ctx);
+  registerAiAccess(app, ctx);
   registerAnnouncements(app, ctx);
   registerThemes(app, ctx);
   registerWebhooks(app, ctx);
