@@ -49,6 +49,7 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'backup.failed': (v) => ({ subject: `Sauvegarde échouée — ${v.env}`, text: `La sauvegarde de ${v.env} a échoué : ${v.error}`, critical: true }),
   'site.suspended': (v) => ({ subject: `Site suspendu — ${v.site}`, text: `Le site ${v.site} a été suspendu. Motif : ${v.reason}`, critical: true }),
   'security.token_suspended': (v) => ({ subject: `Jeton d'API suspendu — ${v.token}`, text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis « Mon profil ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
+  'security.ai_new_ip': (v) => ({ subject: `Accès IA utilisé depuis une nouvelle adresse — ${v.access}`, text: `Bonjour ${v.name},\n\nVotre accès IA « ${v.access} » vient d'être utilisé depuis ${v.ip}, une adresse jamais vue pour cet accès.\n\nSi ce n'est pas vous ou votre agent, révoquez-le immédiatement depuis « Mon profil » et consultez l'activité IA de votre compte.\n`, critical: true }),
   'security.alert': (v) => ({ subject: `Alerte de sécurité — ${v.count} site(s)`, text: `${v.summary}\n\nDétails : ${v.link}`, critical: true }),
 };
 

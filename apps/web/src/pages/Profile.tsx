@@ -6,6 +6,7 @@ import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../componen
 import { hasFeature, useMe } from '../me';
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
 import { passkeyError } from './Login';
+import { PERM_LABELS } from './Clients';
 import { Monitor, Moon, Sun } from 'lucide-react';
 import { ThemePreview } from '../components/ThemePreview';
 import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
@@ -49,6 +50,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       {!forced && !me.impersonatorId && <PasswordForm />}
       {!forced && <NotificationPrefs />}
       {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
+      {!forced && !me.impersonatorId && hasFeature(me, 'ai_agents') && <AiAccesses />}
     </>
   );
 }
@@ -245,6 +247,116 @@ function AppearanceSection() {
         </>
       )}
       <ErrorBox error={set.error} />
+    </section>
+  );
+}
+
+const AI_LEVELS = [
+  { level: 0, label: 'N0 · Lecture seule', hint: 'Lire l\'état, les journaux et l\'activité. Aucune action.' },
+  { level: 1, label: 'N1 · Actions sans risque', hint: 'Sauvegarder, redémarrer, lancer un cron ou un scan, déployer hors production.' },
+  { level: 2, label: 'N2 · Actions réversibles', hint: 'Déployer en production, revenir en arrière, modifier la configuration, arrêter.' },
+];
+
+/** AI accesses: tokens for an AI agent, narrowed to a level, sites, permissions, IPs and a daily budget. */
+function AiAccesses() {
+  const toast = useToast();
+  const q = useQuery<any>({ queryKey: ['ai-access'], queryFn: () => get('/me/ai-access') });
+  const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const staff = !!q.data?.staff;
+  const clients = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: staff });
+  const [name, setName] = useState('');
+  const [level, setLevel] = useState(0);
+  const [perms, setPerms] = useState<string[]>(['view', 'logs']);
+  const [siteIds, setSiteIds] = useState<number[]>([]);
+  const [clientIds, setClientIds] = useState<number[]>([]);
+  const [nonProd, setNonProd] = useState(true);
+  const [days, setDays] = useState('30');
+  const [ips, setIps] = useState('');
+  const [budget, setBudget] = useState('20');
+  const [created, setCreated] = useState<any>(null);
+  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const create = useMutation<any>({
+    mutationFn: () => post('/me/ai-access', {
+      name, max_level: level, permissions: perms, site_ids: siteIds, client_ids: clientIds, non_production: nonProd,
+      expires_days: Number(days), daily_budget: Number(budget), allowed_ips: ips.split(/[\s,]+/).filter(Boolean),
+    }),
+    onSuccess: (t) => { setCreated(t); setName(''); queryClient.invalidateQueries({ queryKey: ['ai-access'] }); },
+  });
+  const revoke = useMutation({
+    mutationFn: (id: number) => api('DELETE', `/me/ai-access/${id}`),
+    onSuccess: () => { toast('Accès IA révoqué'); queryClient.invalidateQueries({ queryKey: ['ai-access'] }); },
+  });
+  const siteName = (id: number) => sites.data?.find((s) => s.id === id)?.name ?? `#${id}`;
+  const clientName = (id: number) => clients.data?.find((c) => c.id === id)?.name ?? `#${id}`;
+  const visibleSites = (sites.data ?? []).filter((s) => !staff || !clientIds.length || clientIds.includes(s.client_id));
+  return (
+    <section className="card mt-4 max-w-xl p-5">
+      <h2 className="mb-1 font-semibold">Accès IA</h2>
+      <p className="mb-3 text-sm text-stone-600">Un accès dédié à un agent IA (Claude, ChatGPT, Cursor…) via le serveur MCP <code className="text-xs">{window.location.origin}/api/mcp</code>, en-tête <code className="text-xs">Authorization: Bearer nvk_ai_…</code>. L'agent ne peut faire que ce que vous cochez ici, jamais plus que vous. Les actions sensibles (N3 : restauration, variables, domaines, DNS, fichiers) restent réservées aux humains pour l'instant, et certaines (N4 : suppression, SSH, comptes, facturation) le resteront toujours. Toute nouvelle adresse IP vous est signalée par e-mail.</p>
+      {created && <div className="mb-3"><SecretOnce label={`Accès IA « ${created.name} » — copiez-le maintenant`} value={created.token} /></div>}
+      <form className="mb-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
+        <input className="input" placeholder="Nom (ex. Claude Code, poste de Marie)" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label="Nom de l'accès IA" />
+        <fieldset>
+          <legend className="label">Niveau maximal</legend>
+          {AI_LEVELS.filter((l) => l.level <= (q.data?.maxLevel ?? 0)).map((l) => (
+            <label key={l.level} className="flex items-start gap-2 py-0.5 text-sm"><input type="radio" name="ai-level" className="mt-1" checked={level === l.level} onChange={() => setLevel(l.level)} />
+              <span><span className="font-medium">{l.label}</span> <span className="text-stone-500">{l.hint}</span></span></label>
+          ))}
+        </fieldset>
+        <fieldset>
+          <legend className="label">Permissions</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">{(q.data?.permissions ?? []).map((p: string) => (
+            <label key={p} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={perms.includes(p)} onChange={() => setPerms(toggle(perms, p))} />{PERM_LABELS[p] ?? p}</label>
+          ))}</div>
+        </fieldset>
+        {staff && (
+          <fieldset>
+            <legend className="label">Clients {level >= 1 ? '(obligatoire pour agir)' : '(aucun : lecture de toute la plateforme)'}</legend>
+            <div className="flex max-h-32 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">{(clients.data ?? []).map((c) => (
+              <label key={c.id} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={clientIds.includes(c.id)} onChange={() => setClientIds(toggle(clientIds, c.id))} />{c.name}</label>
+            ))}{clients.data?.length === 0 && <span className="text-sm text-stone-500">Aucun client.</span>}</div>
+          </fieldset>
+        )}
+        <fieldset>
+          <legend className="label">Sites {staff ? '(aucun : tous les sites des clients choisis)' : '(au moins un)'}</legend>
+          <div className="flex max-h-32 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">{visibleSites.map((s) => (
+            <label key={s.id} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={siteIds.includes(s.id)} onChange={() => setSiteIds(toggle(siteIds, s.id))} />{s.name}{staff && <span className="text-xs text-stone-400">{s.client_name}</span>}</label>
+          ))}{sites.data && !visibleSites.length && <span className="text-sm text-stone-500">Aucun site.</span>}</div>
+        </fieldset>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={nonProd} onChange={(e) => setNonProd(e.target.checked)} /> Hors production uniquement (recommandé)</label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="text-sm">Durée
+            <select className="input mt-1" value={days} onChange={(e) => setDays(e.target.value)}>
+              <option value="7">7 jours</option><option value="30">30 jours</option>{!staff && <option value="90">90 jours</option>}
+            </select></label>
+          <label className="text-sm">Actions par jour
+            <input className="input mt-1" type="number" min={1} max={200} value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
+        </div>
+        <label className="text-sm">Adresses IP autorisées (facultatif, séparées par des virgules ; plages IPv4 acceptées)
+          <input className="input mt-1 font-mono" placeholder="203.0.113.7, 198.51.100.0/24" value={ips} onChange={(e) => setIps(e.target.value)} /></label>
+        <button className="btn-primary justify-self-start" disabled={create.isPending}>Créer l'accès IA</button>
+      </form>
+      <ErrorBox error={create.error ?? revoke.error} />
+      {q.data?.accesses?.length ? (
+        <ul className="divide-y divide-stone-100 text-sm">{q.data.accesses.map((t: any) => (
+          <li key={t.id} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0">
+              <div className="font-medium">{t.name} <span className="font-mono text-xs font-normal text-stone-400">{t.prefix}…</span>
+                <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${t.max_level === 0 ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>N{t.max_level}</span>
+                {t.non_production && <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 text-xs text-stone-600">hors production</span>}
+                {t.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">expiré</span>}
+                {t.suspended_at && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700" title={t.suspended_reason ?? undefined}>suspendu</span>}</div>
+              <div className="text-xs text-stone-500">
+                {t.site_ids?.length ? t.site_ids.map(siteName).join(', ') : t.client_ids?.length ? `Clients : ${t.client_ids.map(clientName).join(', ')}` : 'Toute la plateforme (lecture)'}
+                {' · '}{t.permissions?.map((p: string) => PERM_LABELS[p] ?? p).join(', ')}
+                {' · '}{t.daily_budget} actions/jour{t.allowed_ips?.length ? ` · IP : ${t.allowed_ips.join(', ')}` : ''}
+              </div>
+              <div className="text-xs text-stone-500">Expire le {fmtDate(t.expires_at)} · {t.last_used_at ? `utilisé le ${fmtDate(t.last_used_at)}${t.last_used_ip ? ` depuis ${t.last_used_ip}` : ''}` : 'jamais utilisé'}</div>
+            </div>
+            <button className="btn-ghost shrink-0 text-red-700" onClick={() => { if (confirm(`Révoquer l'accès IA « ${t.name} » ? L'agent qui l'utilise perdra l'accès immédiatement.`)) revoke.mutate(t.id); }}>Révoquer</button>
+          </li>
+        ))}</ul>
+      ) : <p className="text-sm text-stone-500">Aucun accès IA.</p>}
     </section>
   );
 }

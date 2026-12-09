@@ -70,7 +70,7 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 export const APP_VERSION = process.env.GSM_VERSION ?? '0.2.0';
 
 export class DowngradeError extends Error {}
@@ -92,6 +92,10 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // One statement per query() call keeps both drivers on the same path.
   for (const stmt of sql.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean)) {
     await db.query(stmt);
+  }
+  // v29: existing plans do not include AI agents until the team turns the option on (once, on upgrade).
+  if (from !== null && from < 29) {
+    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
   }
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {

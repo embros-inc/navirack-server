@@ -15,7 +15,7 @@ export function registerTokens(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     return (await db.query(`SELECT id, name, prefix, read_only, expires_at, last_used_at, last_used_ip, created_at, suspended_at, suspended_reason,
                                    (expires_at IS NOT NULL AND expires_at <= now()) AS expired
-                              FROM api_tokens WHERE user_id=$1 ORDER BY created_at DESC`, [a.id])).rows;
+                              FROM api_tokens WHERE user_id=$1 AND kind='personal' ORDER BY created_at DESC`, [a.id])).rows;
   });
   app.post('/api/me/tokens', async (req) => {
     const a = me(req);
@@ -23,7 +23,7 @@ export function registerTokens(app: FastifyInstance, ctx: Ctx) {
     const body = z.object({ name: z.string().trim().min(2).max(60), read_only: z.boolean().default(true), expires_days: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]).default(90) }).parse(req.body);
     // A token that may change things always expires: a forgotten one cannot act forever.
     if (!body.read_only && body.expires_days === null) throw new HttpError(422, 'Un jeton qui autorise les modifications doit avoir une durée de validité (1 an au plus)');
-    const n = (await db.query(`SELECT count(*)::int AS n FROM api_tokens WHERE user_id=$1`, [a.id])).rows[0].n;
+    const n = (await db.query(`SELECT count(*)::int AS n FROM api_tokens WHERE user_id=$1 AND kind='personal'`, [a.id])).rows[0].n;
     if (n >= MAX_TOKENS) throw new HttpError(422, `Limite de ${MAX_TOKENS} jetons atteinte : révoquez-en un d'abord`);
     const token = API_TOKEN_PREFIX + randomBytes(24).toString('base64url');
     const { rows } = await db.query(

@@ -51,9 +51,14 @@ export interface Actor {
   /** Has a second factor: TOTP or at least one passkey. */
   mfa?: boolean;
   /** Set when the request is authenticated with a personal API token. */
-  token?: { id: number; readOnly: boolean };
+  token?: { id: number; readOnly: boolean; ai?: AiScope };
   /** Service account of a module (API token only, never a panel session). */
   service?: boolean;
+}
+
+/** What an AI access (api_tokens.kind='ai') narrows its owner's rights to. Empty lists mean « no limit » only for clientIds of a client user. */
+export interface AiScope {
+  maxLevel: number; permissions: string[]; clientIds: number[]; siteIds: number[]; nonProduction: boolean; dailyBudget: number; name: string;
 }
 
 export const PERMISSIONS = [
@@ -79,10 +84,17 @@ export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permis
   const env = rows[0];
   if (!env) throw notFound('Environnement');
   await assertSitePermission(q, a, env.site_id, env.client_id, perm);
+  if (a.token?.ai?.nonProduction && env.name === 'production') throw forbidden('Cet accès IA est limité aux environnements hors production');
   return env;
 }
 
 export async function assertSitePermission(q: Queryable, a: Actor, siteId: number, clientId: number, perm: Permission) {
+  // An AI access only reaches the clients and sites it names, with the permissions it names (intersection with its owner's).
+  const ai = a.token?.ai;
+  if (ai) {
+    if ((ai.clientIds.length && !ai.clientIds.includes(clientId)) || (ai.siteIds.length && !ai.siteIds.includes(siteId))) throw notFound();
+    if (!ai.permissions.includes(perm) && !(perm === 'view' && ai.permissions.length)) throw forbidden(`Cet accès IA n'a pas la permission « ${perm} »`);
+  }
   if (isStaff(a)) return;
   // A client never learns that another client's resource exists.
   if (a.clientId !== clientId) throw notFound();
@@ -94,6 +106,12 @@ export async function assertSitePermission(q: Queryable, a: Actor, siteId: numbe
 
 /** Permissions the actor actually has on a site (all of them for staff and owners). */
 export async function effectivePermissions(q: Queryable, a: Actor, siteId: number, clientId: number): Promise<Permission[]> {
+  const ai = a.token?.ai;
+  if (ai) {
+    if ((ai.clientIds.length && !ai.clientIds.includes(clientId)) || (ai.siteIds.length && !ai.siteIds.includes(siteId))) return [];
+    const own = await effectivePermissions(q, { ...a, token: { ...a.token!, ai: undefined } }, siteId, clientId);
+    return own.filter((p) => ai.permissions.includes(p) || (p === 'view' && ai.permissions.length > 0));
+  }
   if (isStaff(a) || (a.clientId === clientId && a.clientRole === 'owner')) return [...PERMISSIONS];
   if (a.clientId !== clientId) return [];
   const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
