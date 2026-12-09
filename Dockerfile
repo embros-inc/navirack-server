@@ -1,6 +1,6 @@
 # Shared hosting manager (GSM): API and web interface in a single image.
 # Host agent (Go, standard library only): shipped inside the image, installed on the host by install.sh.
-FROM golang:1.24-alpine AS agent
+FROM golang:1.25-alpine AS agent
 WORKDIR /src
 COPY agent/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gsm-agent .
