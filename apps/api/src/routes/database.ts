@@ -5,8 +5,9 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { runBackup } from '../services/operations.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 export const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 
@@ -22,7 +23,7 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   const dbOf = async (envId: number) => {
     const r = (await db.query(`SELECT name FROM databases WHERE environment_id=$1`, [envId])).rows[0];
-    if (!r) throw new HttpError(404, 'Cet environnement n\'a pas de base de données');
+    if (!r) throw new HttpError(404, t('This environment has no database'));
     return r.name as string;
   };
 
@@ -41,24 +42,24 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'database');
     const name = await dbOf(env.id);
     const b = z.object({ dataBase64: z.string(), filename: z.string().max(255), confirm: z.string().optional() }).parse(req.body);
-    if (env.name === 'production' && b.confirm !== 'production') throw new HttpError(422, 'Saisissez « production » pour confirmer', { confirm: 'requis' });
+    if (env.name === 'production' && b.confirm !== 'production') throw new HttpError(422, t('Type “production” to confirm'), { confirm: 'requis' });
     const data = Buffer.from(b.dataBase64, 'base64');
-    if (data.length > MAX_IMPORT_BYTES) throw new HttpError(413, 'Fichier trop volumineux (50 Mo max) : importez-le par SSH.');
-    if (!looksLikeSql(data)) throw new HttpError(422, 'Ce fichier ne ressemble pas à un export SQL (.sql ou .sql.gz)');
+    if (data.length > MAX_IMPORT_BYTES) throw new HttpError(413, t('File too large (50 MB max): import it over SSH.'));
+    if (!looksLikeSql(data)) throw new HttpError(422, t('This file does not look like an SQL export (.sql or .sql.gz)'));
     if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND status IN ('queued','running')`, [env.id])).rows.length) {
-      throw new HttpError(409, 'Une opération est en cours sur cet environnement : réessayez dans un instant');
+      throw new HttpError(409, t('An operation is running on this environment: try again in a moment'));
     }
     const pre = (await db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
-      [env.id, `Avant import de ${b.filename}`, a.id])).rows[0];
+      [env.id, t('Before importing {filename}', { filename: b.filename }), a.id])).rows[0];
     const full = (await db.query(`SELECT e.*, s.client_id, p.backup_retention_days FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [env.id])).rows[0];
-    try { await runBackup(ctx, full, pre.id); } catch (e) { throw new HttpError(409, `Sauvegarde préalable impossible, import annulé : ${(e as Error).message}`); }
+    try { await runBackup(ctx, full, pre.id); } catch (e) { throw new HttpError(409, t('Prior backup failed, import cancelled: {value}', { value: (e as Error).message })); }
     try {
       await ctx.agent.importDatabase(name, data);
     } catch (e) {
       const snap = (await db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
       if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, name);
       await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.import_failed', details: { file: b.filename, error: (e as Error).message } });
-      throw new HttpError(422, `Import échoué, base remise dans son état précédent : ${(e as Error).message}`);
+      throw new HttpError(422, t('Import failed, database put back in its previous state: {value}', { value: (e as Error).message }));
     }
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.imported', details: { file: b.filename, bytes: data.length, safetyBackupId: pre.id } });
     return { ok: true, safetyBackupId: pre.id };

@@ -4,6 +4,7 @@ import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/br
 import { ApiError, get, post, queryClient } from '../api';
 import { ErrorBox } from '../components/ui';
 import { BrandMark, isDefaultBrand, useBranding } from '../components/Brand';
+import { t } from '../i18n';
 
 type Methods = { password: boolean; emailCode: boolean; passkey: boolean; passkeyOrigin: string };
 type Factor = { totp: boolean; passkey: boolean; passkeyOptions?: any };
@@ -12,9 +13,9 @@ type Factor = { totp: boolean; passkey: boolean; passkeyOptions?: any };
 export function passkeyError(e: unknown): Error {
   if (e instanceof ApiError) return e;
   const name = (e as { name?: string })?.name;
-  if (name === 'NotAllowedError' || name === 'AbortError') return new Error('Opération annulée ou délai dépassé.');
-  if (name === 'InvalidStateError') return new Error('Cette clé d\'accès est déjà enregistrée.');
-  return new Error('Clé d\'accès indisponible sur cet appareil ou ce navigateur.');
+  if (name === 'NotAllowedError' || name === 'AbortError') return new Error(t('Operation cancelled or timed out.'));
+  if (name === 'InvalidStateError') return new Error(t('This passkey is already registered.'));
+  return new Error(t('Passkey not available on this device or browser.'));
 }
 
 /** Six-digit code field: accepts a pasted code with spaces or dashes. */
@@ -87,20 +88,20 @@ export function LoginPage() {
           {isDefaultBrand(brand)
             ? <h1 className="mb-3"><img src="/brand/navirack-proue-logo-clair.svg" alt={brand.product_name} className="h-10 w-auto" /></h1>
             : <><div className="mb-4"><BrandMark b={brand} size="lg" /></div><h1 className="text-xl font-semibold">{brand.product_name}</h1></>}
-          <p className="text-sm text-stone-500">Connectez-vous pour gérer vos sites.</p>
+          <p className="text-sm text-stone-500">{t('Sign in to manage your sites.')}</p>
         </div>
 
         <div><label className="label" htmlFor="email">Adresse e-mail</label>
           <input id="email" className="input" type="email" autoComplete="username webauthn" value={email} onChange={(e) => { setEmail(e.target.value); if (mode === 'code') switchTo('email'); }} readOnly={!!factor} required /></div>
 
-        {mode === 'password' && <div><label className="label" htmlFor="pw">Mot de passe</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} readOnly={!!factor} required /></div>}
+        {mode === 'password' && <div><label className="label" htmlFor="pw">{t('Password')}</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} readOnly={!!factor} required /></div>}
 
         {mode === 'code' && (
           <div className="space-y-2">
             <p className="rounded-md bg-stone-50 p-3 text-sm text-stone-600" role="status">Si un compte correspond à cette adresse, un code à 6 chiffres vient d'y être envoyé. Il est valable 10 minutes.</p>
-            <CodeInput id="email-code" label="Code reçu par e-mail" value={emailCode} onChange={setEmailCode} autoFocus={!factor} />
+            <CodeInput id="email-code" label={t('Code received by e-mail')} value={emailCode} onChange={setEmailCode} autoFocus={!factor} />
             {!factor && <div className="flex justify-between text-xs">
-              <button type="button" className="text-stone-600 underline disabled:no-underline disabled:opacity-60" disabled={resendIn > 0 || pending} onClick={() => sendCode.mutate()}>{resendIn > 0 ? `Renvoyer le code (${resendIn} s)` : 'Renvoyer le code'}</button>
+              <button type="button" className="text-stone-600 underline disabled:no-underline disabled:opacity-60" disabled={resendIn > 0 || pending} onClick={() => sendCode.mutate()}>{resendIn > 0 ? t('Resend the code ({resendIn} s)', { resendIn }) : t('Resend the code')}</button>
               <button type="button" className="text-stone-600 underline" onClick={() => switchTo('email')}>Changer d'adresse</button>
             </div>}
           </div>
@@ -109,8 +110,8 @@ export function LoginPage() {
         {factor && (
           <div className="space-y-3 rounded-md border border-stone-200 p-3">
             <p className="text-sm font-medium">Second facteur requis</p>
-            {factor.totp && <CodeInput id="code" label="Code de l'application d'authentification" value={totp} onChange={setTotp} autoFocus />}
-            {factor.passkey && <button type="button" className="btn-ghost w-full justify-center" onClick={() => secondPasskey.mutate()} disabled={pending}>{secondPasskey.isPending ? 'Vérification…' : 'Utiliser une clé d\'accès'}</button>}
+            {factor.totp && <CodeInput id="code" label={t('Authenticator app code')} value={totp} onChange={setTotp} autoFocus />}
+            {factor.passkey && <button type="button" className="btn-ghost w-full justify-center" onClick={() => secondPasskey.mutate()} disabled={pending}>{secondPasskey.isPending ? t('Checking…') : t('Use a passkey')}</button>}
           </div>
         )}
 
@@ -118,15 +119,15 @@ export function LoginPage() {
 
         {(!factor || factor.totp) && (
           <button className="btn-primary w-full justify-center" disabled={pending}>
-            {mode === 'email' ? (sendCode.isPending ? 'Envoi…' : 'Recevoir un code par e-mail') : signIn.isPending ? 'Connexion…' : 'Se connecter'}
+            {mode === 'email' ? (sendCode.isPending ? 'Envoi…' : t('Get a code by e-mail')) : signIn.isPending ? t('Signing in…') : 'Se connecter'}
           </button>
         )}
 
         {!factor && (
           <div className="space-y-2 border-t border-stone-100 pt-4">
-            {mode === 'password' && methods.emailCode && <button type="button" className="btn-ghost w-full justify-center" onClick={() => switchTo('email')}>Recevoir un code par e-mail</button>}
-            {mode !== 'password' && methods.password && <button type="button" className="btn-ghost w-full justify-center" onClick={() => switchTo('password')}>Se connecter avec un mot de passe</button>}
-            {passkeyAvailable && <button type="button" className="btn-ghost w-full justify-center" onClick={() => { signIn.reset(); sendCode.reset(); passkeyLogin.mutate(); }} disabled={pending}>{passkeyLogin.isPending ? 'Vérification…' : 'Se connecter avec une clé d\'accès'}</button>}
+            {mode === 'password' && methods.emailCode && <button type="button" className="btn-ghost w-full justify-center" onClick={() => switchTo('email')}>{t('Get a code by e-mail')}</button>}
+            {mode !== 'password' && methods.password && <button type="button" className="btn-ghost w-full justify-center" onClick={() => switchTo('password')}>{t('Sign in with a password')}</button>}
+            {passkeyAvailable && <button type="button" className="btn-ghost w-full justify-center" onClick={() => { signIn.reset(); sendCode.reset(); passkeyLogin.mutate(); }} disabled={pending}>{passkeyLogin.isPending ? t('Checking…') : t('Sign in with a passkey')}</button>}
           </div>
         )}
 

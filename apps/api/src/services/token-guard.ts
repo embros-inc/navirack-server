@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
 import { queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 /** Marks the MCP server's own calls back into the API: they are counted once, by the MCP server. */
 export const MCP_INTERNAL_HEADER = 'x-gsm-mcp-internal';
@@ -38,12 +39,12 @@ export class TokenGuard {
   take(tokenId: number, write: boolean, now = Date.now()): Take {
     const r = this.window(this.reads, tokenId, 60_000, now);
     if (r.length >= this.limits.readsPerMinute) {
-      return { ok: false, retryAfter: Math.max(1, Math.ceil((r[0] + 60_000 - now) / 1000)), message: `Trop de requêtes pour ce jeton (${this.limits.readsPerMinute} par minute) : réessayez dans un instant` };
+      return { ok: false, retryAfter: Math.max(1, Math.ceil((r[0] + 60_000 - now) / 1000)), message: t('Too many requests for this token ({readsPerMinute} per minute): try again in a moment', { readsPerMinute: this.limits.readsPerMinute }) };
     }
     if (write) {
       const w = this.window(this.writes, tokenId, 3_600_000, now);
       if (w.length >= this.limits.writesPerHour) {
-        return { ok: false, retryAfter: Math.max(1, Math.ceil((w[0] + 3_600_000 - now) / 1000)), message: `Trop de modifications pour ce jeton (${this.limits.writesPerHour} par heure) : réessayez plus tard` };
+        return { ok: false, retryAfter: Math.max(1, Math.ceil((w[0] + 3_600_000 - now) / 1000)), message: t('Too many changes for this token ({writesPerHour} per hour): try again later', { writesPerHour: this.limits.writesPerHour }) };
       }
       w.push(now);
     }
@@ -71,13 +72,13 @@ export class TokenGuard {
 
 /** Suspends a token after a burst of refusals: it stops working until its owner reactivates it from the panel. */
 export async function suspendToken(q: Queryable, tokenId: number, failures: number, ip: string | null) {
-  const reason = `${failures} refus en moins de ${FAILURE_WINDOW_MS / 60_000} minutes`;
+  const reason = t('{failures} refusals in less than {value} minutes', { failures, value: FAILURE_WINDOW_MS / 60_000 });
   const { rows } = await q.query(
     `UPDATE api_tokens t SET suspended_at=now(), suspended_reason=$2 FROM users u
       WHERE t.id=$1 AND u.id=t.user_id AND t.suspended_at IS NULL RETURNING t.name, u.id AS user_id, u.email, u.name AS user_name, u.client_id`,
     [tokenId, reason]);
-  const t = rows[0];
-  if (!t) return;
-  await audit(q, { actorId: t.user_id, clientId: t.client_id, ip, action: 'token.suspended', details: { name: t.name, reason } });
-  await queueMail(q, t.email, 'security.token_suspended', { name: t.user_name, token: t.name, reason, ip });
+  const tok = rows[0];
+  if (!tok) return;
+  await audit(q, { actorId: tok.user_id, clientId: tok.client_id, ip, action: 'token.suspended', details: { name: tok.name, reason } });
+  await queueMail(q, tok.email, 'security.token_suspended', { name: tok.user_name, token: tok.name, reason, ip });
 }

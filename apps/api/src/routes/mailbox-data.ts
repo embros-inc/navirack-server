@@ -16,8 +16,9 @@ import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/cor
 import { antispamSchema, autoresponderSchema, buildSieve, filtersSchema } from '../lib/sieve.js';
 import { MAIL_LIMITS, saveUpload } from '../services/mailjobs.js';
 import { nudgeWorker } from '../services/operations.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
@@ -51,7 +52,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
   };
   async function mailboxFor(a: Actor, mailboxId: number) {
     const m = (await db.query(`SELECT m.*, d.client_id, d.domain, c.status AS client_status FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id JOIN clients c ON c.id=d.client_id WHERE m.id=$1`, [mailboxId])).rows[0];
-    if (!m) throw notFound('Boîte');
+    if (!m) throw notFound(t('Mailbox'));
     canManage(a, m.client_id);
     return m;
   }
@@ -65,7 +66,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
   }
   async function assertNoActiveJob(mailboxId: number) {
     if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND status IN ('queued','running')`, [mailboxId])).rows.length)
-      throw new HttpError(409, 'Un export ou un import est déjà en cours pour cette boîte');
+      throw new HttpError(409, t('An export or import is already running for this mailbox'));
   }
   async function createJob(a: Actor, m: any, kind: string, options: Record<string, unknown>, secretEnc: string | null) {
     const j = (await db.query(`INSERT INTO mail_jobs (mailbox_id, client_id, kind, options, secret_enc, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
@@ -95,7 +96,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     const next = { autoresponder: m.autoresponder, filters: m.filters ?? [], antispam: m.antispam, ...patch } as any;
     const script = buildSieve(next);
     try { await ctx.mailServer.setSieve(m.address, script); }
-    catch (e) { throw new HttpError(502, `Le serveur de messagerie n'a pas accepté les règles : ${(e as Error).message}`); }
+    catch (e) { throw new HttpError(502, t('The mail server did not accept the rules: {value}', { value: (e as Error).message })); }
     await db.query(`UPDATE mailboxes SET autoresponder=$2, filters=$3, antispam=$4, sieve_updated_at=now() WHERE id=$1`,
       [m.id, next.autoresponder ? JSON.stringify(next.autoresponder) : null, JSON.stringify(next.filters ?? []), next.antispam ? JSON.stringify(next.antispam) : null]);
     await log(a, m.client_id, action, { address: m.address, ...details });
@@ -139,10 +140,10 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     canManage(a, f.client_id);
     // Claimed atomically: a second request (or a concurrent one) finds nothing.
     const claimed = (await db.query(`UPDATE mail_export_files SET downloading=true WHERE id=$1 AND NOT downloading AND downloaded_at IS NULL AND deleted_at IS NULL AND expires_at > now() RETURNING id`, [f.id])).rows[0];
-    if (!claimed) throw new HttpError(404, 'Lien expiré ou déjà utilisé : relancez un export');
+    if (!claimed) throw new HttpError(404, t('Link expired or already used: start a new export'));
     let stream: Readable;
     try { stream = createReadStream(f.path); await new Promise<void>((res, rej) => { stream.once('open', () => res()); stream.once('error', rej); }); }
-    catch { await db.query(`UPDATE mail_export_files SET downloading=false, deleted_at=now() WHERE id=$1`, [f.id]); throw new HttpError(404, 'Fichier introuvable : relancez un export'); }
+    catch { await db.query(`UPDATE mail_export_files SET downloading=false, deleted_at=now() WHERE id=$1`, [f.id]); throw new HttpError(404, t('File not found: start a new export')); }
     await log(a, f.client_id, 'export_downloaded', { address: f.address, file_id: f.id, kind: f.kind, size_bytes: Number(f.size_bytes) });
     let finished = false;
     reply.raw.once('finish', () => {
@@ -159,8 +160,8 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const m = await mailboxFor(a, id.parse((req.params as any).id));
     const b = z.object({
-      host: z.string().trim().toLowerCase().regex(HOST, 'Nom de serveur invalide'),
-      port: z.number().int().refine((p) => p === 143 || p === 993 || (p >= 1024 && p <= 65535), 'Port IMAP : 993 (TLS), 143 (STARTTLS) ou au-delà de 1023'),
+      host: z.string().trim().toLowerCase().regex(HOST, t('Invalid server name')),
+      port: z.number().int().refine((p) => p === 143 || p === 993 || (p >= 1024 && p <= 65535), t('IMAP port: 993 (TLS), 143 (STARTTLS) or above 1023')),
       tls: z.boolean(),
       login: z.string().trim().min(1).max(254),
       password: z.string().min(1).max(500),
@@ -173,7 +174,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     let ips: string[];
     try { ips = isIP(b.host) ? [b.host] : await lookup(b.host); } catch { throw new HttpError(422, `Serveur ${b.host} introuvable (DNS)`); }
     if (!ips.length) throw new HttpError(422, `Serveur ${b.host} introuvable (DNS)`);
-    if (process.env.MAIL_IMPORT_ALLOW_PRIVATE !== '1' && ips.some(isPrivateAddress)) throw new HttpError(422, 'Ce serveur est sur un réseau privé : import refusé');
+    if (process.env.MAIL_IMPORT_ALLOW_PRIVATE !== '1' && ips.some(isPrivateAddress)) throw new HttpError(422, t('This server is on a private network: import refused'));
     const job = await createJob(a, m, 'import_imap', { host: b.host, ip: ips[0], port: b.port, tls: b.tls, login: b.login, ...(b.folders?.length ? { folders: b.folders } : {}) },
       encryptSecret(ctx.cfg.appKey, b.password));
     await log(a, m.client_id, 'import_requested', { address: m.address, job_id: job.id, source: 'imap', host: b.host, port: b.port });
@@ -192,15 +193,15 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
       const m = await mailboxFor(a, id.parse((req.params as any).id));
       const qy = z.object({ filename: z.string().trim().min(1).max(200), folder: folderParam }).parse(req.query);
       const format = formatOf(qy.filename);
-      if (!format) throw new HttpError(422, 'Fichier attendu : .zip de fichiers .eml, ou .mbox');
-      if (Number(req.headers['content-length'] ?? 0) > MAIL_LIMITS.uploadBytes) throw new HttpError(413, `Fichier de plus de ${Math.round(MAIL_LIMITS.uploadBytes / 1048576)} Mo : déposez-le dans un site par SFTP`);
+      if (!format) throw new HttpError(422, t('Expected file: .zip of .eml files, or .mbox'));
+      if (Number(req.headers['content-length'] ?? 0) > MAIL_LIMITS.uploadBytes) throw new HttpError(413, t('File over {value} MB: drop it into a site over SFTP', { value: Math.round(MAIL_LIMITS.uploadBytes / 1048576) }));
       if (m.client_status !== 'active') throw new HttpError(423, 'Client suspendu');
       await assertNoActiveJob(m.id);
       const body = req.body as Readable | undefined;
-      if (!body || typeof (body as any).pipe !== 'function') throw new HttpError(415, 'Envoyez le fichier en application/octet-stream');
+      if (!body || typeof (body as any).pipe !== 'function') throw new HttpError(415, t('Send the file as application/octet-stream'));
       let saved: { path: string; size: number };
       try { saved = await saveUpload(body, format); }
-      catch (e) { throw (e as Error).message === 'too-large' ? new HttpError(413, `Fichier de plus de ${Math.round(MAIL_LIMITS.uploadBytes / 1048576)} Mo`) : e; }
+      catch (e) { throw (e as Error).message === 'too-large' ? new HttpError(413, t('File over {value} MB', { value: Math.round(MAIL_LIMITS.uploadBytes / 1048576) })) : e; }
       if (!saved.size) { await rm(saved.path, { force: true }); throw new HttpError(422, 'Fichier vide'); }
       const job = await createJob(a, m, 'import_file', { file: saved.path, filename: qy.filename, format, size: saved.size, ...(qy.folder ? { folder: qy.folder } : {}) }, null);
       await log(a, m.client_id, 'import_requested', { address: m.address, job_id: job.id, source: 'file', filename: qy.filename, size: saved.size });
@@ -213,15 +214,15 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const m = await mailboxFor(a, id.parse((req.params as any).id));
     const b = z.object({ environment_id: z.number().int().positive(), path: z.string().trim().min(2).max(1000), folder: folderParam }).parse(req.body);
-    if (!b.path.startsWith('/') || b.path.includes('\0') || /(^|\/)\.\.(\/|$)/.test(b.path)) throw new HttpError(422, 'Chemin dans le site invalide (commençant par /)');
+    if (!b.path.startsWith('/') || b.path.includes('\0') || /(^|\/)\.\.(\/|$)/.test(b.path)) throw new HttpError(422, t('Invalid path in the site (starting with /)'));
     const format = formatOf(b.path);
-    if (!format) throw new HttpError(422, 'Fichier attendu : .zip de fichiers .eml, ou .mbox');
+    if (!format) throw new HttpError(422, t('Expected file: .zip of .eml files, or .mbox'));
     const env = await envFor(db, a, b.environment_id, 'files');
     if (env.client_id !== m.client_id) throw notFound('Environnement');
     const st = await ctx.agent.fsStat(env.slug, b.path).catch(() => null);
-    if (!st || st.type !== 'file') throw new HttpError(422, 'Fichier introuvable dans le site');
+    if (!st || st.type !== 'file') throw new HttpError(422, t('File not found in the site'));
     const max = Number(process.env.MAIL_SITE_FILE_MAX_MB ?? 64) * 1048576;
-    if (st.size > max) throw new HttpError(413, `Fichier de plus de ${Math.round(max / 1048576)} Mo : utilisez l'envoi direct depuis cette page`);
+    if (st.size > max) throw new HttpError(413, t('File over {value} MB: use the direct upload from this page', { value: Math.round(max / 1048576) }));
     await assertNoActiveJob(m.id);
     const job = await createJob(a, m, 'import_file', { environment_id: env.id, site_path: b.path, filename: b.path.split('/').pop(), format, size: st.size, ...(b.folder ? { folder: b.folder } : {}) }, null);
     await log(a, m.client_id, 'import_requested', { address: m.address, job_id: job.id, source: 'site', path: b.path, size: st.size });
@@ -231,10 +232,10 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/mail/jobs/:id/cancel', async (req) => {
     const a = me(req);
     const j = (await db.query(`SELECT * FROM mail_jobs WHERE id=$1`, [id.parse((req.params as any).id)])).rows[0];
-    if (!j) throw notFound('Tâche');
+    if (!j) throw notFound(t('Task'));
     canManage(a, j.client_id);
     const r = (await db.query(`UPDATE mail_jobs SET status='cancelled', secret_enc=NULL, finished_at=COALESCE(finished_at, now()) WHERE id=$1 AND status IN ('queued','running') RETURNING id`, [j.id])).rows[0];
-    if (!r) throw new HttpError(409, 'Cette tâche est déjà terminée');
+    if (!r) throw new HttpError(409, t('This task is already finished'));
     if (j.status === 'queued' && j.options?.file) await rm(j.options.file, { force: true });
     await log(a, j.client_id, 'job_cancelled', { job_id: j.id, kind: j.kind });
     return { ok: true };

@@ -5,6 +5,7 @@
  * structures needed are fixed and small.
  */
 import { createHash, createPublicKey, generateKeyPairSync, sign, X509Certificate, type KeyObject } from 'node:crypto';
+import { t } from './i18n.js';
 
 // ------------------------------------------------------------------ DER
 const len = (n: number) => {
@@ -75,7 +76,7 @@ export function spkiFromCsr(csrPem: string): Buffer {
   let o = read(der, infoBody)[2];             // skip version
   o = read(der, o)[2];                        // skip subject
   const [tag, , end] = read(der, o);
-  if (tag !== 0x30) throw new Error('demande de certificat illisible');
+  if (tag !== 0x30) throw new Error(t('unreadable certificate request'));
   return der.subarray(o, end);
 }
 

@@ -7,9 +7,10 @@
  * Output: one JSON line, exit code 0 on success.
  */
 import type { Db } from './db/index.js';
+import { t } from './lib/i18n.js';
 
 export async function platformBackup(db: Db, note = 'Commande gsm backup --all') {
-  if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new Error('une sauvegarde globale est déjà en cours');
+  if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new Error(t('a platform backup is already running'));
   const target = (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
   const p = (await db.query(`INSERT INTO platform_backups (note, target_id) VALUES ($1,$2) RETURNING id`, [note, target])).rows[0];
   await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES (NULL,'platform-backup',$1)`, [JSON.stringify({ platformBackupId: p.id })]);
@@ -18,7 +19,7 @@ export async function platformBackup(db: Db, note = 'Commande gsm backup --all')
 
 export async function restorePlatformSites(db: Db) {
   const p = (await db.query(`SELECT id FROM platform_backups WHERE status IN ('succeeded','partial') ORDER BY id DESC LIMIT 1`)).rows[0];
-  if (!p) throw new Error('aucune sauvegarde globale terminée');
+  if (!p) throw new Error(t('no finished platform backup'));
   const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
   const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [p.id])).rows[0];
   for (const it of items) {
@@ -30,7 +31,7 @@ export async function restorePlatformSites(db: Db) {
 async function readStdin(max = 16 * 1024): Promise<string> {
   const chunks: Buffer[] = [];
   let n = 0;
-  for await (const c of process.stdin) { n += (c as Buffer).length; if (n > max) throw new Error('fichier de licence trop volumineux'); chunks.push(c as Buffer); }
+  for await (const c of process.stdin) { n += (c as Buffer).length; if (n > max) throw new Error(t('licence file too large')); chunks.push(c as Buffer); }
   return Buffer.concat(chunks).toString('utf8');
 }
 

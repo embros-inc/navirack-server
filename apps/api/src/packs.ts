@@ -3,6 +3,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { HttpError } from './lib/core.js';
+import { t } from './lib/i18n.js';
 
 // ---------- types ----------
 export type Level = 'client' | 'technician' | 'admin';
@@ -54,15 +55,15 @@ export function validatePack(p: Partial<Pack>): string[] {
   const errs: string[] = [];
   if (!p.id || !/^[a-z][a-z0-9-]*$/.test(p.id)) errs.push('id invalide');
   if (!p.name) errs.push('name manquant');
-  if (!p.branches?.length) errs.push('aucune branche déclarée');
-  if (!p.variants || !Object.keys(p.variants).length) errs.push('aucune variante déclarée');
-  if (p.variants && !Object.values(p.variants).some((v) => v.default)) errs.push('aucune variante par défaut');
+  if (!p.branches?.length) errs.push(t('no branch declared'));
+  if (!p.variants || !Object.keys(p.variants).length) errs.push(t('no variant declared'));
+  if (p.variants && !Object.values(p.variants).some((v) => v.default)) errs.push(t('no default variant'));
   for (const k of CONTRACT_KEYS) if (p.contract?.[k] === undefined) errs.push(`contrat incomplet : ${k}`);
-  if (p.contract && p.contract.user === 'root') errs.push('contrat : le processus ne doit pas tourner en root');
+  if (p.contract && p.contract.user === 'root') errs.push(t('contract: the process must not run as root'));
   if (!p.modes?.length) errs.push('modes manquants');
   const keys = new Set<string>();
   for (const s of p.schema?.settings ?? []) {
-    if (keys.has(s.key)) errs.push(`paramètre en double : ${s.key}`);
+    if (keys.has(s.key)) errs.push(t('duplicate setting: {key}', { key: s.key }));
     keys.add(s.key);
     if (!['client', 'technician', 'admin'].includes(s.level)) errs.push(`niveau invalide : ${s.key}`);
     if (s.pattern !== undefined) {
@@ -70,11 +71,11 @@ export function validatePack(p: Partial<Pack>): string[] {
     }
   }
   for (const [name, pr] of Object.entries(p.presets ?? {})) {
-    if (pr.variant && !p.variants?.[pr.variant]) errs.push(`préréglage ${name} : variante inconnue`);
-    for (const k of Object.keys(pr.settings ?? {})) if (!keys.has(k)) errs.push(`préréglage ${name} : paramètre inconnu ${k}`);
+    if (pr.variant && !p.variants?.[pr.variant]) errs.push(t('preset {name}: unknown variant', { name }));
+    for (const k of Object.keys(pr.settings ?? {})) if (!keys.has(k)) errs.push(t('preset {name}: unknown setting {k}', { name, k }));
   }
   for (const [name, v] of Object.entries(p.variants ?? {})) {
-    if (p.dir && !existsSync(join(p.dir, v.dockerfile))) errs.push(`modèle introuvable pour la variante ${name}`);
+    if (p.dir && !existsSync(join(p.dir, v.dockerfile))) errs.push(t('template not found for variant {name}', { name }));
   }
   return errs;
 }
@@ -184,8 +185,8 @@ export function validateSettings(
   const defs = new Map(pack.schema.settings.map((s) => [s.key, s]));
   for (const [key, raw] of Object.entries(changes)) {
     const def = defs.get(key);
-    if (!def) { errors[key] = 'paramètre inconnu'; continue; }
-    if (!levelAllows(role, def.level)) { errors[key] = 'réservé à un niveau supérieur'; continue; }
+    if (!def) { errors[key] = t('unknown setting'); continue; }
+    if (!levelAllows(role, def.level)) { errors[key] = t('reserved for a higher tier'); continue; }
     if (raw === null) { out[key] = null; continue; } // null = back to inherited default
     try {
       out[key] = normalize(def, raw, pack, plan, role);
@@ -198,9 +199,9 @@ export function validateSettings(
   if ('php.post_max_size' in merged && 'php.upload_max_filesize' in merged
       && merged['php.post_max_size'] != null && merged['php.upload_max_filesize'] != null
       && parseSize(merged['php.post_max_size']) < parseSize(merged['php.upload_max_filesize'])) {
-    errors['php.post_max_size'] = 'doit être supérieure ou égale à la taille maximale d\'un fichier';
+    errors['php.post_max_size'] = t('must be greater than or equal to the maximum file size');
   }
-  if (Object.keys(errors).length) throw new HttpError(422, 'Paramètres invalides', errors);
+  if (Object.keys(errors).length) throw new HttpError(422, t('Invalid settings'), errors);
   return out;
 }
 
@@ -224,11 +225,11 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
       return n;
     }
     case 'boolean':
-      if (typeof raw !== 'boolean') throw new Error('vrai ou faux attendu');
+      if (typeof raw !== 'boolean') throw new Error(t('true or false expected'));
       return raw;
     case 'enum': {
       const values = resolveRef(def.values, pack, plan) as unknown[];
-      if (!values.includes(raw)) throw new Error('valeur non autorisée');
+      if (!values.includes(raw)) throw new Error(t('value not allowed'));
       return raw;
     }
     case 'multi': {
@@ -236,15 +237,15 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
       const values = resolveRef(def.values, pack, plan) as string[];
       const adminOnly = pack.extensions?.admin_only ?? [];
       for (const v of raw) {
-        if (!values.includes(v)) throw new Error(`« ${v} » n'est pas disponible dans l'image (demander au catalogue)`);
-        if (role !== 'superadmin' && adminOnly.includes(v)) throw new Error(`« ${v} » est réservée à l'administrateur`);
+        if (!values.includes(v)) throw new Error(t('“{v}” is not available in the image (ask the catalogue)', { v }));
+        if (role !== 'superadmin' && adminOnly.includes(v)) throw new Error(t('“{v}” is reserved for the administrator', { v }));
       }
       return [...new Set(raw)].sort();
     }
     case 'text': {
       const s = String(raw);
       if (s.length > (def.maxLength ?? 500) || /[\n\r\0]/.test(s)) throw new Error('texte invalide');
-      if (def.pattern !== undefined && !new RegExp(`^(?:${def.pattern})$`, 'u').test(s)) throw new Error('format non autorisé (caractères ou forme refusés)');
+      if (def.pattern !== undefined && !new RegExp(`^(?:${def.pattern})$`, 'u').test(s)) throw new Error(t('format not allowed (characters or shape refused)'));
       return s;
     }
   }
@@ -253,7 +254,7 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
 // ---------- artifacts generated for an environment ----------
 export function renderTemplate(tpl: string, vars: Record<string, unknown>): string {
   return tpl.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (_, k) => {
-    if (!(k in vars)) throw new Error(`variable de modèle manquante : ${k}`);
+    if (!(k in vars)) throw new Error(t('missing template variable: {k}', { k }));
     return String(vars[k]);
   });
 }
@@ -318,26 +319,26 @@ function safeText(pack: Pack, s: Record<string, unknown>, key: string): string {
   const def = pack.schema.settings.find((d) => d.key === key);
   const v = String(s[key] ?? '');
   if (!def?.pattern || /[\n\r\0"'`$\\;|&<>(){}]/.test(v) || !new RegExp(`^(?:${def.pattern})$`, 'u').test(v)) {
-    throw new HttpError(422, `Paramètre ${key} refusé : format non autorisé`);
+    throw new HttpError(422, t('Setting {key} refused: format not allowed', { key }));
   }
   return v;
 }
 function safeInt(s: Record<string, unknown>, key: string, min: number, max: number): number {
   const n = Number(s[key]);
-  if (!Number.isInteger(n)) throw new HttpError(422, `Paramètre ${key} refusé : nombre entier attendu`);
+  if (!Number.isInteger(n)) throw new HttpError(422, t('Setting {key} refused: whole number expected', { key }));
   return Math.min(max, Math.max(min, n));
 }
 function safeEnum(pack: Pack, s: Record<string, unknown>, key: string): string {
   const def = pack.schema.settings.find((d) => d.key === key);
   const v = String(s[key]);
-  if (!Array.isArray(def?.values) || !def.values.includes(v)) throw new HttpError(422, `Paramètre ${key} refusé : valeur non autorisée`);
+  if (!Array.isArray(def?.values) || !def.values.includes(v)) throw new HttpError(422, t('Setting {key} refused: value not allowed', { key }));
   return v;
 }
 
 /** Exec-form CMD (JSON array): the command runs without a shell, each argument from a restricted charset. */
 export function execForm(cmd: string): string {
   const argv = cmd.trim().split(/ +/).filter(Boolean);
-  if (!argv.length || argv.some((a) => !ARG_RE.test(a))) throw new HttpError(422, 'Commande de démarrage refusée : format non autorisé');
+  if (!argv.length || argv.some((a) => !ARG_RE.test(a))) throw new HttpError(422, t('Start command refused: format not allowed'));
   return JSON.stringify(argv);
 }
 
@@ -345,12 +346,12 @@ export function buildArtifacts(
   pack: Pack, plan: PlanLimits, env: { runtime_branch: string; runtime_variant: string; version_policy: string; pinned_patch: string | null; settings: Record<string, unknown>; env_vars: Record<string, string> },
 ): Artifacts {
   const branch = pack.branches.find((b) => b.branch === env.runtime_branch);
-  if (!branch) throw new HttpError(422, `Version ${env.runtime_branch} absente du catalogue ${pack.id}`);
+  if (!branch) throw new HttpError(422, t('Version {runtime_branch} missing from the {id} catalogue', { runtime_branch: env.runtime_branch, id: pack.id }));
   const variant = pack.variants[env.runtime_variant];
   if (!variant) throw new HttpError(422, `Variante ${env.runtime_variant} inconnue`);
   const s = effectiveSettings(pack, plan, env.settings);
   const rawPatch = env.version_policy === 'pin' && env.pinned_patch ? env.pinned_patch : branch.latest_patch ?? branch.branch;
-  if (!PATCH_RE.test(rawPatch)) throw new HttpError(422, `Version ${rawPatch} refusée : format non autorisé`);
+  if (!PATCH_RE.test(rawPatch)) throw new HttpError(422, t('Version {rawPatch} refused: format not allowed', { rawPatch }));
   const patch = rawPatch.replace(/\+/g, '_');
   const out: Artifacts = { env: { ...env.env_vars }, dockerfile: '', imageTag: `gsm/${pack.id}:${patch}-${env.runtime_variant}` };
   const tpl = () => readFileSync(join(pack.dir, variant.dockerfile), 'utf8');

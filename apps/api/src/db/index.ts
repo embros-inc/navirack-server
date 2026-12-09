@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
+import { t } from '../lib/i18n.js';
 
 export interface Queryable {
   query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
@@ -82,8 +83,8 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // Databases created before versioning existed are schema 3.
   const from = row ? Number(row.value) : hasData ? 3 : null;
   if (from !== null && from > SCHEMA_VERSION && process.env.GSM_ALLOW_DOWNGRADE !== '1') {
-    throw new DowngradeError(`Les données ont été créées par une version plus récente (schéma ${from}) que celle-ci (schéma ${SCHEMA_VERSION}). `
-      + `Installez une version au moins aussi récente, ou restaurez une sauvegarde compatible.`);
+    throw new DowngradeError(t('The data was created by a newer version (schema {from}) than this one (schema {SCHEMA_VERSION}).', { from, SCHEMA_VERSION })
+      + t('Install a version at least as recent, or restore a compatible backup.'));
   }
   const sql = schemaSql()
     .split('\n')

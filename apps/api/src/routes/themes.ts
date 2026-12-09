@@ -9,8 +9,9 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { NAVIRACK, NAVIRACK_THEME_FILE, validateTheme, type Mode, type Palette } from '../services/themes.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const SLUG = z.string().regex(/^[a-z0-9-]{1,48}$/);
 
 export interface ThemeView {
@@ -43,7 +44,7 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
   app.put('/api/appearance', async (req) => {
     const a = me(req);
     const b = z.object({ mode: z.enum(['light', 'dark', 'system']).optional(), theme: SLUG.nullable().optional() }).parse(req.body);
-    if (b.theme && b.theme !== 'navirack' && !(await db.query(`SELECT 1 FROM themes WHERE slug=$1`, [b.theme])).rows[0]) throw notFound('Thème');
+    if (b.theme && b.theme !== 'navirack' && !(await db.query(`SELECT 1 FROM themes WHERE slug=$1`, [b.theme])).rows[0]) throw notFound(t('Theme'));
     if (b.mode !== undefined) await db.query(`UPDATE users SET ui_mode=$1 WHERE id=$2`, [b.mode, a.id]);
     if (b.theme !== undefined) await db.query(`UPDATE users SET ui_theme=$1 WHERE id=$2`, [b.theme, a.id]);
     return { ok: true };
@@ -56,7 +57,7 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
     me(req);
     const slug = SLUG.parse((req.params as any).slug);
     const source = slug === 'navirack' ? NAVIRACK_THEME_FILE : (await db.query(`SELECT source FROM themes WHERE slug=$1`, [slug])).rows[0]?.source;
-    if (!source) throw notFound('Thème');
+    if (!source) throw notFound(t('Theme'));
     reply.header('content-disposition', `attachment; filename="${slug}.navirack-theme.json"`);
     return reply.type('application/json').send(JSON.stringify(source, null, 2) + '\n');
   });
@@ -65,16 +66,16 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/themes', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const r = validateTheme(req.body);
-    if (!r.ok) throw new HttpError(422, "Ce thème n'est pas valide", r.errors);
-    const t = r.theme;
-    if (t.slug === 'navirack') throw new HttpError(422, "Ce thème n'est pas valide", ['Le nom « Navirack » est réservé au thème intégré.']);
+    if (!r.ok) throw new HttpError(422, t('This theme is not valid'), r.errors);
+    const theme = r.theme;
+    if (theme.slug === 'navirack') throw new HttpError(422, t('This theme is not valid'), [t('The name “Navirack” is reserved for the built-in theme.')]);
     const row = (await db.query(
       `INSERT INTO themes (slug, name, author, version, description, source, palettes, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (slug) DO UPDATE SET name=EXCLUDED.name, author=EXCLUDED.author, version=EXCLUDED.version, description=EXCLUDED.description,
          source=EXCLUDED.source, palettes=EXCLUDED.palettes, updated_at=now()
        RETURNING slug, name, author, version, description, is_default, palettes, (xmax <> 0) AS updated`,
-      [t.slug, t.name, t.author, t.version, t.description, JSON.stringify(t.source), JSON.stringify(t.palettes), a.id])).rows[0];
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: row.updated ? 'theme.updated' : 'theme.installed', details: { slug: t.slug, version: t.version } });
+      [theme.slug, theme.name, theme.author, theme.version, theme.description, JSON.stringify(theme.source), JSON.stringify(theme.palettes), a.id])).rows[0];
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: row.updated ? 'theme.updated' : 'theme.installed', details: { slug: theme.slug, version: theme.version } });
     return { theme: view(row), updated: !!row.updated, warnings: r.warnings };
   });
 
@@ -84,7 +85,7 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
     const slug = SLUG.parse((req.params as any).slug);
     await db.tx(async (q) => {
       await q.query(`UPDATE themes SET is_default=FALSE WHERE is_default`);
-      if (slug !== 'navirack' && !(await q.query(`UPDATE themes SET is_default=TRUE WHERE slug=$1 RETURNING 1`, [slug])).rows[0]) throw notFound('Thème');
+      if (slug !== 'navirack' && !(await q.query(`UPDATE themes SET is_default=TRUE WHERE slug=$1 RETURNING 1`, [slug])).rows[0]) throw notFound(t('Theme'));
     });
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'theme.default', details: { slug } });
     return { ok: true };
@@ -94,9 +95,9 @@ export function registerThemes(app: FastifyInstance, ctx: Ctx) {
   app.delete('/api/themes/:slug', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const slug = SLUG.parse((req.params as any).slug);
-    if (slug === 'navirack') throw new HttpError(400, 'Le thème Navirack est intégré et ne peut pas être supprimé');
+    if (slug === 'navirack') throw new HttpError(400, t('The Navirack theme is built in and cannot be deleted'));
     const r = (await db.query(`DELETE FROM themes WHERE slug=$1 RETURNING name`, [slug])).rows[0];
-    if (!r) throw notFound('Thème');
+    if (!r) throw notFound(t('Theme'));
     await db.query(`UPDATE users SET ui_theme=NULL WHERE ui_theme=$1`, [slug]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'theme.deleted', details: { slug, name: r.name } });
     return { ok: true };

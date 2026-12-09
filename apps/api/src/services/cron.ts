@@ -7,6 +7,7 @@ import type { Ctx } from '../app-context.js';
 import { maskSecrets } from '../lib/core.js';
 import { nextRun } from '../lib/cron.js';
 import { envRecipients, queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 export const MAX_OUTPUT = 16 * 1024;
 export const KEEP_RUNS = 30;
@@ -21,21 +22,21 @@ export async function runJob(ctx: Ctx, jobId: number, trigger: 'schedule' | 'man
   const skip = async (why: string) => (await db.query(
     `INSERT INTO cron_runs (job_id, trigger, status, output, finished_at) VALUES ($1,$2,'skipped',$3,now()) RETURNING *`, [job.id, trigger, why])).rows[0];
   if (job.env_status !== 'running') {
-    const why: Record<string, string> = { deploying: 'Déploiement en cours', provisioning: 'Site en cours de création', stopped: 'Site arrêté', sleeping: 'Site en veille', suspended: 'Site suspendu', error: 'Site en erreur' };
-    return skip(`${why[job.env_status] ?? 'Site indisponible'} : exécution sautée.`);
+    const why: Record<string, string> = { deploying: t('Deploy in progress'), provisioning: t('Site being created'), stopped: t('Site stopped'), sleeping: 'Site en veille', suspended: 'Site suspendu', error: 'Site en erreur' };
+    return skip(t('{value}: run skipped.', { value: why[job.env_status] ?? 'Site indisponible' }));
   }
   let run;
   try {
     run = (await db.query(`INSERT INTO cron_runs (job_id, trigger) VALUES ($1,$2) RETURNING *`, [job.id, trigger])).rows[0];
   } catch {
-    return skip('Exécution précédente encore en cours : pas de chevauchement.');
+    return skip(t('Previous run still in progress: no overlap.'));
   }
   ctx.bus.publish({ type: 'environment.updated', clientId: job.client_id, environmentId: job.env_id, data: { cron: job.id } });
   let exitCode: number, output: string;
   try {
     ({ exitCode, output } = await ctx.agent.exec(job.env_slug, job.command, job.timeout_s));
   } catch (e) {
-    exitCode = -1; output = `Exécution impossible : ${(e as Error).message}`;
+    exitCode = -1; output = t('Cannot run: {value}', { value: (e as Error).message });
   }
   const secrets = Object.values(job.env_vars ?? {}).map(String).filter((s) => s.length >= 4);
   output = maskSecrets(output, secrets);
@@ -58,8 +59,8 @@ export async function runJob(ctx: Ctx, jobId: number, trigger: 'schedule' | 'man
 /** Called by the scheduler. Due jobs start in the background; their completion is not awaited. */
 export async function runDueJobs(ctx: Ctx, now = new Date(), opts: { await?: boolean } = {}) {
   // A run left "running" by a crash is closed once its timeout has long passed.
-  await ctx.db.query(`UPDATE cron_runs r SET status='failed', output=COALESCE(output,'') || 'Interrompu (redémarrage du serveur).', finished_at=now()
-                        FROM cron_jobs j WHERE j.id=r.job_id AND r.status='running' AND r.started_at < $1::timestamptz - make_interval(secs => j.timeout_s + 120)`, [now.toISOString()]);
+  await ctx.db.query(`UPDATE cron_runs r SET status='failed', output=COALESCE(output,'') || $2, finished_at=now()
+                        FROM cron_jobs j WHERE j.id=r.job_id AND r.status='running' AND r.started_at < $1::timestamptz - make_interval(secs => j.timeout_s + 120)`, [now.toISOString(), t('Interrupted (server restart).')]);
   const due = (await ctx.db.query(
     `SELECT j.id FROM cron_jobs j JOIN environments e ON e.id=j.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
       WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;

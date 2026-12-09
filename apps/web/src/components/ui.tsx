@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { X, AlertTriangle, Ban, CheckCircle2, CircleDashed, Clock, Info, Loader2, Moon, PauseCircle, XCircle } from 'lucide-react';
 import { ApiError } from '../api';
+import { t } from '../i18n';
 
 // ---------- status badges ----------
 // Charter rule: a status is never shown by colour alone. Each one has a colour, an icon and a label.
@@ -15,23 +16,23 @@ const TONE: Record<Tone, string> = {
 const ICON: Record<Tone, typeof CheckCircle2> = { ok: CheckCircle2, warn: AlertTriangle, err: XCircle, info: Info, idle: CircleDashed };
 const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
   running: ['En ligne', 'ok'],
-  stopped: ['Arrêté', 'idle', PauseCircle],
+  stopped: [t('Stopped'), 'idle', PauseCircle],
   sleeping: ['En veille', 'info', Moon],
-  deploying: ['Déploiement…', 'warn', Loader2],
-  provisioning: ['Création…', 'warn', Loader2],
+  deploying: [t('Deploying…'), 'warn', Loader2],
+  provisioning: [t('Creating…'), 'warn', Loader2],
   suspended: ['Suspendu', 'err', Ban],
-  error: ['Erreur', 'err'],
+  error: [t('Error'), 'err'],
   in_progress: ['En cours', 'warn', Loader2],
   queued: ['En file', 'idle', Clock],
   pending: ['En attente', 'idle', Clock],
-  succeeded: ['Réussi', 'ok'],
-  failed: ['Échec', 'err'],
-  cancelled: ['Annulé', 'idle', Ban],
-  skipped: ['Sautée', 'idle', CircleDashed],
+  succeeded: [t('Succeeded'), 'ok'],
+  failed: [t('Failed'), 'err'],
+  cancelled: [t('Cancelled'), 'idle', Ban],
+  skipped: [t('Skipped'), 'idle', CircleDashed],
   active: ['Actif', 'ok'],
-  managed: ['Gérée', 'ok'],
-  legacy: ['Héritage', 'warn'],
-  eol: ['Fin de vie', 'err'],
+  managed: [t('Managed'), 'ok'],
+  legacy: [t('Legacy'), 'warn'],
+  eol: [t('End of life'), 'err'],
   candidate: ['Candidate', 'info'],
 };
 export function Status({ value, task }: { value: string; task?: boolean }) {
@@ -66,7 +67,7 @@ export function Empty({ children }: { children: ReactNode }) {
 export function Loading({ error }: { error?: unknown } = {}) {
   if (error) return <ErrorBox error={error} />;
   return (
-    <div className="space-y-3 py-2" aria-busy="true" aria-label="Chargement">
+    <div className="space-y-3 py-2" aria-busy="true" aria-label={t('Loading')}>
       <div className="h-5 w-1/3 animate-pulse rounded bg-stone-200/70" />
       <div className="h-24 animate-pulse rounded-xl bg-stone-200/50" />
       <div className="h-24 animate-pulse rounded-xl bg-stone-200/40" />
@@ -82,7 +83,7 @@ export function ErrorBox({ error }: { error: unknown }) {
     : e.details && typeof e.details === 'object' ? Object.entries(e.details).map(([k, v]) => [k, String(v)]) : null;
   return (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-      {e.status === 403 && !e.details?.feature ? "Vous n'avez pas les droits pour cette action ou cette page." : e.status === 404 && !e.message ? 'Élément introuvable.' : e.message}
+      {e.status === 403 && !e.details?.feature ? t('You do not have the rights for this action or page.') : e.status === 404 && !e.message ? t('Item not found.') : e.message}
       {details && details.length > 0 && <ul className="mt-1 list-disc pl-5">{details.map(([k, v], i) => <li key={k + i}>{v}{k && <span className="text-red-600/70"> ({k.split('.').pop()})</span>}</li>)}</ul>}
     </div>
   );
@@ -111,8 +112,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={push}>
       {children}
       <div className="fixed bottom-4 left-4 right-4 z-50 flex flex-col items-end gap-2 sm:left-auto" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-pop ${t.tone === 'ok' ? 'bg-inverse text-on-inverse' : 'bg-red-700 text-on-status'}`}>{t.text}</div>
+        {toasts.map((toast) => (
+          <div key={toast.id} className={`rounded-lg px-4 py-2.5 text-sm shadow-pop ${toast.tone === 'ok' ? 'bg-inverse text-on-inverse' : 'bg-red-700 text-on-status'}`}>{toast.text}</div>
         ))}
       </div>
     </ToastCtx.Provider>
@@ -127,7 +128,7 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       <div role="dialog" aria-modal="true" aria-label={title} className="card max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-b-none p-5 shadow-pop sm:rounded-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
-          <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label="Fermer"><X className="h-4 w-4" /></button>
+          <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label={t('Close')}><X className="h-4 w-4" /></button>
         </div>
         {children}
       </div>
@@ -143,7 +144,7 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
       <div className="mb-1 font-medium text-amber-900">{label} — affiché une seule fois</div>
       <div className="flex items-center gap-2">
         <code className="flex-1 rounded bg-surface px-2 py-1 font-mono text-xs">{value}</code>
-        <button className="btn-ghost" onClick={() => { navigator.clipboard.writeText(value); setCopied(true); }}>{copied ? 'Copié' : 'Copier'}</button>
+        <button className="btn-ghost" onClick={() => { navigator.clipboard.writeText(value); setCopied(true); }}>{copied ? t('Copied') : t('Copy')}</button>
       </div>
     </div>
   );
@@ -164,10 +165,10 @@ export function ConfirmByName({ open, onClose, title, name, description, action,
     <Modal open={open} onClose={() => { setTyped(''); onClose(); }} title={title}>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (typed === name && ready) onConfirm(); }}>
         <div className="text-sm text-stone-600">{description}</div>
-        <div><label className="label" htmlFor="confirm-name">Pour confirmer, saisissez <b className="font-mono text-stone-800">{name}</b></label>
+        <div><label className="label" htmlFor="confirm-name">{t('To confirm, type')}{' '}<b className="font-mono text-stone-800">{name}</b></label>
           <input id="confirm-name" className="input" autoComplete="off" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></div>
         <ErrorBox error={error} />
-        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
           <button className="btn bg-red-700 text-on-status hover:bg-red-800" disabled={typed !== name || !ready || pending}>{pending ? pendingLabel : action}</button></div>
       </form>
     </Modal>

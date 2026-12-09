@@ -5,6 +5,7 @@
 import type { Ctx } from '../app-context.js';
 import { audit } from '../lib/core.js';
 import { envRecipients, queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: number; ms: number }>;
 
@@ -29,7 +30,7 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
       ({ status, ms } = await probe(`https://${domain}/`, 10_000));
       ok = status < 500; // 401/403 (protected site) or 3xx count as up: the server answers
       if (!ok) error = `HTTP ${status}`;
-    } catch (err) { error = (err as Error).name === 'TimeoutError' ? 'délai dépassé (10 s)' : (err as Error).message.slice(0, 200); }
+    } catch (err) { error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200); }
     await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
       [e.id, now.toISOString(), ok, status, ms, error]);
     let next = e.uptime_state;

@@ -6,8 +6,9 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { checkGatewayHostKey, closeTerminalSession, createTerminalSession, IDLE_LIMIT_MS, MAX_DURATION_MS, MAX_OPEN_PER_USER, takePrivateKey } from '../services/terminal.js';
 import { requireFeature } from './api.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
 export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
@@ -17,9 +18,9 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'ssh');
     if (!isStaff(a) && a.clientId) await requireFeature(db, a.clientId, 'ssh');
-    if (!ctx.terminalTarget) throw new HttpError(409, 'Terminal indisponible : la passerelle SSH n\'est pas configurée sur ce serveur (TERMINAL_SSH_HOST).');
+    if (!ctx.terminalTarget) throw new HttpError(409, t('Terminal unavailable: the SSH gateway is not configured on this server (TERMINAL_SSH_HOST).'));
     const open = (await db.query(`SELECT count(*)::int AS n FROM terminal_sessions WHERE user_id=$1 AND status IN ('pending','open') AND created_at > now() - interval '4 hours'`, [a.id])).rows[0].n;
-    if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, `${MAX_OPEN_PER_USER} terminaux ouverts au plus : fermez-en un d'abord`);
+    if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, t('{MAX_OPEN_PER_USER} open terminals at most: close one first', { MAX_OPEN_PER_USER }));
     const sid = await createTerminalSession(ctx, env.id, a.id, a.ip);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'terminal.opened', details: { session: sid } });
     return { id: sid };
@@ -37,14 +38,14 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
     const fail = (msg: string) => { try { socket.send(JSON.stringify({ t: 'error', message: msg })); } catch { /* closed */ } socket.close(1008, 'refused'); };
     // Cross-site WebSocket protection: the page must come from this panel.
     const origin = req.headers.origin;
-    if (origin && new URL(origin).host !== req.headers.host) return fail('Origine refusée');
-    if (!req.actor) return fail('Non connecté');
+    if (origin && new URL(origin).host !== req.headers.host) return fail(t('Origin refused'));
+    if (!req.actor) return fail(t('Not signed in'));
     const actor = req.actor;
     void (async () => {
       const s = (await db.query(`SELECT * FROM terminal_sessions WHERE id=$1`, [sid])).rows[0];
-      if (!s || s.user_id !== actor.id || s.status !== 'pending') return fail('Session de terminal inconnue ou déjà utilisée');
+      if (!s || s.user_id !== actor.id || s.status !== 'pending') return fail(t('Unknown or already used terminal session'));
       const privateKey = takePrivateKey(sid);
-      if (!privateKey || !ctx.terminalTarget) { await closeTerminalSession(ctx, sid, 'clé expirée', 0, 0); return fail('Session expirée : rouvrez le terminal'); }
+      if (!privateKey || !ctx.terminalTarget) { await closeTerminalSession(ctx, sid, t('key expired'), 0, 0); return fail(t('Session expired: reopen the terminal')); }
       const { Client } = await (await import('../lib/ssh2.js')).loadSsh2();
       const conn = new Client();
       let bytesIn = 0, bytesOut = 0, closed = false, last = Date.now();
@@ -57,18 +58,18 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
         await closeTerminalSession(ctx, sid, reason, bytesIn, bytesOut);
       };
       const timer = setInterval(() => {
-        if (Date.now() - last > IDLE_LIMIT_MS) void finish('inactivité (15 min)');
-        else if (Date.now() - started > MAX_DURATION_MS) void finish('durée maximale (4 h)');
+        if (Date.now() - last > IDLE_LIMIT_MS) void finish(t('inactivity (15 min)'));
+        else if (Date.now() - started > MAX_DURATION_MS) void finish(t('maximum duration (4 h)'));
       }, 30_000);
-      socket.on('close', () => void finish('fermé par l\'utilisateur'));
+      socket.on('close', () => void finish(t('closed by the user')));
       let cols = 100, rows = 30;
       conn.on('ready', () => {
         conn.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => {
-          if (err) { fail(`Shell refusé : ${err.message}`); return void finish('shell refusé'); }
+          if (err) { fail(t('Shell refused: {message}', { message: err.message })); return void finish(t('shell refused')); }
           socket.send(JSON.stringify({ t: 'ready' }));
           stream.on('data', (d: Buffer) => { bytesOut += d.length; last = Date.now(); if (socket.readyState === 1) socket.send(d); });
           stream.stderr.on('data', (d: Buffer) => { bytesOut += d.length; if (socket.readyState === 1) socket.send(d); });
-          stream.on('close', () => void finish('session terminée'));
+          stream.on('close', () => void finish(t('session ended')));
           socket.on('message', (raw: Buffer, isBinary: boolean) => {
             last = Date.now();
             if (isBinary) { bytesIn += raw.length; stream.write(raw); return; }
@@ -80,11 +81,11 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
           });
         });
       });
-      conn.on('error', (e) => { fail(`Connexion à la passerelle impossible : ${e.message}`); void finish('erreur de connexion'); });
+      conn.on('error', (e) => { fail(t('Cannot connect to the gateway: {message}', { message: e.message })); void finish(t('connection error')); });
       let hostOk = true;
       conn.connect({
         host: ctx.terminalTarget.host, port: ctx.terminalTarget.port, username: `t-${sid}`, privateKey, readyTimeout: 15_000,
-        hostVerifier: (key: Buffer, cb: (ok: boolean) => void) => { void checkGatewayHostKey(ctx, key).then((ok) => { hostOk = ok; if (!ok) fail('Clé du serveur SSH inattendue : connexion refusée'); cb(ok); }); },
+        hostVerifier: (key: Buffer, cb: (ok: boolean) => void) => { void checkGatewayHostKey(ctx, key).then((ok) => { hostOk = ok; if (!ok) fail(t('Unexpected SSH server key: connection refused')); cb(ok); }); },
       } as any);
       void hostOk;
     })().catch((e) => fail((e as Error).message));

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import WebSocket from 'ws';
+import { t } from '../lib/i18n.js';
 
 const SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
@@ -43,22 +44,22 @@ function tokenFile(file: string): () => string {
 export function loadKubeConnection(env: NodeJS.ProcessEnv = process.env): KubeConnection {
   if (env.K8S_API_URL) {
     const server = env.K8S_API_URL.replace(/\/+$/, '');
-    if (!/^https:\/\//.test(server) && env.NODE_ENV === 'production') throw new Error('K8S_API_URL doit être en https:// en production');
+    if (!/^https:\/\//.test(server) && env.NODE_ENV === 'production') throw new Error(t('K8S_API_URL must be https:// in production'));
     let token: () => string;
     if (env.K8S_TOKEN_FILE) token = tokenFile(env.K8S_TOKEN_FILE);
     else if (env.K8S_TOKEN) { const t = env.K8S_TOKEN.trim(); token = () => t; }
-    else throw new Error('K8S_TOKEN_FILE (ou K8S_TOKEN) est requis avec K8S_API_URL');
+    else throw new Error(t('K8S_TOKEN_FILE (or K8S_TOKEN) is required with K8S_API_URL'));
     let ca: Buffer | undefined;
-    if (env.K8S_CA_FILE) { try { ca = readFileSync(env.K8S_CA_FILE); } catch { throw new Error(`certificat d'autorité Kubernetes illisible (${env.K8S_CA_FILE})`); } }
+    if (env.K8S_CA_FILE) { try { ca = readFileSync(env.K8S_CA_FILE); } catch { throw new Error(t('unreadable Kubernetes certificate authority ({K8S_CA_FILE})', { K8S_CA_FILE: env.K8S_CA_FILE })); } }
     return { server, token, ca, source: 'configured' };
   }
   if (env.KUBERNETES_SERVICE_HOST) {
     const host = env.KUBERNETES_SERVICE_HOST.includes(':') ? `[${env.KUBERNETES_SERVICE_HOST}]` : env.KUBERNETES_SERVICE_HOST;
     let ca: Buffer | undefined;
-    try { ca = readFileSync(`${SA_DIR}/ca.crt`); } catch { throw new Error('certificat du compte de service introuvable (montage du jeton désactivé ?)'); }
+    try { ca = readFileSync(`${SA_DIR}/ca.crt`); } catch { throw new Error(t('service account certificate not found (token mount turned off?)')); }
     return { server: `https://${host}:${env.KUBERNETES_SERVICE_PORT ?? '443'}`, token: tokenFile(env.K8S_TOKEN_FILE ?? `${SA_DIR}/token`), ca, source: 'in-cluster' };
   }
-  throw new Error('Kubernetes : ni K8S_API_URL ni configuration interne au cluster (KUBERNETES_SERVICE_HOST)');
+  throw new Error(t('Kubernetes: neither K8S_API_URL nor in-cluster configuration (KUBERNETES_SERVICE_HOST)'));
 }
 
 /** Error of the API, with every secret masked (token, values of the object sent). */
@@ -115,7 +116,7 @@ export class KubeClient {
         res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
         res.on('error', reject);
       });
-      req.on('timeout', () => req.destroy(new Error('délai dépassé')));
+      req.on('timeout', () => req.destroy(new Error(t('timed out'))));
       req.on('error', (e) => reject(new KubeError(0, 'Unreachable', `Kubernetes injoignable (${method} ${url.pathname}) : ${maskAll(e.message, secrets)}`)));
       if (payload) req.write(payload);
       req.end();
@@ -206,7 +207,7 @@ export class KubeClient {
         if (status && status.status !== 'Success') {
           const cause = (status.details?.causes ?? []).find((c: any) => c.reason === 'ExitCode');
           if (status.reason === 'NonZeroExitCode' && cause) exitCode = Number(cause.message) || 1;
-          else return reject(new KubeError(500, status.reason ?? 'ExecFailed', `Kubernetes exec : ${maskAll(String(status.message ?? 'échec'), [token])}`));
+          else return reject(new KubeError(500, status.reason ?? 'ExecFailed', t('Kubernetes exec: {value}', { value: maskAll(String(status.message ?? 'échec'), [token]) })));
         }
         resolve({ exitCode, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
       }));

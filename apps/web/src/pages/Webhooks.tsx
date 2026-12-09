@@ -3,8 +3,9 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ErrorBox, fmtDate, Loading, PageHeader, SecretOnce, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
+import { t } from '../i18n';
 
-const PRESETS: [string, string][] = [['*', 'Tous les événements'], ['site', 'Sites'], ['deployment', 'Déploiements'], ['backup', 'Sauvegardes'], ['security', 'Sécurité'], ['wordpress', 'WordPress'], ['environment', 'Environnements']];
+const PRESETS: [string, string][] = [['*', t('All events')], ['site', 'Sites'], ['deployment', t('Deploys')], ['backup', 'Sauvegardes'], ['security', t('Security')], ['wordpress', 'WordPress'], ['environment', 'Environnements']];
 
 export function WebhooksPage() {
   const me = useMe();
@@ -15,23 +16,23 @@ export function WebhooksPage() {
   const [created, setCreated] = useState<any>(null);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks'] });
   const create = useMutation<any>({ mutationFn: () => post('/webhooks', { url, events }), onSuccess: (w) => { setCreated(w); setUrl(''); setEvents(['*']); refresh(); } });
-  const test = useMutation({ mutationFn: (id: number) => post(`/webhooks/${id}/test`), onSuccess: () => { toast('Événement de test envoyé (sous quelques secondes)'); setTimeout(refresh, 6000); } });
+  const test = useMutation({ mutationFn: (id: number) => post(`/webhooks/${id}/test`), onSuccess: () => { toast(t('Test event sent (within a few seconds)')); setTimeout(refresh, 6000); } });
   const toggle = useMutation({ mutationFn: (w: any) => api('PATCH', `/webhooks/${w.id}`, { active: !w.active }), onSuccess: refresh });
-  const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/webhooks/${id}`), onSuccess: () => { toast('Webhook supprimé'); refresh(); } });
+  const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/webhooks/${id}`), onSuccess: () => { toast(t('Webhook deleted')); refresh(); } });
   const pick = (k: string) => setEvents((ev) => k === '*' ? ['*'] : ev.includes(k) ? (ev.filter((x) => x !== k).length ? ev.filter((x) => x !== k) : ['*']) : [...ev.filter((x) => x !== '*'), k]);
   if (!q.data) return <Loading error={q.error} />;
   return (
     <>
-      <PageHeader title="Intégrations" subtitle={isStaff(me) ? 'Webhooks de la plateforme : tous les événements de tous les clients.' : 'Recevez les événements de vos sites sur votre propre outil (Slack, n8n, Zapier, script…).'} />
+      <PageHeader title={t('Integrations')} subtitle={isStaff(me) ? t('Platform webhooks: every event of every customer.') : t('Receive the events of your sites in your own tool (Slack, n8n, Zapier, script…).')} />
       <form className="card mb-4 max-w-3xl space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
-        <div><label className="label" htmlFor="wh-url">Adresse de réception</label><input id="wh-url" className="input" type="url" placeholder="https://exemple.ci/webhooks/gsm" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
-        <div><div className="label">Événements</div><div className="flex flex-wrap gap-2">{PRESETS.map(([k, label]) => (
+        <div><label className="label" htmlFor="wh-url">{t('Receiving address')}</label><input id="wh-url" className="input" type="url" placeholder="https://exemple.ci/webhooks/gsm" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
+        <div><div className="label">{t('Events')}</div><div className="flex flex-wrap gap-2">{PRESETS.map(([k, label]) => (
           <button type="button" key={k} onClick={() => pick(k)} className={`rounded-full border px-3 py-1 text-xs ${events.includes(k) ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{label}</button>
         ))}</div></div>
         <ErrorBox error={create.error} />
-        <button className="btn-primary" disabled={create.isPending}>Ajouter</button>
+        <button className="btn-primary" disabled={create.isPending}>{t('Add')}</button>
       </form>
-      {created && <div className="mb-4 max-w-3xl"><SecretOnce label="Secret de signature (en-tête X-GSM-Signature : sha256=HMAC du corps)" value={created.secret} /></div>}
+      {created && <div className="mb-4 max-w-3xl"><SecretOnce label={t('Signing secret (header X-GSM-Signature: sha256=HMAC of the body)')} value={created.secret} /></div>}
       <ErrorBox error={test.error ?? toggle.error ?? del.error} />
       {q.data.length === 0 ? <p className="text-sm text-stone-500">Aucun webhook.</p> : (
         <div className="card max-w-3xl divide-y divide-stone-100">{q.data.map((w: any) => (
@@ -45,7 +46,7 @@ export function WebhooksPage() {
             <div className="flex gap-1">
               <button className="btn-ghost" onClick={() => test.mutate(w.id)}>Tester</button>
               <button className="btn-ghost" onClick={() => toggle.mutate(w)}>{w.active ? 'Pause' : 'Reprendre'}</button>
-              <button className="btn-ghost text-red-700" onClick={() => { if (confirm(`Supprimer le webhook vers ${w.url} ?`)) del.mutate(w.id); }}>Supprimer</button>
+              <button className="btn-ghost text-red-700" onClick={() => { if (confirm(t('Delete the webhook to {url}?', { url: w.url }))) del.mutate(w.id); }}>{t('Delete')}</button>
             </div>
           </div>
         ))}</div>

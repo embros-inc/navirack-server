@@ -12,8 +12,9 @@ import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
 import { hashPassword, API_TOKEN_PREFIX } from '../services/auth.js';
 import { manifestSchema, type Manifest } from '../services/modules.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const pub = (m: any) => { const { secret_enc, ...rest } = m; return rest; };
 
 export function registerModules(app: FastifyInstance, ctx: Ctx) {
@@ -26,7 +27,7 @@ export function registerModules(app: FastifyInstance, ctx: Ctx) {
       const r = await fetcher()(`${baseUrl.replace(/\/$/, '')}/gsm-module.json`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
       if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
       raw = await r.json();
-    } catch (e) { throw new HttpError(422, `Manifeste illisible à ${baseUrl}/gsm-module.json : ${(e as Error).message}`); }
+    } catch (e) { throw new HttpError(422, t('Unreadable manifest at {baseUrl}/gsm-module.json: {value}', { baseUrl, value: (e as Error).message })); }
     const p = manifestSchema.safeParse(raw);
     if (!p.success) throw new HttpError(422, 'Manifeste invalide', p.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     return p.data;
@@ -48,7 +49,7 @@ export function registerModules(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireSuperadmin(a);
     const b = z.object({ base_url: z.string().url().refine((u) => /^https?:\/\//.test(u), 'Adresse http(s)://') }).parse(req.body);
     const m = await readManifest(b.base_url);
-    if ((await db.query(`SELECT 1 FROM modules WHERE id=$1`, [m.id])).rows.length) throw new HttpError(409, `Module « ${m.id} » déjà installé`);
+    if ((await db.query(`SELECT 1 FROM modules WHERE id=$1`, [m.id])).rows.length) throw new HttpError(409, t('Module “{id}” already installed', { id: m.id }));
     const secret = randomBytes(32).toString('base64url');
     const token = m.api !== 'none' ? API_TOKEN_PREFIX + randomBytes(24).toString('base64url') : null;
     const row = await db.tx(async (q) => {
@@ -91,10 +92,10 @@ export function registerModules(app: FastifyInstance, ctx: Ctx) {
     const cur = (await db.query(`SELECT * FROM modules WHERE id=$1`, [String((req.params as any).id)])).rows[0];
     if (!cur) throw notFound('Module');
     const m = await readManifest(cur.base_url);
-    if (m.id !== cur.id) throw new HttpError(422, `Le manifeste annonce un autre module (${m.id})`);
+    if (m.id !== cur.id) throw new HttpError(422, t('The manifest announces another module ({id})', { id: m.id }));
     const old = cur.manifest as Manifest;
     const wider = (old.api !== 'write' && m.api === 'write') || (old.api === 'none' && m.api !== 'none') || m.hooks.some((h) => !old.hooks.includes(h));
-    if (m.api !== 'none' && !cur.user_id) throw new HttpError(422, 'Ce module demande maintenant un accès à l\'API : réinstallez-le');
+    if (m.api !== 'none' && !cur.user_id) throw new HttpError(422, t('This module now asks for API access: reinstall it'));
     await db.query(`UPDATE modules SET name=$2, version=$3, description=$4, manifest=$5, enabled=enabled AND NOT $6 WHERE id=$1`, [cur.id, m.name, m.version, m.description ?? null, JSON.stringify(m), wider]);
     if (cur.webhook_id) await db.query(`UPDATE webhooks SET events=$2, active=active AND NOT $3 WHERE id=$1`, [cur.webhook_id, m.events, wider]);
     if (cur.user_id) await db.query(`UPDATE api_tokens SET read_only=$2 WHERE user_id=$1`, [cur.user_id, m.api !== 'write']);

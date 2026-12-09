@@ -7,14 +7,15 @@ import { z } from 'zod';
 import type { Ctx } from '../app-context.js';
 import { decryptSecret, HttpError } from '../lib/core.js';
 import { sign } from './webhooks.js';
+import { t } from '../lib/i18n.js';
 
 export const HOOKS = ['before:site.create', 'before:deploy', 'before:file.write'] as const;
 export type Hook = (typeof HOOKS)[number];
 
 export const manifestSchema = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9-]{2,40}$/, 'Identifiant : minuscules, chiffres et tirets'),
+  id: z.string().regex(/^[a-z][a-z0-9-]{2,40}$/, t('Id: lowercase letters, digits and hyphens')),
   name: z.string().trim().min(2).max(60),
-  version: z.string().regex(/^\d+\.\d+\.\d+([-+][\w.]+)?$/, 'Version au format 1.2.3'),
+  version: z.string().regex(/^\d+\.\d+\.\d+([-+][\w.]+)?$/, t('Version in the 1.2.3 format')),
   description: z.string().max(500).optional(),
   /** Platform events received (same names as the audit log and webhooks; "site" covers "site.*"). */
   events: z.array(z.string().regex(/^(\*|[a-z_]+(\.[a-z_]+)*)$/)).max(50).default([]),
@@ -44,11 +45,11 @@ export async function beforeHook(ctx: Ctx, hook: Hook, payload: Record<string, u
         headers: { 'content-type': 'application/json', 'x-gsm-hook': hook, 'x-gsm-signature': sign(decryptSecret(ctx.cfg.appKey, m.secret_enc), body) } });
       if (r.status !== 200) failure = `HTTP ${r.status}`;
       else verdict = await r.json() as typeof verdict;
-      if (verdict && typeof verdict.allow !== 'boolean') { failure = 'réponse sans champ « allow »'; verdict = null; }
-    } catch (e) { failure = (e as Error).name === 'TimeoutError' ? `pas de réponse en ${HOOK_TIMEOUT_MS / 1000} s` : (e as Error).message.slice(0, 200); }
+      if (verdict && typeof verdict.allow !== 'boolean') { failure = t('answer without an “allow” field'); verdict = null; }
+    } catch (e) { failure = (e as Error).name === 'TimeoutError' ? t('no answer within {value} s', { value: HOOK_TIMEOUT_MS / 1000 }) : (e as Error).message.slice(0, 200); }
     if (failure) {
       await ctx.db.query(`UPDATE modules SET last_error=$2, last_error_at=now() WHERE id=$1`, [m.id, `${hook} : ${failure}`]);
-      if (m.fail_mode === 'closed') throw new HttpError(503, `Action suspendue : le module « ${m.name} » ne répond pas (${failure})`, { module: m.id });
+      if (m.fail_mode === 'closed') throw new HttpError(503, t('Action suspended: the module “{name}” does not answer ({failure})', { name: m.name, failure }), { module: m.id });
       continue;
     }
     if (verdict?.allow === false) throw new HttpError(403, `Refusé par le module « ${m.name} »${verdict?.reason ? ` : ${String(verdict.reason).slice(0, 300)}` : ''}`, { module: m.id });

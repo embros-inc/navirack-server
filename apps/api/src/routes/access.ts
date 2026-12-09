@@ -8,8 +8,9 @@ import { hashPassword, verifyPassword } from '../services/auth.js';
 import { verifyTerminalKey } from '../services/terminal.js';
 import { fingerprint, generateSshKeyPair } from '../lib/sshkeys.js';
 import { accountUsername, requireFeature } from './api.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -51,9 +52,9 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     let generated: { publicKey: string; privateKey: string } | null = null;
     if (b.generate_key) {
       if (b.auth === 'password') b.auth = 'key';
-      if (b.public_keys.length >= 10) throw new HttpError(422, 'Dix clés au plus par compte');
+      if (b.public_keys.length >= 10) throw new HttpError(422, t('Ten keys at most per account'));
     }
-    if (b.auth !== 'password' && !b.public_keys.length && !b.generate_key) throw new HttpError(422, 'Ajoutez au moins une clé publique, ou demandez au panneau d\'en générer une');
+    if (b.auth !== 'password' && !b.public_keys.length && !b.generate_key) throw new HttpError(422, t('Add at least one public key, or ask the panel to generate one'));
     let n = Number((await db.query(`SELECT count(*)::int AS n FROM access_accounts WHERE environment_id=$1`, [env.id])).rows[0].n) + 1;
     let username = accountUsername(env.slug, env.id, `${b.kind}${n}`);
     while ((await db.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [username])).rows.length) username = accountUsername(env.slug, env.id, `${b.kind}${++n}`);
@@ -113,7 +114,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   app.delete('/api/access/:id', async (req) => {
     const a = me(req);
     const { acc, env } = await loadAccount(a, id.parse((req.params as any).id));
-    if (acc.is_primary) throw new HttpError(409, 'Le compte principal ne peut pas être supprimé (suspendez-le)');
+    if (acc.is_primary) throw new HttpError(409, t('The main account cannot be deleted (suspend it)'));
     await db.query(`DELETE FROM access_accounts WHERE id=$1`, [acc.id]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.deleted', details: { username: acc.username } });
     return { ok: true };
@@ -147,11 +148,11 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     };
     if (!row) { await record(false, 'compte inconnu'); return null; }
     const deny = async (reason: string) => { await record(false, reason); return null; };
-    if (row.status !== 'active' || row.client_status !== 'active') return deny('compte ou client suspendu');
-    if (row.expires_at && new Date(row.expires_at) < new Date()) return deny('compte expiré');
-    if (row.locked_until && new Date(row.locked_until) > new Date()) return deny('compte verrouillé (trop d\'échecs)');
-    if (row.allowed_ips.length && (!ip || !row.allowed_ips.includes(ip))) return deny('adresse IP non autorisée');
-    if (protocol === 'ssh' && row.kind !== 'ssh') return deny('compte sans accès SSH');
+    if (row.status !== 'active' || row.client_status !== 'active') return deny(t('account or customer suspended'));
+    if (row.expires_at && new Date(row.expires_at) < new Date()) return deny(t('account expired'));
+    if (row.locked_until && new Date(row.locked_until) > new Date()) return deny(t('account locked (too many failures)'));
+    if (row.allowed_ips.length && (!ip || !row.allowed_ips.includes(ip))) return deny(t('IP address not allowed'));
+    if (protocol === 'ssh' && row.kind !== 'ssh') return deny(t('account without SSH access'));
     let ok = false;
     if (cred.password != null) ok = await verifyPassword(row.password_hash, cred.password);
     else if (cred.publicKey) {
@@ -219,12 +220,12 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     // Web terminal session: the session is opened now (single use), with the environment's write access.
     const term = /^t-([0-9a-f]{24})$/.exec(b.username);
     if (term) {
-      const t = (await db.query(
+      const session = (await db.query(
         `UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND status='pending' AND created_at > now() - interval '60 seconds' RETURNING environment_id`, [term[1]])).rows[0];
-      if (!t) throw new HttpError(404, 'session de terminal inconnue ou déjà utilisée');
+      if (!session) throw new HttpError(404, t('unknown or already used terminal session'));
       const env = (await db.query(
         `SELECT e.slug AS env_slug, e.runtime_branch, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
-           FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [t.environment_id])).rows[0];
+           FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [session.environment_id])).rows[0];
       return toolContainer({ ...env, username: b.username, permission: 'rw' }, ctx);
     }
     const acc = (await db.query(
@@ -240,8 +241,8 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
 function toolContainer(acc: any, ctx: Ctx) {
   const readOnly = acc.permission === 'ro';
   const motd = acc.mode === 'git'
-    ? 'Environnement en mode Git : le code vient du dépôt. Seuls les dossiers persistants sont conservés.'
-    : 'Une version automatique du code est enregistrée à la fin de chaque session.';
+    ? t('Environment in Git mode: the code comes from the repository. Only persistent folders are kept.')
+    : t('An automatic version of the code is saved at the end of each session.');
   return {
     config: {
       backend: 'docker',

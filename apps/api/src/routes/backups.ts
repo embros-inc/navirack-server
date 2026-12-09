@@ -8,8 +8,9 @@ import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
 import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js';
 import { hoursOf, targetSpec } from '../services/backups.js';
 import { enqueue } from '../services/operations.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const pid = (req: FastifyRequest) => id.parse((req.params as { id: string }).id);
 const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, access_key, is_default, last_check_at, last_check_ok, last_check_detail, created_at`;
@@ -18,7 +19,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   /** S3 storages already declared in Coolify: endpoint, bucket and region prefilled for a GSM destination (keys are never returned by Coolify). */
   app.get('/api/backup-targets/engine-storages', async (req) => {
-    const a = req.actor; if (!a) throw new HttpError(401, 'Non connecté'); requireStaff(a);
+    const a = req.actor; if (!a) throw new HttpError(401, t('Not signed in')); requireStaff(a);
     if (!ctx.orch.listS3Storages) return [];
     try { return await ctx.orch.listS3Storages(); } catch (e) { throw new HttpError(502, (e as Error).message); }
   });
@@ -77,11 +78,11 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.delete('/api/backup-targets/:id', async (req) => {
     const a = me(req); requireStaff(a);
-    const t = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
-    if (!t) throw notFound('Destination');
-    if (t.used > 0) throw new HttpError(409, `${t.used} sauvegarde(s) utilisable(s) sont sur cette destination : choisissez-en une autre par défaut et attendez leur expiration`);
-    await db.query(`DELETE FROM backup_targets WHERE id=$1`, [t.id]);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: t.name } });
+    const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+    if (!target) throw notFound('Destination');
+    if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
+    await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: target.name } });
     return { ok: true };
   });
 
@@ -104,8 +105,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
       keep_last: z.number().int().min(1).max(500).nullable(),
       target_id: z.number().int().positive().nullable().optional(),
     }).parse(req.body);
-    if (b.hours.length > cur.max_per_day) throw new HttpError(422, `Votre forfait permet ${cur.max_per_day} sauvegarde(s) par jour au plus`);
-    if (b.target_id !== undefined && !isStaff(a)) throw new HttpError(403, 'Seule l\'équipe choisit la destination des sauvegardes');
+    if (b.hours.length > cur.max_per_day) throw new HttpError(422, t('Your plan allows at most {max_per_day} backup(s) per day', { max_per_day: cur.max_per_day }));
+    if (b.target_id !== undefined && !isStaff(a)) throw new HttpError(403, t('Only the team chooses the backup destination'));
     if (b.target_id && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [b.target_id])).rows.length) throw notFound('Destination');
     await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END WHERE id=$1`,
       [env.id, b.hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null]);
@@ -125,7 +126,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const r = (await db.query(`SELECT * FROM restores WHERE id=$1`, [pid(req)])).rows[0];
     if (!r) throw notFound('Restauration');
     const env = await envFor(db, a, r.environment_id, 'backups.restore');
-    if (r.status !== 'to_decide') throw new HttpError(409, 'Cette restauration a déjà été décidée');
+    if (r.status !== 'to_decide') throw new HttpError(409, t('This restore was already decided'));
     if (action === 'keep') {
       await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
     } else {
@@ -151,7 +152,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/platform-backups', async (req) => {
     const a = me(req); requireStaff(a);
     const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
-    if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new HttpError(409, 'Une sauvegarde globale est déjà en cours');
+    if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new HttpError(409, t('A platform backup is already running'));
     const target = b.target_id ?? (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
     const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by) VALUES ($1,$2,$3) RETURNING *`, [b.note ?? null, target, a.id])).rows[0];
     await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'platform-backup',$1,$2)`, [JSON.stringify({ platformBackupId: p.id }), a.id]);
@@ -163,13 +164,13 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   // Restores every site of a platform backup (each with its own safety backup); keep or revert them together.
   app.post('/api/platform-backups/:id/restore', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = z.object({ confirm: z.literal('RESTAURER', { message: 'Saisissez RESTAURER pour confirmer' }) }).parse(req.body ?? {});
+    const b = z.object({ confirm: z.literal('RESTAURER', { message: t('Type RESTAURER to confirm') }) }).parse(req.body ?? {});
     void b;
     const p = (await db.query(`SELECT * FROM platform_backups WHERE id=$1`, [pid(req)])).rows[0];
     if (!p) throw notFound('Sauvegarde globale');
-    if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, 'Cette sauvegarde globale n\'est pas terminée');
+    if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, t('This platform backup is not finished'));
     const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
-    if (!items.length) throw new HttpError(409, 'Aucune sauvegarde de site utilisable dans cet ensemble');
+    if (!items.length) throw new HttpError(409, t('No usable site backup in this set'));
     const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id, created_by) VALUES ($1,$2) RETURNING id`, [p.id, a.id])).rows[0];
     for (const it of items) await enqueue(db, it.environment_id, 'restore', { backupId: it.id, platformRestoreId: pr.id }, a.id);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.platform_restore_requested', details: { platformBackupId: p.id, sites: items.length } });
@@ -188,7 +189,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const action = z.enum(['keep', 'revert']).parse((req.params as any).action);
     const list = (await db.query(`SELECT r.id, r.environment_id FROM restores r WHERE r.platform_restore_id=$1 AND r.status='to_decide'`, [pid(req)])).rows;
-    if (!list.length) throw new HttpError(409, 'Rien à décider pour cette restauration globale');
+    if (!list.length) throw new HttpError(409, t('Nothing to decide for this platform restore'));
     for (const r of list) {
       if (action === 'keep') await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
       else { await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]); await enqueue(db, r.environment_id, 'restore-revert', { restoreId: r.id }, a.id); }
@@ -198,24 +199,24 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
 }
 
-function recoveryKit(t: any, repoPassword: string) {
-  const repo = repositoryOf(t);
+function recoveryKit(target: any, repoPassword: string) {
+  const repo = repositoryOf(target);
   return [
-    'GSM — kit de reprise des sauvegardes',
+    t('GSM: backup recovery kit'),
     '=====================================',
-    'Gardez ce fichier HORS du serveur (gestionnaire de mots de passe, coffre). Sans lui, les sauvegardes',
-    'chiffrées sont illisibles si le serveur est perdu.',
+    t('Keep this file OFF the server (password manager, vault). Without it, the backups'),
+    t('are encrypted and cannot be read if the server is lost.'),
     '',
-    `Destination : ${t.name} (${PROVIDERS[t.provider as keyof typeof PROVIDERS]?.label ?? t.provider})`,
+    `Destination : ${target.name} (${PROVIDERS[target.provider as keyof typeof PROVIDERS]?.label ?? target.provider})`,
     `RESTIC_REPOSITORY=${repo}`,
     `RESTIC_PASSWORD=${repoPassword}`,
-    ...(t.provider === 'local' ? [] : [`AWS_ACCESS_KEY_ID=${t.access_key}`, 'AWS_SECRET_ACCESS_KEY=<la clé secrète saisie à la création>', ...(t.region ? [`AWS_DEFAULT_REGION=${t.region}`] : [])]),
+    ...(target.provider === 'local' ? [] : [`AWS_ACCESS_KEY_ID=${target.access_key}`, t('AWS_SECRET_ACCESS_KEY=<the secret key entered at creation>'), ...(target.region ? [`AWS_DEFAULT_REGION=${target.region}`] : [])]),
     '',
-    'Sur un nouveau serveur : installez GSM, puis',
-    '  gsm restore-platform --kit <ce fichier>          (base du panneau + tous les sites, dernière sauvegarde globale)',
-    'ou, à la main avec restic :',
-    '  restic snapshots --tag gsm-panel                 (sauvegardes de la base du panneau)',
-    '  restic snapshots --tag gsm                       (sauvegardes des sites)',
+    t('On a new server: install GSM, then'),
+    t('  gsm restore-platform --kit <this file>           (panel database + every site, last platform backup)'),
+    t('or, by hand with restic:'),
+    t('  restic snapshots --tag gsm-panel                 (panel database backups)'),
+    t('  restic snapshots --tag gsm                       (site backups)'),
     '',
   ].join('\n');
 }

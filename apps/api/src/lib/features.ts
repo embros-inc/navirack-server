@@ -2,19 +2,20 @@
  * Features that a plan can switch off for its clients. Enforced on the API for client users
  * (staff are never restricted) and used by the interface to hide what is not included.
  */
+import { t } from './i18n.js';
 export const FEATURES = {
-  wordpress: 'Boîte à outils et installation WordPress',
-  git: 'Déploiement depuis Git',
-  ssh: 'Accès SSH',
-  cron: 'Tâches planifiées',
-  site_mail: 'E-mails des sites (SMTP)',
-  mailboxes: 'Boîtes mail',
-  database: 'Outils de base de données (export, import)',
-  sync: 'Copie entre environnements',
-  web_rules: 'Règles web (redirections, protection)',
+  wordpress: t('Toolbox and WordPress install'),
+  git: t('Deploy from Git'),
+  ssh: t('SSH access'),
+  cron: t('Scheduled tasks'),
+  site_mail: t('Site e-mails (SMTP)'),
+  mailboxes: t('Mailboxes'),
+  database: t('Database tools (export, import)'),
+  sync: t('Copy between environments'),
+  web_rules: t('Web rules (redirects, protection)'),
   api_tokens: "Jetons d'API",
   webhooks: 'Webhooks sortants',
-  dns: 'Gestion DNS (Cloudflare ou DNS du serveur)',
+  dns: t('DNS management (Cloudflare or server DNS)'),
 } as const;
 export type Feature = keyof typeof FEATURES;
 export const FEATURE_KEYS = Object.keys(FEATURES) as Feature[];

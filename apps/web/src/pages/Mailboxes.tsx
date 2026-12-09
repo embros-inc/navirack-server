@@ -7,6 +7,7 @@ import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader,
 import { isStaff, useMe } from '../me';
 import { Gauge } from './Mail';
 import { MailboxTools } from './MailboxTools';
+import { t } from '../i18n';
 
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
 
@@ -19,14 +20,14 @@ export function MailDomainsPage() {
   const [f, setF] = useState({ domain: '', client_id: 0 });
   const add = useMutation({
     mutationFn: () => post('/mail/domains', { domain: f.domain, client_id: isStaff(me) ? f.client_id : undefined }),
-    onSuccess: () => { toast('Domaine ajouté. Publiez maintenant ses enregistrements DNS.'); setOpen(false); setF({ domain: '', client_id: 0 }); queryClient.invalidateQueries({ queryKey: ['mail-domains'] }); },
+    onSuccess: () => { toast(t('Domain added. Now publish its DNS records.')); setOpen(false); setF({ domain: '', client_id: 0 }); queryClient.invalidateQueries({ queryKey: ['mail-domains'] }); },
   });
   if (!q.data) return <Loading error={q.error} />;
   return (
     <>
-      <PageHeader title="Messagerie" subtitle="Domaines, boîtes mail, alias et listes de diffusion."
-        actions={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />Ajouter un domaine</button>} />
-      {q.data.length === 0 ? <Empty>Aucun domaine de messagerie. Ajoutez votre domaine (ex. monentreprise.ci) pour créer des adresses comme contact@monentreprise.ci.</Empty> : (
+      <PageHeader title="Messagerie" subtitle={t('Domains, mailboxes, aliases and mailing lists.')}
+        actions={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Add a domain')}</button>} />
+      {q.data.length === 0 ? <Empty>{t('No mail domain. Add your domain (e.g. monentreprise.ci) to create addresses such as contact@monentreprise.ci.')}</Empty> : (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {q.data.map((d: any) => (
             <Link key={d.id} to={`/mail/${d.id}`} className="card flex items-center gap-3 p-4 transition-colors duration-150 hover:border-line-strong">
@@ -37,10 +38,10 @@ export function MailDomainsPage() {
           ))}
         </div>
       )}
-      <Modal open={open} onClose={() => setOpen(false)} title="Ajouter un domaine de messagerie">
+      <Modal open={open} onClose={() => setOpen(false)} title={t('Add a mail domain')}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
           {isStaff(me) && (
-            <div><label className="label" htmlFor="md-client">Client</label>
+            <div><label className="label" htmlFor="md-client">{t('Customer')}</label>
               <select id="md-client" className="input" value={f.client_id} onChange={(e) => setF({ ...f, client_id: Number(e.target.value) })} required>
                 <option value={0} disabled>Choisir…</option>{(clients.data ?? []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select></div>
@@ -48,7 +49,7 @@ export function MailDomainsPage() {
           <div><label className="label" htmlFor="md-domain">Domaine</label><input id="md-domain" className="input" placeholder="monentreprise.ci" value={f.domain} onChange={(e) => setF({ ...f, domain: e.target.value })} required /></div>
           <p className="text-xs text-stone-500">Les e-mails n'arriveront ici qu'après modification des enregistrements MX du domaine : les boîtes existantes ailleurs (Google, Microsoft…) continuent de fonctionner jusque-là.</p>
           <ErrorBox error={add.error} />
-          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Annuler</button><button className="btn-primary" disabled={add.isPending}>Ajouter</button></div>
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={add.isPending}>{t('Add')}</button></div>
         </form>
       </Modal>
     </>
@@ -57,7 +58,7 @@ export function MailDomainsPage() {
 
 function CopyBtn({ text }: { text: string }) {
   const toast = useToast();
-  return <button type="button" className="rounded p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700" aria-label="Copier" onClick={() => { navigator.clipboard?.writeText(text); toast('Copié'); }}><Copy className="h-3.5 w-3.5" /></button>;
+  return <button type="button" className="rounded p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700" aria-label={t('Copy')} onClick={() => { navigator.clipboard?.writeText(text); toast(t('Copied')); }}><Copy className="h-3.5 w-3.5" /></button>;
 }
 
 export function MailDomainPage() {
@@ -72,13 +73,13 @@ export function MailDomainPage() {
   const [tools, setTools] = useState<any>(null);
   const [delDomain, setDelDomain] = useState(false);
   const [alias, setAlias] = useState<{ local: string; ids: number[] } | null>(null);
-  const create = useMutation({ mutationFn: (b: any) => post(`/mail/domains/${id}/mailboxes`, b), onSuccess: (r: any) => { toast(`${r.address} créée`); setNewBox(null); inv(); } });
-  const patch = useMutation({ mutationFn: ({ mid, body }: any) => api('PATCH', `/mailboxes/${mid}`, body), onSuccess: () => { toast('Boîte mise à jour'); setEdit(null); inv(); }, onError: (e: any) => toast(e.message, 'error') });
-  const remove = useMutation({ mutationFn: (m: any) => api('DELETE', `/mailboxes/${m.id}`, { confirm: m.address }), onSuccess: () => { toast('Boîte supprimée'); setDel(null); inv(); } });
-  const addAlias = useMutation({ mutationFn: () => post(`/mail/domains/${id}/aliases`, { local: alias!.local, mailbox_ids: alias!.ids }), onSuccess: () => { toast('Alias créé'); setAlias(null); inv(); } });
-  const delAlias = useMutation({ mutationFn: (aid: number) => api('DELETE', `/mail/aliases/${aid}`), onSuccess: () => { toast('Alias supprimé'); inv(); } });
-  const catchAll = useMutation({ mutationFn: (mailbox_id: number | null) => api('PUT', `/mail/domains/${id}/catch-all`, { mailbox_id }), onSuccess: () => { toast('Adresse attrape-tout enregistrée'); inv(); } });
-  const dropDomain = useMutation({ mutationFn: () => api('DELETE', `/mail/domains/${id}`, { confirm: q.data.domain }), onSuccess: () => { toast('Domaine supprimé'); queryClient.invalidateQueries({ queryKey: ['mail-domains'] }); window.history.back(); } });
+  const create = useMutation({ mutationFn: (b: any) => post(`/mail/domains/${id}/mailboxes`, b), onSuccess: (r: any) => { toast(t('{address} created', { address: r.address })); setNewBox(null); inv(); } });
+  const patch = useMutation({ mutationFn: ({ mid, body }: any) => api('PATCH', `/mailboxes/${mid}`, body), onSuccess: () => { toast(t('Mailbox updated')); setEdit(null); inv(); }, onError: (e: any) => toast(e.message, 'error') });
+  const remove = useMutation({ mutationFn: (m: any) => api('DELETE', `/mailboxes/${m.id}`, { confirm: m.address }), onSuccess: () => { toast(t('Mailbox deleted')); setDel(null); inv(); } });
+  const addAlias = useMutation({ mutationFn: () => post(`/mail/domains/${id}/aliases`, { local: alias!.local, mailbox_ids: alias!.ids }), onSuccess: () => { toast(t('Alias created')); setAlias(null); inv(); } });
+  const delAlias = useMutation({ mutationFn: (aid: number) => api('DELETE', `/mail/aliases/${aid}`), onSuccess: () => { toast(t('Alias deleted')); inv(); } });
+  const catchAll = useMutation({ mutationFn: (mailbox_id: number | null) => api('PUT', `/mail/domains/${id}/catch-all`, { mailbox_id }), onSuccess: () => { toast(t('Catch-all address saved')); inv(); } });
+  const dropDomain = useMutation({ mutationFn: () => api('DELETE', `/mail/domains/${id}`, { confirm: q.data.domain }), onSuccess: () => { toast(t('Domain deleted')); queryClient.invalidateQueries({ queryKey: ['mail-domains'] }); window.history.back(); } });
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data;
   const dnsOk = ['mx', 'spf', 'dkim', 'dmarc'].every((k) => d.dns[k].ok);
@@ -86,15 +87,15 @@ export function MailDomainPage() {
   return (
     <>
       <div className="mb-1 text-sm text-stone-500"><Link to="/mail" className="hover:underline">Messagerie</Link> /</div>
-      <PageHeader title={d.domain} subtitle={<span className={`flex items-center gap-1.5 ${dnsOk ? 'text-emerald-700' : 'text-amber-700'}`}>{dnsOk ? <CheckCircle2 className="h-4 w-4" /> : <CircleAlert className="h-4 w-4" />}{dnsOk ? 'DNS correct : prêt à recevoir' : 'DNS à compléter avant de recevoir des e-mails'}</span>}
-        actions={<button className="btn-primary" disabled={d.limits.used >= d.limits.mailboxes} onClick={() => setNewBox({ local: '', display_name: '', password: '', quota_mb: Math.min(1024, d.limits.quota_mb) })}><Plus className="h-4 w-4" />Nouvelle boîte</button>} />
+      <PageHeader title={d.domain} subtitle={<span className={`flex items-center gap-1.5 ${dnsOk ? 'text-emerald-700' : 'text-amber-700'}`}>{dnsOk ? <CheckCircle2 className="h-4 w-4" /> : <CircleAlert className="h-4 w-4" />}{dnsOk ? t('DNS correct: ready to receive') : t('DNS to complete before receiving e-mails')}</span>}
+        actions={<button className="btn-primary" disabled={d.limits.used >= d.limits.mailboxes} onClick={() => setNewBox({ local: '', display_name: '', password: '', quota_mb: Math.min(1024, d.limits.quota_mb) })}><Plus className="h-4 w-4" />{t('New mailbox')}</button>} />
       {(!d.server.configured || d.server.driver === 'fake') && (
         <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          {!d.server.configured ? 'Le nom du serveur de messagerie n\'est pas configuré (MAIL_HOSTNAME) : ne publiez pas encore ces enregistrements DNS.' : 'Serveur de messagerie en mode simulation : les boîtes sont enregistrées mais aucun e-mail n\'est reçu tant que le serveur n\'est pas relié (installation avec --with-mail).'}
+          {!d.server.configured ? t('The mail server name is not configured (MAIL_HOSTNAME): do not publish these DNS records yet.') : t('Mail server in simulation mode: mailboxes are saved but no e-mail is received until the server is linked (install with --with-mail).')}
         </div>
       )}
       <Tabs>
-        {([['boxes', `Boîtes (${d.mailboxes.length})`], ['aliases', `Alias et listes (${d.aliases.length})`], ['dns', 'DNS'], ['settings', 'Connexion et réglages']] as const).map(([k, l]) => (
+        {([['boxes', t('Mailboxes ({length})', { length: d.mailboxes.length })], ['aliases', t('Aliases and lists ({length})', { length: d.aliases.length })], ['dns', 'DNS'], ['settings', t('Connection and settings')]] as const).map(([k, l]) => (
           <button key={k} className={tabCls(k)} onClick={() => setTab(k)}>{l}</button>
         ))}
       </Tabs>
@@ -115,8 +116,8 @@ export function MailDomainPage() {
                   </div>
                   <div className="w-48">{m.used_mb !== null ? <Gauge label="Espace" used={m.used_mb} max={m.quota_mb} /> : <span className="text-xs text-stone-500">{go(m.quota_mb)}</span>}</div>
                   <div className="flex flex-wrap gap-1 text-xs">
-                    <button className="btn-ghost" onClick={() => setTools(m)} aria-label={`Gérer ${m.address} : export, import, répondeur, filtres, antispam`}>Gérer</button>
-                    <button className="btn-ghost" onClick={() => setEdit({ ...m, password: '' })}>Modifier</button>
+                    <button className="btn-ghost" onClick={() => setTools(m)} aria-label={t('Manage {address}: export, import, autoresponder, filters, antispam', { address: m.address })}>{t('Manage')}</button>
+                    <button className="btn-ghost" onClick={() => setEdit({ ...m, password: '' })}>{t('Edit')}</button>
                     <button className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={`Supprimer ${m.address}`} onClick={() => setDel(m)}><Trash2 className="h-4 w-4" /></button>
                   </div>
                 </div>
@@ -140,14 +141,14 @@ export function MailDomainPage() {
             </div>
           )}
           {d.mailboxes.length === 0 ? <Empty>Créez d'abord une boîte.</Empty> : (
-            <button className="btn-ghost" onClick={() => setAlias({ local: '', ids: [] })}><Plus className="h-4 w-4" />Nouvel alias ou liste</button>
+            <button className="btn-ghost" onClick={() => setAlias({ local: '', ids: [] })}><Plus className="h-4 w-4" />{t('New alias or list')}</button>
           )}
           <section className="card p-4">
-            <h3 className="mb-1 text-sm font-semibold">Adresse attrape-tout</h3>
+            <h3 className="mb-1 text-sm font-semibold">{t('Catch-all address')}</h3>
             <p className="mb-2 text-sm text-stone-600">Reçoit les e-mails envoyés à une adresse qui n'existe pas. Attire beaucoup de spam : à éviter sauf besoin.</p>
-            <select aria-label="Adresse attrape-tout" className="input max-w-sm" value={d.mailboxes.find((m: any) => m.address === d.catch_all)?.id ?? ''} disabled={catchAll.isPending}
+            <select aria-label={t('Catch-all address')} className="input max-w-sm" value={d.mailboxes.find((m: any) => m.address === d.catch_all)?.id ?? ''} disabled={catchAll.isPending}
               onChange={(e) => catchAll.mutate(e.target.value ? Number(e.target.value) : null)}>
-              <option value="">Désactivée (les adresses inconnues sont refusées)</option>
+              <option value="">{t('Off (unknown addresses are refused)')}</option>
               {d.mailboxes.map((m: any) => <option key={m.id} value={m.id}>{m.address}</option>)}
             </select>
           </section>
@@ -160,13 +161,13 @@ export function MailDomainPage() {
             {(['mx', 'spf', 'dkim', 'dmarc'] as const).map((k) => (
               <div key={k} className="card flex items-center gap-2 p-3 text-sm">
                 {d.dns[k].ok ? <CheckCircle2 className="h-5 w-5 text-emerald-600" /> : <CircleAlert className="h-5 w-5 text-amber-600" />}
-                <span className="font-medium uppercase">{k}</span><span className="text-xs text-stone-500">{d.dns[k].ok ? 'correct' : d.dns[k].duplicate ? 'en double' : 'à publier'}</span>
+                <span className="font-medium uppercase">{k}</span><span className="text-xs text-stone-500">{d.dns[k].ok ? 'correct' : d.dns[k].duplicate ? 'en double' : t('to publish')}</span>
               </div>
             ))}
           </div>
           <p className="text-sm text-stone-600">À créer chez le gestionnaire DNS du domaine. S'il existe déjà un enregistrement SPF, remplacez-le par la valeur ci-dessous (un seul SPF par domaine).</p>
           <div className="card overflow-x-auto"><table className="w-full">
-            <thead className="bg-stone-50"><tr><th className="th">Type</th><th className="th">Nom</th><th className="th">Valeur</th><th className="th">Rôle</th></tr></thead>
+            <thead className="bg-stone-50"><tr><th className="th">Type</th><th className="th">{t('Name')}</th><th className="th">Valeur</th><th className="th">{t('Role')}</th></tr></thead>
             <tbody>{d.records.map((r: any) => (
               <tr key={`${r.type}${r.name}`}>
                 <td className="td font-mono text-xs">{r.type}</td><td className="td font-mono text-xs">{r.name}</td>
@@ -175,41 +176,41 @@ export function MailDomainPage() {
               </tr>
             ))}</tbody>
           </table></div>
-          <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? 'Vérification…' : 'Revérifier le DNS'}</button>
+          <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? t('Checking…') : t('Check the DNS again')}</button>
         </div>
       )}
 
       {tab === 'settings' && (
         <div className="space-y-4">
           <section className="card p-4">
-            <h3 className="mb-2 text-sm font-semibold">Configurer un logiciel ou un téléphone</h3>
+            <h3 className="mb-2 text-sm font-semibold">{t('Set up a mail app or a phone')}</h3>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
               <dt className="text-stone-500">Identifiant</dt><dd>l'adresse complète (ex. contact@{d.domain})</dd>
-              <dt className="text-stone-500">Réception (IMAP)</dt><dd className="font-mono text-xs">{d.server.host} · port {d.server.imap} · SSL/TLS</dd>
+              <dt className="text-stone-500">{t('Incoming (IMAP)')}</dt><dd className="font-mono text-xs">{d.server.host} · port {d.server.imap} · SSL/TLS</dd>
               <dt className="text-stone-500">Envoi (SMTP)</dt><dd className="font-mono text-xs">{d.server.host} · port {d.server.smtp} · SSL/TLS</dd>
               {d.server.webmail && <><dt className="text-stone-500">Webmail</dt><dd><a className="text-brand-700 hover:underline" href={d.server.webmail} target="_blank" rel="noreferrer">{d.server.webmail}</a></dd></>}
             </dl>
             <p className="mt-2 text-xs text-stone-500">Avec les enregistrements autoconfig/autodiscover publiés, la plupart des logiciels se configurent seuls à partir de l'adresse et du mot de passe.</p>
           </section>
-          <DangerZone title="Supprimer le domaine de messagerie" text="Toutes les boîtes, leurs messages et les alias de ce domaine sont supprimés définitivement." action="Supprimer le domaine" onClick={() => setDelDomain(true)} />
+          <DangerZone title={t('Delete the mail domain')} text={t('Every mailbox, its messages and the aliases of this domain are deleted for good.')} action={t('Delete the domain')} onClick={() => setDelDomain(true)} />
         </div>
       )}
 
       <MailboxTools mailbox={tools} onClose={() => setTools(null)} />
 
-      <Modal open={!!newBox} onClose={() => setNewBox(null)} title="Nouvelle boîte mail">
+      <Modal open={!!newBox} onClose={() => setNewBox(null)} title={t('New mailbox')}>
         {newBox && (
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(newBox); }}>
             <div><label className="label" htmlFor="mb-local">Adresse</label>
               <div className="flex items-center gap-1"><input id="mb-local" className="input" placeholder="contact" value={newBox.local} onChange={(e) => setNewBox({ ...newBox, local: e.target.value.toLowerCase() })} required /><span className="shrink-0 text-sm text-stone-500">@{d.domain}</span></div></div>
-            <div><label className="label" htmlFor="mb-name">Nom affiché</label><input id="mb-name" className="input" placeholder="Service client" value={newBox.display_name} onChange={(e) => setNewBox({ ...newBox, display_name: e.target.value })} /></div>
-            <div><label className="label" htmlFor="mb-pw">Mot de passe (12 caractères min.)</label><input id="mb-pw" className="input" type="password" autoComplete="new-password" minLength={12} value={newBox.password} onChange={(e) => setNewBox({ ...newBox, password: e.target.value })} required /></div>
+            <div><label className="label" htmlFor="mb-name">{t('Display name')}</label><input id="mb-name" className="input" placeholder="Service client" value={newBox.display_name} onChange={(e) => setNewBox({ ...newBox, display_name: e.target.value })} /></div>
+            <div><label className="label" htmlFor="mb-pw">{t('Password (12 characters min.)')}</label><input id="mb-pw" className="input" type="password" autoComplete="new-password" minLength={12} value={newBox.password} onChange={(e) => setNewBox({ ...newBox, password: e.target.value })} required /></div>
             <div><label className="label" htmlFor="mb-quota">Taille (max. {go(d.limits.quota_mb)})</label>
               <select id="mb-quota" className="input" value={newBox.quota_mb} onChange={(e) => setNewBox({ ...newBox, quota_mb: Number(e.target.value) })}>
                 {[512, 1024, 2048, 5120, 10240, 20480, 51200].filter((x) => x <= d.limits.quota_mb).map((x) => <option key={x} value={x}>{go(x)}</option>)}
               </select></div>
             <ErrorBox error={create.error} />
-            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setNewBox(null)}>Annuler</button><button className="btn-primary" disabled={create.isPending}>Créer</button></div>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setNewBox(null)}>{t('Cancel')}</button><button className="btn-primary" disabled={create.isPending}>{t('Create')}</button></div>
           </form>
         )}
       </Modal>
@@ -217,37 +218,37 @@ export function MailDomainPage() {
       <Modal open={!!edit} onClose={() => setEdit(null)} title={`Modifier ${edit?.address ?? ''}`}>
         {edit && (
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); patch.mutate({ mid: edit.id, body: { display_name: edit.display_name, quota_mb: edit.quota_mb, active: edit.active, ...(edit.password ? { password: edit.password } : {}) } }); }}>
-            <div><label className="label" htmlFor="eb-name">Nom affiché</label><input id="eb-name" className="input" value={edit.display_name} onChange={(e) => setEdit({ ...edit, display_name: e.target.value })} /></div>
-            <div><label className="label" htmlFor="eb-pw">Nouveau mot de passe <span className="font-normal text-stone-400">(laisser vide pour ne pas changer)</span></label><input id="eb-pw" className="input" type="password" autoComplete="new-password" value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} /></div>
+            <div><label className="label" htmlFor="eb-name">{t('Display name')}</label><input id="eb-name" className="input" value={edit.display_name} onChange={(e) => setEdit({ ...edit, display_name: e.target.value })} /></div>
+            <div><label className="label" htmlFor="eb-pw">{t('New password')}{' '}<span className="font-normal text-stone-400">{t('(leave empty to keep it)')}</span></label><input id="eb-pw" className="input" type="password" autoComplete="new-password" value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} /></div>
             <div><label className="label" htmlFor="eb-quota">Taille</label>
               <select id="eb-quota" className="input" value={edit.quota_mb} onChange={(e) => setEdit({ ...edit, quota_mb: Number(e.target.value) })}>
                 {[...new Set([512, 1024, 2048, 5120, 10240, 20480, 51200, edit.quota_mb])].filter((x) => x <= d.limits.quota_mb || x === edit.quota_mb).sort((a, b) => a - b).map((x) => <option key={x} value={x}>{go(x)}</option>)}
               </select></div>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.active} onChange={(e) => setEdit({ ...edit, active: e.target.checked })} />Boîte active (décocher bloque la connexion et la réception)</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.active} onChange={(e) => setEdit({ ...edit, active: e.target.checked })} />{t('Mailbox active (unticking blocks sign-in and incoming mail)')}</label>
             <ErrorBox error={patch.error} />
-            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setEdit(null)}>Annuler</button><button className="btn-primary" disabled={patch.isPending}>Enregistrer</button></div>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setEdit(null)}>{t('Cancel')}</button><button className="btn-primary" disabled={patch.isPending}>{t('Save')}</button></div>
           </form>
         )}
       </Modal>
 
-      <Modal open={!!alias} onClose={() => setAlias(null)} title="Nouvel alias ou liste de diffusion">
+      <Modal open={!!alias} onClose={() => setAlias(null)} title={t('New alias or mailing list')}>
         {alias && (
           <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); addAlias.mutate(); }}>
             <div><label className="label" htmlFor="al-local">Adresse</label>
               <div className="flex items-center gap-1"><input id="al-local" className="input" placeholder="info" value={alias.local} onChange={(e) => setAlias({ ...alias, local: e.target.value.toLowerCase() })} required /><span className="shrink-0 text-sm text-stone-500">@{d.domain}</span></div></div>
-            <fieldset><legend className="label">Distribué à</legend>
+            <fieldset><legend className="label">{t('Delivered to')}</legend>
               <div className="max-h-48 space-y-1 overflow-y-auto">{d.mailboxes.map((m: any) => (
                 <label key={m.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={alias.ids.includes(m.id)} onChange={(e) => setAlias({ ...alias, ids: e.target.checked ? [...alias.ids, m.id] : alias.ids.filter((x) => x !== m.id) })} />{m.address}</label>
               ))}</div></fieldset>
             <ErrorBox error={addAlias.error} />
-            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setAlias(null)}>Annuler</button><button className="btn-primary" disabled={addAlias.isPending || !alias.ids.length}>Créer</button></div>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setAlias(null)}>{t('Cancel')}</button><button className="btn-primary" disabled={addAlias.isPending || !alias.ids.length}>{t('Create')}</button></div>
           </form>
         )}
       </Modal>
 
-      <ConfirmByName open={!!del} onClose={() => setDel(null)} title="Supprimer la boîte" name={del?.address ?? ''} action="Supprimer la boîte et ses messages"
-        description={<>Tous les messages de <b>{del?.address}</b> seront effacés. Les alias qui pointaient vers elle sont mis à jour.</>} pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(del)} />
-      <ConfirmByName open={delDomain} onClose={() => setDelDomain(false)} title="Supprimer le domaine de messagerie" name={d.domain} action="Tout supprimer"
+      <ConfirmByName open={!!del} onClose={() => setDel(null)} title={t('Delete the mailbox')} name={del?.address ?? ''} action={t('Delete the mailbox and its messages')}
+        description={<>{t('All messages of')}{' '}<b>{del?.address}</b>{' '}{t('will be erased. Aliases that pointed to it are updated.')}</>} pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(del)} />
+      <ConfirmByName open={delDomain} onClose={() => setDelDomain(false)} title={t('Delete the mail domain')} name={d.domain} action={t('Delete everything')}
         description={<>{d.mailboxes.length} boîte(s) et {d.aliases.length} alias seront supprimés, avec tous les messages.</>} pending={dropDomain.isPending} error={dropDomain.error} onConfirm={() => dropDomain.mutate()} />
     </>
   );

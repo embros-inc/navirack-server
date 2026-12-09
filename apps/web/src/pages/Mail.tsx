@@ -5,14 +5,15 @@ import { api, post, get, queryClient } from '../api';
 import { useCan } from '../can';
 import { Empty, ErrorBox, fmtDate, Loading, SecretOnce, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
+import { t } from '../i18n';
 
 const MODES: [string, string, string][] = [
-  ['deliver', 'Délivrer', 'Les e-mails partent normalement.'],
-  ['capture', 'Capturer', 'Acceptés mais jamais délivrés : idéal en préproduction pour ne pas écrire aux vrais clients.'],
-  ['disabled', 'Désactiver', 'Tout envoi est refusé.'],
+  ['deliver', t('Deliver'), t('E-mails go out normally.')],
+  ['capture', 'Capturer', t('Accepted but never delivered: ideal for staging so you do not write to real customers.')],
+  ['disabled', t('Turn off'), t('Every send is refused.')],
 ];
 const ACTION: Record<string, [string, string]> = {
-  accept: ['Envoyé', 'text-emerald-700'], capture: ['Capturé', 'text-sky-700'], defer: ['Différé', 'text-amber-700'], reject: ['Refusé', 'text-red-700'],
+  accept: [t('Sent'), 'text-emerald-700'], capture: [t('Captured'), 'text-sky-700'], defer: [t('Deferred'), 'text-amber-700'], reject: [t('Refused'), 'text-red-700'],
 };
 
 export function Gauge({ label, used, max }: { label: string; used: number; max: number }) {
@@ -40,10 +41,10 @@ export function MailTab({ envId }: { envId: number }) {
     // Optimistic: the choice shows at once and is rolled back if the server refuses it.
     onMutate: (m) => { const prev = queryClient.getQueryData<any>(key); if (prev) queryClient.setQueryData(key, { ...prev, account: { ...prev.account, mode: m } }); return { prev }; },
     onError: (_e, _m, c) => { if (c?.prev) queryClient.setQueryData(key, c.prev); },
-    onSuccess: () => { toast('Mode d\'envoi enregistré'); inv(); },
+    onSuccess: () => { toast(t('Sending mode saved')); inv(); },
   });
   const reset = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/reset-password`), onSuccess: (r: any) => { setSecret(r); inv(); } });
-  const unblock = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/unblock`), onSuccess: () => { toast('Envois débloqués'); inv(); } });
+  const unblock = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/unblock`), onSuccess: () => { toast(t('Sending unblocked')); inv(); } });
   if (!q.data) return <Loading error={q.error} />;
   const { account, gateway, usage, limits, log, dns } = q.data;
   return (
@@ -53,7 +54,7 @@ export function MailTab({ envId }: { envId: number }) {
           <div className="flex gap-3"><MailWarning className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
             <div><div className="font-medium text-red-800">Envois bloqués depuis le {fmtDate(account.blocked_at)}</div>
               <p className="text-sm text-red-700">{account.blocked_reason}. Souvent le signe d'un formulaire détourné ou d'un site compromis : lancez une analyse depuis l'onglet Sécurité.</p></div></div>
-          {isStaff(me) && <button className="btn-ghost" disabled={unblock.isPending} onClick={() => { if (confirm('Débloquer les envois ? Vérifiez d\'abord que le site n\'est pas compromis.')) unblock.mutate(); }}>Débloquer</button>}
+          {isStaff(me) && <button className="btn-ghost" disabled={unblock.isPending} onClick={() => { if (confirm(t('Unblock sending? First check that the site is not compromised.'))) unblock.mutate(); }}>{t('Unblock')}</button>}
         </div>
       )}
       <div className="grid gap-4 md:grid-cols-2">
@@ -69,36 +70,36 @@ export function MailTab({ envId }: { envId: number }) {
           </div>
         </section>
         <section className="card space-y-4 p-4">
-          <h3 className="text-sm font-semibold">Quotas du forfait</h3>
-          <Gauge label="Dernière heure" used={usage.hour} max={limits.hour} />
-          <Gauge label="Dernières 24 heures" used={usage.day} max={limits.day} />
-          <p className="text-xs text-stone-500">Comptés en destinataires. Au-delà du quota horaire, les envois sont différés ; au-delà du quota journalier, ils sont bloqués par sécurité.</p>
+          <h3 className="text-sm font-semibold">{t('Plan quotas')}</h3>
+          <Gauge label={t('Last hour')} used={usage.hour} max={limits.hour} />
+          <Gauge label={t('Last 24 hours')} used={usage.day} max={limits.day} />
+          <p className="text-xs text-stone-500">{t('Counted in recipients. Beyond the hourly quota, sends are deferred; beyond the daily quota, they are blocked for safety.')}</p>
         </section>
       </div>
 
       <section className="card p-4">
-        <h3 className="mb-1 text-sm font-semibold">Paramètres SMTP</h3>
-        <p className="mb-3 text-sm text-stone-600">Déjà fournis au site par des variables (<code>SMTP_HOST</code>, <code>SMTP_USER</code>…) : WordPress et la plupart des frameworks n'ont rien à configurer.</p>
+        <h3 className="mb-1 text-sm font-semibold">{t('SMTP settings')}</h3>
+        <p className="mb-3 text-sm text-stone-600">{t('Already provided to the site through variables (')}<code>SMTP_HOST</code>, <code>SMTP_USER</code>…) : WordPress et la plupart des frameworks n'ont rien à configurer.</p>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
-          <dt className="text-stone-500">Serveur</dt><dd className="font-mono text-xs">{gateway.host}</dd>
+          <dt className="text-stone-500">{t('Server')}</dt><dd className="font-mono text-xs">{gateway.host}</dd>
           <dt className="text-stone-500">Port</dt><dd className="font-mono text-xs">{gateway.port} (STARTTLS)</dd>
           <dt className="text-stone-500">Identifiant</dt><dd className="font-mono text-xs">{account.username}</dd>
         </dl>
-        {can('settings') && <button className="btn-ghost mt-3" disabled={reset.isPending} onClick={() => { if (confirm('Générer un nouveau mot de passe SMTP ? Il faudra redéployer le site.')) reset.mutate(); }}>Nouveau mot de passe</button>}
-        {secret && <div className="mt-3 space-y-1"><SecretOnce label="Mot de passe SMTP" value={secret.password} /><p className="text-xs text-stone-500">{secret.note}</p></div>}
+        {can('settings') && <button className="btn-ghost mt-3" disabled={reset.isPending} onClick={() => { if (confirm(t('Generate a new SMTP password? The site will have to be redeployed.'))) reset.mutate(); }}>{t('New password')}</button>}
+        {secret && <div className="mt-3 space-y-1"><SecretOnce label={t('SMTP password')} value={secret.password} /><p className="text-xs text-stone-500">{secret.note}</p></div>}
         <ErrorBox error={reset.error ?? mode.error} />
       </section>
 
       <section className="card p-4">
-        <h3 className="mb-1 text-sm font-semibold">Authentification du domaine</h3>
-        {!dns ? <p className="text-sm text-stone-600">Ajoutez un domaine (onglet Domaines) pour envoyer avec votre propre adresse.</p> : (
+        <h3 className="mb-1 text-sm font-semibold">{t('Domain authentication')}</h3>
+        {!dns ? <p className="text-sm text-stone-600">{t('Add a domain (Domains tab) to send with your own address.')}</p> : (
           <>
-            <p className="mb-3 text-sm text-stone-600">Sans ces enregistrements, les messages de <b>{dns.domain}</b> risquent d'arriver en spam.</p>
+            <p className="mb-3 text-sm text-stone-600">{t('Without these records, messages from')}{' '}<b>{dns.domain}</b> risquent d'arriver en spam.</p>
             <ul className="space-y-2 text-sm">
               {(['spf', 'dkim', 'dmarc'] as const).map((k) => (
                 <li key={k} className="flex gap-2">
                   {dns[k].ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> : <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />}
-                  <div className="min-w-0"><span className="font-medium uppercase">{k}</span> {dns[k].ok ? <span className="text-stone-500">correct</span> : <span className="text-stone-600">{dns[k].found ? 'à corriger' : 'à créer'} : <code className="break-all font-mono text-xs">{dns[k].expected}</code></span>}</div>
+                  <div className="min-w-0"><span className="font-medium uppercase">{k}</span> {dns[k].ok ? <span className="text-stone-500">correct</span> : <span className="text-stone-600">{dns[k].found ? t('to fix') : t('to create')} : <code className="break-all font-mono text-xs">{dns[k].expected}</code></span>}</div>
                 </li>
               ))}
             </ul>
@@ -107,10 +108,10 @@ export function MailTab({ envId }: { envId: number }) {
       </section>
 
       <section>
-        <h3 className="mb-2 text-sm font-semibold">Derniers envois <span className="font-normal text-stone-500">(conservés 30 jours, sans le contenu)</span></h3>
+        <h3 className="mb-2 text-sm font-semibold">Derniers envois <span className="font-normal text-stone-500">{t('(kept 30 days, without the content)')}</span></h3>
         {log.length === 0 ? <Empty>Aucun envoi pour l'instant.</Empty> : (
           <div className="card overflow-x-auto"><table className="w-full">
-            <thead className="bg-stone-50"><tr><th className="th">Date</th><th className="th">Expéditeur</th><th className="th">Destinataires</th><th className="th">Résultat</th></tr></thead>
+            <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Sender')}</th><th className="th">Destinataires</th><th className="th">{t('Result')}</th></tr></thead>
             <tbody>{log.map((m: any) => (
               <tr key={m.id}>
                 <td className="td whitespace-nowrap text-xs text-stone-500">{fmtDate(m.created_at)}</td>

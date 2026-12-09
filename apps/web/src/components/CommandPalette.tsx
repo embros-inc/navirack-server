@@ -4,10 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { Building2, CornerDownLeft, FileText, Globe, Search, Server } from 'lucide-react';
 import { get } from '../api';
 import { isStaff, useMe } from '../me';
+import { t } from '../i18n';
 
 type Item = { id: string; label: string; hint?: string; to: string; kind: 'page' | 'site' | 'env' | 'client'; keywords: string };
 const ICONS = { page: FileText, site: Globe, env: Server, client: Building2 };
-const KIND_LABEL = { page: 'Page', site: 'Site', env: 'Environnement', client: 'Client' };
+const KIND_LABEL = { page: 'Page', site: 'Site', env: 'Environnement', client: t('Customer') };
 
 /** Accent-insensitive, every word must match somewhere. */
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -29,8 +30,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = [
-      ['Tableau de bord', '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], ['Sécurité', '/security'], ['Mon profil', '/profile'],
-      ...(isStaff(me) ? [['Serveurs', '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], ['Clients', '/clients'], ['Forfaits', '/plans'], ['Catalogue des versions', '/catalog'], ['Conformité', '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
+      [t('Dashboard'), '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], [t('Security'), '/security'], ['Mon profil', '/profile'],
+      ...(isStaff(me) ? [[t('Servers'), '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], [t('Customers'), '/clients'], ['Forfaits', '/plans'], [t('Version catalogue'), '/catalog'], [t('Compliance'), '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
     ].map(([label, to]) => ({ id: `p${to}`, label, to, kind: 'page' as const, keywords: '' }));
     const out: Item[] = [...pages];
     for (const s of sites.data ?? []) {
@@ -52,7 +53,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       <div role="dialog" aria-modal="true" aria-label="Recherche rapide" className="w-full max-w-xl overflow-hidden rounded-xl bg-surface shadow-pop ring-1 ring-stone-200" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-stone-100 px-4">
           <Search className="h-4 w-4 text-stone-400" />
-          <input ref={input} autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site, domaine, client, page…" aria-label="Rechercher"
+          <input ref={input} autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site, domaine, client, page…" aria-label={t('Search')}
             className="w-full py-3.5 text-sm outline-none"
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(results.length - 1, s + 1)); }
@@ -60,7 +61,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               else if (e.key === 'Enter') { e.preventDefault(); go(results[sel]); }
               else if (e.key === 'Escape') onClose();
             }} />
-          <kbd className="hidden rounded border border-stone-200 px-1.5 text-[10px] text-stone-400 sm:block">Échap</kbd>
+          <kbd className="hidden rounded border border-stone-200 px-1.5 text-[10px] text-stone-400 sm:block">{t('Esc')}</kbd>
         </div>
         <ul role="listbox" className="max-h-[50vh] overflow-y-auto py-1">
           {results.length === 0 && <li className="px-4 py-6 text-center text-sm text-stone-500">Aucun résultat pour « {q} »</li>}

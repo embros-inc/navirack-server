@@ -15,6 +15,7 @@ import type { Ctx } from '../app-context.js';
 import { audit, decryptSecret } from '../lib/core.js';
 import { headerValue, ImapMailboxSession, messageIdOf, messageKey, type FolderInfo, type ImapSpec, type MailboxSession } from '../lib/mailstore.js';
 import { appendToMbox, decodeWords, extractAttachments, folderToPath, pathToFolder, readHeaders, safeSegment, splitMbox } from '../lib/mailformat.js';
+import { t } from '../lib/i18n.js';
 
 export const MAIL_LIMITS = {
   /** Largest single message copied (bigger ones are reported and skipped). */
@@ -101,14 +102,14 @@ async function runJob(ctx: Ctx, job: any) {
       if (!force && now - last < 1000) return;
       last = now;
       const r = (await ctx.db.query(`UPDATE mail_jobs SET progress=$2, heartbeat_at=now() WHERE id=$1 RETURNING status`, [job.id, JSON.stringify(progress)])).rows[0];
-      if (r?.status === 'cancelled') throw new Cancelled('annulé');
+      if (r?.status === 'cancelled') throw new Cancelled(t('cancelled'));
     },
     error(e) { progress.errors = Number(progress.errors) + 1; if (errors.length < MAIL_LIMITS.maxErrors) errors.push({ ...e, error: e.error.slice(0, 300) }); },
   };
   const dir = join(mailWorkDir(), `job-${job.id}`);
   let status: 'succeeded' | 'failed' | 'cancelled' = 'succeeded', error: string | null = null, report: Record<string, unknown> = {};
   try {
-    if (!mailbox) throw new Error('boîte supprimée');
+    if (!mailbox) throw new Error(t('mailbox deleted'));
     await mkdir(dir, { recursive: true });
     if (job.kind === 'export') report = await runExport(jc, dir);
     else if (job.kind === 'import_imap') report = await runImapImport(jc);
@@ -136,7 +137,7 @@ function sanitizeError(e: Error, job: any, key: Buffer): string {
 
 async function streamToFile(s: Readable, path: string, max: number): Promise<number> {
   let n = 0;
-  s.on('data', (c: Buffer) => { n += c.length; if (n > max) s.destroy(new Error(`message de plus de ${Math.round(max / 1048576)} Mo`)); });
+  s.on('data', (c: Buffer) => { n += c.length; if (n > max) s.destroy(new Error(t('message over {value} MB', { value: Math.round(max / 1048576) }))); });
   await pipeline(s, createWriteStream(path));
   return n;
 }
@@ -242,7 +243,7 @@ async function exportAttachments(jc: JobCtx, eml: string, dir: string, rel: stri
       await addAndWait(azip, a.tmpPath, name, date, !/^(image\/(jpeg|png|gif|webp)|application\/(zip|pdf|gzip|x-7z|vnd\.openxmlformats)|video\/|audio\/)/.test(a.contentType));
       att.files++; att.bytes += a.size;
     } finally { await rm(a.tmpPath, { force: true }); }
-  }).catch((e) => jc.error({ folder: rel, error: `pièces jointes : ${(e as Error).message}` }));
+  }).catch((e) => jc.error({ folder: rel, error: t('attachments: {value}', { value: (e as Error).message }) }));
 }
 
 // ---------------------------------------------------------------- import (common)
@@ -279,19 +280,19 @@ async function importOne(jc: JobCtx, target: MailboxSession, folder: string, key
 
 async function readAll(s: Readable, max: number): Promise<Buffer> {
   const chunks: Buffer[] = []; let n = 0;
-  for await (const c of s) { n += (c as Buffer).length; if (n > max) { s.destroy(); throw new Error(`message de plus de ${Math.round(max / 1048576)} Mo`); } chunks.push(c as Buffer); }
+  for await (const c of s) { n += (c as Buffer).length; if (n > max) { s.destroy(); throw new Error(t('message over {value} MB', { value: Math.round(max / 1048576) })); } chunks.push(c as Buffer); }
   return Buffer.concat(chunks);
 }
 
 // ---------------------------------------------------------------- import from IMAP
 async function runImapImport(jc: JobCtx) {
   const { ctx, job, mailbox, progress } = jc;
-  if (!job.secret_enc) throw new Error('identifiants absents (import déjà terminé)');
+  if (!job.secret_enc) throw new Error(t('credentials missing (import already finished)'));
   const o = job.options as { host: string; ip?: string; port: number; tls: boolean; login: string; folders?: string[] };
   const spec: ImapSpec = { host: o.ip ?? o.host, servername: o.host, port: o.port, tls: o.tls, login: o.login, password: decryptSecret(ctx.cfg.appKey, job.secret_enc) };
   const connect = ctx.mailImport?.connect ?? ImapMailboxSession.connect;
   let source: MailboxSession;
-  try { source = await connect(spec); } catch (e) { throw new Error(`connexion au serveur source impossible : ${String((e as Error).message ?? e).split(spec.password).join('••••')}`); }
+  try { source = await connect(spec); } catch (e) { throw new Error(t('cannot connect to the source server: {value}', { value: String((e as Error).message ?? e).split(spec.password).join('••••') })); }
   spec.password = '';
   const target = await ctx.mailServer.openMailbox(mailbox.address);
   const done: string[] = Array.isArray(job.progress?.done_folders) ? job.progress.done_folders : [];
@@ -310,7 +311,7 @@ async function runImapImport(jc: JobCtx) {
       for await (const m of source.listMessages(f.path)) {
         // Cheap check before downloading: same Message-ID and size already there.
         if (m.messageId && keys.has(messageKey(m))) { progress.skipped = Number(progress.skipped) + 1; stat0.skipped++; await jc.tick(); continue; }
-        if (m.size > MAIL_LIMITS.messageBytes) { jc.error({ folder: f.path, message: `uid ${m.uid}`, error: `message de ${Math.round(m.size / 1048576)} Mo ignoré (limite ${Math.round(MAIL_LIMITS.messageBytes / 1048576)} Mo)` }); continue; }
+        if (m.size > MAIL_LIMITS.messageBytes) { jc.error({ folder: f.path, message: `uid ${m.uid}`, error: t('{value} MB message skipped (limit {value2} MB)', { value: Math.round(m.size / 1048576), value2: Math.round(MAIL_LIMITS.messageBytes / 1048576) }) }); continue; }
         try {
           const raw = await readAll(await source.fetchRaw(f.path, m.uid), MAIL_LIMITS.messageBytes);
           if (await importOne(jc, target, to, keys, raw, m.flags, m.internalDate)) stat0.copied++; else stat0.skipped++;
@@ -337,7 +338,7 @@ async function runFileImport(jc: JobCtx, dir: string) {
   if (o.site_path && o.environment_id) {
     // File dropped by SFTP into a site: copied from the site through the host agent (size checked at request).
     const env = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [o.environment_id])).rows[0];
-    if (!env) throw new Error('environnement supprimé');
+    if (!env) throw new Error(t('environment deleted'));
     file = join(dir, 'source');
     const { writeFile } = await import('node:fs/promises');
     await writeFile(file, await ctx.agent.fsRead(env.slug, o.site_path));
@@ -373,7 +374,7 @@ async function runFileImport(jc: JobCtx, dir: string) {
       let n = 0;
       for await (const m of splitMbox(createReadStream(file), MAIL_LIMITS.messageBytes)) {
         n++;
-        if ('tooLarge' in m) { jc.error({ folder, message: `n° ${n}`, error: 'message trop volumineux, ignoré' }); continue; }
+        if ('tooLarge' in m) { jc.error({ folder, message: `n° ${n}`, error: t('message too large, skipped') }); continue; }
         await one(folder, m.raw, `n° ${n}`);
       }
     } else {
@@ -404,8 +405,8 @@ async function eachZipEml(path: string, fn: (name: string, read: () => Promise<B
       const name = entry.fileName.replace(/\\/g, '/');
       if (name.endsWith('/') || !/\.eml$/i.test(name) || name.startsWith('__MACOSX/') || name.split('/').includes('..')) { zip.readEntry(); return; }
       const read = () => new Promise<Buffer>((res, rej) => {
-        if (entry.uncompressedSize > MAIL_LIMITS.messageBytes) return rej(new Error('message trop volumineux, ignoré'));
-        zip.openReadStream(entry, (e, s) => { if (e || !s) return rej(e ?? new Error('entrée illisible')); readAll(s, MAIL_LIMITS.messageBytes).then(res, rej); });
+        if (entry.uncompressedSize > MAIL_LIMITS.messageBytes) return rej(new Error(t('message too large, skipped')));
+        zip.openReadStream(entry, (e, s) => { if (e || !s) return rej(e ?? new Error(t('unreadable entry'))); readAll(s, MAIL_LIMITS.messageBytes).then(res, rej); });
       });
       fn(name, read).then(() => zip.readEntry(), reject);
     });

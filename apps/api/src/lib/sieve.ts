@@ -5,6 +5,7 @@
  * user value is plain text).
  */
 import { z } from 'zod';
+import { t } from './i18n.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ADDRESS = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -19,23 +20,23 @@ export const autoresponderSchema = z.object({
   body: text(2000).default(''),
   start_date: z.string().regex(DATE).nullable().default(null),
   end_date: z.string().regex(DATE).nullable().default(null),
-}).refine((a) => !a.enabled || a.body.trim().length > 0, { message: 'Le message du répondeur est vide', path: ['body'] })
-  .refine((a) => !a.start_date || !a.end_date || a.start_date <= a.end_date, { message: 'La date de fin précède la date de début', path: ['end_date'] });
+}).refine((a) => !a.enabled || a.body.trim().length > 0, { message: t('The autoresponder message is empty'), path: ['body'] })
+  .refine((a) => !a.start_date || !a.end_date || a.start_date <= a.end_date, { message: t('The end date is before the start date'), path: ['end_date'] });
 export type Autoresponder = z.infer<typeof autoresponderSchema>;
 
-const FOLDER = z.string().trim().min(1).max(120).transform(clean).refine((s) => !/[*%]/.test(s) && !s.startsWith('/') && !s.includes('..'), 'Nom de dossier invalide');
+const FOLDER = z.string().trim().min(1).max(120).transform(clean).refine((s) => !/[*%]/.test(s) && !s.startsWith('/') && !s.includes('..'), t('Invalid folder name'));
 export const filterSchema = z.object({
   field: z.enum(['from', 'subject']),
   contains: z.string().trim().min(1).max(200).transform(clean),
   action: z.enum(['move', 'discard', 'forward']),
   folder: FOLDER.optional(),
-  forward_to: z.string().trim().toLowerCase().regex(ADDRESS, 'Adresse de transfert invalide').optional(),
+  forward_to: z.string().trim().toLowerCase().regex(ADDRESS, t('Invalid forwarding address')).optional(),
 }).refine((f) => f.action !== 'move' || !!f.folder, { message: 'Dossier requis', path: ['folder'] })
-  .refine((f) => f.action !== 'forward' || !!f.forward_to, { message: 'Adresse de transfert requise', path: ['forward_to'] });
+  .refine((f) => f.action !== 'forward' || !!f.forward_to, { message: t('Forwarding address required'), path: ['forward_to'] });
 export const filtersSchema = z.array(filterSchema).max(50);
 export type MailFilter = z.infer<typeof filterSchema>;
 
-const senderEntry = z.string().trim().toLowerCase().refine((s) => ADDRESS.test(s) || DOMAIN.test(s), 'Adresse ou domaine invalide');
+const senderEntry = z.string().trim().toLowerCase().refine((s) => ADDRESS.test(s) || DOMAIN.test(s), t('Invalid address or domain'));
 export const antispamSchema = z.object({
   /** Score from which a message goes to Junk; null = the server's own threshold. */
   threshold: z.number().int().min(1).max(50).nullable().default(null),

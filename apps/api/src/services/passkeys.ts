@@ -9,6 +9,7 @@ import {
 } from '@simplewebauthn/server';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
 
 export interface RelyingParty { id: string; origin: string; name: string; appKey: Buffer }
 export type ChallengePurpose = 'register' | 'login' | 'second_factor';
@@ -41,17 +42,17 @@ async function storeChallenge(q: Queryable, challenge: string, purpose: Challeng
 async function takeChallenge(q: Queryable, clientDataJSON: unknown, purpose: ChallengePurpose, userId: number | null): Promise<string> {
   let challenge: unknown;
   try { challenge = JSON.parse(Buffer.from(String(clientDataJSON), 'base64url').toString('utf8')).challenge; } catch { challenge = null; }
-  if (typeof challenge !== 'string' || !challenge) throw new HttpError(401, 'Clé d\'accès refusée');
+  if (typeof challenge !== 'string' || !challenge) throw new HttpError(401, t('Passkey refused'));
   const row = (await q.query(
     `DELETE FROM webauthn_challenges WHERE challenge=$1 RETURNING purpose, user_id, created_at > now() - ($2 || ' seconds')::interval AS fresh`,
     [challenge, String(CHALLENGE_TTL_SECONDS)])).rows[0];
-  if (!row || !row.fresh || row.purpose !== purpose || (userId !== null && row.user_id !== userId)) throw new HttpError(401, 'Demande expirée : recommencez');
+  if (!row || !row.fresh || row.purpose !== purpose || (userId !== null && row.user_id !== userId)) throw new HttpError(401, t('Request expired: start again'));
   return challenge;
 }
 
 export async function registrationOptions(q: Queryable, rp: RelyingParty, user: { id: number; email: string; name: string }) {
   const existing = (await q.query(`SELECT credential_id, transports FROM passkeys WHERE user_id=$1`, [user.id])).rows;
-  if (existing.length >= MAX_PASSKEYS_PER_USER) throw new HttpError(422, `${MAX_PASSKEYS_PER_USER} clés d'accès au maximum`);
+  if (existing.length >= MAX_PASSKEYS_PER_USER) throw new HttpError(422, t('{MAX_PASSKEYS_PER_USER} passkeys at most', { MAX_PASSKEYS_PER_USER }));
   const options = await generateRegistrationOptions({
     rpName: rp.name, rpID: rp.id, userName: user.email, userDisplayName: user.name, userID: userHandle(rp, user.id),
     attestationType: 'none', supportedAlgorithmIDs: ALGORITHMS, timeout: CHALLENGE_TTL_SECONDS * 1000,
@@ -68,16 +69,16 @@ export async function registerPasskey(q: Queryable, rp: RelyingParty, userId: nu
   let v;
   try {
     v = await verifyRegistrationResponse({ response, expectedChallenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: false, supportedAlgorithmIDs: ALGORITHMS });
-  } catch (e) { throw new HttpError(422, `Clé d'accès refusée : ${(e as Error).message}`); }
-  if (!v.verified) throw new HttpError(422, 'Clé d\'accès refusée');
+  } catch (e) { throw new HttpError(422, t('Passkey refused: {value}', { value: (e as Error).message })); }
+  if (!v.verified) throw new HttpError(422, t('Passkey refused'));
   const info = v.registrationInfo;
-  if ((await q.query(`SELECT 1 FROM passkeys WHERE credential_id=$1`, [info.credential.id])).rows.length) throw new HttpError(409, 'Cette clé d\'accès est déjà enregistrée');
+  if ((await q.query(`SELECT 1 FROM passkeys WHERE credential_id=$1`, [info.credential.id])).rows.length) throw new HttpError(409, t('This passkey is already registered'));
   const count = Number((await q.query(`SELECT count(*)::int AS n FROM passkeys WHERE user_id=$1`, [userId])).rows[0].n);
   return (await q.query(
     `INSERT INTO passkeys (user_id, credential_id, public_key, counter, transports, name, device_type, backed_up)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, name, device_type, backed_up, created_at, last_used_at`,
     [userId, info.credential.id, Buffer.from(info.credential.publicKey).toString('base64url'), info.credential.counter,
-      info.credential.transports ?? response.response.transports ?? [], name.trim() || `Clé d'accès ${count + 1}`, info.credentialDeviceType, info.credentialBackedUp])).rows[0];
+      info.credential.transports ?? response.response.transports ?? [], name.trim() || t('Passkey {value}', { value: count + 1 }), info.credentialDeviceType, info.credentialBackedUp])).rows[0];
 }
 
 /** Options for a passkey sign-in without an address (discoverable credentials). */
@@ -107,12 +108,12 @@ export async function verifyPasskey(q: Queryable, rp: RelyingParty, response: Au
   const expectedChallenge = await takeChallenge(q, response?.response?.clientDataJSON, purpose, expectUserId);
   const pk = (await q.query(`SELECT * FROM passkeys WHERE credential_id=$1`, [String(response?.id ?? '')])).rows[0];
   const user = pk && (await q.query(`SELECT * FROM users WHERE id=$1`, [pk.user_id])).rows[0];
-  if (!pk || !user || user.disabled || user.is_service || (expectUserId !== null && user.id !== expectUserId)) throw new HttpError(401, 'Clé d\'accès inconnue');
+  if (!pk || !user || user.disabled || user.is_service || (expectUserId !== null && user.id !== expectUserId)) throw new HttpError(401, t('Unknown passkey'));
   // A discoverable credential returns the user handle: it must be the one we issued.
   if (response.response.userHandle) {
     const got = Buffer.from(response.response.userHandle, 'base64url');
     const want = Buffer.from(userHandle(rp, user.id));
-    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, 'Clé d\'accès inconnue');
+    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, t('Unknown passkey'));
   }
   let v;
   try {
@@ -123,7 +124,7 @@ export async function verifyPasskey(q: Queryable, rp: RelyingParty, response: Au
   } catch { v = { verified: false } as const; }
   if (!v.verified) {
     await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.passkey_failed', details: { passkey: pk.name, purpose }, ip });
-    throw new HttpError(401, 'Clé d\'accès refusée');
+    throw new HttpError(401, t('Passkey refused'));
   }
   await q.query(`UPDATE passkeys SET counter=$2, last_used_at=now() WHERE id=$1`, [pk.id, v.authenticationInfo.newCounter]);
   return { user, passkey: { id: pk.id, name: pk.name } };

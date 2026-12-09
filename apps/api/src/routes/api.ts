@@ -17,22 +17,23 @@ import { complianceEnabled } from '../services/edition.js';
 import { placeEnvironment } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
+import { t } from '../lib/i18n.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
 const id = z.coerce.number().int().positive();
 const parse = <T extends z.ZodType>(schema: T, data: unknown): z.infer<T> => {
   const r = schema.safeParse(data);
-  if (!r.success) throw new HttpError(422, 'Données invalides', r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+  if (!r.success) throw new HttpError(422, t('Invalid data'), r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
   return r.data;
 };
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const auditFor = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip });
 
 /** Refuses a feature switched off by the client's plan. */
 export async function requireFeature(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, clientId: number, f: Feature) {
   const off = await disabledFeatures(q as any, clientId);
-  if (off.includes(f)) throw new HttpError(403, `Fonctionnalité non incluse dans votre forfait : ${FEATURES[f]}`, { feature: f });
+  if (off.includes(f)) throw new HttpError(403, t('Feature not included in your plan: {value}', { value: FEATURES[f] }), { feature: f });
 }
 
 /** A reseller's sites (its own and its sub-clients') stay within the quota the platform gave it. */
@@ -40,7 +41,7 @@ async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) 
   const rid = client.is_reseller ? client.id : client.parent_id;
   if (!rid) return;
   const r = (await q.query(`SELECT reseller_max_sites AS max, (SELECT count(*)::int FROM sites s JOIN clients k ON k.id=s.client_id WHERE k.id=$1 OR k.parent_id=$1) AS n FROM clients WHERE id=$1`, [rid])).rows[0];
-  if (r?.max != null && r.n >= r.max) throw new HttpError(409, `Quota de sites du revendeur atteint (${r.max})`);
+  if (r?.max != null && r.n >= r.max) throw new HttpError(409, t('Reseller site quota reached ({max})', { max: r.max }));
 }
 
 const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root', 'test', 'user', 'wordpress', 'wp', 'webmaster', 'demo', 'guest', 'manager', 'support', 'info', 'contact']);
@@ -52,7 +53,7 @@ const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root',
 export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: 'active' | 'suspended', reason: string, viaParent = false): Promise<any> {
   const { db } = ctx;
   const client = (await db.query(`UPDATE clients SET status=$2, suspended_via_parent=$3 WHERE id=$1 RETURNING *`, [cid, status, status === 'suspended' && viaParent])).rows[0];
-  if (!client) throw notFound('Client');
+  if (!client) throw notFound(t('Customer'));
   const envs = (await db.query(`SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND e.orchestrator_ref IS NOT NULL`, [cid])).rows;
   for (const e of envs) await enqueue(db, e.id, status === 'suspended' ? 'stop' : 'start', {}, a.id);
   if (status === 'suspended') {
@@ -76,7 +77,7 @@ export const siteBody = z.object({
   git_repo: z.string().url().optional(), git_branch: z.string().optional(),
   app: z.object({
     kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
-    admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, 'Identifiant : 4 à 40 lettres, chiffres, . _ -').refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), 'Identifiant trop courant (admin, administrator, root, test…) : il est le premier essayé par les robots'),
+    admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, t('Id: 4 to 40 letters, digits, . _ -')).refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), t('Id too common (admin, administrator, root, test…): it is the first one bots try')),
     locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
   }).optional(),
 });
@@ -87,20 +88,20 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
   const pack = ctx.packs.get(b.runtime_pack);
   if (!pack) throw new HttpError(422, 'Technologie inconnue');
-  if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, 'WordPress s\'installe sur un site PHP en mode fichiers');
+  if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, t('WordPress installs on a PHP site in files mode'));
   if (!isStaff(a)) { if (b.mode === 'git') await requireFeature(db, b.client_id, 'git'); if (b.app) await requireFeature(db, b.client_id, 'wordpress'); }
   await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
-  if (!pack.modes.includes(b.mode)) throw new HttpError(422, `Le mode ${b.mode} n'est pas disponible pour ${pack.name}`);
-  if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, 'Dépôt Git requis en mode Git');
+  if (!pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
+  if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
-  if (!client) throw notFound('Client');
+  if (!client) throw notFound(t('Customer'));
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
   const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
-  if (count >= client.max_sites) throw new HttpError(409, `Limite du forfait atteinte (${client.max_sites} sites)`);
+  if (count >= client.max_sites) throw new HttpError(409, t('Plan limit reached ({max_sites} sites)', { max_sites: client.max_sites }));
   await assertResellerSiteQuota(db, client);
   const site = await db.tx(async (q) => {
     const slug = slugify(b.name);
-    if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, 'Un site porte déjà ce nom');
+    if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, t('A site already has this name'));
     const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [b.client_id, b.name, slug, b.runtime_pack, b.mode])).rows[0];
     await audit(q, { ...auditFor(a), clientId: b.client_id, action: 'site.created', details: { name: b.name, pack: b.runtime_pack } });
@@ -137,14 +138,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     // /api/agent/*: secondary servers' agents, authenticated by their own server token (routes/servers.ts).
     if (bearer && req.url.startsWith('/api/') && !req.url.startsWith('/api/agent/')) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
-      if (!req.actor) throw new HttpError(401, 'Jeton d\'API invalide ou expiré');
+      if (!req.actor) throw new HttpError(401, t('Invalid or expired API token'));
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
-      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, 'Action réservée à une session ouverte dans le panneau');
-      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+      if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, t('Turn on two-factor authentication to continue'), { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
       const path = req.url.split('?')[0];
       const write = req.method !== 'GET' && req.method !== 'HEAD';
-      if (req.actor.token!.readOnly && write && path !== '/api/mcp') throw new HttpError(403, 'Ce jeton est en lecture seule');
+      if (req.actor.token!.readOnly && write && path !== '/api/mcp') throw new HttpError(403, t('This token is read-only'));
       // Rate limit per token. The MCP server counts its own tool calls (by tool, read or write); its calls back
       // into the API carry a per-process secret header and are not counted twice.
       if (path !== '/api/mcp' && req.headers[MCP_INTERNAL_HEADER] !== MCP_INTERNAL_SECRET) {
@@ -163,7 +164,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = req.actor;
     if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa && !a.impersonatorId && req.url.startsWith('/api/')
         && !/^\/api\/(me|auth\/logout|me\/2fa\/(setup|enable)|me\/passkeys(\/register\/(options|verify))?)(\?|$)/.test(req.url)) {
-      throw new HttpError(403, 'Activez la double authentification pour continuer', { require2fa: true });
+      throw new HttpError(403, t('Turn on two-factor authentication to continue'), { require2fa: true });
     }
   });
 
@@ -179,7 +180,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   // ------------------------------------------------------------------ auth
   app.post('/api/auth/login', async (req, reply) => {
-    if (!ctx.cfg.authPassword) throw new HttpError(403, 'La connexion par mot de passe est désactivée : utilisez un code par e-mail ou une clé d\'accès');
+    if (!ctx.cfg.authPassword) throw new HttpError(403, t('Password sign-in is turned off: use an e-mail code or a passkey'));
     const body = parse(z.object({ email: z.string().email(), password: z.string().min(1), code: z.string().optional(), passkey: z.any().optional() }), req.body);
     const { token, user } = await login(db, rpFor(ctx.cfg), body.email, body.password, req.ip, ctx.cfg.sessionTtlHours, { code: body.code, passkey: body.passkey });
     setCookie(reply, token, ctx.cfg.sessionTtlHours);
@@ -277,12 +278,12 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048),
     backups_per_day_max: z.number().int().min(1).max(24).default(4),
     disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default([]) })
-    .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: 'Le quota journalier doit être au moins égal au quota horaire', path: ['mail_per_day'] });
+    .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: t('The daily quota must be at least the hourly quota'), path: ['mail_per_day'] });
   const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'backups_per_day_max', 'disabled_features'] as const;
   app.post('/api/plans', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const b = parse(planBody, req.body);
-    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1)`, [b.name])).rows.length) throw new HttpError(409, 'Un forfait porte déjà ce nom');
+    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1)`, [b.name])).rows.length) throw new HttpError(409, t('A plan already has this name'));
     const r = (await db.query(`INSERT INTO plans (${PLAN_COLS.join(',')}) VALUES (${PLAN_COLS.map((_, i) => `$${i + 1}`).join(',')}) RETURNING *`, PLAN_COLS.map((k) => b[k]))).rows[0];
     await audit(db, { ...auditFor(a), action: 'plan.created', details: { name: b.name } });
     return r;
@@ -292,8 +293,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const pid = parse(id, (req.params as any).id);
     const b = parse(planBody, req.body);
     const used = Number((await db.query(`SELECT COALESCE(max(n),0)::int AS n FROM (SELECT count(*) AS n FROM sites s JOIN clients c ON c.id=s.client_id WHERE c.plan_id=$1 GROUP BY c.id) x`, [pid])).rows[0].n);
-    if (b.max_sites < used) throw new HttpError(422, `Un client de ce forfait a déjà ${used} sites`, { max_sites: `au moins ${used}` });
-    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1) AND id<>$2`, [b.name, pid])).rows.length) throw new HttpError(409, 'Un forfait porte déjà ce nom');
+    if (b.max_sites < used) throw new HttpError(422, t('A customer on this plan already has {used} sites', { used }), { max_sites: t('at least {used}', { used }) });
+    if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1) AND id<>$2`, [b.name, pid])).rows.length) throw new HttpError(409, t('A plan already has this name'));
     const r = (await db.query(`UPDATE plans SET ${PLAN_COLS.map((k, i) => `${k}=$${i + 2}`).join(', ')} WHERE id=$1 RETURNING *`, [pid, ...PLAN_COLS.map((k) => b[k])])).rows[0];
     if (!r) throw notFound('Forfait');
     // Limits are applied by the engine at the next deployment of each environment.
@@ -326,7 +327,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const cid = parse(id, (req.params as any).id);
     if (!isStaff(a) && a.clientId !== cid) throw notFound();
     const client = (await db.query(`SELECT c.*, p.name AS plan_name, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [cid])).rows[0];
-    if (!client) throw notFound('Client');
+    if (!client) throw notFound(t('Customer'));
     const users = (await db.query(`SELECT id, name, email, client_role, disabled, created_at FROM users WHERE client_id=$1 ORDER BY id`, [cid])).rows;
     return { ...client, users };
   });
@@ -437,7 +438,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       git_repo: z.string().url().nullable().optional(), git_branch: z.string().min(1).optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
-    if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, 'La mise en veille n\'est pas incluse dans le forfait');
+    if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));
     const sets: string[] = []; const vals: unknown[] = [env.id];
     for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
@@ -452,7 +453,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const action = parse(z.enum(['start', 'stop', 'restart']), (req.params as any).action);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'control');
     if (env.client_status !== 'active' && action !== 'stop') throw new HttpError(409, 'Client suspendu');
-    if (!env.orchestrator_ref) throw new HttpError(409, 'Environnement jamais déployé : lancez d\'abord un déploiement');
+    if (!env.orchestrator_ref) throw new HttpError(409, t('Environment never deployed: start a deploy first'));
     const op = await enqueue(db, env.id, action, {}, a.id);
     return { operationId: op.id };
   });
@@ -489,13 +490,13 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     let changes = b.changes ?? {};
     if (b.preset) {
       const p = pack.presets?.[b.preset];
-      if (!p) throw new HttpError(422, 'Préréglage inconnu');
+      if (!p) throw new HttpError(422, t('Unknown preset'));
       changes = { ...p.settings, ...changes };
     }
     const valid = validateSettings(pack, planOf(env), a.role, changes);
     const next: Record<string, unknown> = { ...env.settings };
     for (const [k, v] of Object.entries(valid)) { if (v === null) delete next[k]; else next[k] = v; }
-    const rev = await saveRevision(ctx, a, env, next, env.runtime_branch, env.runtime_variant, b.note ?? (b.preset ? `Préréglage ${b.preset}` : null));
+    const rev = await saveRevision(ctx, a, env, next, env.runtime_branch, env.runtime_variant, b.note ?? (b.preset ? t('Preset {preset}', { preset: b.preset }) : null));
     let deployment = null;
     if (b.apply && env.orchestrator_ref) deployment = await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id });
     return { revision: rev.number, deployment };
@@ -507,19 +508,19 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const pack = ctx.packs.get(env.runtime_pack)!;
     const b = parse(z.object({ branch: z.string(), variant: z.string(), policy: z.enum(['track', 'pin']), pinned_patch: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/, 'Version invalide').nullable().optional() }), req.body);
     const view = branchViews(pack).find((v) => v.branch === b.branch);
-    if (!view) throw new HttpError(422, 'Version absente du catalogue');
-    if (view.status === 'candidate' && !isStaff(a)) throw new HttpError(422, 'Version pas encore publiée');
-    if (view.status === 'eol' && !isStaff(a)) throw new HttpError(422, 'Version en fin de vie : dérogation administrateur requise');
+    if (!view) throw new HttpError(422, t('Version missing from the catalogue'));
+    if (view.status === 'candidate' && !isStaff(a)) throw new HttpError(422, t('Version not published yet'));
+    if (view.status === 'eol' && !isStaff(a)) throw new HttpError(422, t('End-of-life version: administrator waiver required'));
     if (!pack.variants[b.variant]) throw new HttpError(422, 'Variante inconnue');
     // Safety net before a runtime change (conception: sauvegarde automatique avant changement de version).
     const backup = (await db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
-      [env.id, `Avant passage à ${pack.name} ${b.branch}`, a.id])).rows[0];
+      [env.id, t('Before moving to {name} {branch}', { name: pack.name, branch: b.branch }), a.id])).rows[0];
     await enqueue(db, env.id, 'backup', { backupId: backup.id }, a.id);
     await db.query(`UPDATE environments SET runtime_branch=$2, runtime_variant=$3, version_policy=$4, pinned_patch=$5 WHERE id=$1`,
       [env.id, b.branch, b.variant, b.policy, b.policy === 'pin' ? b.pinned_patch ?? view.latest_patch ?? null : null]);
     const rev = await saveRevision(ctx, a, env, env.settings, b.branch, b.variant, `Runtime ${b.branch} (${b.variant})`);
     const deployment = env.orchestrator_ref ? await createDeployment(ctx, env.id, { trigger: 'runtime', authorId: a.id }) : null;
-    return { revision: rev.number, deployment, warning: view.status === 'legacy' ? 'Version en héritage : plus proposée aux nouveaux sites' : null };
+    return { revision: rev.number, deployment, warning: view.status === 'legacy' ? t('Legacy version: no longer offered to new sites') : null };
   });
 
   app.get('/api/environments/:id/revisions', async (req) => {
@@ -532,9 +533,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
     const r = (await db.query(`SELECT * FROM config_revisions WHERE environment_id=$1 AND number=$2`, [env.id, parse(id, (req.params as any).number)])).rows[0];
-    if (!r) throw notFound('Révision');
+    if (!r) throw notFound(t('Revision'));
     await db.query(`UPDATE environments SET runtime_branch=$2, runtime_variant=$3 WHERE id=$1`, [env.id, r.runtime_branch, r.runtime_variant]);
-    const rev = await saveRevision(ctx, a, env, r.settings, r.runtime_branch, r.runtime_variant, `Restauration de la révision ${r.number}`);
+    const rev = await saveRevision(ctx, a, env, r.settings, r.runtime_branch, r.runtime_variant, t('Restore of revision {number}', { number: r.number }));
     const deployment = env.orchestrator_ref ? await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id }) : null;
     return { revision: rev.number, deployment };
   });
@@ -559,7 +560,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/deployments/:id', async (req) => {
     const a = me(req);
     const dep = (await db.query(`SELECT d.*, u.name AS author FROM deployments d LEFT JOIN users u ON u.id=d.author_id WHERE d.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
-    if (!dep) throw notFound('Déploiement');
+    if (!dep) throw notFound(t('Deploy'));
     await envFor(db, a, dep.environment_id, 'view');
     dep.steps = (await db.query(`SELECT * FROM deployment_steps WHERE deployment_id=$1 ORDER BY position`, [dep.id])).rows;
     return dep;
@@ -569,7 +570,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const depId = parse(id, (req.params as any).id);
     const dep = (await db.query(`SELECT environment_id FROM deployments WHERE id=$1`, [depId])).rows[0];
-    if (!dep) throw notFound('Déploiement');
+    if (!dep) throw notFound(t('Deploy'));
     await envFor(db, a, dep.environment_id, 'logs');
     const after = Number((req.query as any).after ?? 0);
     return (await db.query(`SELECT id, step, level, line, at FROM deployment_logs WHERE deployment_id=$1 AND id>$2 ORDER BY id LIMIT 2000`, [depId, after])).rows;
@@ -578,9 +579,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/deployments/:id/cancel', async (req) => {
     const a = me(req);
     const dep = (await db.query(`SELECT * FROM deployments WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
-    if (!dep) throw notFound('Déploiement');
+    if (!dep) throw notFound(t('Deploy'));
     const env = await envFor(db, a, dep.environment_id, 'deploy');
-    if (!['queued', 'running'].includes(dep.status)) throw new HttpError(409, 'Déploiement déjà terminé');
+    if (!['queued', 'running'].includes(dep.status)) throw new HttpError(409, t('Deploy already finished'));
     await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE id=$1`, [dep.id]);
     if (dep.status === 'queued') await db.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE kind='deploy' AND status='queued' AND (payload->>'deploymentId')::int=$1`, [dep.id]);
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.cancelled', details: { number: dep.number } });
@@ -591,14 +592,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/deployments/:id/rollback', async (req) => {
     const a = me(req);
     const target = (await db.query(`SELECT * FROM deployments WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
-    if (!target) throw notFound('Déploiement');
+    if (!target) throw notFound(t('Deploy'));
     const env = await envFor(db, a, target.environment_id, 'deploy');
-    if (target.status !== 'succeeded' || !target.image_tag) throw new HttpError(409, 'Seul un déploiement réussi peut servir de retour arrière');
+    if (target.status !== 'succeeded' || !target.image_tag) throw new HttpError(409, t('Only a successful deploy can be used for a rollback'));
     const kept = (await db.query(`SELECT id FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 10`, [env.id])).rows.map((r) => r.id);
-    if (!kept.includes(target.id)) throw new HttpError(409, 'Image expirée (seules les 10 dernières sont conservées)');
+    if (!kept.includes(target.id)) throw new HttpError(409, t('Image expired (only the last 10 are kept)'));
     const dep = await createDeployment(ctx, env.id, { trigger: 'rollback', authorId: a.id, rollbackOf: target.id, imageTag: target.image_tag, gitRef: target.git_ref });
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.rollback_requested', details: { to: target.number } });
-    return { ...dep, warning: 'La base de données n\'est pas remontée automatiquement. Restaurez une sauvegarde si nécessaire.' };
+    return { ...dep, warning: t('The database is not rolled back automatically. Restore a backup if needed.') };
   });
 
   // ------------------------------------------------------------------ journal (unified environment timeline)
@@ -615,7 +616,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'database');
     const d = (await db.query(`SELECT * FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    if (!d) throw notFound('Base de données');
+    if (!d) throw notFound(t('Database'));
     const pw = randomPassword(24);
     await ctx.agent.createDatabase(d.name, d.username, pw);
     await db.query(`UPDATE databases SET password_enc=$2 WHERE id=$1`, [d.id, encryptSecret(ctx.cfg.appKey, pw)]);
@@ -645,32 +646,32 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
     if (!b) throw notFound('Sauvegarde');
     const env = await envFor(db, a, b.environment_id, 'backups.restore');
-    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
+    if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
     const op = await enqueue(db, env.id, 'restore', { backupId: b.id }, a.id);
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.restore_requested', details: { id: b.id } });
     return { operationId: op.id };
   });
 
   // Browse a backup and restore one file or folder from it.
-  const pathField = z.string().max(1024).regex(/^\/[^\0]*$/, 'Chemin commençant par /').refine((p) => !p.split('/').includes('..'), 'Chemin invalide');
+  const pathField = z.string().max(1024).regex(/^\/[^\0]*$/, t('Path starting with /')).refine((p) => !p.split('/').includes('..'), 'Chemin invalide');
   app.get('/api/backups/:id/files', async (req) => {
     const a = me(req);
     const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
     if (!b) throw notFound('Sauvegarde');
     await envFor(db, a, b.environment_id, 'backups.read');
-    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
+    if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
     const q = parse(z.object({ path: pathField.default('/') }), req.query);
     const { targetSpec } = await import('../services/backups.js');
     try { return { path: q.path, entries: await ctx.agent.snapshotList(b.snapshot_ref, q.path, await targetSpec(ctx, b.target_id)) }; }
-    catch (e) { throw new HttpError(502, `Lecture de la sauvegarde impossible : ${(e as Error).message}`); }
+    catch (e) { throw new HttpError(502, t('Cannot read the backup: {value}', { value: (e as Error).message })); }
   });
   app.post('/api/backups/:id/restore-path', async (req) => {
     const a = me(req);
     const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [parse(id, (req.params as any).id)])).rows[0];
     if (!b) throw notFound('Sauvegarde');
     const env = await envFor(db, a, b.environment_id, 'backups.restore');
-    if (b.status !== 'succeeded') throw new HttpError(409, 'Cette sauvegarde n\'est pas utilisable');
-    const body = parse(z.object({ path: pathField.refine((p) => p !== '/', 'Pour tout le site, utilisez la restauration complète') }), req.body);
+    if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
+    const body = parse(z.object({ path: pathField.refine((p) => p !== '/', t('For the whole site, use the full restore')) }), req.body);
     const op = await enqueue(db, env.id, 'restore-path', { backupId: b.id, path: body.path }, a.id);
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.path_restore_requested', details: { id: b.id, path: body.path } });
     return { operationId: op.id };
@@ -709,11 +710,11 @@ export function accountUsername(envSlug: string, envId: number, suffix = '') {
 }
 
 export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
-  if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, 'Adresse déjà utilisée');
+  if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, t('Address already in use'));
   const initialPassword = randomPassword(16);
   const row = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
     [u.email, u.name, await hashPassword(initialPassword), u.role, u.clientId, u.clientRole])).rows[0];
-  await queueMail(q, u.email, 'account.invitation', { name: u.name, link: '(lien de définition du mot de passe — à brancher)' });
+  await queueMail(q, u.email, 'account.invitation', { name: u.name, link: t('(password setup link: to be wired)') });
   return { ...row, initialPassword };
 }
 
@@ -737,7 +738,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   const views = branchViews(pack);
   const branch = o.branch ?? views.find((v) => v.isDefault)?.branch;
   const view = views.find((v) => v.branch === branch);
-  if (!view || (view.status !== 'managed' && !isStaff(a))) throw new HttpError(422, 'Version non proposée pour un nouveau site');
+  if (!view || (view.status !== 'managed' && !isStaff(a))) throw new HttpError(422, t('Version not offered for a new site'));
   const presetVariant = o.preset ? pack.presets?.[o.preset]?.variant : undefined;
   const variant = o.variant ?? presetVariant ?? Object.entries(pack.variants).find(([, v]) => v.default)![0];
   if (!pack.variants[variant]) throw new HttpError(422, 'Variante inconnue');
@@ -748,11 +749,11 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   let settings = o.settings ?? {};
   if (o.preset) {
     const p = pack.presets?.[o.preset];
-    if (!p) throw new HttpError(422, 'Préréglage inconnu');
+    if (!p) throw new HttpError(422, t('Unknown preset'));
     settings = validateSettings(pack, planOf(plan), 'superadmin', p.settings);
   }
   const env = await ctx.db.tx(async (q) => {
-    if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, 'Environnement déjà existant');
+    if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, t('Environment already exists'));
     // Truncation can make two slugs identical: keep the environment name at the end and de-duplicate.
     const stem = `${client.slug}-${site.slug}`.slice(0, 59 - o.name.length).replace(/-+$/, '');
     let slug = `${stem}-${o.name}`;

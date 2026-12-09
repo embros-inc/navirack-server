@@ -6,8 +6,9 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
+import { t } from '../lib/i18n.js';
 
-const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, 'Non connecté'); return req.actor; };
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const item = z.object({ type: z.enum(['core', 'plugin', 'theme']), slug: z.string().regex(/^[a-z0-9._-]+$/i).max(200) });
 

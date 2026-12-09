@@ -7,6 +7,7 @@ import os from 'node:os';
 import { statfs } from 'node:fs/promises';
 import type { Ctx } from '../app-context.js';
 import { queueMail } from './mail.js';
+import { t } from '../lib/i18n.js';
 
 let prevCpu: { idle: number; total: number } | null = null;
 function cpuTimes() {
@@ -50,9 +51,9 @@ export async function resourceAlerts(ctx: Ctx, now: Date) {
   const last = (await ctx.db.query(`SELECT * FROM host_samples ORDER BY at DESC LIMIT 1`)).rows[0];
   if (!last) return [];
   const alerts: { kind: string; text: string }[] = [];
-  if (r.n >= 8 && Number(r.cpu) >= 90) alerts.push({ kind: 'cpu', text: `Processeur à ${Math.round(Number(r.cpu))} % en moyenne depuis 10 minutes.` });
-  if (last.mem_used_mb / last.mem_total_mb >= 0.92) alerts.push({ kind: 'memory', text: `Mémoire utilisée : ${last.mem_used_mb} Mo sur ${last.mem_total_mb} Mo.` });
-  if (last.disk_total_gb && last.disk_used_gb / last.disk_total_gb >= 0.85) alerts.push({ kind: 'disk', text: `Disque rempli à ${Math.round((100 * last.disk_used_gb) / last.disk_total_gb)} % (${last.disk_used_gb} Go sur ${last.disk_total_gb} Go).` });
+  if (r.n >= 8 && Number(r.cpu) >= 90) alerts.push({ kind: 'cpu', text: t('CPU at {value} % on average for 10 minutes.', { value: Math.round(Number(r.cpu)) }) });
+  if (last.mem_used_mb / last.mem_total_mb >= 0.92) alerts.push({ kind: 'memory', text: t('Memory used: {mem_used_mb} MB of {mem_total_mb} MB.', { mem_used_mb: last.mem_used_mb, mem_total_mb: last.mem_total_mb }) });
+  if (last.disk_total_gb && last.disk_used_gb / last.disk_total_gb >= 0.85) alerts.push({ kind: 'disk', text: t('Disk {value} % full ({disk_used_gb} GB of {disk_total_gb} GB).', { value: Math.round((100 * last.disk_used_gb) / last.disk_total_gb), disk_used_gb: last.disk_used_gb, disk_total_gb: last.disk_total_gb }) });
   const sent: string[] = [];
   for (const a of alerts) {
     const key = `server-alert:${a.kind}`;

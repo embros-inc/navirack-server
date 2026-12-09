@@ -2,14 +2,15 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Info, Wrench, X } from 'lucide-react';
 import { get } from '../api';
+import { t } from '../i18n';
 
 const KEY = 'gsm.dismissed-announcements';
 const readDismissed = (): number[] => { try { return JSON.parse(localStorage.getItem(KEY) ?? '[]'); } catch { return []; } };
 const fmt = (d: string) => new Date(d).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 export const when = (a: { starts_at: string; ends_at?: string | null }) => {
   const started = new Date(a.starts_at) <= new Date();
-  if (a.ends_at) return started ? `jusqu'au ${fmt(a.ends_at)}` : `du ${fmt(a.starts_at)} au ${fmt(a.ends_at)}`;
-  return started ? '' : `à partir du ${fmt(a.starts_at)}`;
+  if (a.ends_at) return started ? t('until {value}', { value: fmt(a.ends_at) }) : t('from {value} to {value2}', { value: fmt(a.starts_at), value2: fmt(a.ends_at) });
+  return started ? '' : t('from {value}', { value: fmt(a.starts_at) });
 };
 export const LEVELS: Record<string, { label: string; cls: string; Icon: typeof Info }> = {
   incident: { label: 'Incident', cls: 'bg-red-50 text-red-900 border-red-200', Icon: AlertTriangle },

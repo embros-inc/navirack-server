@@ -5,12 +5,13 @@
  * routers Coolify generates is done by the orchestrator and must be checked on the target Coolify version.
  */
 import { z } from 'zod';
+import { t } from './i18n.js';
 
 const cidr = z.string().trim().refine((s) => {
   const m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/);
   if (m) return m.slice(1, 5).every((x) => Number(x) <= 255) && (m[5] === undefined || Number(m[5]) <= 32);
   return /^[0-9a-f:]+(?:\/\d{1,3})?$/i.test(s) && s.includes(':');
-}, 'Adresse IP ou plage CIDR invalide');
+}, t('Invalid IP address or CIDR range'));
 
 export const webRulesSchema = z.object({
   force_https: z.boolean().default(true),
@@ -21,8 +22,8 @@ export const webRulesSchema = z.object({
   /** Application firewall (CrowdSec AppSec: virtual patching of known CVEs + generic attacks). 'auto': on for WordPress. */
   waf: z.enum(['auto', 'on', 'off']).default('auto'),
   redirects: z.array(z.object({
-    from: z.string().trim().regex(/^\/[^\s?#]*$/, 'Chemin source : commence par / , sans espace ni ?'),
-    to: z.string().trim().min(1).max(2000).refine((t) => t.startsWith('/') || /^https?:\/\/[^\s]+$/.test(t), 'Destination : chemin (/…) ou adresse https://…'),
+    from: z.string().trim().regex(/^\/[^\s?#]*$/, t('Source path: starts with / , with no space or ?')),
+    to: z.string().trim().min(1).max(2000).refine((t) => t.startsWith('/') || /^https?:\/\/[^\s]+$/.test(t), t('Destination: path (/…) or https://… address')),
     code: z.union([z.literal(301), z.literal(302)]).default(301),
   })).max(200).default([]),
   ip_allow: z.array(cidr).max(100).default([]),
@@ -42,9 +43,9 @@ export const defaultWebRules = (): WebRules => webRulesSchema.parse({});
 /** Disclaimer the client accepts to serve sensitive files; its version is kept with the acceptance. */
 export const SENSITIVE_WAIVER_VERSION = '2026-12-03';
 export const SENSITIVE_WAIVER_TEXT =
-  'Je demande que les fichiers sensibles de ce site (.env, .git, .htaccess, journaux, sauvegardes SQL, clés…) soient accessibles par HTTP. '
-  + 'Je comprends que ces fichiers peuvent contenir des mots de passe, des clés ou des données personnelles et que n\'importe qui pourra les télécharger. '
-  + 'Ce choix est le mien : il dégage l\'hébergeur et l\'éditeur de Navirack de toute responsabilité pour les fuites ou dommages qui en résulteraient.';
+  t('I ask for the sensitive files of this site (.env, .git, .htaccess, logs, SQL backups, keys…) to be reachable over HTTP.')
+  + t('I understand that these files can hold passwords, keys or personal data and that anyone will be able to download them.')
+  + t('This choice is mine: it releases the host and the Navirack publisher from any liability for the leaks or damage that would result.');
 
 /** Paths the proxy refuses with 403 when sensitive files are blocked. Same expression as agent/routes.go (sensitivePaths). */
 export const SENSITIVE_PATHS = '(?i)('

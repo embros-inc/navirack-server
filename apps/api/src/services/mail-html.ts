@@ -1,4 +1,5 @@
 import type { Branding } from './branding.js';
+import { t } from '../lib/i18n.js';
 
 /**
  * HTML version of the platform mails, in the Navirack charter (or in the recipient's white label).
@@ -38,7 +39,7 @@ export function renderMailHtml(subject: string, text: string, brand: Branding, p
     // A line that is only a link becomes a button (invitation, deployment log, alert details), the address under it.
     const button = (raw: string) => {
       const u = esc(raw.trim());
-      return `<a href="${u}" style="display:inline-block;margin-top:8px;background:${brand.primary_color ?? '#F4A300'};color:${brand.primary_color && lum(brand.primary_color) < 0.18 ? '#FFFFFF' : C.ink};font-weight:600;text-decoration:none;padding:10px 18px;border-radius:10px">Ouvrir le lien</a><br><span style="font-size:13px;color:${C.muted};word-break:break-all">${u}</span>`;
+      return `<a href="${u}" style="display:inline-block;margin-top:8px;background:${brand.primary_color ?? '#F4A300'};color:${brand.primary_color && lum(brand.primary_color) < 0.18 ? '#FFFFFF' : C.ink};font-weight:600;text-decoration:none;padding:10px 18px;border-radius:10px">${esc(t('Open the link'))}</a><br><span style="font-size:13px;color:${C.muted};word-break:break-all">${u}</span>`;
     };
     const html = lines.map((l) => {
       if (/^https?:\/\/\S+$/.test(l.trim())) return button(l);
