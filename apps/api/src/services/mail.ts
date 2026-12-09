@@ -50,6 +50,7 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'backup.failed': (v) => ({ subject: t('Backup failed: {env}', { env: v.env }), text: t('The backup of {env} failed: {error}', { env: v.env, error: v.error }), critical: true }),
   'site.suspended': (v) => ({ subject: t('Site suspended: {site}', { site: v.site }), text: t('The site {site} was suspended. Reason: {reason}', { site: v.site, reason: v.reason }), critical: true }),
   'security.token_suspended': (v) => ({ subject: t('API token suspended: {token}', { token: v.token }), text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis « Mon profil ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
+  'security.ai_new_ip': (v) => ({ subject: t('AI access used from a new address: {access}', { access: v.access }), text: t('Hello {name},\n\nYour AI access “{access}” was just used from {ip}, an address never seen for this access.\n\nIf this was not you or your agent, revoke it right away from “My profile” and check your account\'s AI activity.\n', { name: v.name, access: v.access, ip: v.ip }), critical: true }),
   'security.alert': (v) => ({ subject: t('Security alert: {count} site(s)', { count: v.count }), text: t('{summary}\n\nDetails: {link}', { summary: v.summary, link: v.link }), critical: true }),
 };
 

@@ -142,7 +142,7 @@ export function ClientPage() {
   );
 }
 
-const PERM_LABELS: Record<string, string> = {
+export const PERM_LABELS: Record<string, string> = {
   view: 'Voir', control: t('Start / stop'), deploy: t('Deploy'), settings: 'Configuration', files: 'Fichiers', ssh: 'SSH', logs: 'Journaux',
   'backups.read': t('Backups: view and create'), 'backups.restore': 'Sauvegardes : restaurer', database: t('Database'), 'access.manage': t('Manage SFTP/SSH accounts'),
 };

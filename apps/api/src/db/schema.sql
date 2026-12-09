@@ -1014,3 +1014,17 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
 -- v31: a certificate pasted by the user (with its key) for a site's domains, beside the automatic ones.
 ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
 ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual'));
+
+-- v32: AI accesses (secure AI control): a personal token made for an agent, narrowed to a
+-- risk level, permissions, clients, sites, production or not, addresses and a daily budget (lib/ai-policy.ts).
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'personal';
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS max_level INTEGER;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS permissions TEXT[];
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS client_ids INTEGER[];
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS site_ids INTEGER[];
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS non_production BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS allowed_ips TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS daily_budget INTEGER;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS seen_ips TEXT[] NOT NULL DEFAULT '{}';
+-- AI agents are a plan option, off unless the plan includes it (new plans too).
+ALTER TABLE plans ALTER COLUMN disabled_features SET DEFAULT '{ai_agents}';
