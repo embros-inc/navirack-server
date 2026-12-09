@@ -16,6 +16,7 @@ export const FEATURES = {
   api_tokens: "Jetons d'API",
   webhooks: 'Webhooks sortants',
   dns: t('DNS management (Cloudflare or server DNS)'),
+  ai_agents: t('AI agents (AI accesses, MCP server)'),
 } as const;
 export type Feature = keyof typeof FEATURES;
 export const FEATURE_KEYS = Object.keys(FEATURES) as Feature[];
@@ -31,6 +32,7 @@ const RULES: [RegExp, string | null, Feature][] = [
   [/^\/api\/environments\/\d+\/sync/, null, 'sync'],
   [/^\/api\/environments\/\d+\/web-rules/, 'PUT', 'web_rules'],
   [/^\/api\/me\/tokens/, 'POST', 'api_tokens'],
+  [/^\/api\/me\/ai-access/, 'POST', 'ai_agents'],
   [/^\/api\/dns(\/|$)/, null, 'dns'],
 ];
 
