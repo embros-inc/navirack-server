@@ -3,11 +3,12 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import { ApiError, api, get, post, queryClient } from '../api';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, useToast } from '../components/ui';
+import { t } from '../i18n';
 
 type Tab = 'export' | 'import' | 'autoresponder' | 'filters' | 'antispam';
-const TABS: [Tab, string][] = [['export', 'Exporter'], ['import', 'Importer'], ['autoresponder', 'Répondeur'], ['filters', 'Filtres'], ['antispam', 'Antispam']];
-const STATUS: Record<string, string> = { queued: 'En attente', running: 'En cours', succeeded: 'Terminé', failed: 'Échec', cancelled: 'Annulé' };
-const KIND: Record<string, string> = { export: 'Export', import_imap: 'Import IMAP', import_file: 'Import de fichier' };
+const TABS: [Tab, string][] = [['export', 'Exporter'], ['import', 'Importer'], ['autoresponder', t('Autoresponder')], ['filters', 'Filtres'], ['antispam', 'Antispam']];
+const STATUS: Record<string, string> = { queued: 'En attente', running: 'En cours', succeeded: t('Done'), failed: t('Failed'), cancelled: t('Cancelled') };
+const KIND: Record<string, string> = { export: 'Export', import_imap: 'Import IMAP', import_file: t('File import') };
 
 /** Export, import, autoresponder, filters and antispam of one mailbox (staff, or the owner of its client). */
 export function MailboxTools({ mailbox, onClose }: { mailbox: { id: number; address: string } | null; onClose: () => void }) {
@@ -22,8 +23,8 @@ export function MailboxTools({ mailbox, onClose }: { mailbox: { id: number; addr
   if (!mailbox) return null;
   const inv = () => queryClient.invalidateQueries({ queryKey: key });
   return (
-    <Modal open={!!mailbox} onClose={onClose} title={`Gérer ${mailbox.address}`}>
-      <div role="tablist" aria-label="Outils de la boîte" className="-mx-1 mb-4 flex gap-3 overflow-x-auto border-b border-stone-200 px-1">
+    <Modal open={!!mailbox} onClose={onClose} title={t('Manage {address}', { address: mailbox.address })}>
+      <div role="tablist" aria-label={t('Mailbox tools')} className="-mx-1 mb-4 flex gap-3 overflow-x-auto border-b border-stone-200 px-1">
         {TABS.map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={`shrink-0 border-b-2 pb-2 text-sm ${tab === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`} onClick={() => setTab(k)}>{l}</button>
         ))}
@@ -53,7 +54,7 @@ function Progress({ job }: { job: any }) {
       )}
       <p className="text-xs text-stone-600">
         {p.folders_total ? `Dossiers ${p.folders_done ?? 0}/${p.folders_total}` : ''}{p.folder && job.status === 'running' ? ` · ${p.folder}` : ''}
-        {` · ${p.messages ?? 0} message(s)`}{p.skipped ? ` · ${p.skipped} déjà présent(s)` : ''} · {fmtBytes(p.bytes ?? 0)}{p.errors ? ` · ${p.errors} erreur(s)` : ''}
+        {` · ${p.messages ?? 0} message(s)`}{p.skipped ? t(' · {skipped} already present', { skipped: p.skipped }) : ''} · {fmtBytes(p.bytes ?? 0)}{p.errors ? ` · ${p.errors} erreur(s)` : ''}
       </p>
     </div>
   );
@@ -61,11 +62,11 @@ function Progress({ job }: { job: any }) {
 
 function JobList({ jobs, kinds, onChange }: { jobs: any[]; kinds: string[]; onChange: () => void }) {
   const toast = useToast();
-  const cancel = useMutation({ mutationFn: (id: number) => post(`/mail/jobs/${id}/cancel`), onSuccess: () => { toast('Tâche annulée'); onChange(); }, onError: (e: any) => toast(e.message, 'error') });
+  const cancel = useMutation({ mutationFn: (id: number) => post(`/mail/jobs/${id}/cancel`), onSuccess: () => { toast(t('Task cancelled')); onChange(); }, onError: (e: any) => toast(e.message, 'error') });
   const list = jobs.filter((j) => kinds.includes(j.kind)).slice(0, 5);
   if (!list.length) return null;
   return (
-    <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200" aria-label="Tâches récentes">
+    <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200" aria-label={t('Recent tasks')}>
       {list.map((j) => (
         <li key={j.id} className="space-y-1.5 p-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -81,10 +82,10 @@ function JobList({ jobs, kinds, onChange }: { jobs: any[]; kinds: string[]; onCh
           )}
           {(j.files ?? []).map((f: any) => (
             <a key={f.id} className="btn-ghost inline-flex" href={`/api/mail/export-files/${f.id}/download`} onClick={() => setTimeout(onChange, 1500)}>
-              <Download className="h-4 w-4" />{f.kind === 'attachments' ? 'Pièces jointes' : 'Messages'} ({fmtBytes(f.size_bytes)}) — jusqu'au {fmtDate(f.expires_at)}
+              <Download className="h-4 w-4" />{f.kind === 'attachments' ? t('Attachments') : 'Messages'} ({fmtBytes(f.size_bytes)}) — jusqu'au {fmtDate(f.expires_at)}
             </a>
           ))}
-          {(j.status === 'queued' || j.status === 'running') && <button className="text-xs text-red-700 hover:underline" onClick={() => cancel.mutate(j.id)}>Annuler</button>}
+          {(j.status === 'queued' || j.status === 'running') && <button className="text-xs text-red-700 hover:underline" onClick={() => cancel.mutate(j.id)}>{t('Cancel')}</button>}
         </li>
       ))}
     </ul>
@@ -94,13 +95,13 @@ function JobList({ jobs, kinds, onChange }: { jobs: any[]; kinds: string[]; onCh
 function ExportTab({ data, onChange }: { data: any; onChange: () => void }) {
   const toast = useToast();
   const [attachments, setAttachments] = useState(false);
-  const run = useMutation({ mutationFn: () => post(`/mailboxes/${data.id}/exports`, { attachments }), onSuccess: () => { toast('Export lancé : il se poursuit en arrière-plan'); onChange(); } });
+  const run = useMutation({ mutationFn: () => post(`/mailboxes/${data.id}/exports`, { attachments }), onSuccess: () => { toast(t('Export started: it carries on in the background')); onChange(); } });
   return (
     <div className="space-y-3">
       <p className="text-sm text-stone-600">Une archive ZIP avec chaque dossier et chaque message au format .eml (pièces jointes comprises), un fichier mbox par dossier (Thunderbird, Apple Mail…) et un inventaire. Le lien de téléchargement fonctionne une fois, pendant {data.limits.download_hours} h.</p>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={attachments} onChange={(e) => setAttachments(e.target.checked)} />Préparer aussi une archive des seules pièces jointes (sans doublons)</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={attachments} onChange={(e) => setAttachments(e.target.checked)} />{t('Also prepare an archive of the attachments only (no duplicates)')}</label>
       <ErrorBox error={run.error} />
-      <button className="btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>Exporter la boîte</button>
+      <button className="btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>{t('Export the mailbox')}</button>
       <JobList jobs={data.jobs} kinds={['export']} onChange={onChange} />
     </div>
   );
@@ -114,7 +115,7 @@ function ImportTab({ data, onChange }: { data: any; onChange: () => void }) {
   const [folder, setFolder] = useState('');
   const imap = useMutation({
     mutationFn: () => post(`/mailboxes/${data.id}/imports/imap`, f),
-    onSuccess: () => { toast('Import lancé'); setF({ ...f, password: '' }); onChange(); },
+    onSuccess: () => { toast(t('Import started')); setF({ ...f, password: '' }); onChange(); },
   });
   const upload = useMutation({
     mutationFn: async () => {
@@ -124,13 +125,13 @@ function ImportTab({ data, onChange }: { data: any; onChange: () => void }) {
       if (!r.ok) throw new ApiError(r.status, body?.error ?? r.statusText, body?.details);
       return body;
     },
-    onSuccess: () => { toast('Fichier reçu : import lancé'); setFile(null); onChange(); },
+    onSuccess: () => { toast(t('File received: import started')); setFile(null); onChange(); },
   });
   return (
     <div className="space-y-3">
       <fieldset className="flex gap-4 text-sm"><legend className="sr-only">Source</legend>
-        <label className="flex items-center gap-2"><input type="radio" name="imp-src" checked={source === 'imap'} onChange={() => setSource('imap')} />Depuis un autre serveur (IMAP)</label>
-        <label className="flex items-center gap-2"><input type="radio" name="imp-src" checked={source === 'file'} onChange={() => setSource('file')} />Depuis un fichier</label>
+        <label className="flex items-center gap-2"><input type="radio" name="imp-src" checked={source === 'imap'} onChange={() => setSource('imap')} />{t('From another server (IMAP)')}</label>
+        <label className="flex items-center gap-2"><input type="radio" name="imp-src" checked={source === 'file'} onChange={() => setSource('file')} />{t('From a file')}</label>
       </fieldset>
       {source === 'imap' ? (
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); imap.mutate(); }}>
@@ -138,10 +139,10 @@ function ImportTab({ data, onChange }: { data: any; onChange: () => void }) {
             <div><label className="label" htmlFor="imp-host">Serveur IMAP</label><input id="imp-host" className="input" placeholder="imap.ancien-hebergeur.ci" value={f.host} onChange={(e) => setF({ ...f, host: e.target.value })} required /></div>
             <div><label className="label" htmlFor="imp-port">Port</label><input id="imp-port" className="input" type="number" value={f.port} onChange={(e) => setF({ ...f, port: Number(e.target.value) })} required /></div>
           </div>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked, port: e.target.checked ? 993 : 143 })} />Connexion chiffrée SSL/TLS (sinon STARTTLS)</label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.tls} onChange={(e) => setF({ ...f, tls: e.target.checked, port: e.target.checked ? 993 : 143 })} />{t('Encrypted SSL/TLS connection (otherwise STARTTLS)')}</label>
           <div><label className="label" htmlFor="imp-login">Identifiant</label><input id="imp-login" className="input" autoComplete="off" value={f.login} onChange={(e) => setF({ ...f, login: e.target.value })} required /></div>
-          <div><label className="label" htmlFor="imp-pw">Mot de passe</label><input id="imp-pw" className="input" type="password" autoComplete="off" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required />
-            <p className="mt-1 text-xs text-stone-500">Utilisé pour cette copie seulement : gardé chiffré pendant la tâche, puis effacé.</p></div>
+          <div><label className="label" htmlFor="imp-pw">{t('Password')}</label><input id="imp-pw" className="input" type="password" autoComplete="off" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required />
+            <p className="mt-1 text-xs text-stone-500">{t('Used for this copy only: kept encrypted during the task, then erased.')}</p></div>
           <p className="text-xs text-stone-500">Dossiers et indicateurs (lu, important…) sont copiés. Relancer l'import ne copie que les messages manquants.</p>
           <ErrorBox error={imap.error} />
           <button className="btn-primary" disabled={imap.isPending}>Lancer l'import</button>
@@ -150,10 +151,10 @@ function ImportTab({ data, onChange }: { data: any; onChange: () => void }) {
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (file) upload.mutate(); }}>
           <div><label className="label" htmlFor="imp-file">Fichier .zip (messages .eml) ou .mbox — {data.limits.upload_mb} Mo au plus</label>
             <input id="imp-file" className="input" type="file" accept=".zip,.mbox,.mbx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required /></div>
-          <div><label className="label" htmlFor="imp-folder">Dossier de destination <span className="font-normal text-stone-400">(facultatif ; pour un .zip, les dossiers de l'archive sont gardés)</span></label>
+          <div><label className="label" htmlFor="imp-folder">{t('Destination folder')}{' '}<span className="font-normal text-stone-400">(facultatif ; pour un .zip, les dossiers de l'archive sont gardés)</span></label>
             <input id="imp-folder" className="input" placeholder="Import" value={folder} onChange={(e) => setFolder(e.target.value)} /></div>
           <ErrorBox error={upload.error} />
-          <button className="btn-primary" disabled={!file || upload.isPending}>{upload.isPending ? 'Envoi…' : 'Envoyer et importer'}</button>
+          <button className="btn-primary" disabled={!file || upload.isPending}>{upload.isPending ? 'Envoi…' : t('Send and import')}</button>
         </form>
       )}
       <JobList jobs={data.jobs} kinds={['import_imap', 'import_file']} onChange={onChange} />
@@ -164,18 +165,18 @@ function ImportTab({ data, onChange }: { data: any; onChange: () => void }) {
 function AutoresponderTab({ data, onChange }: { data: any; onChange: () => void }) {
   const toast = useToast();
   const [f, setF] = useState({ ...data.autoresponder });
-  const save = useMutation({ mutationFn: () => api('PUT', `/mailboxes/${data.id}/autoresponder`, { ...f, start_date: f.start_date || null, end_date: f.end_date || null }), onSuccess: () => { toast('Répondeur enregistré'); onChange(); } });
+  const save = useMutation({ mutationFn: () => api('PUT', `/mailboxes/${data.id}/autoresponder`, { ...f, start_date: f.start_date || null, end_date: f.end_date || null }), onSuccess: () => { toast(t('Autoresponder saved')); onChange(); } });
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />Répondre automatiquement (une fois par jour et par expéditeur, jamais au spam)</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />{t('Reply automatically (once a day per sender, never to spam)')}</label>
       <div className="grid grid-cols-2 gap-2">
         <div><label className="label" htmlFor="ar-from">Du</label><input id="ar-from" className="input" type="date" value={f.start_date ?? ''} onChange={(e) => setF({ ...f, start_date: e.target.value })} /></div>
         <div><label className="label" htmlFor="ar-to">Au</label><input id="ar-to" className="input" type="date" value={f.end_date ?? ''} onChange={(e) => setF({ ...f, end_date: e.target.value })} /></div>
       </div>
-      <div><label className="label" htmlFor="ar-subject">Objet</label><input id="ar-subject" className="input" maxLength={250} placeholder="Absent du bureau" value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} /></div>
+      <div><label className="label" htmlFor="ar-subject">Objet</label><input id="ar-subject" className="input" maxLength={250} placeholder={t('Out of office')} value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} /></div>
       <div><label className="label" htmlFor="ar-body">Message</label><textarea id="ar-body" className="input min-h-28" maxLength={2000} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} /></div>
       <ErrorBox error={save.error} />
-      <button className="btn-primary" disabled={save.isPending}>Enregistrer</button>
+      <button className="btn-primary" disabled={save.isPending}>{t('Save')}</button>
     </form>
   );
 }
@@ -187,7 +188,7 @@ function FiltersTab({ data, onChange }: { data: any; onChange: () => void }) {
   const set = (i: number, patch: any) => setRows(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
   const save = useMutation({
     mutationFn: () => api('PUT', `/mailboxes/${data.id}/filters`, { filters: rows.map((r) => ({ field: r.field, contains: r.contains, action: r.action, ...(r.action === 'move' ? { folder: r.folder } : {}), ...(r.action === 'forward' ? { forward_to: r.forward_to } : {}) })) }),
-    onSuccess: () => { toast('Filtres enregistrés'); onChange(); },
+    onSuccess: () => { toast(t('Filters saved')); onChange(); },
   });
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
@@ -202,16 +203,16 @@ function FiltersTab({ data, onChange }: { data: any; onChange: () => void }) {
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div><label className="label" htmlFor={`fl-act-${i}`}>Alors</label>
-              <select id={`fl-act-${i}`} className="input" value={r.action} onChange={(e) => set(i, { action: e.target.value })}><option value="move">ranger dans le dossier</option><option value="forward">transférer (copie gardée)</option><option value="discard">supprimer</option></select></div>
+              <select id={`fl-act-${i}`} className="input" value={r.action} onChange={(e) => set(i, { action: e.target.value })}><option value="move">{t('move to the folder')}</option><option value="forward">{t('forward (copy kept)')}</option><option value="discard">supprimer</option></select></div>
             {r.action === 'move' && <div><label className="label" htmlFor={`fl-folder-${i}`}>Dossier</label><input id={`fl-folder-${i}`} className="input" value={r.folder} onChange={(e) => set(i, { folder: e.target.value })} required /></div>}
             {r.action === 'forward' && <div><label className="label" htmlFor={`fl-fwd-${i}`}>Vers l'adresse</label><input id={`fl-fwd-${i}`} className="input" type="email" value={r.forward_to} onChange={(e) => set(i, { forward_to: e.target.value })} required /></div>}
           </div>
-          <button type="button" className="inline-flex items-center gap-1 text-xs text-red-700 hover:underline" onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 className="h-3.5 w-3.5" />Retirer ce filtre</button>
+          <button type="button" className="inline-flex items-center gap-1 text-xs text-red-700 hover:underline" onClick={() => setRows(rows.filter((_, n) => n !== i))}><Trash2 className="h-3.5 w-3.5" />{t('Remove this filter')}</button>
         </fieldset>
       ))}
-      <button type="button" className="btn-ghost" onClick={() => setRows([...rows, { ...emptyFilter }])}><Plus className="h-4 w-4" />Ajouter un filtre</button>
+      <button type="button" className="btn-ghost" onClick={() => setRows([...rows, { ...emptyFilter }])}><Plus className="h-4 w-4" />{t('Add a filter')}</button>
       <ErrorBox error={save.error} />
-      <div><button className="btn-primary" disabled={save.isPending}>Enregistrer les filtres</button></div>
+      <div><button className="btn-primary" disabled={save.isPending}>{t('Save the filters')}</button></div>
     </form>
   );
 }
@@ -226,26 +227,26 @@ function AntispamTab({ data, onChange }: { data: any; onChange: () => void }) {
   const [action, setAction] = useState(a.deny_action ?? 'junk');
   const save = useMutation({
     mutationFn: () => api('PUT', `/mailboxes/${data.id}/antispam`, { threshold: threshold === '' ? null : Number(threshold), allow: lines(allow), deny: lines(deny), deny_action: action }),
-    onSuccess: () => { toast('Réglages antispam enregistrés'); onChange(); },
+    onSuccess: () => { toast(t('Antispam settings saved')); onChange(); },
   });
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-      <div><label className="label" htmlFor="as-level">Sensibilité</label>
+      <div><label className="label" htmlFor="as-level">{t('Sensitivity')}</label>
         <select id="as-level" className="input" value={threshold} onChange={(e) => setThreshold(e.target.value)}>
-          <option value="">Réglage du serveur (recommandé)</option>
-          <option value="3">Stricte : plus de messages classés en indésirables</option>
-          <option value="8">Souple : moins de messages classés en indésirables</option>
-          <option value="12">Très souple</option>
+          <option value="">{t('Server setting (recommended)')}</option>
+          <option value="3">{t('Strict: more messages marked as junk')}</option>
+          <option value="8">{t('Relaxed: fewer messages marked as junk')}</option>
+          <option value="12">{t('Very relaxed')}</option>
           {!['', '3', '8', '12'].includes(threshold) && <option value={threshold}>Seuil personnalisé : {threshold}</option>}
         </select></div>
-      <div><label className="label" htmlFor="as-allow">Expéditeurs toujours acceptés <span className="font-normal text-stone-400">(une adresse ou un domaine par ligne)</span></label>
+      <div><label className="label" htmlFor="as-allow">{t('Always accepted senders')}{' '}<span className="font-normal text-stone-400">{t('(one address or domain per line)')}</span></label>
         <textarea id="as-allow" className="input min-h-20 font-mono text-xs" value={allow} onChange={(e) => setAllow(e.target.value)} /></div>
-      <div><label className="label" htmlFor="as-deny">Expéditeurs refusés</label>
+      <div><label className="label" htmlFor="as-deny">{t('Refused senders')}</label>
         <textarea id="as-deny" className="input min-h-20 font-mono text-xs" value={deny} onChange={(e) => setDeny(e.target.value)} /></div>
-      <div><label className="label" htmlFor="as-action">Messages des expéditeurs refusés</label>
-        <select id="as-action" className="input" value={action} onChange={(e) => setAction(e.target.value)}><option value="junk">Classés dans « Indésirables »</option><option value="discard">Supprimés sans avertissement</option></select></div>
+      <div><label className="label" htmlFor="as-action">{t('Messages from refused senders')}</label>
+        <select id="as-action" className="input" value={action} onChange={(e) => setAction(e.target.value)}><option value="junk">{t('Moved to “Junk”')}</option><option value="discard">{t('Deleted without warning')}</option></select></div>
       <ErrorBox error={save.error} />
-      <button className="btn-primary" disabled={save.isPending}>Enregistrer</button>
+      <button className="btn-primary" disabled={save.isPending}>{t('Save')}</button>
     </form>
   );
 }

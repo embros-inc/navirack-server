@@ -10,6 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Building2, CreditCard, Globe, KeyRound, Palette, Plug, Store, Users, type LucideIcon } from 'lucide-react';
 import { get } from './api';
 import { webExtensionHost, WEB_EXTENSION_API_VERSION, type SlotName, type WebExtension } from './extension-host';
+import { t } from './i18n';
 
 export interface ExtensionNav { path: string; label: string; icon: string | null; section: 'main' | 'admin' }
 interface ExtensionInfo { name: string; title: string; version: string; features: string[]; nav: ExtensionNav[]; web: { module: string; styles: string[] } | null }
@@ -39,7 +40,7 @@ function load(info: ExtensionInfo): Promise<WebExtension | null> {
         const ext = m.default(webExtensionHost, { name: info.name, version: info.version, features: [...(info.features ?? [])] }) as WebExtension;
         return ext && typeof ext === 'object' ? ext : null;
       })
-      .catch((e) => { console.error(`Module ${info.name} : chargement de l'interface impossible`, e); return null; });
+      .catch((e) => { console.error(t('Module {name}: cannot load the interface', { name: info.name }), e); return null; });
     loaded.set(url, p);
   }
   return p;

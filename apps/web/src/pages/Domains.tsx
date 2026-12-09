@@ -5,13 +5,14 @@ import { api, get, queryClient } from '../api';
 import { useCan } from '../can';
 import { Empty, ErrorBox, Loading, useToast } from '../components/ui';
 import { CloudflareCard } from '../components/CloudflareCard';
+import { t } from '../i18n';
 
 const DNS: Record<string, [string, string, typeof CheckCircle2]> = {
   ok: ['DNS correct', 'text-emerald-700', CheckCircle2],
-  cloudflare: ['Via le proxy Cloudflare', 'text-emerald-700', CheckCircle2],
+  cloudflare: [t('Through the Cloudflare proxy'), 'text-emerald-700', CheckCircle2],
   mismatch: ['Pointe ailleurs', 'text-amber-700', CircleAlert],
   unresolved: ['Aucun enregistrement DNS', 'text-red-700', CircleAlert],
-  preview: ['Adresse de prévisualisation', 'text-stone-500', CircleDashed],
+  preview: [t('Preview address'), 'text-stone-500', CircleDashed],
 };
 
 export function DomainsTab({ envId }: { envId: number }) {
@@ -21,7 +22,7 @@ export function DomainsTab({ envId }: { envId: number }) {
   const [draft, setDraft] = useState('');
   const save = useMutation({
     mutationFn: (domains: string[]) => api('PUT', `/environments/${envId}/domains`, { domains, redeploy: true }),
-    onSuccess: (r: any) => { toast(r.live ? 'Domaines en ligne, sans redémarrage du site' : r.deploymentId ? 'Domaines enregistrés, redéploiement lancé' : 'Domaines enregistrés'); setDraft(''); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
+    onSuccess: (r: any) => { toast(r.live ? t('Domains live, without restarting the site') : r.deploymentId ? t('Domains saved, redeploy started') : t('Domains saved')); setDraft(''); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
   });
   if (!q.data) return <Loading error={q.error} />;
   const domains: string[] = q.data.domains;
@@ -43,7 +44,7 @@ export function DomainsTab({ envId }: { envId: number }) {
                   </div>
                   {can('settings') && domains.length > 1 && (
                     <button className="rounded-md p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={`Retirer ${d}`} disabled={save.isPending}
-                      onClick={() => { if (confirm(`Retirer ${d} ? Le site ne répondra plus à cette adresse.`)) save.mutate(domains.filter((x) => x !== d)); }}>
+                      onClick={() => { if (confirm(t('Remove {d}? The site will no longer answer at this address.', { d }))) save.mutate(domains.filter((x) => x !== d)); }}>
                       <Trash2 className="h-4 w-4" />
                     </button>
                   )}
@@ -54,27 +55,27 @@ export function DomainsTab({ envId }: { envId: number }) {
         )}
         {can('settings') && (
           <form className="card flex flex-wrap items-end gap-2 p-4" onSubmit={(e) => { e.preventDefault(); if (draft.trim()) save.mutate([...domains, draft]); }}>
-            <div className="min-w-0 flex-1 basis-56"><label className="label" htmlFor="new-domain">Ajouter un domaine</label>
+            <div className="min-w-0 flex-1 basis-56"><label className="label" htmlFor="new-domain">{t('Add a domain')}</label>
               <input id="new-domain" className="input" placeholder="www.exemple.ci" value={draft} onChange={(e) => setDraft(e.target.value)} autoComplete="off" /></div>
-            <button className="btn-primary" disabled={save.isPending || !draft.trim()}><Plus className="h-4 w-4" />Ajouter</button>
+            <button className="btn-primary" disabled={save.isPending || !draft.trim()}><Plus className="h-4 w-4" />{t('Add')}</button>
             <div className="w-full"><ErrorBox error={save.error} /></div>
           </form>
         )}
-        <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? 'Vérification…' : 'Revérifier le DNS'}</button>
+        <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? t('Checking…') : t('Check the DNS again')}</button>
         {can('settings') && <CloudflareCard envId={envId} />}
         <WebRulesSection envId={envId} />
       </div>
       <aside className="card h-fit p-4 text-sm">
-        <h3 className="mb-2 font-semibold">Faire pointer un domaine</h3>
+        <h3 className="mb-2 font-semibold">{t('Point a domain')}</h3>
         {q.data.target ? (
           <>
-            <p className="mb-3 text-stone-600">Chez le registraire du domaine, créez :</p>
-            <table className="w-full text-xs"><thead><tr className="text-left text-stone-500"><th className="pb-1">Type</th><th className="pb-1">Nom</th><th className="pb-1">Valeur</th></tr></thead>
+            <p className="mb-3 text-stone-600">{t('At the domain registrar, create:')}</p>
+            <table className="w-full text-xs"><thead><tr className="text-left text-stone-500"><th className="pb-1">Type</th><th className="pb-1">{t('Name')}</th><th className="pb-1">Valeur</th></tr></thead>
               <tbody className="font-mono">
                 <tr><td className="py-1">A</td><td>@</td><td className="break-all">{q.data.target}</td></tr>
                 <tr><td className="py-1">A</td><td>www</td><td className="break-all">{q.data.target}</td></tr>
               </tbody></table>
-            <p className="mt-3 text-xs text-stone-500">Le certificat HTTPS est obtenu automatiquement dès que le DNS est correct. La propagation peut prendre de quelques minutes à quelques heures.</p>
+            <p className="mt-3 text-xs text-stone-500">{t('The HTTPS certificate is obtained automatically as soon as the DNS is correct. Propagation can take from a few minutes to a few hours.')}</p>
           </>
         ) : <p className="text-stone-600">L'adresse IP du serveur n'est pas encore configurée (variable <code>DNS_TARGET</code>). Contactez l'équipe d'hébergement.</p>}
         <p className="mt-3 text-xs text-stone-500">Un domaine ne peut être rattaché qu'à un seul site.</p>
@@ -93,12 +94,12 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
   const inv = () => queryClient.invalidateQueries({ queryKey: ['env', envId] });
   const save = useMutation({
     mutationFn: (body: any) => api('PATCH', `/environments/${envId}/variables`, body),
-    onSuccess: (r: any) => { if (r.deploymentId) { toast('Redéploiement lancé'); setPendingRedeploy(false); } else { toast('Variable enregistrée'); setPendingRedeploy(true); } setK(''); setV(''); setEditing(null); inv(); },
+    onSuccess: (r: any) => { if (r.deploymentId) { toast(t('Redeploy started')); setPendingRedeploy(false); } else { toast(t('Variable saved')); setPendingRedeploy(true); } setK(''); setV(''); setEditing(null); inv(); },
   });
   const [sleep, setSleep] = useState<string>(env.sleep_after_min ? String(env.sleep_after_min) : '');
   const sleepM = useMutation({
     mutationFn: () => api('PUT', `/environments/${envId}/sleep`, { minutes: sleep ? Number(sleep) : null }),
-    onSuccess: () => { toast(sleep ? `Mise en veille après ${sleep} min sans visite` : 'Mise en veille désactivée'); inv(); },
+    onSuccess: () => { toast(sleep ? t('Sleeps after {sleep} min without a visit', { sleep }) : t('Sleep turned off')); inv(); },
   });
   if (!can('settings')) return <div className="card p-6 text-sm text-stone-600">Vous n'avez pas le droit de modifier la configuration de cet environnement.</div>;
   if (!q.data) return <Loading error={q.error} />;
@@ -109,14 +110,14 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
       <section className="card p-4">
         <h3 className="text-sm font-semibold">Mise en veille automatique</h3>
         <p className="mb-3 text-sm text-stone-600">Le site s'arrête après une période sans visite et redémarre à la visite suivante (quelques secondes d'attente). Idéal pour les préproductions.</p>
-        {env.allow_sleep === false ? <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Non incluse dans le forfait de ce client : le site reste toujours en ligne.</p> : (
+        {env.allow_sleep === false ? <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">{t('Not included in this customer\'s plan: the site always stays online.')}</p> : (
         <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); sleepM.mutate(); }}>
-          <div><label className="label" htmlFor="sleep">Après</label>
+          <div><label className="label" htmlFor="sleep">{t('After')}</label>
             <select id="sleep" className="input w-48" value={sleep} onChange={(e) => setSleep(e.target.value)}>
               <option value="">Jamais (toujours en ligne)</option>
               {[15, 30, 60, 120, 360, 1440].map((m) => <option key={m} value={m}>{m < 60 ? `${m} minutes` : `${m / 60} heure${m > 60 ? 's' : ''}`}</option>)}
             </select></div>
-          <button className="btn-ghost" disabled={sleepM.isPending || sleep === (env.sleep_after_min ? String(env.sleep_after_min) : '')}>Enregistrer</button>
+          <button className="btn-ghost" disabled={sleepM.isPending || sleep === (env.sleep_after_min ? String(env.sleep_after_min) : '')}>{t('Save')}</button>
           <div className="w-full"><ErrorBox error={sleepM.error} /></div>
         </form>)}
       </section>
@@ -124,37 +125,37 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
       <section>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold">Variables d'environnement</h3>
-          {pendingRedeploy && <button className="btn-primary" onClick={() => save.mutate({ redeploy: true })}>Redéployer pour appliquer</button>}
+          {pendingRedeploy && <button className="btn-primary" onClick={() => save.mutate({ redeploy: true })}>{t('Redeploy to apply')}</button>}
         </div>
         <p className="mb-3 text-sm text-stone-600">Lues par l'application au démarrage (clés d'API, réglages). Les valeurs ne sont jamais réaffichées : pour en changer une, saisissez la nouvelle.</p>
         <div className="card divide-y divide-stone-100">
-          {user.length === 0 && <div className="p-4 text-sm text-stone-500">Aucune variable personnalisée.</div>}
+          {user.length === 0 && <div className="p-4 text-sm text-stone-500">{t('No custom variable.')}</div>}
           {user.map((x: any) => (
             <div key={x.key} className="flex flex-wrap items-center gap-3 p-3">
               <code className="min-w-0 flex-1 break-all font-mono text-sm">{x.key}</code>
               {editing === x.key ? (
                 <form className="flex flex-1 basis-64 gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ set: { [x.key]: v } }); }}>
-                  <input className="input font-mono" autoFocus placeholder="Nouvelle valeur" value={v} onChange={(e) => setV(e.target.value)} aria-label={`Nouvelle valeur de ${x.key}`} />
-                  <button className="btn-primary" disabled={save.isPending}>OK</button><button type="button" className="btn-ghost" onClick={() => setEditing(null)}>Annuler</button>
+                  <input className="input font-mono" autoFocus placeholder="Nouvelle valeur" value={v} onChange={(e) => setV(e.target.value)} aria-label={t('New value of {key}', { key: x.key })} />
+                  <button className="btn-primary" disabled={save.isPending}>OK</button><button type="button" className="btn-ghost" onClick={() => setEditing(null)}>{t('Cancel')}</button>
                 </form>
               ) : (
                 <>
                   <span className="font-mono text-xs text-stone-400">{'•'.repeat(Math.min(12, Math.max(4, x.length)))}</span>
-                  <button className="text-xs text-brand-700 hover:underline" onClick={() => { setEditing(x.key); setV(''); }}>Modifier</button>
-                  <button className="text-xs text-red-700 hover:underline" onClick={() => { if (confirm(`Supprimer ${x.key} ?`)) save.mutate({ remove: [x.key] }); }}>Supprimer</button>
+                  <button className="text-xs text-brand-700 hover:underline" onClick={() => { setEditing(x.key); setV(''); }}>{t('Edit')}</button>
+                  <button className="text-xs text-red-700 hover:underline" onClick={() => { if (confirm(`Supprimer ${x.key} ?`)) save.mutate({ remove: [x.key] }); }}>{t('Delete')}</button>
                 </>
               )}
             </div>
           ))}
           <form className="flex flex-wrap items-end gap-2 bg-stone-50/60 p-3" onSubmit={(e) => { e.preventDefault(); save.mutate({ set: { [k.trim()]: v } }); }}>
-            <div className="basis-48"><label className="label" htmlFor="var-key">Nom</label><input id="var-key" className="input font-mono uppercase" placeholder="API_KEY" value={k} onChange={(e) => setK(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'))} /></div>
+            <div className="basis-48"><label className="label" htmlFor="var-key">{t('Name')}</label><input id="var-key" className="input font-mono uppercase" placeholder="API_KEY" value={k} onChange={(e) => setK(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'))} /></div>
             <div className="min-w-0 flex-1 basis-56"><label className="label" htmlFor="var-val">Valeur</label><input id="var-val" className="input font-mono" value={editing ? '' : v} disabled={!!editing} onChange={(e) => setV(e.target.value)} /></div>
-            <button className="btn-ghost" disabled={save.isPending || !k.trim() || !!editing}><Plus className="h-4 w-4" />Ajouter</button>
+            <button className="btn-ghost" disabled={save.isPending || !k.trim() || !!editing}><Plus className="h-4 w-4" />{t('Add')}</button>
           </form>
         </div>
         <ErrorBox error={save.error} />
         {sys.length > 0 && (
-          <div className="mt-3 text-xs text-stone-500">Gérées par la plateforme (non modifiables) :
+          <div className="mt-3 text-xs text-stone-500">{t('Managed by the platform (read-only):')}
             <div className="mt-1 flex flex-wrap gap-1.5">{sys.map((x: any) => <code key={x.key} className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-600">{x.key}</code>)}</div></div>
         )}
       </section>
@@ -180,7 +181,7 @@ export function WebRulesSection({ envId }: { envId: number }) {
       rules: { ...f, ip_allow: ips.split(/[\s,]+/).filter(Boolean) },
       users: users.filter((u) => u.user.trim()).map((u) => ({ user: u.user.trim(), ...(u.password ? { password: u.password } : {}) })),
     }),
-    onSuccess: (r: any) => { toast(r.live ? 'Règles appliquées, sans redémarrage du site' : r.deploymentId ? 'Règles enregistrées, redéploiement lancé' : 'Règles enregistrées'); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
+    onSuccess: (r: any) => { toast(r.live ? t('Rules applied, without restarting the site') : r.deploymentId ? t('Rules saved, redeploy started') : t('Rules saved')); queryClient.invalidateQueries({ queryKey: ['env', envId] }); },
   });
   if (!f) return <Loading error={q.error} />;
   const ro = !can('settings');
@@ -188,72 +189,72 @@ export function WebRulesSection({ envId }: { envId: number }) {
   return (
     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       <section className="card space-y-3 p-4">
-        <h3 className="text-sm font-semibold">HTTPS et redirections</h3>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.force_https} onChange={(e) => setF({ ...f, force_https: e.target.checked })} />Forcer HTTPS (http:// redirigé vers https://)</label>
+        <h3 className="text-sm font-semibold">{t('HTTPS and redirects')}</h3>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.force_https} onChange={(e) => setF({ ...f, force_https: e.target.checked })} />{t('Force HTTPS (http:// redirected to https://)')}</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.hsts} onChange={(e) => setF({ ...f, hsts: e.target.checked })} />HSTS : les navigateurs n'utiliseront plus que HTTPS pendant un an <span className="text-xs text-stone-500">(à n'activer qu'une fois HTTPS fiable)</span></label>
         <div><label className="label" htmlFor="canonical">Adresse principale</label>
           <select id="canonical" className="input max-w-md" disabled={ro} value={f.canonical} onChange={(e) => setF({ ...f, canonical: e.target.value })}>
-            <option value="none">Aucune redirection entre www et sans www</option>
-            <option value="apex">Sans www (www.exemple.ci → exemple.ci)</option>
-            <option value="www">Avec www (exemple.ci → www.exemple.ci)</option>
+            <option value="none">{t('No redirect between www and without www')}</option>
+            <option value="apex">{t('Without www (www.exemple.ci → exemple.ci)')}</option>
+            <option value="www">{t('With www (exemple.ci → www.exemple.ci)')}</option>
           </select></div>
-        <div><label className="label" htmlFor="noindex">Moteurs de recherche</label>
+        <div><label className="label" htmlFor="noindex">{t('Search engines')}</label>
           <select id="noindex" className="input max-w-md" disabled={ro} value={f.noindex ?? 'auto'} onChange={(e) => setF({ ...f, noindex: e.target.value })}>
-            <option value="auto">{q.data.env_name === 'production' ? 'Automatique : indexation autorisée en production' : `Automatique : non indexé (environnement « ${q.data.env_name} »)`}</option>
-            <option value="on">Ne jamais indexer (en-tête X-Robots-Tag: noindex)</option>
+            <option value="auto">{q.data.env_name === 'production' ? t('Automatic: indexing allowed in production') : t('Automatic: not indexed (environment “{env_name}”)', { env_name: q.data.env_name })}</option>
+            <option value="on">{t('Never index (X-Robots-Tag: noindex header)')}</option>
             <option value="off">Toujours autoriser l'indexation</option>
           </select>
-          {q.data.env_name !== 'production' && f.noindex === 'off' && <p className="mt-1 text-xs text-amber-700">Une copie indexée de votre site peut concurrencer la production dans les résultats de recherche.</p>}
+          {q.data.env_name !== 'production' && f.noindex === 'off' && <p className="mt-1 text-xs text-amber-700">{t('An indexed copy of your site can compete with production in search results.')}</p>}
         </div>
         <div><label className="label" htmlFor="waf">Pare-feu applicatif (WAF)</label>
           <select id="waf" className="input max-w-md" disabled={ro} value={f.waf ?? 'auto'} onChange={(e) => setF({ ...f, waf: e.target.value })}>
-            <option value="auto">{q.data.waf?.wordpress ? 'Automatique : actif (WordPress détecté)' : 'Automatique : inactif (actif d\'office pour WordPress)'}</option>
+            <option value="auto">{q.data.waf?.wordpress ? t('Automatic: on (WordPress detected)') : t('Automatic: off (always on for WordPress)')}</option>
             <option value="on">Toujours actif</option>
-            <option value="off">Désactivé</option>
+            <option value="off">{t('Off')}</option>
           </select>
           <p className="mt-1 text-xs text-stone-500">{q.data.waf?.available
-            ? 'Bloque dans le proxy les attaques connues (failles publiées, injections) avant qu\'elles atteignent le site, sans processus en plus. Si le pare-feu ne répond pas, le site reste accessible.'
-            : 'Pas encore installé sur ce serveur (commande « gsm waf-setup » de l\'hébergeur) : le réglage sera appliqué dès son installation.'}</p>
+            ? t('Blocks known attacks (published flaws, injections) in the proxy before they reach the site, with no extra process. If the firewall does not answer, the site stays reachable.')
+            : t('Not installed on this server yet (host\'s “gsm waf-setup” command): the setting will apply as soon as it is installed.')}</p>
         </div>
         <div>
-          <div className="label">Redirections de pages</div>
-          {f.redirects.length === 0 && <p className="text-xs text-stone-500">Aucune. Utile après une refonte pour conserver le référencement des anciennes adresses.</p>}
+          <div className="label">{t('Page redirects')}</div>
+          {f.redirects.length === 0 && <p className="text-xs text-stone-500">{t('None. Useful after a redesign to keep the ranking of old addresses.')}</p>}
           <div className="space-y-2">
             {f.redirects.map((r: Redirect, i: number) => (
               <div key={i} className="flex flex-wrap items-center gap-2">
                 <input aria-label="Ancienne adresse" className="input basis-48 flex-1 font-mono text-xs" placeholder="/ancienne-page" disabled={ro} value={r.from} onChange={(e) => setR(i, { from: e.target.value })} />
                 <span className="text-stone-400">→</span>
-                <input aria-label="Nouvelle adresse" className="input basis-56 flex-1 font-mono text-xs" placeholder="/nouvelle-page ou https://…" disabled={ro} value={r.to} onChange={(e) => setR(i, { to: e.target.value })} />
-                <select aria-label="Type de redirection" className="input w-36" disabled={ro} value={r.code} onChange={(e) => setR(i, { code: Number(e.target.value) as 301 | 302 })}>
-                  <option value={301}>301 définitive</option><option value={302}>302 temporaire</option>
+                <input aria-label="Nouvelle adresse" className="input basis-56 flex-1 font-mono text-xs" placeholder={t('/new-page or https://…')} disabled={ro} value={r.to} onChange={(e) => setR(i, { to: e.target.value })} />
+                <select aria-label={t('Redirect type')} className="input w-36" disabled={ro} value={r.code} onChange={(e) => setR(i, { code: Number(e.target.value) as 301 | 302 })}>
+                  <option value={301}>{t('301 permanent')}</option><option value={302}>302 temporaire</option>
                 </select>
-                {!ro && <button type="button" className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label="Retirer la redirection" onClick={() => setF({ ...f, redirects: f.redirects.filter((_: unknown, j: number) => j !== i) })}><Trash2 className="h-4 w-4" /></button>}
+                {!ro && <button type="button" className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={t('Remove the redirect')} onClick={() => setF({ ...f, redirects: f.redirects.filter((_: unknown, j: number) => j !== i) })}><Trash2 className="h-4 w-4" /></button>}
               </div>
             ))}
           </div>
-          {!ro && <button type="button" className="btn-ghost mt-2" onClick={() => setF({ ...f, redirects: [...f.redirects, { from: '', to: '', code: 301 }] })}><Plus className="h-4 w-4" />Ajouter une redirection</button>}
+          {!ro && <button type="button" className="btn-ghost mt-2" onClick={() => setF({ ...f, redirects: [...f.redirects, { from: '', to: '', code: 301 }] })}><Plus className="h-4 w-4" />{t('Add a redirect')}</button>}
         </div>
       </section>
       <section className="card space-y-3 p-4">
         <h3 className="text-sm font-semibold">Protection de l'accès</h3>
-        <div><label className="label" htmlFor="ip-allow">N'autoriser que ces adresses IP <span className="font-normal text-stone-500">(vide = tout le monde ; une par ligne, plages CIDR acceptées)</span></label>
+        <div><label className="label" htmlFor="ip-allow">N'autoriser que ces adresses IP <span className="font-normal text-stone-500">{t('(empty = everyone; one per line, CIDR ranges accepted)')}</span></label>
           <textarea id="ip-allow" rows={2} className="input font-mono text-xs" placeholder="203.0.113.10&#10;198.51.100.0/24" disabled={ro} value={ips} onChange={(e) => setIps(e.target.value)} /></div>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.basic_auth.enabled} onChange={(e) => { setF({ ...f, basic_auth: { ...f.basic_auth, enabled: e.target.checked } }); if (e.target.checked && !users.length) setUsers([{ user: '', password: '', existing: false }]); }} />Protéger le site par un mot de passe (pratique pour une préproduction)</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={ro} checked={f.basic_auth.enabled} onChange={(e) => { setF({ ...f, basic_auth: { ...f.basic_auth, enabled: e.target.checked } }); if (e.target.checked && !users.length) setUsers([{ user: '', password: '', existing: false }]); }} />{t('Protect the site with a password (handy for staging)')}</label>
         {f.basic_auth.enabled && (
           <div className="space-y-2">
             {users.map((u, i) => (
               <div key={i} className="flex flex-wrap items-center gap-2">
                 <input aria-label="Identifiant" className="input basis-40 flex-1" placeholder="identifiant" disabled={ro || u.existing} value={u.user} onChange={(e) => setUsers(users.map((x, j) => (j === i ? { ...x, user: e.target.value } : x)))} />
-                <input aria-label="Mot de passe" className="input basis-48 flex-1" type="password" autoComplete="new-password" placeholder={u.existing ? 'inchangé' : 'mot de passe (8 car. min.)'} disabled={ro} value={u.password} onChange={(e) => setUsers(users.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))} />
+                <input aria-label={t('Password')} className="input basis-48 flex-1" type="password" autoComplete="new-password" placeholder={u.existing ? t('unchanged') : t('password (8 chars min.)')} disabled={ro} value={u.password} onChange={(e) => setUsers(users.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))} />
                 {!ro && <button type="button" className="rounded-md p-2 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label="Retirer l'utilisateur" onClick={() => setUsers(users.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>}
               </div>
             ))}
-            {!ro && <button type="button" className="btn-ghost" onClick={() => setUsers([...users, { user: '', password: '', existing: false }])}><Plus className="h-4 w-4" />Ajouter un utilisateur</button>}
+            {!ro && <button type="button" className="btn-ghost" onClick={() => setUsers([...users, { user: '', password: '', existing: false }])}><Plus className="h-4 w-4" />{t('Add a user')}</button>}
           </div>
         )}
       </section>
       <ErrorBox error={save.error} />
-      {!ro && <div className="flex justify-end"><button className="btn-primary" disabled={save.isPending}>{save.isPending ? 'Enregistrement…' : 'Enregistrer et appliquer'}</button></div>}
+      {!ro && <div className="flex justify-end"><button className="btn-primary" disabled={save.isPending}>{save.isPending ? 'Enregistrement…' : t('Save and apply')}</button></div>}
     </form>
   );
 }
