@@ -2,12 +2,13 @@ import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/feature
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { Actor, Ctx, Permission } from '../app-context.js';
+import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
+import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { queueMail } from '../services/mail.js';
@@ -140,12 +141,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
       if (!req.actor) throw new HttpError(401, t('Invalid or expired API token'));
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
-      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys|ai-access)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, t('Turn on two-factor authentication to continue'), { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
       const path = req.url.split('?')[0];
       const write = req.method !== 'GET' && req.method !== 'HEAD';
       if (req.actor.token!.readOnly && write && path !== '/api/mcp') throw new HttpError(403, t('This token is read-only'));
+      const ai = req.actor.token!.ai;
+      if (ai) await enforceAiPolicy(req, ai);
       // Rate limit per token. The MCP server counts its own tool calls (by tool, read or write); its calls back
       // into the API carry a per-process secret header and are not counted twice.
       if (path !== '/api/mcp' && req.headers[MCP_INTERNAL_HEADER] !== MCP_INTERNAL_SECRET) {
@@ -169,6 +172,41 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   // Circuit breaker: a token refused too often (403/404) in a short time is suspended and its owner warned.
+  /**
+   * AI accesses (lib/ai-policy.ts): the plan must include AI agents (client accounts), the route's risk level must be
+   * within the access's level (N3 waits for the approval of phase 2, N4 never), and actions count against a daily budget.
+   */
+  async function enforceAiPolicy(req: FastifyRequest, ai: AiScope) {
+    const a = req.actor!;
+    if (!isStaff(a) && a.clientId) await requireFeature(db, a.clientId, 'ai_agents');
+    const params = (req.params ?? {}) as Record<string, string>;
+    const level = await levelOf(req.method, req.routeOptions?.url, params, async () =>
+      !!params.id && (await db.query(`SELECT 1 FROM environments WHERE id=$1 AND name='production'`, [Number(params.id) || 0])).rows.length > 0);
+    (req as any).aiLevel = level;
+    const refuse = async (reason: string, message: string, status = 403): Promise<never> => {
+      await audit(db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'ai.refused',
+        details: { access: ai.name, token: a.token!.id, method: req.method, route: req.routeOptions?.url ?? null, level, reason } });
+      throw new HttpError(status, message, { aiLevel: level, reason });
+    };
+    if (level === 4) await refuse('forbidden', t('Action forbidden to AI agents (level N4): do it yourself from the panel'));
+    if (level === 3) await refuse('approval', t('Sensitive action (level N3): it will soon ask for your approval in the panel; until then, do it yourself from the panel'));
+    if (level > ai.maxLevel) await refuse('level', t('This AI access is limited to level N{max}; this action is level N{level}', { max: ai.maxLevel, level }));
+    if (level >= 1 && !ctx.tokenGuard.spend(a.token!.id, ai.dailyBudget)) {
+      await refuse('budget', t('Daily budget of this AI access reached ({budget} actions a day)', { budget: ai.dailyBudget }), 429);
+    }
+  }
+
+  app.addHook('onResponse', async (req, reply) => {
+    // Every action of an AI access is journaled with its level and outcome (reads are in the MCP server's journal).
+    const ai = req.actor?.token?.ai, lvl = (req as any).aiLevel;
+    if (ai && typeof lvl === 'number' && lvl >= 1) {
+      try {
+        await audit(db, { actorId: req.actor!.id, ip: req.actor!.ip, clientId: req.actor!.clientId, action: 'ai.action',
+          details: { access: ai.name, token: req.actor!.token!.id, method: req.method, route: req.routeOptions?.url ?? null,
+            id: (req.params as any)?.id ?? null, level: lvl, status: reply.statusCode } });
+      } catch (e) { req.log.error(e, 'ai audit failed'); }
+    }
+  });
   app.addHook('onResponse', async (req, reply) => {
     // Module service accounts are left out: they have no profile page where the token could be reactivated.
     const t = req.actor?.token;
@@ -277,7 +315,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500),
     mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048),
     backups_per_day_max: z.number().int().min(1).max(24).default(4),
-    disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default([]) })
+    disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default(['ai_agents']) })
     .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: t('The daily quota must be at least the hourly quota'), path: ['mail_per_day'] });
   const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'backups_per_day_max', 'disabled_features'] as const;
   app.post('/api/plans', async (req) => {
