@@ -257,6 +257,7 @@ gsm backup            # export de la base (10 derniers gardés dans /var/lib/gsm
 gsm backup --all      # sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
 gsm restore-platform --kit <kit>   # serveur perdu : reconstruit le panneau puis restaure tous les sites (confirmation : RESTAURER)
 gsm update [version]  # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
+gsm rollback          # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
 gsm restore <fichier> # confirmation demandée
 gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
 gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
@@ -270,6 +271,20 @@ gsm pro install <archive>          # ajoute ou met à jour le module Hébergeurs
 
 Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés.
 
+### Mises à jour sans perte
+
+`gsm update` ne touche jamais aux sites (conteneurs, fichiers, bases des sites) : seul le panneau change. Dans l'ordre :
+
+1. nouvelle image construite (ou téléchargée) pendant que l'ancienne version continue de tourner ; un échec ici ne change rien ;
+2. attente de la fin des opérations en cours (déploiement, sauvegarde, restauration, import), 30 minutes au plus (`GSM_UPDATE_WAIT`, en minutes) ;
+3. export de la base du panneau dans `/var/lib/gsm/backups/pre-update/` (5 derniers gardés, à part des exports quotidiens) et copie des fichiers de la pile ;
+4. redémarrage sur la nouvelle version, qui met le schéma à niveau elle-même ;
+5. si elle ne répond pas en 2 minutes : fichiers, version et données d'avant remis en place automatiquement.
+
+À l'arrêt, le panneau laisse jusqu'à 50 s à l'opération en cours pour finir. Une opération coupée malgré tout (redémarrage, panne) est close comme « interrompue » au démarrage suivant, pour ne pas bloquer la file de son site : il suffit de la relancer.
+
+Si un problème apparaît plus tard, `gsm rollback` revient à la version précédente avec les données du panneau d'avant la mise à jour (export des données du moment gardé avant). Ce qui a été fait dans le panneau entre-temps est perdu : à utiliser peu après une mise à jour. Un seul retour est possible, et l'image précédente doit encore être sur le serveur (ne pas lancer `docker image prune -a` juste après une mise à jour).
+
 ### Réinstallation et reprise
 
 Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tout tel quel : mêmes secrets, comptes, clients, sites et configuration ; le port et le domaine précédents sont retrouvés. Une version **plus récente** met les données à niveau automatiquement (version du schéma enregistrée en base) ; une version **plus ancienne** refuse de démarrer sur des données plus récentes plutôt que de les abîmer.
@@ -280,7 +295,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (74 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, mise à jour pendant une opération puis `gsm rollback`, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 

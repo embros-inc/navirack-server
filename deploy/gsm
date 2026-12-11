@@ -73,21 +73,38 @@ cmd_proxy() {
   esac
 }
 
+dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (written aside, then renamed)
+  mkdir -p "$(dirname "$1")"
+  dc exec -T postgres pg_dump -U gsm --clean --if-exists gsm | gzip > "$1.tmp" && mv "$1.tmp" "$1"
+  [ -s "$1" ] || die "sauvegarde vide"
+}
+
 cmd_backup() {
-  mkdir -p "$GSM_DATA/backups"
   f="$GSM_DATA/backups/gsm-$(date +%Y%m%d-%H%M%S).sql.gz"
-  dc exec -T postgres pg_dump -U gsm --clean --if-exists gsm | gzip > "$f.tmp" && mv "$f.tmp" "$f"
-  [ -s "$f" ] || die "sauvegarde vide"
+  dump_db "$f"
   ls -1t "$GSM_DATA"/backups/gsm-*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f   # keep the 10 latest
   ok "Sauvegarde : $f"
   LAST_BACKUP=$f
+}
+
+# Replaces the panel database with an export, in one transaction: on any error, nothing changes.
+# Everything in the schema is dropped first, so tables or views added by a newer version cannot block the
+# restore (a plain --clean dump only drops the objects it knows about).
+restore_db() { # restore_db <file.sql.gz>
+  { cat <<'SQL'
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT viewname AS n FROM pg_views WHERE schemaname = 'public' LOOP EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.n); END LOOP;
+  FOR r IN SELECT tablename AS n FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', r.n); END LOOP;
+END $$;
+SQL
+    gunzip -c "$1"; } | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U gsm -d gsm >/dev/null
 }
 
 cmd_restore() {
   f=${1:-}; [ -f "$f" ] || die "fichier de sauvegarde introuvable : $f"
   confirm "Remplacer TOUTES les données du panneau par $f ?" || { say "Annulé."; exit 1; }
   dc stop gsm
-  gunzip -c "$f" | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -U gsm -d gsm >/dev/null
+  restore_db "$f" || { dc start gsm; die "restauration impossible : les données n'ont pas changé."; }
   dc start gsm
   wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : gsm logs"
 }
@@ -110,31 +127,118 @@ stop_agent() {
   command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
+# Before an update: the panel database export and the program files of the version being left, kept apart
+# from the daily exports (5 latest), so that a failed update or "gsm rollback" can put everything back.
+PRE_DIR=$GSM_DATA/backups/pre-update
+PROGRAM_FILES="stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql"
+
+save_programs() {
+  rm -rf "$PRE_DIR/programs"; mkdir -p "$PRE_DIR/programs"
+  for f in $PROGRAM_FILES; do [ -f "$GSM_HOME/$f" ] && cp "$GSM_HOME/$f" "$PRE_DIR/programs/"; done
+  [ -f "$GSM_BIN" ] && cp "$GSM_BIN" "$PRE_DIR/programs/gsm"
+  return 0
+}
+
+restore_programs() {
+  [ -d "$PRE_DIR/programs" ] || return 0
+  for f in $PROGRAM_FILES; do [ -f "$PRE_DIR/programs/$f" ] && cp "$PRE_DIR/programs/$f" "$GSM_HOME/$f"; done
+  # install writes a new file: this running script keeps reading the old one safely.
+  [ -f "$PRE_DIR/programs/gsm" ] && install -m 755 "$PRE_DIR/programs/gsm" "$GSM_BIN"
+  return 0
+}
+
+pre_update_backup() { # pre_update_backup <version being left>
+  f="$PRE_DIR/gsm-$1-$(date +%Y%m%d-%H%M%S).sql.gz"
+  dump_db "$f"
+  ls -1t "$PRE_DIR"/gsm-*.sql.gz 2>/dev/null | tail -n +6 | xargs -r rm -f   # keep the 5 latest
+  ok "Sauvegarde d'avant mise à jour : $f"
+  LAST_BACKUP=$f
+}
+
+running_ops() {
+  dc exec -T postgres psql -U gsm -d gsm -tAc "SELECT count(*) FROM operations WHERE status='running'" 2>/dev/null | tr -d '[:space:]'
+}
+
+# Lets the operations in progress (deployment, site backup, restore, import…) finish before the panel stops,
+# up to GSM_UPDATE_WAIT minutes (30 by default). Past that, the update goes on: the panel closes what was cut
+# short as "interrupted" when it starts again, and it can be run again.
+wait_idle() {
+  max=$(( ${GSM_UPDATE_WAIT:-30} * 60 )); waited=0
+  n=$(running_ops); case "$n" in ''|0) return 0 ;; esac
+  say "$n opération(s) en cours (déploiement, sauvegarde…) : attente de leur fin avant la mise à jour (au plus ${GSM_UPDATE_WAIT:-30} min)…"
+  while [ "$waited" -lt "$max" ]; do
+    sleep "${GSM_IDLE_POLL:-10}"; waited=$((waited + ${GSM_IDLE_POLL:-10}))
+    n=$(running_ops); case "$n" in ''|0) ok "Plus aucune opération en cours."; return 0 ;; esac
+  done
+  warn "Encore $n opération(s) en cours : la mise à jour continue ; elles seront marquées « interrompues » et pourront être relancées."
+}
+
+revert_to() { # revert_to <version> <database export>: programs, data and version of before the update
+  restore_programs
+  dc stop gsm >/dev/null 2>&1 || true
+  set_env GSM_VERSION "$1"; GSM_VERSION=$1
+  restore_db "$2" || die "données non restaurées : relancez « gsm restore $2 »."
+  dc up -d
+  wait_healthy 120
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$GSM_VERSION
   if [ -n "${GSM_SOURCE_DIR:-}" ] && [ "$target" = latest ]; then
-    # Installed from a clone of the repository: pull, rebuild the image, refresh the programs.
+    # Installed from a clone of the repository: pull, rebuild the image (nothing running changes until it is built).
     say "Récupération des sources ($GSM_SOURCE_DIR)…"
     git -C "$GSM_SOURCE_DIR" pull --ff-only || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
     target="src-$(git -C "$GSM_SOURCE_DIR" rev-parse --short HEAD)"
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
     say "Construction de l'image $GSM_IMAGE:$target…"
     docker build -q -t "$GSM_IMAGE:$target" "$GSM_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
-    for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
-    install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
   fi
   say "Mise à jour $prev → $target"
-  cmd_backup
+  wait_idle
+  pre_update_backup "$prev"
+  save_programs
+  if [ -n "${GSM_SOURCE_DIR:-}" ] && [ "${target#src-}" != "$target" ]; then
+    for f in $PROGRAM_FILES; do cp "$GSM_SOURCE_DIR/deploy/$f" "$GSM_HOME/$f"; done
+    install -m 755 "$GSM_SOURCE_DIR/deploy/gsm" "$GSM_BIN"
+  fi
+  set_env GSM_PREVIOUS_VERSION "$prev"; set_env GSM_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env GSM_VERSION "$target"; GSM_VERSION=$target
   [ -n "${GSM_SOURCE_DIR:-}" ] || dc pull gsm || warn "Téléchargement impossible ; tentative avec l'image locale."
   dc up -d
-  if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then refresh_agent; ok "Mise à jour terminée ($(health))."; return 0; fi
+  if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then
+    refresh_agent
+    ok "Mise à jour terminée ($(health))."
+    say "En cas de problème dans les jours qui viennent : gsm rollback (retour à $prev)."
+    return 0
+  fi
   warn "La nouvelle version ne démarre pas : retour à $prev et restauration de la sauvegarde."
-  set_env GSM_VERSION "$prev"; GSM_VERSION=$prev
-  dc up -d
-  ASSUME_YES=1 cmd_restore "$LAST_BACKUP"
+  revert_to "$prev" "$LAST_BACKUP" || die "retour à $prev impossible, voir : gsm logs"
+  set_env GSM_PREVIOUS_VERSION ""
   die "mise à jour annulée, $prev rétablie."
+}
+
+# Goes back to the version before the last update, with the panel data as it was just before that update.
+# The sites themselves (containers, files, databases) are not touched.
+cmd_rollback() {
+  prev=${GSM_PREVIOUS_VERSION:-}; b=${GSM_PREVIOUS_BACKUP:-}
+  [ -n "$prev" ] || die "aucune mise à jour à annuler."
+  [ -f "$b" ] || die "sauvegarde d'avant mise à jour introuvable ($b) : utilisez gsm restore <fichier>."
+  [ "$prev" != "$GSM_VERSION" ] || die "déjà en version $prev."
+  if ! docker image inspect "$GSM_IMAGE:$prev" >/dev/null 2>&1; then
+    [ -z "${GSM_SOURCE_DIR:-}" ] || die "image $GSM_IMAGE:$prev absente de ce serveur (supprimée ?) : retour impossible."
+    docker pull -q "$GSM_IMAGE:$prev" >/dev/null || die "image $GSM_IMAGE:$prev introuvable : retour impossible."
+  fi
+  warn "Retour de $GSM_VERSION à $prev, avec les données du panneau d'avant la mise à jour ($(basename "$b"))."
+  warn "Ce qui a été changé DANS LE PANNEAU depuis la mise à jour sera perdu (les sites eux-mêmes ne sont pas touchés)."
+  confirm "Continuer ?" || { say "Annulé."; exit 1; }
+  cmd_backup   # today's data, in case some of it is needed afterwards
+  current=$LAST_BACKUP
+  wait_idle
+  revert_to "$prev" "$b" || die "le panneau ne redémarre pas en $prev, voir : gsm logs"
+  set_env GSM_PREVIOUS_VERSION ""
+  refresh_agent
+  ok "Retour à $prev terminé. Données d'avant le retour : $current"
 }
 
 # Platform-wide backup: local export of the panel database, then panel database + every site to the backup
@@ -506,6 +610,7 @@ case "${1:-help}" in
   restore-platform) shift; cmd_restore_platform "$@" ;;
   restore) shift; cmd_restore "${1:-}" ;;
   update) shift; cmd_update "${1:-latest}" ;;
+  rollback) cmd_rollback ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   doctor) cmd_doctor ;;
   validate) cmd_validate ;;
@@ -525,6 +630,7 @@ Usage : gsm <commande>
   restore-platform --kit <fichier>   reconstruit un serveur perdu depuis le kit de reprise (confirmation : RESTAURER)
   restore <fichier>      remplace les données par une sauvegarde (confirmation)
   update [version]       sauvegarde, mise à jour, retour automatique en cas d'échec
+  rollback               retour à la version d'avant la dernière mise à jour, avec ses données
                          (installé depuis le dépôt : git pull + reconstruction de l'image)
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
