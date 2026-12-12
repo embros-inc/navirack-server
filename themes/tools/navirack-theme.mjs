@@ -729,7 +729,16 @@ var fr = {
   "API token suspended: {token}": "Jeton d'API suspendu \u2014 {token}",
   "{value} downloads already running for this client: try again when one ends": "{value} t\xE9l\xE9chargements d\xE9j\xE0 en cours pour ce client : r\xE9essayez quand l'un d'eux sera fini",
   "Unknown or expired stream": "Transfert inconnu ou expir\xE9",
-  "stream refused": "transfert refus\xE9"
+  "stream refused": "transfert refus\xE9",
+  "Installation script missing from this image": "Script d'installation absent de cette image",
+  "The main server is already installed": "Le serveur principal est d\xE9j\xE0 install\xE9",
+  "An installation is already running on this server": "Une installation est d\xE9j\xE0 en cours sur ce serveur",
+  "Expected a private key in OpenSSH or PEM format": "Cl\xE9 priv\xE9e attendue, au format OpenSSH ou PEM",
+  "installation timed out": "installation trop longue, interrompue",
+  "Unexpected SSH server key ({value}): connection refused": "Cl\xE9 du serveur SSH inattendue ({value}) : connexion refus\xE9e",
+  "Installation finished.": "Installation termin\xE9e.",
+  "Installation failed (exit code {value}).": "\xC9chec de l'installation (code de sortie {value}).",
+  "SSH connection failed: {value}": "Connexion SSH impossible : {value}"
 };
 
 // apps/api/src/lib/i18n.ts

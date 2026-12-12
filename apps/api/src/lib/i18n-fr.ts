@@ -728,4 +728,13 @@ export const fr: Record<string, string> = {
   "{value} downloads already running for this client: try again when one ends": "{value} téléchargements déjà en cours pour ce client : réessayez quand l'un d'eux sera fini",
   "Unknown or expired stream": "Transfert inconnu ou expiré",
   "stream refused": "transfert refusé",
+  "Installation script missing from this image": "Script d'installation absent de cette image",
+  "The main server is already installed": "Le serveur principal est déjà installé",
+  "An installation is already running on this server": "Une installation est déjà en cours sur ce serveur",
+  "Expected a private key in OpenSSH or PEM format": "Clé privée attendue, au format OpenSSH ou PEM",
+  "installation timed out": "installation trop longue, interrompue",
+  "Unexpected SSH server key ({value}): connection refused": "Clé du serveur SSH inattendue ({value}) : connexion refusée",
+  "Installation finished.": "Installation terminée.",
+  "Installation failed (exit code {value}).": "Échec de l'installation (code de sortie {value}).",
+  "SSH connection failed: {value}": "Connexion SSH impossible : {value}",
 };
