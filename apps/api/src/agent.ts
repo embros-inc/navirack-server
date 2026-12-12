@@ -24,7 +24,7 @@ export interface Agent {
   /** [P-1] `restic -r <repo> cat config` (or `init` when empty): credentials, bucket and repository password are valid. */
   checkTarget(target: TargetSpec): Promise<{ ok: boolean; detail: string; initialized?: boolean }>;
   /** [P-1] Panel: `pg_dump -Fc` of the panel database and $GSM_DATA/secrets.env, as one restic snapshot tagged gsm-panel
-   *  (files gsm.dump and secrets.env) — what `gsm restore-platform` needs to rebuild a lost server. */
+   *  (files gsm.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
   backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
@@ -98,7 +98,7 @@ export interface Agent {
    *  on Red Hat), lines "Accepted <method> for <user> from <ip>", "Failed password for", "Invalid user". null without agent. */
   hostAuthEvents(since: Date): Promise<HostAuthEvent[] | null>;
   /** [P-1] Compresses the previous day's raw logs (SSH/auth, proxy access log, panel) with `zstd -19 -T1`
-   *  into /var/lib/gsm/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst and returns what was written. */
+   *  into $GSM_DATA/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst on the host and returns what was written. */
   archiveLogs(day: string): Promise<LogArchive[]>;
   deleteArchives(names: { day: string; name: string }[]): Promise<void>;
   unblock(decisionId: string): Promise<void>;

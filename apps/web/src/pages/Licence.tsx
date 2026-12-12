@@ -22,7 +22,7 @@ export function LicencePage() {
   const refresh = () => { queryClient.invalidateQueries({ queryKey: ['licence'] }); queryClient.invalidateQueries({ queryKey: ['extensions'] }); };
   const install = useMutation({
     mutationFn: () => api('PUT', '/licence', { licence: text }),
-    onSuccess: (r: any) => { setText(''); toast(r.restart_required ? t('Licence installed: restart the panel (gsm restart) to turn on the module') : t('Licence installed')); refresh(); },
+    onSuccess: (r: any) => { setText(''); toast(r.restart_required ? t('Licence installed: restart the panel (navirack restart) to turn on the module') : t('Licence installed')); refresh(); },
   });
   const remove = useMutation({ mutationFn: () => api('DELETE', '/licence'), onSuccess: () => { toast(t('Licence removed')); refresh(); } });
   if (!q.data) return <Loading error={q.error} />;
@@ -53,14 +53,14 @@ export function LicencePage() {
         )}
         <p className="text-sm text-stone-600">
           Module : {d.module.present ? <>{d.module.title ?? d.module.name} {d.module.version} — {d.module.loaded ? t('loaded') : `non chargé${d.module.reason ? ` (${d.module.reason})` : ''}`}</> : t('missing from this server')}.
-          {d.restart_required && <b> Redémarrez le panneau (gsm restart) pour l'activer.</b>}
+          {d.restart_required && <b> Redémarrez le panneau (navirack restart) pour l'activer.</b>}
         </p>
         <p className="text-xs text-stone-500">Une licence échue ou dépassée n'arrête ni ne ralentit jamais les sites hébergés : après 14 jours de grâce, seules les actions d'administration du module sont désactivées.</p>
       </section>
       {me.role === 'superadmin' && (
         <section className="card space-y-3 p-4" aria-labelledby="lic-i">
           <h2 id="lic-i" className="text-sm font-semibold">{t('Install a licence')}</h2>
-          <p className="text-sm text-stone-600">{t('Paste the content of the licence file you received, or choose the file. On the command line:')}{' '}<code className="rounded bg-stone-100 px-1">gsm licence install &lt;fichier&gt;</code>.</p>
+          <p className="text-sm text-stone-600">{t('Paste the content of the licence file you received, or choose the file. On the command line:')}{' '}<code className="rounded bg-stone-100 px-1">navirack licence install &lt;fichier&gt;</code>.</p>
           <input type="file" accept=".json,.lic,application/json" aria-label={t('Licence file')} className="text-sm" onChange={(e) => onFile(e.target.files?.[0])} />
           <textarea className="input h-28 font-mono text-xs" aria-label={t('Licence content')} value={text} onChange={(e) => setText(e.target.value)} placeholder='{"format":"gsm-licence-1", …}' />
           <ErrorBox error={install.error ?? remove.error} />

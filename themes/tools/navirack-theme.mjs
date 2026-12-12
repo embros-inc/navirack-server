@@ -2,7 +2,7 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
-  "  gsm restore-platform --kit <this file>           (panel database + every site, last platform backup)": "  gsm restore-platform --kit <ce fichier>          (base du panneau + tous les sites, derni\xE8re sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, derni\xE8re sauvegarde globale)",
   "  restic snapshots --tag gsm                       (site backups)": "  restic snapshots --tag gsm                       (sauvegardes des sites)",
   "  restic snapshots --tag gsm-panel                 (panel database backups)": "  restic snapshots --tag gsm-panel                 (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de d\xE9finition du mot de passe \u2014 \xE0 brancher)",
@@ -213,7 +213,7 @@ var fr = {
   "Git repository required in Git mode": "D\xE9p\xF4t Git requis en mode Git",
   "GSM hosting panel. Start with list_sites.": "Panneau d'h\xE9bergement GSM. Commencez par list_sites. ",
   "GSM proxy (gsm-proxy) {value}": "proxy GSM (gsm-proxy) {value}",
-  "GSM: backup recovery kit": "GSM \u2014 kit de reprise des sauvegardes",
+  "Navirack: backup recovery kit": "Navirack \u2014 kit de reprise des sauvegardes",
   "Hashed passwords": "Mots de passe hach\xE9s",
   "Health check": "Contr\xF4le de sant\xE9",
   "health check failed: back to the previous state": "contr\xF4le de sant\xE9 \xE9chou\xE9 : retour \xE0 l'\xE9tat pr\xE9c\xE9dent",
@@ -408,7 +408,7 @@ var fr = {
   "Not possible while signed in \u201Cas\u201D someone else": "Impossible pendant une connexion \xAB en tant que \xBB",
   "Not signed in": "Non connect\xE9",
   "Nothing to decide for this platform restore": "Rien \xE0 d\xE9cider pour cette restauration globale",
-  "On a new server: install GSM, then": "Sur un nouveau serveur : installez GSM, puis",
+  "On a new server: install Navirack, then": "Sur un nouveau serveur : installez Navirack, puis",
   "On day {dom} of each month at {value} (UTC)": "Le {dom} de chaque mois \xE0 {value} (UTC)",
   "Only a successful deploy can be used for a rollback": "Seul un d\xE9ploiement r\xE9ussi peut servir de retour arri\xE8re",
   "only https:// addresses are accepted": "seules les adresses https:// sont accept\xE9es",
