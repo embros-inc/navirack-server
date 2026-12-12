@@ -114,6 +114,6 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     requireStaff(me(req));
     const rows = (await db.query(`SELECT day::text AS day, name, original_bytes, compressed_bytes, sha256, deleted_at FROM log_archives ORDER BY day DESC, name LIMIT 400`)).rows;
     const totals = (await db.query(`SELECT COALESCE(sum(original_bytes),0)::bigint AS original, COALESCE(sum(compressed_bytes),0)::bigint AS compressed FROM log_archives WHERE deleted_at IS NULL`)).rows[0];
-    return { location: '/var/lib/gsm/archives/AAAA/MM/<nom>-AAAA-MM-JJ.log.zst', compression: 'zstd -19', retention_days: Number(process.env.LOG_ARCHIVE_DAYS ?? 365), totals, archives: rows };
+    return { location: `${process.env.GSM_DATA || '/var/lib/gsm'}/archives/AAAA/MM/<nom>-AAAA-MM-JJ.log.zst`, compression: 'zstd -19', retention_days: Number(process.env.LOG_ARCHIVE_DAYS ?? 365), totals, archives: rows };
   });
 }
