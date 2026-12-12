@@ -124,6 +124,8 @@ Tout fonctionne sans Coolify ni Docker grâce à l'orchestrateur et à l'agent s
 
 Le moteur natif (`apps/api/src/orchestrator-native.ts`, `agent/engine.go`) remplace Coolify sur n'importe quel serveur Linux avec Docker. Le panneau envoie chaque appel à l'agent du serveur qui héberge l'environnement (socket local, ou serveur secondaire relié au panneau).
 
+**Serveurs secondaires.** Depuis la page Serveurs, « Installer par SSH » : adresse IP et clé SSH privée, utilisées une seule fois et jamais conservées. Le panneau installe Docker et l'agent, qui garde ensuite le lien lui-même en HTTPS sortant (aucun port à ouvrir). L'agent n'exécute que les ordres signés par le panneau (clé Ed25519 dérivée de `APP_KEY`, épinglée à l'installation dans `AGENT_PANEL_KEY`) : un ordre non signé, destiné à un autre serveur, trop ancien ou rejoué est refusé. Le terminal root de chaque serveur passe par son agent ; il est enregistré, réservé au super-admin, et le propriétaire du serveur peut le couper sur la machine (`AGENT_ROOT_TERMINAL=off` dans `agent.env`, ou le fichier `root-terminal.off` dans le dossier des données).
+
 - **Déploiement** : l'agent prépare le contexte de construction (code récupéré par `git fetch --depth 1` de la référence demandée, ou fichiers seuls), construit l'image `gsm-site/<site>:<travail>` en tâche de fond (un travail à la fois par serveur, priorité basse), démarre le nouveau conteneur à côté de l'ancien, attend qu'il réponde en HTTP (sonde de l'agent depuis l'hôte, aucun outil requis dans l'image), puis retire l'ancien : le site reste en ligne pendant la bascule. En cas d'échec, l'ancienne version continue de servir. Journal de construction en direct dans le panneau.
 - **Conteneur du site** `gsm-<site>` : étiquettes `gsm.managed=true` et `gsm.env=<site>`, limites processeur et mémoire du forfait (sans swap), processus plafonnés, toutes les capacités Linux retirées (les images qui démarrent en root gardent seulement de quoi changer d'utilisateur), `no-new-privileges`, aucun port publié, jamais le socket Docker, journaux plafonnés, redémarrage automatique sauf arrêt depuis le panneau. Volume `gsm_vol_<site>` monté sur le dossier persistant du pack. Les variables passent par un fichier `0600` (jamais sur une ligne de commande), les étiquettes Traefik par un fichier également.
 - **Retour arrière** : vers l'une des 3 dernières images gardées (`AGENT_KEEP_IMAGES`), avec les mêmes réglages ; les plus anciennes sont supprimées.
@@ -220,7 +222,7 @@ Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans C
 
 ```bash
 git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
-sudo sh deploy/install.sh --admin-email moi@exemple.ci
+sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090  --acme-email moi@exemple.ci  --install-docker  --security-updates
 #           --no-proxy  (pas de proxy Navirack sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
 #           --engine coolify --coolify-url http://<ip>:8000 --coolify-token <jeton>   (connecteur Coolify optionnel)
@@ -257,6 +259,7 @@ gsm backup            # export de la base (10 derniers gardés dans /var/lib/gsm
 gsm backup --all      # sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
 gsm restore-platform --kit <kit>   # serveur perdu : reconstruit le panneau puis restaure tous les sites (confirmation : RESTAURER)
 gsm update [version]  # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
+gsm rollback          # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
 gsm restore <fichier> # confirmation demandée
 gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
 gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
@@ -270,6 +273,20 @@ gsm pro install <archive>          # ajoute ou met à jour le module Hébergeurs
 
 Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés.
 
+### Mises à jour sans perte
+
+`gsm update` ne touche jamais aux sites (conteneurs, fichiers, bases des sites) : seul le panneau change. Dans l'ordre :
+
+1. nouvelle image construite (ou téléchargée) pendant que l'ancienne version continue de tourner ; un échec ici ne change rien ;
+2. attente de la fin des opérations en cours (déploiement, sauvegarde, restauration, import), 30 minutes au plus (`GSM_UPDATE_WAIT`, en minutes) ;
+3. export de la base du panneau dans `/var/lib/gsm/backups/pre-update/` (5 derniers gardés, à part des exports quotidiens) et copie des fichiers de la pile ;
+4. redémarrage sur la nouvelle version, qui met le schéma à niveau elle-même ;
+5. si elle ne répond pas en 2 minutes : fichiers, version et données d'avant remis en place automatiquement.
+
+À l'arrêt, le panneau laisse jusqu'à 50 s à l'opération en cours pour finir. Une opération coupée malgré tout (redémarrage, panne) est close comme « interrompue » au démarrage suivant, pour ne pas bloquer la file de son site : il suffit de la relancer.
+
+Si un problème apparaît plus tard, `gsm rollback` revient à la version précédente avec les données du panneau d'avant la mise à jour (export des données du moment gardé avant). Ce qui a été fait dans le panneau entre-temps est perdu : à utiliser peu après une mise à jour. Un seul retour est possible, et l'image précédente doit encore être sur le serveur (ne pas lancer `docker image prune -a` juste après une mise à jour).
+
 ### Réinstallation et reprise
 
 Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tout tel quel : mêmes secrets, comptes, clients, sites et configuration ; le port et le domaine précédents sont retrouvés. Une version **plus récente** met les données à niveau automatiquement (version du schéma enregistrée en base) ; une version **plus ancienne** refuse de démarrer sur des données plus récentes plutôt que de les abîmer.
@@ -280,7 +297,7 @@ Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tou
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (66 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (74 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, mise à jour pendant une opération puis `gsm rollback`, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 

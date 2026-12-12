@@ -29,6 +29,7 @@ COPY --from=build /app/apps/web/dist ./apps/web/dist
 COPY --from=build /app/packs ./packs
 COPY --from=agent /out/gsm-agent /app/bin/gsm-agent
 COPY deploy/entrypoint.sh /entrypoint.sh
+COPY deploy/install.sh /app/deploy/install.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 3001

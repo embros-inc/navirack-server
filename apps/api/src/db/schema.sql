@@ -975,3 +975,39 @@ INSERT INTO gsm_meta (key, value, updated_at)
   SELECT 'ext:hosting:' || substr(key, 16), value, updated_at FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%'
   ON CONFLICT (key) DO NOTHING;
 DELETE FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%';
+-- v29: several panel processes can share one database (cloud): mails are claimed with a short lease, so each
+-- one is sent once; periodic jobs, cron runs and webhook deliveries are claimed by their own columns.
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+-- v30: a secondary server can be installed from the panel over SSH (the key is used once, never stored);
+-- the state and the last lines of the installation stay with the server.
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_status TEXT CHECK (install_status IN ('running','succeeded','failed'));
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_log TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_host_key TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_at TIMESTAMPTZ;
+-- v30 (continued): root terminal of a server, relayed by its agent. What the terminal showed is kept
+-- (gzip, first 4 MB) with who opened it, from where and for how long.
+CREATE TABLE IF NOT EXISTS host_terminal_sessions (
+  id                   TEXT PRIMARY KEY,
+  server_id            INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  user_id              INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ip                   TEXT,
+  status               TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','open','closed')),
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  opened_at            TIMESTAMPTZ,
+  closed_at            TIMESTAMPTZ,
+  bytes_in             BIGINT NOT NULL DEFAULT 0,
+  bytes_out            BIGINT NOT NULL DEFAULT 0,
+  close_reason         TEXT,
+  transcript           BYTEA,
+  transcript_truncated BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS host_terminal_sessions_server ON host_terminal_sessions (server_id, created_at DESC);
+-- v30 (continued): Let's Encrypt over DNS-01 (panel's own ACME client) beside Cloudflare Origin CA; one ACME account per directory.
+ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
+ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt'));
+CREATE TABLE IF NOT EXISTS acme_accounts (
+  directory  TEXT PRIMARY KEY,
+  key_enc    TEXT NOT NULL,
+  kid        TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

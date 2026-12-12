@@ -54,6 +54,10 @@ type Args struct {
 const maxFile = 64 << 20
 
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
+	switch method {
+	case "termAllowed", "termOpen", "termIO", "termClose":
+		return a.hostTerm(method, raw)
+	}
 	var x Args
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &x); err != nil {

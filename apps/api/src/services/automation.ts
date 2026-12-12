@@ -4,6 +4,7 @@ import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
 import { enqueue } from './operations.js';
+import { getResources } from '../lib/resources.js';
 
 // ===========================================================================
 // TOTP (RFC 6238) — second factor for staff accounts
@@ -148,19 +149,26 @@ export async function applyCatalogOverrides(ctx: Ctx) {
 // ===========================================================================
 // Scheduler: periodic jobs, each guarded by its own interval
 // ===========================================================================
+/**
+ * Claims a periodic job in one statement: true for the single caller that moved its last run forward.
+ * Several panel processes can share one database: only one of them runs each job.
+ */
 async function due(q: Queryable, job: string, everyMs: number, now: Date) {
-  const r = (await q.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [job])).rows[0];
-  if (r && now.getTime() - new Date(r.last_run).getTime() < everyMs) return false;
-  await q.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=EXCLUDED.last_run`, [job, now.toISOString()]);
-  return true;
+  const r = await q.query(
+    `INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=EXCLUDED.last_run
+      WHERE scheduler_runs.last_run <= $2::timestamptz - make_interval(secs => $3::double precision / 1000) RETURNING job`,
+    [job, now.toISOString(), everyMs]);
+  return r.rows.length > 0;
 }
 
 export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher; awaitCron?: boolean } = {}) {
   const ran: string[] = [];
+  const res = await getResources(ctx.db);
+  const min = 60_000;
   // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
   if (await runDueJobs(ctx, now, { await: opts.awaitCron })) ran.push('cron');
   // Scheduled backups: each environment's hours (1 to 24 a day), one per hour slot.
-  if (await due(ctx.db, 'backups', 5 * 60_000, now)) {
+  if (await due(ctx.db, 'backups', res.backupsCheckMin * min, now)) {
     ran.push('backups');
     const { scheduleBackups } = await import('./backups.js');
     await scheduleBackups(ctx, now, enqueue);
@@ -176,7 +184,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     await finalizePlatformBackups(ctx);
   }
   // Reconciliation: the engine is the truth for container state.
-  if (await due(ctx.db, 'reconcile', 5 * 60_000, now)) {
+  if (await due(ctx.db, 'reconcile', res.reconcileMin * min, now)) {
     ran.push('reconcile');
     const { rows } = await ctx.db.query(
       `SELECT e.id, e.status, e.orchestrator_ref, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id
@@ -193,7 +201,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     }
   }
   // Nightly security scan of every running environment (inventory + vulnerabilities + malware).
-  if (now.getUTCHours() === 3 && await due(ctx.db, 'scans', 60 * 60_000, now)) {
+  if (now.getUTCHours() === res.scanHourUtc && await due(ctx.db, 'scans', 60 * 60_000, now)) {
     ran.push('scans');
     const { rows } = await ctx.db.query(
       `SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping')
@@ -215,14 +223,14 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
-  // WordPress automatic updates: nightly at 04:00 UTC (after the 03:00 security scan).
-  if (now.getUTCHours() === 4 && await due(ctx.db, 'wp-auto-update', 20 * 3600_000, now)) {
+  // WordPress automatic updates: nightly (04:00 UTC by default, after the 03:00 security scan; set in Resources).
+  if (now.getUTCHours() === res.wpUpdateHourUtc && await due(ctx.db, 'wp-auto-update', 20 * 3600_000, now)) {
     ran.push('wp-auto-update');
     const { autoUpdateWordpress } = await import('../routes/wordpress.js');
     await autoUpdateWordpress(ctx);
   }
-  // Uptime: every 5 minutes.
-  if (await due(ctx.db, 'uptime', 5 * 60_000, now)) {
+  // Uptime: every 5 minutes by default.
+  if (await due(ctx.db, 'uptime', res.uptimeMin * min, now)) {
     ran.push('uptime');
     const { checkUptime, defaultProbe } = await import('./uptime.js');
     await checkUptime(ctx, ctx.probe ?? defaultProbe, now);
@@ -233,8 +241,14 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkCertificates, defaultHttpChecker } = await import('./httpcheck.js');
     await checkCertificates(ctx, ctx.httpChecker ?? defaultHttpChecker, now);
   }
+  // Let's Encrypt certificates of the sites (DNS-01): renewed 30 days before expiry, checked twice a day.
+  if (await due(ctx.db, 'cert-renew', 12 * 3600_000, now)) {
+    ran.push('cert-renew');
+    const { renewLetsEncrypt } = await import('../routes/certs.js');
+    await renewLetsEncrypt(ctx, now);
+  }
   // Server monitoring: host sample and SSH events every minute, hourly rollup, daily compressed archives.
-  if (await due(ctx.db, 'host-sample', 60_000, now)) {
+  if (await due(ctx.db, 'host-sample', res.hostSampleMin * min, now)) {
     ran.push('host-sample');
     const m = await import('./monitoring.js');
     await m.recordSample(ctx, new Date(Math.floor(now.getTime() / 60_000) * 60_000), await m.readHost());
@@ -251,8 +265,8 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { archiveYesterday } = await import('./monitoring.js');
     await archiveYesterday(ctx, now).catch(() => []);
   }
-  // Resource usage: every 5 minutes (also raises disk quota alerts).
-  if (await due(ctx.db, 'usage', 5 * 60_000, now)) {
+  // Resource usage: every 5 minutes by default (also raises disk quota alerts).
+  if (await due(ctx.db, 'usage', res.usageMin * min, now)) {
     ran.push('usage');
     const { sampleUsage } = await import('./usage.js');
     await sampleUsage(ctx, now);

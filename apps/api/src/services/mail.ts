@@ -101,16 +101,22 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
  * the recipient's branding (publicUrl serves the logo; without it the header shows the product name).
  */
 export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publicUrl?: string): Promise<number> {
-  const { rows } = await q.query(`SELECT * FROM mail_outbox WHERE status='queued' AND attempts < 5 ORDER BY id LIMIT $1`, [limit]);
+  // Claimed with a short lease, skipping rows another panel process holds: each mail goes out once.
+  const { rows } = await q.query(
+    `UPDATE mail_outbox SET locked_until = now() + interval '2 minutes'
+      WHERE id IN (SELECT id FROM mail_outbox WHERE status='queued' AND attempts < 5 AND (locked_until IS NULL OR locked_until < now())
+                    ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+      RETURNING *`, [limit]);
+  rows.sort((a: any, b: any) => a.id - b.id);
   for (const m of rows) {
     try {
       const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [m.to_address])).rows[0];
       const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u?.client_id ?? null), publicUrl);
       await mailer.send({ to: m.to_address, subject: m.subject, text: m.body, html });
-      await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1,
+      await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1, locked_until=NULL,
                        body=CASE WHEN template = ANY($2::text[]) THEN $3 ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND, t('[content hidden after sending: one-time code]')]);
     } catch (e) {
-      await q.query(`UPDATE mail_outbox SET attempts=attempts+1, error=$2, status=CASE WHEN attempts+1>=5 THEN 'failed' ELSE 'queued' END WHERE id=$1`, [m.id, String((e as Error).message).slice(0, 500)]);
+      await q.query(`UPDATE mail_outbox SET attempts=attempts+1, locked_until=NULL, error=$2, status=CASE WHEN attempts+1>=5 THEN 'failed' ELSE 'queued' END WHERE id=$1`, [m.id, String((e as Error).message).slice(0, 500)]);
     }
   }
   return rows.length;
