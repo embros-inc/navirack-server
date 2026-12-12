@@ -103,6 +103,28 @@ gsm update 9.9.9 > $T/update.out 2>&1; rc=$?
 check "mise à jour refusée (échec signalé)" "[ $rc != 0 ] && grep -q 'retour à 0.2.0' $T/update.out"
 check "version 0.2.0 rétablie et en ligne, données intactes" "curl -fs $B/healthz | grep -q '0.2.0' && login ops@exemple.ci $PW && api $B/api/clients | grep -q 'Imprimerie Koné'"
 
+check "sauvegarde d'avant mise à jour gardée à part, programmes remis, aucun retour en attente" "ls $GSM_DATA/backups/pre-update/gsm-0.2.0-*.sql.gz >/dev/null 2>&1 && grep -q '^GSM_VERSION=0.2.0' $GSM_HOME/stack.env && grep -q '^GSM_PREVIOUS_VERSION=$' $GSM_HOME/stack.env && cmp -s $GSM_DATA/backups/pre-update/programs/stack.yml $GSM_HOME/stack.yml"
+
+step "5b. Mise à jour réussie pendant une opération, puis retour arrière (gsm rollback)"
+export FAKE_APP_0_2_1=$FAKE_APP_0_2_0
+psql -q -h localhost -p 5440 -U gsm -d gsm -c "insert into operations (kind, status, started_at) values ('platform-backup', 'running', now())" >/dev/null
+GSM_UPDATE_WAIT=0 gsm update 0.2.1 > $T/update2.out 2>&1; rc=$?
+check "opération en cours signalée avant l'arrêt du panneau" "grep -q 'opération(s) en cours' $T/update2.out"
+check "mise à jour 0.2.0 → 0.2.1 réussie, retour possible annoncé" "[ $rc = 0 ] && curl -fs $B/healthz | grep -q '\"version\":\"0.2.1\"' && grep -q '^GSM_PREVIOUS_VERSION=0.2.0' $GSM_HOME/stack.env && grep -q 'gsm rollback' $T/update2.out"
+sleep 2
+check "opération coupée par la mise à jour close comme interrompue (la file n'est plus bloquée)" "psql -h localhost -p 5440 -U gsm -d gsm -tAc \"select status from operations where kind='platform-backup' and error like 'Interr%'\" | grep -q failed"
+login ops@exemple.ci $PW
+api -X POST "$B/api/clients" -d "{\"name\":\"Client après mise à jour\",\"plan_id\":$PLAN,\"owner\":{\"name\":\"Ali\",\"email\":\"ali@apres.ci\"}}" >/dev/null
+# Objects added by a newer version that point at existing tables must not block the restore.
+psql -q -h localhost -p 5440 -U gsm -d gsm -c "create table newer_feature (client_id int references clients(id)); create view newer_view as select id from clients" >/dev/null
+gsm rollback < /dev/null > $T/rb0.out 2>&1; rc=$?
+check "gsm rollback sans confirmation : refus, rien ne change" "[ $rc != 0 ] && curl -fs $B/healthz | grep -q '0.2.1'"
+echo o | gsm rollback > $T/rb.out 2>&1; rc=$?
+check "retour à 0.2.0 avec les données d'avant la mise à jour" "[ $rc = 0 ] && curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\"' && login ops@exemple.ci $PW && api $B/api/clients | grep -q 'Imprimerie Koné' && ! api $B/api/clients | grep -q 'Client après mise à jour'"
+check "objets de la version plus récente retirés, données du jour exportées avant le retour" "! psql -h localhost -p 5440 -U gsm -d gsm -tAc \"select 1 from pg_tables where tablename='newer_feature'\" | grep -q 1 && gunzip -c \$(ls -1t $GSM_DATA/backups/gsm-*.sql.gz | head -1) | grep -q 'Client après mise à jour'"
+gsm rollback > $T/rb2.out 2>&1; rc=$?
+check "un seul retour possible" "[ $rc != 0 ] && grep -q 'aucune mise à jour à annuler' $T/rb2.out"
+
 step "6. Protection contre le retour à une version plus ancienne"
 psql -q -h localhost -p 5440 -U gsm -d gsm -c "update gsm_meta set value='99' where key='schema_version'" >/dev/null
 gsm restart > $T/r.out 2>&1; rc=$?

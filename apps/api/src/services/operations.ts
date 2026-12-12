@@ -505,6 +505,33 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   }
 }
 
+/**
+ * One panel process runs the worker, so anything still "running" when it starts was cut short by a restart
+ * (update, crash, reboot). Left as is, such an operation would block its environment's queue, and a heavy one
+ * (backup, scan…) every heavy operation of the platform, for good. They are closed as failed, with their records.
+ */
+export async function recoverInterrupted(ctx: Ctx): Promise<number> {
+  const why = t('Interrupted (server restart).');
+  const ops = (await ctx.db.query(
+    `UPDATE operations SET status='failed', finished_at=now(), error=$1 WHERE status='running' RETURNING id, kind, environment_id`, [why])).rows;
+  if (!ops.length) return 0;
+  const deps = (await ctx.db.query(`UPDATE deployments SET status='failed', finished_at=now() WHERE status='running' RETURNING id`)).rows;
+  if (deps.length) {
+    const ids = deps.map((d: { id: number }) => d.id);
+    await ctx.db.query(`UPDATE deployment_steps SET status='failed', finished_at=now() WHERE status='running' AND deployment_id = ANY($1)`, [ids]);
+    await ctx.db.query(`INSERT INTO deployment_logs (deployment_id, level, line) SELECT unnest($1::int[]), 'error', $2`, [ids, why]);
+  }
+  await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$1 WHERE status='running'`, [why]);
+  await ctx.db.query(`UPDATE site_imports SET status='failed', finished_at=now(), error=$1 WHERE status='running'`, [why]);
+  // The previous container keeps serving during a deployment: the periodic check aligns the status with reality.
+  await ctx.db.query(`UPDATE environments SET status = CASE WHEN orchestrator_ref IS NULL THEN 'error' ELSE 'running' END WHERE status='deploying'`);
+  for (const op of ops) {
+    await audit(ctx.db, { action: 'operation.interrupted', environmentId: op.environment_id, details: { operation_id: op.id, kind: op.kind } });
+  }
+  console.warn(`${ops.length} operation(s) interrupted by the restart closed as failed`);
+  return ops.length;
+}
+
 let wakeWorker: (() => void) | null = null;
 /** Called after enqueueing: the worker starts the operation at once instead of waiting for its next poll. */
 export function nudgeWorker() { wakeWorker?.(); }
@@ -526,6 +553,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
   const loop = async () => {
     const mail = await import('./mailjobs.js');
     await mail.requeueStaleMailJobs(ctx).catch(() => undefined);
+    await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
     while (!stopped) {
       try {
         await tune();
@@ -544,6 +572,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
       }
     }
   };
-  void loop();
-  return () => { stopped = true; wakeWorker?.(); };
+  const done = loop();
+  // Stops taking new work and resolves once the operation in progress (if any) has finished.
+  return () => { stopped = true; wakeWorker?.(); return done; };
 }
