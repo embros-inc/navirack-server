@@ -43,6 +43,7 @@ type Config struct {
 	SiteUID        int
 	PanelURL       string // join mode (secondary server): the panel's address
 	PanelToken     string // join mode: this server's token
+	PanelKey       string // join mode: the panel's Ed25519 public key (base64url); calls must be signed with it
 	Engine         EngineConfig
 }
 
@@ -69,6 +70,7 @@ func loadConfig() (*Config, error) {
 		SiteUID:        33,
 		PanelURL:       os.Getenv("AGENT_PANEL_URL"),
 		PanelToken:     os.Getenv("AGENT_PANEL_TOKEN"),
+		PanelKey:       os.Getenv("AGENT_PANEL_KEY"),
 		Engine:         loadEngineConfig(),
 	}
 	if c.PanelURL != "" {
@@ -175,6 +177,12 @@ func main() {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
 			log.Fatal(err)
+		}
+		if err := j.pin(cfg.PanelKey); err != nil {
+			log.Fatal(err)
+		}
+		if cfg.PanelKey == "" {
+			log.Printf("AGENT_PANEL_KEY not set: calls are not checked against the panel's signature (re-run install.sh --join to pin it)")
 		}
 		stop := make(chan struct{})
 		go func() {

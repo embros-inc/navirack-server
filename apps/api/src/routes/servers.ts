@@ -3,6 +3,7 @@
  * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
  */
 import type { Readable } from 'node:stream';
+import { panelPublicKey, signCalls } from '../lib/agent-identity.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -34,7 +35,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   // ---------------------------------------------------------------- agents of secondary servers
   const serverFromToken = async (req: FastifyRequest) => {
     const token = /^Bearer (gsmsrv_[A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization ?? '')?.[1];
-    const s = token ? (await db.query(`SELECT id, name, status, agent_seen_at FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(token)])).rows[0] : null;
+    const s = token ? (await db.query(`SELECT id, name, status, agent_seen_at, agent_token_hash FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(token)])).rows[0] : null;
     if (!s || s.status === 'disabled') throw new HttpError(401, t('Invalid server token'));
     return s;
   };
@@ -45,7 +46,14 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     if (!s.agent_seen_at || Date.now() - new Date(s.agent_seen_at).getTime() > 30_000) {
       await db.query(`UPDATE servers SET agent_seen_at=now(), agent_version=$2, agent_ip=$3 WHERE id=$1`, [s.id, b.version ?? null, req.ip]);
     }
-    return { calls: await ctx.hub.poll(s.id) };
+    const calls = await ctx.hub.poll(s.id);
+    // calls stays for agents from before signatures; the others run only what is signed.
+    return { calls, ...signCalls(ctx.cfg.appKey, s.agent_token_hash, calls) };
+  });
+  /** The panel's public key, pinned by install.sh --join so that the agent runs only calls signed by this panel. */
+  app.get('/api/agent/identity', async (req) => {
+    await serverFromToken(req);
+    return { publicKey: panelPublicKey(ctx.cfg.appKey) };
   });
   /** The agent binary shipped in the panel image, for install.sh --join on a secondary server. */
   app.get('/api/agent/binary', async (req, reply) => {
@@ -125,7 +133,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     token,
     // The token goes through the environment, never on the command line (it would show in ps and the shell history).
     // Run as root on the new server, from a copy of the gsm-server repository.
-    command: `GSM_JOIN_TOKEN='${token}' sh deploy/install.sh --join ${ctx.cfg.publicUrl}`,
+    command: `GSM_JOIN_TOKEN='${token}' sh deploy/install.sh --join ${ctx.cfg.publicUrl} --panel-key ${panelPublicKey(ctx.cfg.appKey)}`,
   });
 
   app.post('/api/servers', async (req) => {

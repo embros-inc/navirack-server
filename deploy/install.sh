@@ -15,7 +15,7 @@
 #                      [--security-updates]
 #                      [--pro <gsm-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
 #                       white label, WHMCS provisioning; optional, the panel works without it)
-#   Secondary server (agent only, joined to the panel): GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--no-mariadb] [--no-proxy] [--acme-email …]
+#   Secondary server (agent only, joined to the panel): GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--panel-key <key>] [--no-mariadb] [--no-proxy] [--acme-email …]
 #   (automatic security updates of the system: Debian/Ubuntu, Red Hat)
 # Existing data (uninstalled with keep) is reused as is.
 set -eu
@@ -26,7 +26,7 @@ GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
 GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [to be defined] image published by the repository's CI
 GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [to be defined]
 VERSION=${GSM_VERSION:-latest}
-PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL=
+PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL= PANEL_KEY=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
 PRO_SRC= LICENCE_FILE= GSM_PRO_HOST_DIR=${GSM_PRO_HOST_DIR:-/opt/gsm-pro}
 EDGE_NET=gsm-edge                                  # network shared by the proxy and the sites (never the panel's own "gsm" network)
@@ -60,6 +60,7 @@ while [ $# -gt 0 ]; do
     --with-antivirus) WITH_AV=1 ;;
     --with-dns) WITH_DNS=1 ;;
     --join) JOIN_URL=$2; shift ;;
+    --panel-key) PANEL_KEY=$2; shift ;;
     --nameservers) NAMESERVERS=$2; shift ;;
     --dns-ip) DNS_IP=$2; shift ;;
     --mail-hostname) MAIL_HOSTNAME=$2; shift ;;
@@ -356,6 +357,13 @@ if [ -n "$JOIN_URL" ]; then
   printf 'header = "Authorization: Bearer %s"\n' "$JOIN_TOKEN" | curl -fsS --config - -o "$GSM_AGENT_BIN.new" "$JOIN_URL/api/agent/binary" \
     || { rm -f "$GSM_AGENT_BIN.new"; die "téléchargement de l'agent depuis $JOIN_URL impossible (adresse, jeton ou pare-feu)"; }
   install -m 755 "$GSM_AGENT_BIN.new" "$GSM_AGENT_BIN"; rm -f "$GSM_AGENT_BIN.new"
+  # The panel's signing key: the agent then runs only calls signed by this panel. Given by the join
+  # command (--panel-key), otherwise read once from the panel over HTTPS.
+  if [ -z "$PANEL_KEY" ]; then
+    PANEL_KEY=$(printf 'header = "Authorization: Bearer %s"\n' "$JOIN_TOKEN" | curl -fsS --config - "$JOIN_URL/api/agent/identity" 2>/dev/null | sed -n 's/.*"publicKey":"\([A-Za-z0-9_-]*\)".*/\1/p') || true
+    [ -n "$PANEL_KEY" ] || warn "Clé du panneau introuvable (panneau plus ancien ?) : l'agent ne vérifiera pas la signature des ordres."
+  fi
+  case "$PANEL_KEY" in ''|[A-Za-z0-9_-]*) ;; *) die "--panel-key invalide" ;; esac
   ok "Agent téléchargé depuis le panneau ($($GSM_AGENT_BIN -version))."
   umask 077
   [ -f "$GSM_DATA/secrets.env" ] || printf 'AGENT_REPO_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\n' "$(rand 40)" "$(rand 32)" > "$GSM_DATA/secrets.env"
@@ -366,6 +374,7 @@ if [ -n "$JOIN_URL" ]; then
   cat > "$GSM_DATA/agent.env" <<EOJ
 AGENT_PANEL_URL=$JOIN_URL
 AGENT_PANEL_TOKEN=$JOIN_TOKEN
+AGENT_PANEL_KEY=$PANEL_KEY
 AGENT_REPO_PASSWORD=$(sec AGENT_REPO_PASSWORD)
 GSM_DATA=$GSM_DATA
 AGENT_MARIADB_CONTAINER=gsm-mariadb
