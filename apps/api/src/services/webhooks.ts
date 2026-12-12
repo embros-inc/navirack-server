@@ -33,8 +33,13 @@ export const sign = (secret: string, body: string) => 'sha256=' + createHmac('sh
 
 export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch = fetch): Promise<number> {
   const { rows } = await ctx.db.query(
-    `SELECT d.*, w.url, w.secret_enc, w.client_id FROM webhook_deliveries d JOIN webhooks w ON w.id=d.webhook_id
-      WHERE d.status='queued' AND d.next_at <= now() AND w.active ORDER BY d.id LIMIT $1`, [limit]);
+    // Claimed by pushing next_at forward (a lease): another panel process skips them, and a crash retries them later.
+    `WITH claimed AS (
+       UPDATE webhook_deliveries SET next_at = now() + interval '2 minutes'
+        WHERE id IN (SELECT d.id FROM webhook_deliveries d JOIN webhooks w ON w.id=d.webhook_id
+                      WHERE d.status='queued' AND d.next_at <= now() AND w.active ORDER BY d.id LIMIT $1 FOR UPDATE OF d SKIP LOCKED)
+        RETURNING *)
+     SELECT c.*, w.url, w.secret_enc, w.client_id FROM claimed c JOIN webhooks w ON w.id=c.webhook_id ORDER BY c.id`, [limit]);
   for (const d of rows) {
     const body = JSON.stringify(d.payload);
     let status: number | null = null, error: string | null = null;

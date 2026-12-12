@@ -975,3 +975,6 @@ INSERT INTO gsm_meta (key, value, updated_at)
   SELECT 'ext:hosting:' || substr(key, 16), value, updated_at FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%'
   ON CONFLICT (key) DO NOTHING;
 DELETE FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%';
+-- v29: several panel processes can share one database (cloud): mails are claimed with a short lease, so each
+-- one is sent once; periodic jobs, cron runs and webhook deliveries are claimed by their own columns.
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;

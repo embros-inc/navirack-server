@@ -53,6 +53,8 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
+/** Advisory lock key serialising the claim of heavy jobs across panel processes. */
+const HEAVY_LOCK = 7_301_029;
 export const HEAVY = new Set(['backup', 'scan', 'import', 'sync', 'platform-backup', 'wp-update']);
 
 /** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
@@ -84,8 +86,16 @@ export async function workOnce(ctx: Ctx): Promise<number> {
       }
     }
     try {
-      const claimed = await ctx.db.query(
-        `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`, [op.id]);
+      const claim = `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`;
+      // A heavy job is claimed under a lock with the count checked again: when several panel processes share the
+      // database, they never start more heavy jobs together than the setting allows.
+      const claimed = HEAVY.has(op.kind) && res
+        ? await ctx.db.tx(async (q) => {
+          await q.query(`SELECT pg_advisory_xact_lock(${HEAVY_LOCK})`);
+          const n = (await q.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
+          return n >= res.heavyConcurrency ? { rows: [] } : q.query(claim, [op.id]);
+        })
+        : await ctx.db.query(claim, [op.id]);
       if (!claimed.rows.length) continue;
     } catch {
       continue; // unique index: another operation of this environment just started
