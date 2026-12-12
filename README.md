@@ -220,7 +220,7 @@ Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans C
 
 ```bash
 git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
-sudo sh deploy/install.sh --admin-email moi@exemple.ci
+sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090  --acme-email moi@exemple.ci  --install-docker  --security-updates
 #           --no-proxy  (pas de proxy Navirack sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
 #           --engine coolify --coolify-url http://<ip>:8000 --coolify-token <jeton>   (connecteur Coolify optionnel)

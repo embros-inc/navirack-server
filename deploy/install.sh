@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the shared hosting manager (GSM) on any Linux server with Docker, alone or next to Coolify.
 #   curl -fsSL <url>/install.sh | sudo sh
-#   sudo sh install.sh [--domain panel.exemple.ci] [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
+#   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the GSM proxy; defaults to the administrator's e-mail)
 #                      [--no-proxy]   (no GSM proxy on 80/443: sites are not published by GSM)
 #                      [--no-builder] (builds with Docker's builder, without the low-priority builder)
@@ -433,6 +433,16 @@ if [ "$EXISTING" = 1 ]; then
   [ -z "$DNS_IP" ] && DNS_IP=$(sed -n 's/.*"dns_ip": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")
   grep -q '"proxy": *"none"' "$GSM_DATA/install.json" && WITH_PROXY=0
 fi
+# A self-hosted panel is reached through the owner's own domain or subdomain (HTTPS, links in e-mails,
+# agents of secondary servers). GSM_ALLOW_NO_DOMAIN=1 is for test machines only.
+if [ -z "$DOMAIN" ] && [ "${GSM_ALLOW_NO_DOMAIN:-0}" != 1 ]; then
+  die "--domain est obligatoire : indiquez le domaine ou sous-domaine du panneau (ex. --domain panel.exemple.ci), avec un enregistrement DNS A vers ce serveur."
+fi
+case "$DOMAIN" in
+  ''|*[!A-Za-z0-9.-]*|.*|*.|*..*) [ -z "$DOMAIN" ] || die "--domain : nom de domaine invalide ($DOMAIN)" ;;
+  *.*) ;;
+  *) die "--domain : nom de domaine complet attendu (ex. panel.exemple.ci)" ;;
+esac
 # Who publishes the panel's domain and the sites: GSM's proxy, Coolify's (interconnection), or nobody.
 if [ "$ENGINE" = coolify ]; then
   PROXY_MODE=none; [ "$COOLIFY" = 1 ] && PROXY_MODE=coolify        # the Coolify connector: Coolify routes its applications

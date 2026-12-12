@@ -15,6 +15,7 @@ check() { if eval "$2"; then pass=$((pass + 1)); printf '  \033[32m✓\033[0m %s
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 api() { curl -s -b "$J" -c "$J" -H 'content-type: application/json' "$@"; }
 login() { rm -f "$J"; api -X POST "$B/api/auth/login" -d "{\"email\":\"$1\",\"password\":\"$2\"}" | grep -q '"id"'; }
+export GSM_ALLOW_NO_DOMAIN=1  # test machines: no DNS
 install() { sh "$ROOT/deploy/install.sh" --port $PORT --yes "$@" > "$T/install.out" 2>&1; }
 pw_from_output() { sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\).*/\1/p' "$T/install.out"; }
 cleanup() { [ -d "$T" ] && cp "$T"/*.out /tmp/keep/ 2>/dev/null; [ -f "$GSM_HOME/stack.env" ] && gsm uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1; pkill -f "apps/api/dist/server.js" 2>/dev/null; su postgres -s /bin/sh -c "/usr/lib/postgresql/16/bin/pg_ctl -D $GSM_DATA/postgres -m fast stop" >/dev/null 2>&1; rm -rf "$T"; mkdir -p "$T/bin" "$T/final"; }
