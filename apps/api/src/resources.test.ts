@@ -6,6 +6,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { getResources, RESOURCE_DEFAULTS, sanitizeResources } from './lib/resources.js';
 import { schedulerTick } from './services/automation.js';
+import { enqueue, workOnce } from './services/operations.js';
 
 let app: any, ctx: any;
 function actor() {
@@ -68,5 +69,20 @@ describe('resource settings', () => {
     expect(ran).not.toContain('host-sample');
     expect(await schedulerTick(ctx, new Date(t0.getTime() + 11 * 60_000))).toContain('host-sample');
     expect(await schedulerTick(ctx, new Date(t0.getTime() + 31 * 60_000))).toContain('uptime');
+  });
+
+  it('heavy jobs start only within the configured number at once', async () => {
+    const mk = async (name: string) => (await owner.call('POST', '/api/sites', { client_id: (await owner.call('GET', '/api/me')).body.clientId, name, runtime_pack: 'php', mode: 'files' })).body.environment.id;
+    const [e1, e2] = [await mk('Alpha'), await mk('Beta')];
+    await ctx.db.query(`DELETE FROM operations`);
+    const busy = await enqueue(ctx.db, e1, 'backup' as any, {}, 1);
+    await ctx.db.query(`UPDATE operations SET status='running' WHERE id=$1`, [busy.id]);
+    const next = await enqueue(ctx.db, e2, 'backup' as any, {}, 1);
+    await admin.call('PUT', '/api/server/resources', { heavyConcurrency: 1 });
+    await workOnce(ctx);
+    expect((await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [next.id])).rows[0].status).toBe('queued');
+    await admin.call('PUT', '/api/server/resources', { heavyConcurrency: 2 });
+    await workOnce(ctx);
+    expect((await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [next.id])).rows[0].status).not.toBe('queued');
   });
 });

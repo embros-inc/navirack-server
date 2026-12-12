@@ -149,11 +149,16 @@ export async function applyCatalogOverrides(ctx: Ctx) {
 // ===========================================================================
 // Scheduler: periodic jobs, each guarded by its own interval
 // ===========================================================================
+/**
+ * Claims a periodic job in one statement: true for the single caller that moved its last run forward.
+ * Several panel processes can share one database: only one of them runs each job.
+ */
 async function due(q: Queryable, job: string, everyMs: number, now: Date) {
-  const r = (await q.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [job])).rows[0];
-  if (r && now.getTime() - new Date(r.last_run).getTime() < everyMs) return false;
-  await q.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=EXCLUDED.last_run`, [job, now.toISOString()]);
-  return true;
+  const r = await q.query(
+    `INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=EXCLUDED.last_run
+      WHERE scheduler_runs.last_run <= $2::timestamptz - make_interval(secs => $3::double precision / 1000) RETURNING job`,
+    [job, now.toISOString(), everyMs]);
+  return r.rows.length > 0;
 }
 
 export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher; awaitCron?: boolean } = {}) {
