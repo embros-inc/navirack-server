@@ -115,11 +115,17 @@ func openHostTerm(x termArgs) error {
 		shell = "/bin/sh"
 	}
 	cmd := exec.Command(shell, "-l")
-	cmd.Dir = "/root"
-	if _, err := os.Stat(cmd.Dir); err != nil {
+	// The agent runs as root on a server; under another user (tests) the shell starts in that user's home.
+	home, user := "/root", "root"
+	if os.Geteuid() != 0 {
+		home, _ = os.UserHomeDir()
+		user = os.Getenv("USER")
+	}
+	cmd.Dir = home
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() || syscall.Access(home, 1) != nil {
 		cmd.Dir = "/"
 	}
-	cmd.Env = []string{"TERM=xterm-256color", "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=" + shell, "LANG=C.UTF-8",
+	cmd.Env = []string{"TERM=xterm-256color", "HOME=" + home, "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell, "LANG=C.UTF-8",
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
