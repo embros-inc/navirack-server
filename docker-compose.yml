@@ -28,6 +28,8 @@ services:
         condition: service_healthy
     expose:
       - "3001"
+    # On stop (update, restart) the operation in progress gets up to 50 s to finish (GSM_STOP_DRAIN_MS).
+    stop_grace_period: 60s
 
   postgres:
     image: postgres:17-alpine

@@ -28,9 +28,16 @@ import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
 import { registerCerts } from './routes/certs.js';
 import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
+import { fakeAcme } from './lib/acme-fake.js';
 
+const demoCf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
+/** Demo: Let's Encrypt simulated in-process, validating the TXT records written in the simulated Cloudflare zones. */
+function demoAcme(): Ctx['acme'] {
+  const acme = fakeAcme(async (name) => [...demoCf.zones.values()].flatMap((z) => z.records.filter((r) => r.type === 'TXT' && r.name === name).map((r) => r.content)));
+  return { directory: acme.directory, fetch: acme.fetch, waitMs: 0, pollMs: 200 };
+}
 function demoDns(): Ctx['dns'] {
-  const cf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
+  const cf = demoCf;
   return { cloudflare: (t: string) => (t.length >= 20 ? cf : new FakeDns('cloudflare', [], false)), local: new FakeDns('local'), target: process.env.DNS_TARGET ?? '203.0.113.10' };
 }
 import { registerAccess } from './routes/access.js';
@@ -57,10 +64,12 @@ import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
+import { registerServerTerminal } from './routes/server-terminal.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
+import { startCloudLink } from './services/cloud-link.js';
 import type { Ctx } from './app-context.js';
 import { t } from './lib/i18n.js';
 
@@ -81,6 +90,7 @@ export interface BuildOptions {
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   originProbe?: import('./routes/certs.js').OriginProbe;
+  acme?: Ctx['acme'];
   moduleFetch?: typeof fetch;
   dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
@@ -127,6 +137,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     probe: opts.probe,
     httpChecker: opts.httpChecker,
     originProbe: opts.originProbe,
+    acme: opts.acme ?? (process.env.GSM_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
     // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
     dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
@@ -141,6 +152,21 @@ export async function buildApp(opts: BuildOptions = {}) {
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
     logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+  // Browser protections on every answer: no framing by other sites (clickjacking of the panel), no MIME
+  // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
+  // also get a content policy: scripts only from the panel itself.
+  const hsts = cfg.publicUrl.startsWith('https://');
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('referrer-policy', 'same-origin');
+    reply.header('x-frame-options', 'SAMEORIGIN');
+    reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    if (hsts) reply.header('strict-transport-security', 'max-age=31536000');
+    if (String(reply.getHeader('content-type') ?? '').startsWith('text/html')) {
+      reply.header('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
+    }
+    return payload;
+  });
   // Web terminal gateway: the configured ContainerSSH, or the demo gateway for development.
   if (cfg.terminalSshHost) ctx.terminalTarget = { host: cfg.terminalSshHost, port: cfg.terminalSshPort, fingerprint: cfg.terminalHostFingerprint };
   else if (opts.terminalDemo ?? (process.env.NODE_ENV !== 'production' && !process.env.VITEST)) {
@@ -184,6 +210,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
+  registerServerTerminal(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
@@ -222,9 +249,20 @@ if (isMain) {
     throw e;
   });
   const stopWorker = startWorker(ctx);
+  // Navirack Cloud heartbeat, only when the install command linked this panel to a Cloud account.
+  const stopCloudLink = startCloudLink(ctx);
   const port = Number(process.env.PORT ?? 3001);
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
-  const shutdown = async () => { stopWorker(); await app.close(); await ctx.db.close(); process.exit(0); };
+  // On stop (update, restart), let the operation in progress finish within the stop grace period (stack.yml);
+  // whatever is still cut short is closed as interrupted at the next start (recoverInterrupted).
+  const drainMs = Number(process.env.GSM_STOP_DRAIN_MS ?? 50_000);
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return; stopping = true;
+    stopCloudLink();
+    await Promise.race([stopWorker(), new Promise((r) => setTimeout(r, drainMs))]);
+    await app.close(); await ctx.db.close(); process.exit(0);
+  };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }

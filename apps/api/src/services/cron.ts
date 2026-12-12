@@ -61,9 +61,17 @@ export async function runDueJobs(ctx: Ctx, now = new Date(), opts: { await?: boo
   // A run left "running" by a crash is closed once its timeout has long passed.
   await ctx.db.query(`UPDATE cron_runs r SET status='failed', output=COALESCE(output,'') || $2, finished_at=now()
                         FROM cron_jobs j WHERE j.id=r.job_id AND r.status='running' AND r.started_at < $1::timestamptz - make_interval(secs => j.timeout_s + 120)`, [now.toISOString(), t('Interrupted (server restart).')]);
-  const due = (await ctx.db.query(
-    `SELECT j.id FROM cron_jobs j JOIN environments e ON e.id=j.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
+  const candidates = (await ctx.db.query(
+    `SELECT j.id, j.schedule, j.next_run_at FROM cron_jobs j JOIN environments e ON e.id=j.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
       WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;
+  // Each due job is claimed by moving its next run forward only if nobody did it first: when several panel
+  // processes share the database, a job still runs once.
+  const due: { id: number }[] = [];
+  for (const j of candidates) {
+    const won = await ctx.db.query(`UPDATE cron_jobs SET next_run_at=$3 WHERE id=$1 AND next_run_at=$2 RETURNING id`,
+      [j.id, j.next_run_at, nextRun(j.schedule, now).toISOString()]);
+    if (won.rows.length) due.push(j);
+  }
   const runs = due.map((j: { id: number }) => runJob(ctx, j.id, 'schedule', now).catch(() => null));
   if (opts.await) await Promise.all(runs);
   return due.length;

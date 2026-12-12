@@ -3,11 +3,13 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import type { Actor, Ctx } from '../app-context.js';
-import { requireStaff } from '../app-context.js';
+import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
-import { HttpError } from '../lib/core.js';
+import { audit, HttpError } from '../lib/core.js';
+import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources.js';
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
+import { cloudLinkState } from '../services/cloud-link.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -53,6 +55,25 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       ],
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
     };
+  });
+
+  // Resources: how hard the panel works in the background (worker pace, heavy jobs at once, periodic jobs).
+  app.get('/api/server/resources', async (req) => {
+    requireStaff(me(req));
+    return { settings: await getResources(db), defaults: RESOURCE_DEFAULTS };
+  });
+  app.put('/api/server/resources', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const before = await getResources(db);
+    const settings = await saveResources(db, req.body);
+    const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
+    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
+    return { settings, defaults: RESOURCE_DEFAULTS };
+  });
+  // Link to Navirack Cloud (heartbeat state and the last orders received), for the administrators.
+  app.get('/api/server/cloud-link', async (req) => {
+    requireStaff(me(req));
+    return cloudLinkState;
   });
 
   // History of host resources: 24 h in 5-minute steps (from minute samples), 7 or 30 days hourly.

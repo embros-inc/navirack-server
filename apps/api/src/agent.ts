@@ -42,6 +42,8 @@ export interface Agent {
   // the real agent must still resolve them under the volume root and refuse symlinks that escape it.
   fsList(envSlug: string, path: string): Promise<FileEntry[]>;
   fsRead(envSlug: string, path: string): Promise<Buffer>;
+  /** Same bytes as fsRead, streamed: neither the agent nor the panel holds the whole file (downloads up to 10 GB). */
+  fsReadStream(envSlug: string, path: string): Promise<Readable>;
   fsWrite(envSlug: string, path: string, data: Buffer): Promise<void>;
   fsMkdir(envSlug: string, path: string): Promise<void>;
   fsRename(envSlug: string, from: string, to: string): Promise<void>;
@@ -58,6 +60,10 @@ export interface Agent {
   usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
+  /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
+  termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
+  /** Same gzip dump as dumpDatabase, streamed. */
+  dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
   importDatabase(dbName: string, data: Buffer): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
@@ -152,6 +158,7 @@ export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'inva
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
+import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -400,6 +407,30 @@ export class FakeAgent implements Agent {
     const { gzipSync } = await import('node:zlib');
     return gzipSync(this.dumps.get(dbName) ?? Buffer.from(`-- Dump de ${dbName}\nCREATE TABLE wp_options (option_id int);\n`));
   }
+  /** A pretend shell: echoes what is typed, answers "ok" to each line, ends on "exit". */
+  terms = new Map<string, { out: string; closed: boolean }>();
+  termAllowed = true;
+  async termCall(method: string, a: any) {
+    if (method === 'termAllowed') return { allowed: this.termAllowed };
+    if (method === 'termOpen') {
+      if (!this.termAllowed) throw new Error('root terminal switched off on this server');
+      this.terms.set(a.session, { out: 'root@fake:~# ', closed: false }); return null;
+    }
+    const s = this.terms.get(a.session);
+    if (method === 'termClose') { this.terms.delete(a.session); return null; }
+    if (!s) return { output: '', closed: true, code: 0 };
+    if (a.input) {
+      const text = Buffer.from(a.input, 'base64').toString();
+      s.out += text.replace(/\r/g, '\r\n');
+      if (/exit\r/.test(text)) s.closed = true; else if (/\r/.test(text)) s.out += 'ok\r\nroot@fake:~# ';
+    }
+    if (a.writeOnly) return { output: '', closed: false, code: 0 };
+    if (!s.out && !s.closed) await new Promise((r) => setTimeout(r, Math.min(a.waitMs ?? 0, 50)));
+    const output = Buffer.from(s.out).toString('base64'); s.out = '';
+    if (s.closed && !output) this.terms.delete(a.session);
+    return { output, closed: s.closed && !output, code: 0 };
+  }
+  async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
   async importDatabase(dbName: string, data: Buffer) {
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
@@ -518,6 +549,7 @@ export class FakeAgent implements Agent {
     if (n.type !== 'file') throw new Error(t('{p} is a folder', { p }));
     return n.data;
   }
+  async fsReadStream(env: string, p: string) { return Readable.from([await this.fsRead(env, p)]); }
   async fsWrite(env: string, p: string, data: Buffer) { this.vol(env).write(p, data); }
   async fsMkdir(env: string, p: string) {
     const v = this.vol(env);
