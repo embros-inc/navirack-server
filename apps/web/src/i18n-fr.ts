@@ -988,4 +988,13 @@ export const fr: Record<string, string> = {
   "Recording": "Enregistrement",
   "in progress": "en cours",
   "first 4 MB": "4 premiers Mo",
+  "In Full (strict) mode, Cloudflare also encrypts the link to the server and checks its certificate. The panel installs that certificate on the site's server without restarting it: a Cloudflare origin certificate (15 years, trusted by Cloudflare only) or a Let's Encrypt certificate (trusted everywhere, validated through DNS and renewed automatically).": "En mode Full (strict), Cloudflare chiffre aussi la liaison jusqu'au serveur et vérifie son certificat. Le panneau installe ce certificat sur le serveur du site, sans le redémarrer : un certificat d'origine Cloudflare (15 ans, reconnu par Cloudflare seulement) ou un certificat Let's Encrypt (reconnu partout, validé par le DNS et renouvelé automatiquement).",
+  "Let's Encrypt until {value}": "Let's Encrypt jusqu'au {value}",
+  "No certificate on the server": "Pas de certificat sur le serveur",
+  "Certificate": "Certificat",
+  "Cloudflare origin (15 years)": "Origine Cloudflare (15 ans)",
+  "Let's Encrypt (trusted everywhere)": "Let's Encrypt (reconnu partout)",
+  "Go through the Cloudflare proxy": "Passer par le proxy Cloudflare",
+  "Cloudflare origin": "Origine Cloudflare",
+  "Remove this certificate? An origin certificate is also revoked at Cloudflare. If the zone stays in Full (strict), these domains will show error 526 until another valid certificate is in place.": "Retirer ce certificat ? Un certificat d'origine est aussi révoqué chez Cloudflare. Si la zone reste en Full (strict), ces domaines afficheront l'erreur 526 tant qu'un autre certificat valide n'est pas en place.",
 };

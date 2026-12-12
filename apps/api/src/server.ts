@@ -28,9 +28,16 @@ import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
 import { registerCerts } from './routes/certs.js';
 import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
+import { fakeAcme } from './lib/acme-fake.js';
 
+const demoCf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
+/** Demo: Let's Encrypt simulated in-process, validating the TXT records written in the simulated Cloudflare zones. */
+function demoAcme(): Ctx['acme'] {
+  const acme = fakeAcme(async (name) => [...demoCf.zones.values()].flatMap((z) => z.records.filter((r) => r.type === 'TXT' && r.name === name).map((r) => r.content)));
+  return { directory: acme.directory, fetch: acme.fetch, waitMs: 0, pollMs: 200 };
+}
 function demoDns(): Ctx['dns'] {
-  const cf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
+  const cf = demoCf;
   return { cloudflare: (t: string) => (t.length >= 20 ? cf : new FakeDns('cloudflare', [], false)), local: new FakeDns('local'), target: process.env.DNS_TARGET ?? '203.0.113.10' };
 }
 import { registerAccess } from './routes/access.js';
@@ -83,6 +90,7 @@ export interface BuildOptions {
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   originProbe?: import('./routes/certs.js').OriginProbe;
+  acme?: Ctx['acme'];
   moduleFetch?: typeof fetch;
   dns?: Ctx['dns'];
   /** Start the demo SSH gateway when no real one is configured (default: outside production and tests). */
@@ -129,6 +137,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     probe: opts.probe,
     httpChecker: opts.httpChecker,
     originProbe: opts.originProbe,
+    acme: opts.acme ?? (process.env.GSM_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
     // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
     dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
