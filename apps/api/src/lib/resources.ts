@@ -25,6 +25,8 @@ export const resourceSchema = z.object({
   deferWhenBusy: z.boolean().default(true),
   busyCpuPct: int(50, 100, 85),
   busyMemPct: int(50, 100, 92),
+  // Large downloads (files, database exports) running at the same time for one client.
+  transfersPerClient: int(1, 20, 2),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
   uptimeMin: int(1, 60, 5),

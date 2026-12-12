@@ -726,7 +726,10 @@ var fr = {
   "Disk almost full: {site}": "Espace disque presque plein \u2014 {site}",
   "Site unreachable: {domain}": "Site injoignable \u2014 {domain}",
   "Site suspended: {site}": "Site suspendu \u2014 {site}",
-  "API token suspended: {token}": "Jeton d'API suspendu \u2014 {token}"
+  "API token suspended: {token}": "Jeton d'API suspendu \u2014 {token}",
+  "{value} downloads already running for this client: try again when one ends": "{value} t\xE9l\xE9chargements d\xE9j\xE0 en cours pour ce client : r\xE9essayez quand l'un d'eux sera fini",
+  "Unknown or expired stream": "Transfert inconnu ou expir\xE9",
+  "stream refused": "transfert refus\xE9"
 };
 
 // apps/api/src/lib/i18n.ts

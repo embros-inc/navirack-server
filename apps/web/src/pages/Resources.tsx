@@ -17,6 +17,7 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
     { key: 'heavyConcurrency', label: t('At the same time'), hint: t('Raise it on a server with many processors.'), unit: '', min: 1, max: 16 },
     { key: 'busyCpuPct', label: t('Busy above (processor)'), hint: t('Automatic heavy jobs wait while the server is above this load.'), unit: '%', min: 50, max: 100 },
     { key: 'busyMemPct', label: t('Busy above (memory)'), hint: t('Same rule for the memory in use.'), unit: '%', min: 50, max: 100 },
+    { key: 'transfersPerClient', label: t('Downloads per client'), hint: t('Large file downloads and database exports running at the same time for one client.'), unit: '', min: 1, max: 20 },
   ] },
   { title: t('Periodic jobs'), intro: t('Each measurement and check costs a little processor and network on every run.'), fields: [
     { key: 'hostSampleMin', label: t('Server measurement'), hint: t('Processor, memory, disk and SSH access.'), unit: 'min', min: 1, max: 60 },

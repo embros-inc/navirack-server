@@ -113,14 +113,13 @@ func (a *Agent) handler() http.Handler {
 	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, reply{OK: true, Result: map[string]string{"version": version}})
 	})
-	mux.HandleFunc("/v1/call", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, 405, reply{Error: "POST only"})
-			return
+	mux.HandleFunc("/v1/stream", func(w http.ResponseWriter, r *http.Request) {
+		if a.authorized(w, r) {
+			a.serveStream(w, r)
 		}
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(a.cfg.Token)) != 1 {
-			writeJSON(w, 401, reply{Error: "invalid token"})
+	})
+	mux.HandleFunc("/v1/call", func(w http.ResponseWriter, r *http.Request) {
+		if !a.authorized(w, r) {
 			return
 		}
 		var c call
@@ -138,6 +137,20 @@ func (a *Agent) handler() http.Handler {
 		writeJSON(w, 200, reply{OK: true, Result: res})
 	})
 	return mux
+}
+
+// authorized checks the method and the agent token, and answers the error itself.
+func (a *Agent) authorized(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, reply{Error: "POST only"})
+		return false
+	}
+	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(got), []byte(a.cfg.Token)) != 1 {
+		writeJSON(w, 401, reply{Error: "invalid token"})
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

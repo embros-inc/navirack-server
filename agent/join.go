@@ -84,6 +84,20 @@ func (j *joiner) run1(c joinCall) {
 	r := joinResult{ID: c.ID}
 	if panelOnly[c.Method] {
 		r.Error = "not available on a secondary server"
+	} else if c.Method == "stream" {
+		// The bytes go to their own URL; the result only says whether they were sent.
+		var s struct {
+			Ticket string          `json:"ticket"`
+			Method string          `json:"method"`
+			Args   json.RawMessage `json:"args"`
+		}
+		if err := json.Unmarshal(c.Args, &s); err != nil {
+			r.Error = "invalid stream arguments"
+		} else if err := j.streamTo(s.Ticket, s.Method, s.Args); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.OK, r.Result = true, map[string]bool{"sent": true}
+		}
 	} else if res, err := j.a.dispatch(c.Method, c.Args); err != nil {
 		r.Error = err.Error()
 	} else {
@@ -103,7 +117,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 	var resp struct {
 		Calls []joinCall `json:"calls"`
 	}
-	if err := j.post("/api/agent/poll", map[string]string{"version": version}, &resp); err != nil {
+	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream"}}, &resp); err != nil {
 		return 0, err
 	}
 	for _, c := range resp.Calls {

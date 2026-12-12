@@ -1,4 +1,6 @@
 /** Database export (gzip dump download) and import (safety backup first, automatic restore on failure). */
+import type { Readable } from 'node:stream';
+import { takeTransferSlot } from '../lib/transfers.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -31,8 +33,11 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'database');
     const name = await dbOf(env.id);
-    const dump = await ctx.agent.dumpDatabase(name);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.exported', details: { bytes: dump.length } });
+    const release = await takeTransferSlot(db, env.client_id);
+    let dump: Readable;
+    try { dump = await ctx.agent.dumpDatabaseStream(name); } catch (e) { release(); throw new HttpError(422, (e as Error).message); }
+    release(dump);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.exported', details: { streamed: true } });
     const file = `${env.slug}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.sql.gz`;
     return reply.header('content-type', 'application/gzip').header('content-disposition', `attachment; filename="${file}"`).header('cache-control', 'no-store').send(dump);
   });
