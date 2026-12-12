@@ -744,7 +744,21 @@ var fr = {
   "The root terminal is switched off on this server by its owner": "Le terminal root est d\xE9sactiv\xE9 sur ce serveur par son propri\xE9taire",
   "Recording": "Enregistrement",
   "refused by the server": "refus\xE9 par le serveur",
-  "Reserved for the platform owner": "R\xE9serv\xE9 au propri\xE9taire de la plateforme"
+  "Reserved for the platform owner": "R\xE9serv\xE9 au propri\xE9taire de la plateforme",
+  "Let's Encrypt certificate issued for {names} (DNS validation), valid until {value}, renewed automatically": "Certificat Let's Encrypt \xE9mis pour {names} (validation DNS), valable jusqu'au {value}, renouvel\xE9 automatiquement",
+  "{value} \u2192 {target}, direct (outside the proxy)": "{value} \u2192 {target}, en direct (hors proxy)",
+  "none of this site's domains is left in this certificate": "plus aucun domaine de ce site dans ce certificat",
+  "ACME: directory unreachable (HTTP {value})": "ACME : annuaire inaccessible (HTTP {value})",
+  "ACME: no nonce": "ACME : pas de nonce",
+  "ACME: account without an id": "ACME : compte sans identifiant",
+  "refused": "refus\xE9",
+  "Let's Encrypt: {what} refused: {why}": "Let's Encrypt : {what} refus\xE9(e) : {why}",
+  "Let's Encrypt: {what} took too long": "Let's Encrypt : {what} trop longue",
+  "Let's Encrypt: no DNS validation for {value}": "Let's Encrypt : pas de validation DNS pour {value}",
+  "Let's Encrypt: unreadable certificate": "Let's Encrypt : certificat illisible",
+  "DNS validation": "validation DNS",
+  "order": "commande",
+  "issuance": "\xE9mission"
 };
 
 // apps/api/src/lib/i18n.ts

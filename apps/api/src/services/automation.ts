@@ -241,6 +241,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkCertificates, defaultHttpChecker } = await import('./httpcheck.js');
     await checkCertificates(ctx, ctx.httpChecker ?? defaultHttpChecker, now);
   }
+  // Let's Encrypt certificates of the sites (DNS-01): renewed 30 days before expiry, checked twice a day.
+  if (await due(ctx.db, 'cert-renew', 12 * 3600_000, now)) {
+    ran.push('cert-renew');
+    const { renewLetsEncrypt } = await import('../routes/certs.js');
+    await renewLetsEncrypt(ctx, now);
+  }
   // Server monitoring: host sample and SSH events every minute, hourly rollup, daily compressed archives.
   if (await due(ctx.db, 'host-sample', res.hostSampleMin * min, now)) {
     ran.push('host-sample');

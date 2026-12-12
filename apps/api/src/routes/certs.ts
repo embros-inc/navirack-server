@@ -22,6 +22,8 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
 import { certInfo, csr, newKey } from '../lib/x509.js';
+import { AcmeClient, LETSENCRYPT } from '../lib/acme.js';
+import type { KeyObject } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
 import { t } from '../lib/i18n.js';
 
@@ -48,6 +50,58 @@ export async function serverTarget(db: Queryable, envId: number, fallback: strin
   const s = (await db.query(`SELECT s.public_ip, s.is_local, s.agent_ip FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.id=$1`, [envId])).rows[0];
   if (!s) return fallback;
   return s.public_ip ?? (s.is_local ? fallback : s.agent_ip ?? null);
+}
+
+/**
+ * Let's Encrypt over DNS-01 in a zone the panel manages: TXT _acme-challenge.<name> written with the zone's
+ * provider (the client's Cloudflare token), removed afterwards. One ACME account per directory, its key
+ * encrypted with the panel's key.
+ */
+export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: DnsZone, names: string[], key: KeyObject): Promise<string> {
+  const directory = ctx.acme?.directory ?? process.env.ACME_DIRECTORY ?? LETSENCRYPT;
+  const row = (await ctx.db.query(`SELECT * FROM acme_accounts WHERE directory=$1`, [directory])).rows[0];
+  const keyPem = row ? decryptSecret(ctx.cfg.appKey, row.key_enc) : AcmeClient.newAccountKey();
+  const client = new AcmeClient({ directory, email: ctx.acme?.email ?? process.env.ACME_EMAIL ?? null, fetch: ctx.acme?.fetch, waitMs: ctx.acme?.waitMs, pollMs: ctx.acme?.pollMs },
+    { keyPem, kid: row?.kid ?? null });
+  const account = await client.register();
+  if (!row) await ctx.db.query(`INSERT INTO acme_accounts (directory, key_enc, kid) VALUES ($1,$2,$3) ON CONFLICT (directory) DO NOTHING`, [directory, encryptSecret(ctx.cfg.appKey, keyPem), account.kid]);
+  return client.issue(names, key, {
+    add: async (d, value) => (await provider.createRecord(zone, { type: 'TXT', name: `_acme-challenge.${d}`, content: value, ttl: 60, priority: null, proxied: null })).id,
+    remove: async (_d, ref) => { await provider.deleteRecord(zone, ref); },
+  });
+}
+
+/**
+ * Renews the Let's Encrypt certificates expiring within 30 days (daily job), and installs them on the sites'
+ * servers. A failure is logged and retried the next day; the current certificate keeps serving meanwhile.
+ */
+export async function renewLetsEncrypt(ctx: Ctx, now = new Date()) {
+  const rows = (await ctx.db.query(`SELECT c.*, z.provider_ref, z.name AS zone_name, a.credentials_enc, e.slug, e.domains AS env_domains, s.client_id
+                                      FROM environment_certs c JOIN dns_zones z ON z.id=c.zone_id JOIN dns_accounts a ON a.id=z.account_id
+                                      JOIN environments e ON e.id=c.environment_id JOIN sites s ON s.id=e.site_id
+                                     WHERE c.kind='letsencrypt' AND c.not_after < $1::timestamptz + interval '30 days'`, [now.toISOString()])).rows;
+  const out = { renewed: 0, failed: 0 };
+  for (const r of rows) {
+    const names = (r.domains as string[]).filter((d) => (r.env_domains as string[]).includes(d));
+    try {
+      if (!names.length) throw new Error(t('none of this site\'s domains is left in this certificate'));
+      const provider = ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, r.credentials_enc));
+      const k = newKey();
+      const chain = await issueLetsEncrypt(ctx, provider, { ref: r.provider_ref, name: r.zone_name, status: 'active', nameServers: [] }, names, k.key);
+      const info = certInfo(chain);
+      await ctx.db.query(`UPDATE environment_certs SET domains=$2, cert_pem=$3, key_enc=$4, fingerprint=$5, not_after=$6 WHERE id=$1`,
+        [r.id, JSON.stringify(names), chain, encryptSecret(ctx.cfg.appKey, k.pem), info.fingerprint, info.notAfter]);
+      const all = (await ctx.db.query(`SELECT * FROM environment_certs WHERE environment_id=$1 ORDER BY id`, [r.environment_id])).rows;
+      await ctx.agent.engineCert(r.slug, all.map((c: any) => ({ cert: c.cert_pem, key: decryptSecret(ctx.cfg.appKey, c.key_enc), domains: (c.domains as string[]).filter((d) => (r.env_domains as string[]).includes(d)) }))
+        .filter((c) => c.domains.length));
+      await audit(ctx.db, { actorId: null, clientId: r.client_id, environmentId: r.environment_id, action: 'certificate.renewed', details: { domains: names, until: info.notAfter } });
+      out.renewed++;
+    } catch (e) {
+      await audit(ctx.db, { actorId: null, clientId: r.client_id, environmentId: r.environment_id, action: 'certificate.renew_failed', details: { domains: r.domains, error: (e as Error).message } });
+      out.failed++;
+    }
+  }
+  return out;
 }
 
 const inZone = (d: string, zone: string) => d === zone || d.endsWith(`.${zone}`);
@@ -121,19 +175,25 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
           const c = certFor(d);
           return { domain: d, records: recs.map((r) => ({ type: r.type, content: r.content, proxied: !!r.proxied })),
             pointed: recs.length > 0 && recs.every((r) => r.type === 'A' && r.content === target), proxied: recs.length > 0 && recs.every((r) => r.proxied),
-            cert: c ? { id: c.id, not_after: c.not_after, installed: installed ? installed.some((i) => i.fingerprint === c.fingerprint) : null } : null };
+            cert: c ? { id: c.id, kind: c.kind, not_after: c.not_after, installed: installed ? installed.some((i) => i.fingerprint === c.fingerprint) : null } : null };
         }) });
     }
     const inZones = new Set(zones.flatMap((z) => z.names));
     return { supported: !!ctx.orch.updateRoutes, target, zones: zoneOut, outside: domains.filter((d) => !inZones.has(d)),
-      certs: certs.map((c: any) => ({ id: c.id, zone_id: c.zone_id, domains: c.domains, not_after: c.not_after, created_at: c.created_at })) };
+      certs: certs.map((c: any) => ({ id: c.id, kind: c.kind, zone_id: c.zone_id, domains: c.domains, not_after: c.not_after, created_at: c.created_at })) };
   });
 
   // ---------------------------------------------------------------- one click: Full (strict)
   app.post('/api/environments/:id/cloudflare/strict', async (req) => {
     const a = me(req);
     const env = await load(a, id.parse((req.params as any).id));
-    const b = z.object({ zone_id: z.number().int(), confirm_zone: z.boolean().default(false) }).parse(req.body);
+    const b = z.object({ zone_id: z.number().int(), confirm_zone: z.boolean().default(false),
+      // origin: Cloudflare Origin CA, trusted by Cloudflare only (15 years); letsencrypt: trusted everywhere, DNS-01, renewed by the panel.
+      kind: z.enum(['origin', 'letsencrypt']).default('origin'),
+      // Let's Encrypt only: a name may stay outside Cloudflare's proxy (its certificate is trusted by browsers too).
+      proxied: z.boolean().default(true) }).parse(req.body);
+    const kind = b.kind === 'origin' ? 'cloudflare_origin' : 'letsencrypt';
+    const proxied = b.kind === 'origin' ? true : b.proxied;
     if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the GSM proxy'));
     const target = await serverTarget(db, env.id, ctx.dns.target);
     if (!target) throw new HttpError(503, t('Public address of this site\'s server unknown: fill it in under Servers'));
@@ -151,9 +211,22 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
 
     // 1. Certificate: reuse the zone's when it still covers every name, otherwise a new one.
     const current = (await certsOf(env.id)).filter((c: any) => c.zone_id === zn.row.id);
-    let cert = current.find((c: any) => names.every((d) => (c.domains as string[]).includes(d)) && new Date(c.not_after).getTime() > Date.now() + 30 * 86400_000);
+    let cert = current.find((c: any) => c.kind === kind && names.every((d) => (c.domains as string[]).includes(d)) && new Date(c.not_after).getTime() > Date.now() + 30 * 86400_000);
     if (cert) steps.push({ step: 'certificate', ok: true, detail: t('Existing certificate (until {value})', { value: new Date(cert.not_after).toLocaleDateString('fr-FR') }) });
-    else {
+    else if (kind === 'letsencrypt') {
+      const k = newKey();
+      let chain: string;
+      try { chain = await issueLetsEncrypt(ctx, provider, zone, names, k.key); } catch (e) {
+        steps.push({ step: 'certificate', ok: false, detail: (e as Error).message });
+        await log(a, env, 'cloudflare.strict_failed', { zone: zn.row.name, step: 'certificate', kind });
+        return { status: 'failed', steps };
+      }
+      const info = certInfo(chain);
+      cert = (await db.query(`INSERT INTO environment_certs (environment_id, zone_id, kind, domains, cert_pem, key_enc, fingerprint, not_after, created_by)
+                              VALUES ($1,$2,'letsencrypt',$3,$4,$5,$6,$7,$8) RETURNING *`,
+        [env.id, zn.row.id, JSON.stringify(names), chain, encryptSecret(ctx.cfg.appKey, k.pem), info.fingerprint, info.notAfter, a.id])).rows[0];
+      steps.push({ step: 'certificate', ok: true, detail: t('Let\'s Encrypt certificate issued for {names} (DNS validation), valid until {value}, renewed automatically', { names: names.join(', '), value: info.notAfter.toLocaleDateString('fr-FR') }) });
+    } else {
       if (!provider.createOriginCert) throw new HttpError(422, t('This provider does not issue origin certificates'));
       const k = newKey();
       const oc = await wrap(() => provider.createOriginCert!(names, csr(k.key, names), ORIGIN_CERT_DAYS));
@@ -179,11 +252,11 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     // 3. DNS: each name → the server, through Cloudflare's proxy (A/AAAA/CNAME of those names replaced).
     for (const n of names) {
       const cur = records.filter((r) => r.name === n && WEB.includes(r.type));
-      if (cur.length === 1 && cur[0].type === 'A' && cur[0].content === target && cur[0].proxied) continue;
+      if (cur.length === 1 && cur[0].type === 'A' && cur[0].content === target && !!cur[0].proxied === proxied) continue;
       for (const r of cur) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: target, ttl: 1, priority: null, proxied: true }));
+      await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }));
     }
-    steps.push({ step: 'dns', ok: true, detail: t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) });
+    steps.push({ step: 'dns', ok: true, detail: proxied ? t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) : t('{value} → {target}, direct (outside the proxy)', { value: names.join(', '), target }) });
 
     // 4. The server answers each name with that certificate.
     const sim = ctx.agent.name === 'fake' && !ctx.originProbe;
@@ -203,7 +276,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     // 5. Zone in Full (strict).
     await wrap(() => provider.setSetting!(zone, 'ssl', 'strict'));
     steps.push({ step: 'strict', ok: true, detail: `Zone ${zn.row.name} en « Full (strict) »` });
-    await log(a, env, 'cloudflare.strict_enabled', { zone: zn.row.name, names, others });
+    await log(a, env, 'cloudflare.strict_enabled', { zone: zn.row.name, names, others, kind, proxied });
     return { status: 'ok', steps };
   });
 

@@ -7,6 +7,8 @@ import { LogMailer } from './services/mail.js';
 import { FakeDns, isCloudflareIp } from './lib/dns.js';
 import { certInfo, csr, newKey, spkiFromCsr, issue } from './lib/x509.js';
 import { X509Certificate } from 'node:crypto';
+import { fakeAcme } from './lib/acme-fake.js';
+import { renewLetsEncrypt } from './routes/certs.js';
 
 /** Native engine with GSM's proxy: live routes, hence own certificates. */
 class RoutingOrchestrator extends FakeOrchestrator { async updateRoutes() { return true; } }
@@ -14,6 +16,7 @@ class RoutingOrchestrator extends FakeOrchestrator { async updateRoutes() { retu
 let app: any, ctx: any, envId = 0, clientId = 0, zoneId = 0, otherZoneId = 0;
 const cf = new FakeDns('cloudflare', ['kouadio.ci', 'autre.ci']);
 const agent = new FakeAgent();
+const acme = fakeAcme(async (name) => [...cf.zones.values()].flatMap((z) => z.records.filter((r) => r.type === 'TXT' && r.name === name).map((r) => r.content)));
 function actor() {
   let cookie = '';
   const call = async (method: string, url: string, payload?: unknown) => {
@@ -29,6 +32,7 @@ const GOOD = 'cf-token-de-test-suffisamment-long';
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new RoutingOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0,
+    acme: { directory: acme.directory, fetch: acme.fetch, waitMs: 0, pollMs: 0 },
     dns: { cloudflare: (t: string) => (t === GOOD ? cf : new FakeDns('cloudflare', [], false)), local: null, target: '203.0.113.10' } }));
   await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
   await admin.login('admin@gsm.test', 'admin-password-123');
@@ -131,5 +135,35 @@ describe('Cloudflare Full (strict)', () => {
     expect([...cf.originCerts.values()].filter((c) => c.revoked)).toHaveLength(1);
     const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
     expect(agent.certs.get(slug)?.some((c) => c.domains.includes('kouadio.ci'))).toBeFalsy();
+  });
+});
+
+describe('Let\'s Encrypt par DNS-01', () => {
+  it('certificat reconnu partout, validé par TXT (retiré ensuite), nom laissé hors proxy, zone en strict', async () => {
+    const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: otherZoneId, kind: 'letsencrypt', proxied: false });
+    expect(r.body.status).toBe('ok');
+    expect(r.body.steps[0].detail).toContain('Let\'s Encrypt');
+    expect(acme.stats.validated).toContain('shop.autre.ci');
+    const z = cf.zones.get('z-autre.ci')!;
+    expect(z.records.filter((x) => x.type === 'TXT')).toEqual([]);
+    expect(z.records.filter((x) => x.name === 'shop.autre.ci')).toEqual([expect.objectContaining({ type: 'A', content: '203.0.113.10', proxied: false })]);
+    expect(z.settings.ssl).toBe('strict');
+    const row = (await ctx.db.query(`SELECT * FROM environment_certs WHERE zone_id=$1`, [otherZoneId])).rows;
+    expect(row).toHaveLength(1); // replaces the Origin CA certificate of that zone
+    expect(row[0].kind).toBe('letsencrypt');
+    expect(new X509Certificate(row[0].cert_pem).issuer).toContain('Let\'s Encrypt');
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM acme_accounts`)).rows[0].n).toBe(1);
+  });
+
+  it('renouvellement automatique 30 jours avant l\'expiration, réinstallé sur le serveur', async () => {
+    const before = (await ctx.db.query(`SELECT * FROM environment_certs WHERE kind='letsencrypt'`)).rows[0];
+    expect(await renewLetsEncrypt(ctx, new Date())).toEqual({ renewed: 0, failed: 0 }); // 90 days left
+    const later = new Date(Date.now() + 70 * 86400_000);
+    expect(await renewLetsEncrypt(ctx, later)).toEqual({ renewed: 1, failed: 0 });
+    const after = (await ctx.db.query(`SELECT * FROM environment_certs WHERE id=$1`, [before.id])).rows[0];
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
+    expect(agent.certs.get(slug)?.some((c) => c.fingerprint === after.fingerprint)).toBe(true);
+    expect(acme.stats.orders).toBe(2); // one account, two orders
   });
 });
