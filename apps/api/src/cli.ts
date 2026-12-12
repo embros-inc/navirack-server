@@ -9,7 +9,7 @@
 import type { Db } from './db/index.js';
 import { t } from './lib/i18n.js';
 
-export async function platformBackup(db: Db, note = 'Commande gsm backup --all') {
+export async function platformBackup(db: Db, note = 'Commande navirack backup --all') {
   if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new Error(t('a platform backup is already running'));
   const target = (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
   const p = (await db.query(`INSERT INTO platform_backups (note, target_id) VALUES ($1,$2) RETURNING id`, [note, target])).rows[0];

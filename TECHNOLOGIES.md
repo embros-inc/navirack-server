@@ -10,7 +10,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | Technologie | Version | Rôle |
 |---|---|---|
 | TypeScript | 7 | API et interface |
-| Go | 1.22+ (bibliothèque standard seulement) | Agent serveur `gsm-agent` sur l'hôte |
+| Go | 1.22+ (bibliothèque standard seulement) | Agent serveur `navirack-agent` sur l'hôte |
 | Node.js | ≥ 22 (image : 24, bookworm-slim) | Exécution de l'API et des commandes de maintenance |
 | npm (workspaces) | — | Dépendances : `apps/api`, `apps/web`, un seul fichier de verrouillage |
 | Shell POSIX (`sh`) | — | Installeur `deploy/install.sh`, commande `gsm` |
@@ -122,8 +122,8 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 Le fichier `.github/dependabot.yml` règle les mises à jour de version. Les **alertes** et les **mises à jour de sécurité** s'activent sur le dépôt lui-même. Il faut être administrateur du dépôt, et les alertes doivent être actives avant les mises à jour de sécurité :
 
 ```sh
-gh api -X PUT repos/<propriétaire>/gsm-server/vulnerability-alerts
-gh api -X PUT repos/<propriétaire>/gsm-server/automated-security-fixes
+gh api -X PUT repos/<propriétaire>/navirack-server/vulnerability-alerts
+gh api -X PUT repos/<propriétaire>/navirack-server/automated-security-fixes
 ```
 
 Ensuite, rendez obligatoire la vérification « Block major updates » sur la branche `main`. Une montée majeure proposée par Dependabot ne peut alors être fusionnée qu'à la main, après les tests complets : `npm test`, `e2e/run-all.sh` et `e2e/install/test-install.sh`.

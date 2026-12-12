@@ -1,4 +1,6 @@
-# Stack installed by deploy/install.sh into /opt/gsm (programs) with data in GSM_DATA (default /var/lib/gsm).
+# Stack installed by deploy/install.sh into /opt/navirack (programs) with data in GSM_DATA (default /var/lib/navirack,
+# /var/lib/gsm on installations made before the rename). The project keeps its former name "gsm": containers,
+# network and volumes of existing installations stay as they are.
 # Separate project name, network and ports: it does not touch Coolify (ports 80/443/8000, network "coolify").
 name: gsm
 services:
@@ -11,8 +13,9 @@ services:
     environment:
       DATABASE_URL: postgres://gsm:${POSTGRES_PASSWORD}@postgres:5432/gsm
       GSM_VERSION: ${GSM_VERSION}
+      GSM_DATA: ${GSM_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
     volumes:
-      - /run/gsm:/run/gsm          # socket of the host agent (gsm-agent), nothing else from the host
+      - /run/gsm:/run/gsm          # socket of the host agent (navirack-agent), nothing else from the host
     ports:
       - "${GSM_BIND}:${GSM_PORT}:3001"
     depends_on:

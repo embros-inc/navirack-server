@@ -214,7 +214,7 @@ export function WebRulesSection({ envId }: { envId: number }) {
           </select>
           <p className="mt-1 text-xs text-stone-500">{q.data.waf?.available
             ? t('Blocks known attacks (published flaws, injections) in the proxy before they reach the site, with no extra process. If the firewall does not answer, the site stays reachable.')
-            : t('Not installed on this server yet (host\'s “gsm waf-setup” command): the setting will apply as soon as it is installed.')}</p>
+            : t('Not installed on this server yet (host\'s “navirack waf-setup” command): the setting will apply as soon as it is installed.')}</p>
         </div>
         <div>
           <div className="label">{t('Page redirects')}</div>

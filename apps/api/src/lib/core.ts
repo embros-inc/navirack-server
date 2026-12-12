@@ -26,7 +26,7 @@ export interface Config {
   authPassword: boolean;
   /** cloud: GSM operates the hosting itself (compliance always on); self-hosted: the server owner decides. */
   edition: 'self-hosted' | 'cloud';
-  /** GSM_WAF=on once "gsm waf-setup" has installed the shared firewall middleware in the proxy. */
+  /** GSM_WAF=on once "navirack waf-setup" has installed the shared firewall middleware in the proxy. */
   wafAvailable: boolean;
   anthropicApiKey?: string;  // optional: enables the "Explain this error" assistant
   aiModel: string;

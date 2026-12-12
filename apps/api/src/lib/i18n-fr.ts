@@ -1,6 +1,6 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
-  "  gsm restore-platform --kit <this file>           (panel database + every site, last platform backup)": "  gsm restore-platform --kit <ce fichier>          (base du panneau + tous les sites, dernière sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, dernière sauvegarde globale)",
   "  restic snapshots --tag gsm                       (site backups)": "  restic snapshots --tag gsm                       (sauvegardes des sites)",
   "  restic snapshots --tag gsm-panel                 (panel database backups)": "  restic snapshots --tag gsm-panel                 (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de définition du mot de passe — à brancher)",
@@ -211,7 +211,7 @@ export const fr: Record<string, string> = {
   "Git repository required in Git mode": "Dépôt Git requis en mode Git",
   "GSM hosting panel. Start with list_sites.": "Panneau d'hébergement GSM. Commencez par list_sites. ",
   "GSM proxy (gsm-proxy) {value}": "proxy GSM (gsm-proxy) {value}",
-  "GSM: backup recovery kit": "GSM — kit de reprise des sauvegardes",
+  "Navirack: backup recovery kit": "Navirack — kit de reprise des sauvegardes",
   "Hashed passwords": "Mots de passe hachés",
   "Health check": "Contrôle de santé",
   "health check failed: back to the previous state": "contrôle de santé échoué : retour à l'état précédent",
@@ -406,7 +406,7 @@ export const fr: Record<string, string> = {
   "Not possible while signed in “as” someone else": "Impossible pendant une connexion « en tant que »",
   "Not signed in": "Non connecté",
   "Nothing to decide for this platform restore": "Rien à décider pour cette restauration globale",
-  "On a new server: install GSM, then": "Sur un nouveau serveur : installez GSM, puis",
+  "On a new server: install Navirack, then": "Sur un nouveau serveur : installez Navirack, puis",
   "On day {dom} of each month at {value} (UTC)": "Le {dom} de chaque mois à {value} (UTC)",
   "Only a successful deploy can be used for a rollback": "Seul un déploiement réussi peut servir de retour arrière",
   "only https:// addresses are accepted": "seules les adresses https:// sont acceptées",
