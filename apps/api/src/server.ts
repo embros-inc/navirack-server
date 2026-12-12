@@ -62,6 +62,7 @@ import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
 import { startWorker } from './services/operations.js';
+import { startCloudLink } from './services/cloud-link.js';
 import type { Ctx } from './app-context.js';
 import { t } from './lib/i18n.js';
 
@@ -224,6 +225,8 @@ if (isMain) {
     throw e;
   });
   const stopWorker = startWorker(ctx);
+  // Navirack Cloud heartbeat, only when the install command linked this panel to a Cloud account.
+  const stopCloudLink = startCloudLink(ctx);
   const port = Number(process.env.PORT ?? 3001);
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
   // On stop (update, restart), let the operation in progress finish within the stop grace period (stack.yml);
@@ -232,6 +235,7 @@ if (isMain) {
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return; stopping = true;
+    stopCloudLink();
     await Promise.race([stopWorker(), new Promise((r) => setTimeout(r, drainMs))]);
     await app.close(); await ctx.db.close(); process.exit(0);
   };
