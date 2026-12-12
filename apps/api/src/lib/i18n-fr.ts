@@ -737,4 +737,10 @@ export const fr: Record<string, string> = {
   "Installation finished.": "Installation terminée.",
   "Installation failed (exit code {value}).": "Échec de l'installation (code de sortie {value}).",
   "SSH connection failed: {value}": "Connexion SSH impossible : {value}",
+  "This server's agent is not connected": "L'agent de ce serveur n'est pas connecté",
+  "{value} root terminals open at most: close one first": "{value} terminaux root ouverts au plus : fermez-en un d'abord",
+  "The root terminal is switched off on this server by its owner": "Le terminal root est désactivé sur ce serveur par son propriétaire",
+  "Recording": "Enregistrement",
+  "refused by the server": "refusé par le serveur",
+  "Reserved for the platform owner": "Réservé au propriétaire de la plateforme",
 };
