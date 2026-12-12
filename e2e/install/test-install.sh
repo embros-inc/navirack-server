@@ -91,6 +91,7 @@ GSM_JOIN_TOKEN=bad sh "$ROOT/deploy/install.sh" --join "$B" > $T/join-bad.out 2>
 check "jeton invalide : refus clair" "[ $rc != 0 ] && grep -q 'jeton absent' $T/join-bad.out"
 GSM_DATA=$T/sec GSM_AGENT_BIN=$T/sec-bin/gsm-agent GSM_SYSTEMD_DIR=$T/sec-systemd GSM_JOIN_TOKEN="$STOK" sh "$ROOT/deploy/install.sh" --join "$B" --no-mariadb > $T/join.out 2>&1; rc=$?
 check "agent téléchargé depuis le panneau avec le jeton du serveur, réglages privés (600), jeton absent de la ligne de commande" "[ $rc = 0 ] && [ -x $T/sec-bin/gsm-agent ] && [ \"\$(stat -c %a $T/sec/agent.env)\" = 600 ] && grep -q '^AGENT_PANEL_TOKEN=$STOK' $T/sec/agent.env && grep -q 'AGENT_PANEL_URL=$B' $T/sec/agent.env && ! grep -q '$STOK' $T/sec-systemd/gsm-agent.service"
+check "clé du panneau épinglée : l'agent n'exécute que les ordres signés" "grep -q '^AGENT_PANEL_KEY=[A-Za-z0-9_-]\\{43\\}$' $T/sec/agent.env"
 check "serveur secondaire décrit, sans panneau ni base locale" "grep -q '\"role\": \"secondary\"' $T/sec/install.json && [ ! -f $T/sec/stack.env ]"
 
 check "journal du serveur : reprise schéma 3 → $SCHEMA" "grep -q 'Reprise des données existantes : schéma 3 → $SCHEMA' $FAKE_STATE/gsm.log"

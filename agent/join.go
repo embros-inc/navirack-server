@@ -6,6 +6,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +43,63 @@ type joiner struct {
 	token  string
 	client *http.Client
 	slots  chan struct{}
+	key    ed25519.PublicKey // when set, only calls signed by the panel run
+	seen   map[string]time.Time
+}
+
+// Signed batches older (or further in the future) than this are refused; call ids seen within it never run twice.
+const signedWindow = 5 * time.Minute
+
+// pin sets the panel's public key (base64url, 32 bytes); empty keeps unsigned calls (older installs).
+func (j *joiner) pin(b64 string) error {
+	if b64 == "" {
+		return nil
+	}
+	k, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(b64, "="))
+	if err != nil || len(k) != ed25519.PublicKeySize {
+		return errors.New("AGENT_PANEL_KEY is not a valid panel key")
+	}
+	j.key = ed25519.PublicKey(k)
+	return nil
+}
+
+// verified returns the calls of a signed batch, or an error when anything is off.
+func (j *joiner) verified(signed, sig string) ([]joinCall, error) {
+	s, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(sig, "="))
+	if err != nil || !ed25519.Verify(j.key, []byte(signed), s) {
+		return nil, errors.New("calls not signed by the panel: refused")
+	}
+	var env struct {
+		To    string     `json:"to"`
+		At    int64      `json:"at"`
+		Calls []joinCall `json:"calls"`
+	}
+	if err := json.Unmarshal([]byte(signed), &env); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(j.token))
+	if env.To != hex.EncodeToString(sum[:]) {
+		return nil, errors.New("signed calls meant for another server: refused")
+	}
+	if d := time.Since(time.UnixMilli(env.At)); d > signedWindow || d < -signedWindow {
+		return nil, errors.New("signed calls too old or from the future (check the clock): refused")
+	}
+	now := time.Now()
+	for id, at := range j.seen {
+		if now.Sub(at) > 2*signedWindow {
+			delete(j.seen, id)
+		}
+	}
+	out := env.Calls[:0]
+	for _, c := range env.Calls {
+		if _, dup := j.seen[c.ID]; dup {
+			log.Printf("call %s already received: replay ignored", c.ID)
+			continue
+		}
+		j.seen[c.ID] = now
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func newJoiner(a *Agent, panel, token string) (*joiner, error) {
@@ -48,7 +109,7 @@ func newJoiner(a *Agent, panel, token string) (*joiner, error) {
 	if len(token) < 24 {
 		return nil, errors.New("AGENT_PANEL_TOKEN missing or too short")
 	}
-	return &joiner{a: a, panel: strings.TrimRight(panel, "/"), token: token, client: &http.Client{Timeout: 70 * time.Second}, slots: make(chan struct{}, 4)}, nil
+	return &joiner{a: a, panel: strings.TrimRight(panel, "/"), token: token, client: &http.Client{Timeout: 70 * time.Second}, slots: make(chan struct{}, 4), seen: map[string]time.Time{}}, nil
 }
 
 func (j *joiner) post(path string, body interface{}, out interface{}) error {
@@ -115,10 +176,19 @@ func (j *joiner) run1(c joinCall) {
 // once polls one time and starts the calls received; it returns how many were received.
 func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 	var resp struct {
-		Calls []joinCall `json:"calls"`
+		Calls  []joinCall `json:"calls"`
+		Signed string     `json:"signed"`
+		Sig    string     `json:"sig"`
 	}
 	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream"}}, &resp); err != nil {
 		return 0, err
+	}
+	if j.key != nil {
+		calls, err := j.verified(resp.Signed, resp.Sig)
+		if err != nil {
+			return 0, err
+		}
+		resp.Calls = calls
 	}
 	for _, c := range resp.Calls {
 		j.slots <- struct{}{}

@@ -51,6 +51,27 @@ beforeAll(async () => {
 });
 afterAll(async () => { stop = true; await new Promise((x) => setTimeout(x, 100)); await app.close(); await ctx.db.close(); });
 
+describe('signed calls', () => {
+  it('the join command pins the panel key; each poll answer is signed for that server only', async () => {
+    const { verify, createPublicKey, createHash } = await import('node:crypto');
+    const id = await app.inject({ method: 'GET', url: '/api/agent/identity', headers: { authorization: `Bearer ${token}` } });
+    const pub = id.json().publicKey as string;
+    expect(pub).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await app.inject({ method: 'GET', url: '/api/agent/identity' })).statusCode).toBe(401);
+    const polled = app.inject({ method: 'POST', url: '/api/agent/poll', payload: { version: 't' }, headers: { authorization: `Bearer ${token}` } });
+    for (let i = 0; i < 100 && !ctx.hub.online(serverId); i++) await new Promise((x) => setTimeout(x, 10));
+    ctx.hub.call(serverId, 'VPS 2', 'usage', { envSlug: 'x' }, 2000).catch(() => {});
+    const r = (await polled).json();
+    expect(r.calls).toHaveLength(1);
+    const key = createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(pub, 'base64url')]), format: 'der', type: 'spki' });
+    expect(verify(null, Buffer.from(r.signed), key, Buffer.from(r.sig, 'base64url'))).toBe(true);
+    const env = JSON.parse(r.signed);
+    expect(env.to).toBe(createHash('sha256').update(token).digest('hex'));
+    expect(Math.abs(Date.now() - env.at)).toBeLessThan(60_000);
+    expect(env.calls).toEqual(r.calls);
+  });
+});
+
 describe('streamed transfers', () => {
   it('an agent without the stream feature gets no ticket: the caller falls back to a plain call', async () => {
     ctx.hub.setFeatures(serverId, undefined);
@@ -59,7 +80,7 @@ describe('streamed transfers', () => {
 
   it('a joined agent posts the bytes to its ticket and they are passed on as they arrive', async () => {
     streamingAgent(['stream']);
-    for (let i = 0; i < 50 && !ctx.hub.online(serverId); i++) await new Promise((x) => setTimeout(x, 20));
+    for (let i = 0; i < 100 && !(ctx.hub as any).features.get(serverId)?.has('stream'); i++) await new Promise((x) => setTimeout(x, 20));
     const s = await ctx.hub.openStream(serverId, 'VPS 2', 'fsRead', { envSlug: 'x', path: '/big.bin' });
     expect(s).not.toBeNull();
     const got = await readAll(s);
