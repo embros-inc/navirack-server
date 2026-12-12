@@ -4,6 +4,7 @@
  */
 import type { Readable } from 'node:stream';
 import { panelPublicKey, signCalls } from '../lib/agent-identity.js';
+import { installOverSsh, joinScript } from '../services/server-install.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -54,6 +55,14 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/agent/identity', async (req) => {
     await serverFromToken(req);
     return { publicKey: panelPublicKey(ctx.cfg.appKey) };
+  });
+  /** The installation script, for a server joined from the panel over SSH (or by hand with curl). */
+  app.get('/api/agent/install.sh', async (req, reply) => {
+    await serverFromToken(req);
+    const { createReadStream, existsSync } = await import('node:fs');
+    const path = [process.env.INSTALL_SCRIPT_PATH, '/app/deploy/install.sh', new URL('../../../../deploy/install.sh', import.meta.url).pathname].find((p) => p && existsSync(p));
+    if (!path) throw new HttpError(404, t('Installation script missing from this image'));
+    return reply.header('content-type', 'text/x-shellscript; charset=utf-8').header('cache-control', 'no-store').send(createReadStream(path));
   });
   /** The agent binary shipped in the panel image, for install.sh --join on a secondary server. */
   app.get('/api/agent/binary', async (req, reply) => {
@@ -132,8 +141,8 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   const joinHelp = (token: string) => ({
     token,
     // The token goes through the environment, never on the command line (it would show in ps and the shell history).
-    // Run as root on the new server, from a copy of the gsm-server repository.
-    command: `GSM_JOIN_TOKEN='${token}' sh deploy/install.sh --join ${ctx.cfg.publicUrl} --panel-key ${panelPublicKey(ctx.cfg.appKey)}`,
+    // Run as root on the new server: the script comes from the panel itself.
+    command: `export GSM_JOIN_TOKEN='${token}'; printf 'header = "Authorization: Bearer %s"\\n' "$GSM_JOIN_TOKEN" | curl -fsS --config - -o /tmp/gsm-install.sh ${ctx.cfg.publicUrl}/api/agent/install.sh && sh /tmp/gsm-install.sh --join ${ctx.cfg.publicUrl} --panel-key ${panelPublicKey(ctx.cfg.appKey)} --install-docker`,
   });
 
   app.post('/api/servers', async (req) => {
@@ -181,6 +190,42 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     if (!s) throw notFound(t('Server'));
     await audit(db, { actorId: a.id, ip: a.ip, action: 'server.token_rotated', details: { id: sid, name: s.name } });
     return joinHelp(token);
+  });
+
+  /**
+   * Installs the server from here, over SSH (address + private key, used once and never stored): Docker,
+   * the agent in join mode with a fresh token, the panel's signing key. Answers at once; the outcome
+   * and the last lines of output show on the server (install_status, install_log).
+   */
+  app.post('/api/servers/:id/install', { bodyLimit: 64 * 1024 }, async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const sid = id.parse((req.params as any).id);
+    const b = z.object({
+      host: z.string().trim().min(1).max(253).regex(/^[A-Za-z0-9.:\-\[\]]+$/),
+      port: z.number().int().min(1).max(65535).default(22),
+      username: z.string().trim().min(1).max(32).regex(/^[a-z_][a-z0-9_.-]*$/i).default('root'),
+      private_key: z.string().min(64).max(16_384),
+      passphrase: z.string().max(1024).optional(),
+      host_key_sha256: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}=?$/).optional(),
+      install_docker: z.boolean().default(true),
+    }).parse(req.body);
+    const cur = (await db.query(`SELECT * FROM servers WHERE id=$1`, [sid])).rows[0];
+    if (!cur) throw notFound(t('Server'));
+    if (cur.is_local) throw new HttpError(422, t('The main server is already installed'));
+    if (cur.install_status === 'running') throw new HttpError(409, t('An installation is already running on this server'));
+    if (!/^-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(b.private_key.trim())) throw new HttpError(422, t('Expected a private key in OpenSSH or PEM format'), { private_key: 'format' });
+    // A fresh token: the one shown at creation is not kept in clear by the panel.
+    const token = newToken();
+    await db.query(`UPDATE servers SET agent_token_hash=$2, install_status='running', install_log=NULL, install_host_key=NULL, install_at=now() WHERE id=$1`, [sid, sha256(token)]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.install_started', details: { id: sid, name: cur.name, host: b.host, port: b.port, username: b.username } });
+    const script = joinScript({ panelUrl: ctx.cfg.publicUrl, token, panelKey: panelPublicKey(ctx.cfg.appKey), installDocker: b.install_docker });
+    void installOverSsh(db, sid, { host: b.host, port: b.port, username: b.username, privateKey: b.private_key, passphrase: b.passphrase, hostKeySha256: b.host_key_sha256 }, script)
+      .then(async (status) => {
+        const r = (await db.query(`SELECT install_host_key FROM servers WHERE id=$1`, [sid])).rows[0];
+        await audit(db, { actorId: a.id, ip: a.ip, action: status === 'succeeded' ? 'server.installed' : 'server.install_failed', details: { id: sid, name: cur.name, host: b.host, host_key: r?.install_host_key ?? null } });
+      })
+      .catch(() => { /* recorded on the server */ });
+    return { started: true };
   });
 
   app.delete('/api/servers/:id', async (req) => {

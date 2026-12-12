@@ -6,7 +6,7 @@ import { CheckCircle2, CircleAlert } from 'lucide-react';
 import { get } from '../api';
 import { fmtDate, Loading, PageHeader } from '../components/ui';
 import { Gauge } from './Mail';
-import { Bar, JoinCommand, ServerAdmin, STATUS } from './Servers';
+import { Bar, InstallState, JoinCommand, ServerAdmin, STATUS } from './Servers';
 import { useMe } from '../me';
 import { t } from '../i18n';
 import { ResourcesSection } from './Resources';
@@ -26,7 +26,7 @@ export function ServerPage() {
   const { id } = useParams();
   const me = useMe();
   const [join, setJoin] = useState<any>(null);
-  const q = useQuery({ queryKey: ['servers', id], queryFn: () => get(`/servers/${id}`), refetchInterval: 30_000 });
+  const q = useQuery({ queryKey: ['servers', id], queryFn: () => get(`/servers/${id}`), refetchInterval: (query) => ((query.state.data as any)?.server?.install_status === 'running' ? 5_000 : 30_000) });
   if (!q.data) return <Loading error={q.error} />;
   const s = q.data.server;
   return (
@@ -36,6 +36,7 @@ export function ServerPage() {
         subtitle={`${STATUS[s.status]} · ${s.is_local ? 'héberge le panneau' : s.agent_ok ? `agent ${s.agent_version ?? '—'} connecté` : s.agent_seen_at ? `agent déconnecté depuis le ${fmtDate(s.agent_seen_at)}` : 'agent jamais connecté'}`}
         actions={me.role === 'superadmin' && <div className="flex flex-wrap items-center gap-1"><ServerAdmin s={s} onJoin={setJoin} /></div>} />
       {join && <JoinCommand join={join} />}
+      {!s.is_local && s.install_status && <div className="card mb-4 p-4"><InstallState s={s} /></div>}
       <section className="card mb-6 grid gap-x-8 gap-y-3 p-4 md:grid-cols-2" aria-label={t('Site placement')}>
         <Bar label={t('Environments placed here')} used={s.sites} max={s.capacity_sites} unit="" />
         <Bar label={t('Memory reserved by plans')} used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />

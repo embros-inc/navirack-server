@@ -978,3 +978,9 @@ DELETE FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%';
 -- v29: several panel processes can share one database (cloud): mails are claimed with a short lease, so each
 -- one is sent once; periodic jobs, cron runs and webhook deliveries are claimed by their own columns.
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+-- v30: a secondary server can be installed from the panel over SSH (the key is used once, never stored);
+-- the state and the last lines of the installation stay with the server.
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_status TEXT CHECK (install_status IN ('running','succeeded','failed'));
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_log TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_host_key TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_at TIMESTAMPTZ;

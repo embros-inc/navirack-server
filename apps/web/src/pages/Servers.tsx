@@ -19,7 +19,7 @@ export function Bar({ label, used, max, unit }: { label: string; used: number; m
 export function ServersPage() {
   const me = useMe();
   const admin = me.role === 'superadmin';
-  const q = useQuery({ queryKey: ['servers'], queryFn: () => get('/servers'), refetchInterval: 30_000 });
+  const q = useQuery({ queryKey: ['servers'], queryFn: () => get('/servers'), refetchInterval: (query) => ((query.state.data as any[] | undefined)?.some((s) => s.install_status === 'running') ? 5_000 : 30_000) });
   const engine = useQuery({ queryKey: ['servers-engine'], queryFn: () => get('/servers/engine'), enabled: admin });
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ name: '', orchestrator_ref: '', capacity_sites: '', capacity_memory_mb: '' });
@@ -47,6 +47,7 @@ export function ServersPage() {
           </div>
           <Bar label="Environnements" used={s.sites} max={s.capacity_sites} unit="" />
           <Bar label={t('Memory reserved by plans')} used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />
+          {!s.is_local && s.install_status && <InstallState s={s} />}
           {!s.is_local && <div className="text-xs text-stone-500">Agent {s.agent_version ?? '—'} · dernier contact {fmtDate(s.agent_seen_at)}{s.agent_ip ? ` depuis ${s.agent_ip}` : ''}</div>}
           <div className="flex flex-wrap items-center gap-1">
             <Link to={`/servers/${s.id}`} className="btn-ghost">Voir l'état</Link>
@@ -81,9 +82,53 @@ export function ServersPage() {
 export function JoinCommand({ join }: { join: { name: string; command: string } }) {
   return (
     <div className="card mb-4 space-y-2 p-4 text-sm">
-      <div>{t('To link')}{' '}<b>{join.name}</b> : sur ce serveur, en root, depuis une copie du dépôt gsm-server, lancez la commande ci-dessous. Le serveur n'a besoin que d'un accès sortant HTTPS vers ce panneau.</div>
+      <div>{t('To link')}{' '}<b>{join.name}</b> : {t('use “Install over SSH” on its card, or run the command below as root on that server. The server only needs outbound HTTPS to this panel.')}</div>
       <SecretOnce label={t('Command (holds the server token)')} value={join.command} />
     </div>
+  );
+}
+
+const INSTALL: Record<string, [string, string]> = {
+  running: [t('Installing over SSH…'), 'bg-amber-50 text-amber-800'],
+  succeeded: [t('Installed over SSH'), 'bg-emerald-50 text-emerald-800'],
+  failed: [t('SSH installation failed'), 'bg-red-50 text-red-800'],
+};
+
+/** Outcome of the last installation over SSH, with its output on demand. */
+export function InstallState({ s }: { s: any }) {
+  const [label, cls] = INSTALL[s.install_status] ?? [s.install_status, 'bg-stone-100 text-stone-700'];
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer"><span className={`rounded-full px-2 py-0.5 ${cls}`}>{label}</span> <span className="text-stone-500">{fmtDate(s.install_at)}{s.install_host_key ? ` · ${t('server key')} ${s.install_host_key}` : ''}</span></summary>
+      {s.install_log && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-stone-900 p-2 font-mono text-[11px] text-stone-100">{s.install_log}</pre>}
+    </details>
+  );
+}
+
+/** Installs a secondary server from the panel: address and SSH key, used once and never kept. */
+export function SshInstall({ s, onDone }: { s: any; onDone: () => void }) {
+  const toast = useToast();
+  const [f, setF] = useState({ host: s.agent_ip ?? '', port: '22', username: 'root', private_key: '', passphrase: '', host_key_sha256: '', install_docker: true });
+  const go = useMutation({
+    mutationFn: () => post(`/servers/${s.id}/install`, { host: f.host.trim(), port: Number(f.port) || 22, username: f.username.trim(), private_key: f.private_key,
+      ...(f.passphrase ? { passphrase: f.passphrase } : {}), ...(f.host_key_sha256.trim() ? { host_key_sha256: f.host_key_sha256.trim() } : {}), install_docker: f.install_docker }),
+    onSuccess: () => { toast(t('Installation started: follow it on the server card')); setF({ ...f, private_key: '', passphrase: '' }); queryClient.invalidateQueries({ queryKey: ['servers'] }); onDone(); },
+  });
+  return (
+    <form className="space-y-3" autoComplete="off" onSubmit={(e) => { e.preventDefault(); go.mutate(); }}>
+      <p className="text-sm text-stone-600">{t('The panel connects once to install Docker and the agent, then forgets the key. The agent then keeps the link by itself over outbound HTTPS; nothing stays open on the server.')}</p>
+      <div className="grid grid-cols-3 gap-3">
+        <div className="col-span-2"><label className="label" htmlFor="ssh-host">{t('IP address or name')}</label><input id="ssh-host" className="input" value={f.host} onChange={(e) => setF({ ...f, host: e.target.value })} required /></div>
+        <div><label className="label" htmlFor="ssh-port">Port</label><input id="ssh-port" type="number" min={1} max={65535} className="input" value={f.port} onChange={(e) => setF({ ...f, port: e.target.value })} /></div>
+      </div>
+      <div><label className="label" htmlFor="ssh-user">{t('User (root, or a user with sudo without password)')}</label><input id="ssh-user" className="input" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} required /></div>
+      <div><label className="label" htmlFor="ssh-key">{t('Private SSH key')}</label><textarea id="ssh-key" className="input font-mono text-xs" rows={6} spellCheck={false} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" value={f.private_key} onChange={(e) => setF({ ...f, private_key: e.target.value })} required /></div>
+      <div><label className="label" htmlFor="ssh-pass">{t('Key passphrase (if any)')}</label><input id="ssh-pass" type="password" className="input" value={f.passphrase} onChange={(e) => setF({ ...f, passphrase: e.target.value })} /></div>
+      <div><label className="label" htmlFor="ssh-fp">{t('Expected server key (optional, SHA256:…)')}</label><input id="ssh-fp" className="input font-mono text-xs" value={f.host_key_sha256} onChange={(e) => setF({ ...f, host_key_sha256: e.target.value })} /></div>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.install_docker} onChange={(e) => setF({ ...f, install_docker: e.target.checked })} />{t('Install Docker if missing')}</label>
+      <ErrorBox error={go.error} />
+      <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onDone}>{t('Cancel')}</button><button className="btn-primary" disabled={go.isPending}>{t('Install')}</button></div>
+    </form>
   );
 }
 
@@ -95,8 +140,11 @@ export function ServerAdmin({ s, onJoin }: { s: any; onJoin: (j: any) => void })
   const patch = useMutation({ mutationFn: ({ id, ...b }: any) => api('PATCH', `/servers/${id}`, b), onSuccess: () => { toast(t('Server updated')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const rotate = useMutation({ mutationFn: (x: any) => post(`/servers/${x.id}/token`).then((r: any) => ({ name: x.name, ...r })), onSuccess: (r) => { onJoin(r); toast(t('New token: the old one no longer works')); } });
   const remove = useMutation({ mutationFn: (id: number) => api('DELETE', `/servers/${id}`), onSuccess: () => { toast(t('Server removed')); refresh(); navigate('/servers'); }, onError: (e: any) => toast(e.message, 'error') });
+  const [ssh, setSsh] = useState(false);
   return (
     <>
+      {!s.is_local && <Modal open={ssh} onClose={() => setSsh(false)} title={t('Install {name} over SSH', { name: s.name })}><SshInstall s={s} onDone={() => setSsh(false)} /></Modal>}
+      {!s.is_local && <button className="btn-ghost" disabled={s.install_status === 'running'} onClick={() => setSsh(true)}>{t('Install over SSH')}</button>}
       <select aria-label={t('State of {name}', { name: s.name })} className="w-auto rounded-md border border-stone-200 bg-surface px-1.5 py-0.5 text-sm" value={s.status} onChange={(e) => patch.mutate({ id: s.id, status: e.target.value })}>
         {Object.entries(STATUS).filter(([k]) => !(s.is_local && k === 'disabled')).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
