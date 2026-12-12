@@ -8,6 +8,7 @@ import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { HttpError } from '../lib/core.js';
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
+import { cloudLinkState } from '../services/cloud-link.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -56,6 +57,12 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
   });
 
   // History of host resources: 24 h in 5-minute steps (from minute samples), 7 or 30 days hourly.
+  // Link to Navirack Cloud (heartbeat state and the last orders received), for the administrators.
+  app.get('/api/server/cloud-link', async (req) => {
+    requireStaff(me(req));
+    return cloudLinkState;
+  });
+
   app.get('/api/server/metrics', async (req) => {
     requireStaff(me(req));
     const range = ((req.query as any).range ?? '24h') as string;
