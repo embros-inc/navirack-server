@@ -1,34 +1,48 @@
 #!/bin/sh
-# Installs the shared hosting manager (GSM) on any Linux server with Docker, alone or next to Coolify.
+# Installs the shared hosting manager (Navirack) on any Linux server with Docker, alone or next to Coolify.
 #   curl -fsSL <url>/install.sh | sudo sh
 #   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
-#                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the GSM proxy; defaults to the administrator's e-mail)
-#                      [--no-proxy]   (no GSM proxy on 80/443: sites are not published by GSM)
+#                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the Navirack proxy; defaults to the administrator's e-mail)
+#                      [--no-proxy]   (no Navirack proxy on 80/443: sites are not published by Navirack)
 #                      [--no-builder] (builds with Docker's builder, without the low-priority builder)
 #                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <Coolify API token>]   (optional Coolify connector;
-#                       default is the native engine: GSM drives Docker itself, without Coolify)
+#                       default is the native engine: Navirack drives Docker itself, without Coolify)
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (full mail server, Stalwart)
 #                      [--with-webmail]   (SnappyMail webmail on webmail.<mail-hostname>, with --with-mail)
 #                      [--image <registry/image>] [--no-build]   (default, from a clone of the repository: image built on the server)
 #                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <public IP>]]   (authoritative DNS on this server)
 #                      [--security-updates]
-#                      [--pro <gsm-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
+#                      [--pro <navirack-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
 #                       white label, WHMCS provisioning; optional, the panel works without it)
-#   Secondary server (agent only, joined to the panel): GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--panel-key <key>] [--no-mariadb] [--no-proxy] [--acme-email …]
+#   Secondary server (agent only, joined to the panel): NAVIRACK_JOIN_TOKEN='gsmsrv_…' sh install.sh --join https://panel.exemple.ci [--panel-key <key>] [--no-mariadb] [--no-proxy] [--acme-email …]
 #   (automatic security updates of the system: Debian/Ubuntu, Red Hat)
 # Existing data (uninstalled with keep) is reused as is.
 set -eu
 
-GSM_HOME=${GSM_HOME:-/opt/gsm}
-GSM_DATA=${GSM_DATA:-/var/lib/gsm}
-GSM_BIN=${GSM_BIN:-/usr/local/bin/gsm}
-GSM_IMAGE=${GSM_IMAGE:-ghcr.io/gsm-panel/gsm}      # [to be defined] image published by the repository's CI
-GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/gsm-panel/gsm/main/deploy}  # [to be defined]
+GSM_HOME=${NAVIRACK_HOME:-${GSM_HOME:-/opt/navirack}}
+GSM_BIN=${NAVIRACK_BIN:-${GSM_BIN:-/usr/local/bin/navirack}}
+# Data: /var/lib/navirack, except where an installation made before the rename to Navirack left its data in
+# /var/lib/gsm (uninstalled with keep, or a reinstall): that folder is reused where it is, never moved.
+if [ -n "${NAVIRACK_DATA:-}${GSM_DATA:-}" ]; then GSM_DATA=${NAVIRACK_DATA:-$GSM_DATA}
+elif [ ! -e /var/lib/navirack/install.json ] && [ -e /var/lib/gsm/install.json ]; then GSM_DATA=/var/lib/gsm
+else GSM_DATA=/var/lib/navirack; fi
+# Former names, still recognised: programs folder, "gsm" command (kept as a link to "navirack"), agent service.
+LEGACY_HOME=${NAVIRACK_LEGACY_HOME:-/opt/gsm}
+LEGACY_BIN=$(dirname "$GSM_BIN")/gsm
+# Host agent: binary and systemd service (gsm-agent before the rename, replaced by navirack-agent here).
+GSM_AGENT_BIN=${NAVIRACK_AGENT_BIN:-${GSM_AGENT_BIN:-/usr/local/bin/navirack-agent}}
+SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
+AGENT_UNIT=navirack-agent LEGACY_AGENT_UNIT=gsm-agent
+LEGACY_AGENT_BIN=$(dirname "$GSM_AGENT_BIN")/gsm-agent
+GSM_IMAGE=${GSM_IMAGE:-ghcr.io/embros-inc/navirack-server}      # [to be defined] image published by the repository's CI
+GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/embros-inc/navirack-server/main/deploy}  # [to be defined]
 VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL= PANEL_KEY=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
-PRO_SRC= LICENCE_FILE= GSM_PRO_HOST_DIR=${GSM_PRO_HOST_DIR:-/opt/gsm-pro}
+PRO_SRC= LICENCE_FILE=
+if [ -n "${GSM_PRO_HOST_DIR:-}" ]; then :; elif [ -f /opt/gsm-pro/package.json ] && [ ! -e /opt/navirack-pro ]; then GSM_PRO_HOST_DIR=/opt/gsm-pro
+else GSM_PRO_HOST_DIR=/opt/navirack-pro; fi
 EDGE_NET=gsm-edge                                  # network shared by the proxy and the sites (never the panel's own "gsm" network)
 PROXY_IMAGE=${GSM_PROXY_IMAGE:-traefik:v3}        # [P-1] pin a tested v3 minor on a real server
 
@@ -37,6 +51,19 @@ warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 rand() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-40}"; }
+has_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+# The agent service of an installation made before the rename (gsm-agent) gives way to navirack-agent.
+retire_legacy_agent() {
+  [ -f "$SYSTEMD_DIR/$LEGACY_AGENT_UNIT.service" ] || return 0
+  has_systemd && systemctl disable --now "$LEGACY_AGENT_UNIT" >/dev/null 2>&1 || true
+  rm -f "$SYSTEMD_DIR/$LEGACY_AGENT_UNIT.service"
+  ok "Ancien service $LEGACY_AGENT_UNIT remplacé par $AGENT_UNIT."
+}
+link_legacy_agent_bin() {
+  [ "$LEGACY_AGENT_BIN" != "$GSM_AGENT_BIN" ] || return 0
+  if [ -f "$LEGACY_AGENT_BIN" ] && [ ! -L "$LEGACY_AGENT_BIN" ]; then rm -f "$LEGACY_AGENT_BIN"; fi
+  [ -e "$LEGACY_AGENT_BIN" ] || ln -sfn "$GSM_AGENT_BIN" "$LEGACY_AGENT_BIN" 2>/dev/null || true
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -163,12 +190,12 @@ port_busy() {
   hex=$(printf '%04X' "$1"); cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }'
 }
 
-# ------------------------------------------------------------------ native engine: sites network, GSM proxy, builder
+# ------------------------------------------------------------------ native engine: sites network, Navirack proxy, builder
 # Proxy choice, per server (recorded in install.json and agent.env):
-#   gsm     : 80/443 free → GSM's own Traefik (gsm-proxy, Let's Encrypt HTTP-01) routes the gsm.managed=true containers;
+#   gsm     : 80/443 free → Navirack's own Traefik (gsm-proxy, Let's Encrypt HTTP-01) routes the gsm.managed=true containers;
 #   coolify : Coolify's proxy already owns 80/443 → gsm-proxy is not started, the sites also join the "coolify"
 #             network and Coolify's Traefik routes them by their labels (interconnection, nothing changed in Coolify);
-#   none    : --no-proxy, or 80/443 held by another program → the sites run but are not published by GSM.
+#   none    : --no-proxy, or 80/443 held by another program → the sites run but are not published by Navirack.
 coolify_proxy_running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify-proxy; }
 gsm_proxy_exists() { docker ps -a --filter label=gsm.role=proxy --format '{{.Names}}' 2>/dev/null | grep -qx gsm-proxy; }
 decide_proxy() {
@@ -179,8 +206,8 @@ decide_proxy() {
     elif coolify_proxy_running; then PROXY_MODE=coolify
       ok "Ports 80/443 tenus par le proxy de Coolify : interconnexion (les sites passent par son Traefik, Coolify n'est pas modifié)."
     else PROXY_MODE=none
-      warn "Ports 80/443 déjà utilisés par un autre programme : proxy GSM non démarré. Les sites tourneront sans être publiés ;"
-      warn "libérez ces ports puis lancez « gsm proxy start »."
+      warn "Ports 80/443 déjà utilisés par un autre programme : proxy Navirack non démarré. Les sites tourneront sans être publiés ;"
+      warn "libérez ces ports puis lancez « navirack proxy start »."
     fi
   fi
   return 0
@@ -189,14 +216,14 @@ ensure_edge_network() {
   docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label gsm.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
 }
 # Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
-# file provider for the shared middlewares (gsm-waf@file, written by "gsm waf-setup") and the panel's route.
+# file provider for the shared middlewares (gsm-waf@file, written by "navirack waf-setup") and the panel's route.
 write_proxy_config() {
   mkdir -p "$GSM_DATA/proxy/dynamic" "$GSM_DATA/proxy/acme" "$GSM_DATA/proxy/plugins"
   chmod 700 "$GSM_DATA/proxy/acme"
   [ -f "$GSM_DATA/proxy/plugins.yml" ] || : > "$GSM_DATA/proxy/plugins.yml"
   case "$ACME_EMAIL" in *[!A-Za-z0-9._%+@-]*) die "--acme-email invalide : $ACME_EMAIL" ;; esac
   cat > "$GSM_DATA/proxy/traefik.yml" <<EOT
-# Managed by GSM (install.sh, gsm proxy). Static configuration of gsm-proxy. [P-1] checked against Traefik v3 documentation only.
+# Managed by Navirack (install.sh, navirack proxy). Static configuration of gsm-proxy. [P-1] checked against Traefik v3 documentation only.
 entryPoints:
   web:
     address: ":80"
@@ -226,11 +253,11 @@ accessLog: {}
 $(cat "$GSM_DATA/proxy/plugins.yml")
 EOT
 }
-# The panel's own address through gsm-proxy (when --domain is given and GSM's proxy serves this server).
+# The panel's own address through gsm-proxy (when --domain is given and Navirack's proxy serves this server).
 write_panel_route() {
   [ -n "$1" ] || { rm -f "$GSM_DATA/proxy/dynamic/gsm-panel.yml"; return 0; }
   cat > "$GSM_DATA/proxy/dynamic/gsm-panel.yml" <<EOT
-# Managed by GSM (install.sh): the panel, reached on the "gsm" network.
+# Managed by Navirack (install.sh): the panel, reached on the "gsm" network.
 http:
   routers:
     gsm-panel:
@@ -260,7 +287,7 @@ EOT
 write_webmail_route() {
   if [ "$WITH_WEBMAIL" != 1 ] || [ -z "$MAIL_HOSTNAME" ]; then rm -f "$GSM_DATA/proxy/dynamic/gsm-webmail.yml"; return 0; fi
   cat > "$GSM_DATA/proxy/dynamic/gsm-webmail.yml" <<EOT
-# Managed by GSM (install.sh): the webmail, reached on the "gsm" network.
+# Managed by Navirack (install.sh): the webmail, reached on the "gsm" network.
 http:
   routers:
     gsm-webmail:
@@ -287,15 +314,15 @@ http:
 EOT
 }
 # gsm-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
-# The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by "gsm proxy start|restart" and "gsm waf-setup".
+# The exact start command is kept in $GSM_DATA/proxy/run.sh, reused by "navirack proxy start|restart" and "navirack waf-setup".
 start_proxy() {
   write_proxy_config
   cat > "$GSM_DATA/proxy/run.sh" <<EOR
 #!/bin/sh
-# Managed by GSM (install.sh): (re)starts GSM's reverse proxy. Only a gsm-proxy created by GSM is ever replaced.
+# Managed by Navirack (install.sh): (re)starts Navirack's reverse proxy. Only a gsm-proxy created by Navirack is ever replaced.
 set -eu
 if docker inspect gsm-proxy >/dev/null 2>&1; then
-  [ "\$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy)" = proxy ] || { echo "gsm-proxy existe sans avoir été créé par GSM : non touché" >&2; exit 1; }
+  [ "\$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy)" = proxy ] || { echo "gsm-proxy existe sans avoir été créé par Navirack : non touché" >&2; exit 1; }
   docker rm -f gsm-proxy >/dev/null
 fi
 docker run -d --name gsm-proxy --restart unless-stopped \\
@@ -313,8 +340,8 @@ docker run -d --name gsm-proxy --restart unless-stopped \\
 if docker network inspect gsm >/dev/null 2>&1; then docker network connect gsm gsm-proxy >/dev/null 2>&1 || true; fi
 EOR
   chmod 700 "$GSM_DATA/proxy/run.sh"
-  sh "$GSM_DATA/proxy/run.sh" || die "démarrage du proxy GSM (gsm-proxy) impossible"
-  ok "Proxy GSM démarré (gsm-proxy, ports 80/443, certificats Let's Encrypt)."
+  sh "$GSM_DATA/proxy/run.sh" || die "démarrage du proxy Navirack (gsm-proxy) impossible"
+  ok "Proxy Navirack démarré (gsm-proxy, ports 80/443, certificats Let's Encrypt)."
 }
 # Low-priority builder for the sites' images (rule: a build never slows the hosted sites). [P-1] driver options
 # checked against the buildx documentation only; the builder runs BuildKit in its own container.
@@ -348,11 +375,9 @@ setup_native_engine() {
 if [ -n "$JOIN_URL" ]; then
   case "$JOIN_URL" in https://*|http://127.0.0.1*|http://localhost*) ;; *) die "--join attend l'adresse https:// du panneau principal" ;; esac
   JOIN_URL=${JOIN_URL%/}
-  JOIN_TOKEN=${GSM_JOIN_TOKEN:-}
+  JOIN_TOKEN=${NAVIRACK_JOIN_TOKEN:-${GSM_JOIN_TOKEN:-}}   # GSM_JOIN_TOKEN: former name
   if [ -z "$JOIN_TOKEN" ] && [ -t 0 ]; then printf 'Jeton du serveur (affiché une fois par le panneau) : '; stty -echo 2>/dev/null || true; read -r JOIN_TOKEN; stty echo 2>/dev/null || true; echo; fi
-  case "$JOIN_TOKEN" in gsmsrv_*) ;; *) die "jeton absent : GSM_JOIN_TOKEN='gsmsrv_…' sh install.sh --join $JOIN_URL" ;; esac
-  GSM_AGENT_BIN=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
-  SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
+  case "$JOIN_TOKEN" in gsmsrv_*) ;; *) die "jeton absent : NAVIRACK_JOIN_TOKEN='gsmsrv_…' sh install.sh --join $JOIN_URL" ;; esac
   mkdir -p "$GSM_DATA" "$(dirname "$GSM_AGENT_BIN")"; chmod 700 "$GSM_DATA"
   printf 'header = "Authorization: Bearer %s"\n' "$JOIN_TOKEN" | curl -fsS --config - -o "$GSM_AGENT_BIN.new" "$JOIN_URL/api/agent/binary" \
     || { rm -f "$GSM_AGENT_BIN.new"; die "téléchargement de l'agent depuis $JOIN_URL impossible (adresse, jeton ou pare-feu)"; }
@@ -393,9 +418,10 @@ EOJ
     ok "MariaDB démarrée pour les sites de ce serveur."
   fi
   mkdir -p "$SYSTEMD_DIR"
-  cat > "$SYSTEMD_DIR/gsm-agent.service" <<EOU
+  retire_legacy_agent; link_legacy_agent_bin
+  cat > "$SYSTEMD_DIR/$AGENT_UNIT.service" <<EOU
 [Unit]
-Description=GSM agent (secondary server, joined to $JOIN_URL)
+Description=Navirack agent (secondary server, joined to $JOIN_URL)
 After=docker.service network-online.target
 Wants=docker.service network-online.target
 
@@ -414,15 +440,15 @@ IOWeight=20
 [Install]
 WantedBy=multi-user.target
 EOU
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload && systemctl enable --now gsm-agent >/dev/null 2>&1 && ok "Agent démarré : ce serveur apparaît « connecté » dans la page Serveurs du panneau." \
-      || warn "L'agent ne démarre pas (journalctl -u gsm-agent)."
+  if has_systemd; then
+    systemctl daemon-reload && systemctl enable --now $AGENT_UNIT >/dev/null 2>&1 && ok "Agent démarré : ce serveur apparaît « connecté » dans la page Serveurs du panneau." \
+      || warn "L'agent ne démarre pas (journalctl -u $AGENT_UNIT)."
   else
     warn "systemd absent : démarrez l'agent avec « set -a; . $GSM_DATA/agent.env; $GSM_AGENT_BIN »."
   fi
   printf '{ "role": "secondary", "panel": "%s", "joined_at": "%s", "mariadb": %s, "proxy": "%s" }\n' "$JOIN_URL" "$(date -u +%FT%TZ)" "$([ "$WITH_MARIADB" = 1 ] && echo true || echo false)" "$PROXY_MODE" > "$GSM_DATA/install.json"
   say ""
-  ok "Serveur secondaire prêt (proxy : $PROXY_MODE). Pour le retirer : systemctl disable --now gsm-agent; docker rm -f gsm-mariadb gsm-proxy (les données restent dans $GSM_DATA)."
+  ok "Serveur secondaire prêt (proxy : $PROXY_MODE). Pour le retirer : systemctl disable --now $AGENT_UNIT; docker rm -f gsm-mariadb gsm-proxy (les données restent dans $GSM_DATA)."
   exit 0
 fi
 
@@ -452,7 +478,7 @@ case "$DOMAIN" in
   *.*) ;;
   *) die "--domain : nom de domaine complet attendu (ex. panel.exemple.ci)" ;;
 esac
-# Who publishes the panel's domain and the sites: GSM's proxy, Coolify's (interconnection), or nobody.
+# Who publishes the panel's domain and the sites: Navirack's proxy, Coolify's (interconnection), or nobody.
 if [ "$ENGINE" = coolify ]; then
   PROXY_MODE=none; [ "$COOLIFY" = 1 ] && PROXY_MODE=coolify        # the Coolify connector: Coolify routes its applications
 else
@@ -466,7 +492,9 @@ if [ "$WITH_DNS" = 1 ]; then
   [ -n "$DNS_IP" ] || die "adresse publique introuvable : précisez --dns-ip"
   port_busy 53 && warn "Le port 53 est déjà ouvert sur une adresse de ce serveur (souvent le résolveur local) : le DNS sera publié sur $DNS_IP uniquement."
 fi
-if [ -f "$GSM_HOME/stack.env" ]; then die "GSM est déjà installé dans $GSM_HOME. Utilisez « gsm update » ou « gsm uninstall »."; fi
+for h in "$GSM_HOME" "$LEGACY_HOME"; do
+  if [ -f "$h/stack.env" ]; then die "Navirack est déjà installé dans $h. Utilisez « navirack update » ou « navirack uninstall »."; fi
+done
 port_busy "$PORT" && die "le port $PORT est déjà utilisé. Choisissez-en un autre : --port 8091"
 if [ "$EXISTING" = 1 ] && grep -q '"mail": *true' "$GSM_DATA/install.json" && [ "$WITH_MAIL" = 0 ]; then
   WITH_MAIL=1; MAIL_HOSTNAME=${MAIL_HOSTNAME:-$(sed -n 's/.*"mail_hostname": *"\([^"]*\)".*/\1/p' "$GSM_DATA/install.json")}
@@ -487,16 +515,20 @@ fi
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
-for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql gsm; do
+for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql navirack; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
   else curl -fsSL "$GSM_SOURCE/$f" -o "$GSM_HOME/$f" || die "téléchargement de $f impossible"; fi
 done
-install -m 755 "$GSM_HOME/gsm" "$GSM_BIN"
-# Terminal tool images are built from tools/ (gsm tools-build).
+install -m 755 "$GSM_HOME/navirack" "$GSM_BIN"
+# "gsm", the former name of the command, stays available as a link (scripts and habits of earlier installations).
+if [ "$LEGACY_BIN" != "$GSM_BIN" ] && { [ ! -e "$LEGACY_BIN" ] || [ -L "$LEGACY_BIN" ] || grep -q 'gsm' "$LEGACY_BIN" 2>/dev/null; }; then
+  ln -sfn "$GSM_BIN" "$LEGACY_BIN"
+fi
+# Terminal tool images are built from tools/ (navirack tools-build).
 [ -d "$here/../tools" ] && { rm -rf "$GSM_HOME/tools"; cp -r "$here/../tools" "$GSM_HOME/tools"; }
 
 # ------------------------------------------------------------------ hosting providers module (optional, licensed)
-# Unpacked on the host, owned by root and read-only for the panel (stack.pro.yml). Same code as "gsm pro install".
+# Unpacked on the host, owned by root and read-only for the panel (stack.pro.yml). Same code as "navirack pro install".
 install_pro() { # install_pro <tarball|dir> <dest>
   src=$1 dest=$2 tmp="$2.new"
   rm -rf "$tmp"; mkdir -p "$tmp"
@@ -508,7 +540,7 @@ install_pro() { # install_pro <tarball|dir> <dest>
       if [ -f "${d}package.json" ]; then mv "$d" "$tmp.x"; rm -rf "$tmp"; mv "$tmp.x" "$tmp"; break; fi
     done
   fi
-  if ! grep -q '"gsm"' "$tmp/package.json" 2>/dev/null || [ ! -f "$tmp/dist/server/index.js" ]; then rm -rf "$tmp"; die "$src n'est pas un module GSM construit (package.json « gsm » et dist/server/index.js attendus)"; fi
+  if ! grep -q '"gsm"' "$tmp/package.json" 2>/dev/null || [ ! -f "$tmp/dist/server/index.js" ]; then rm -rf "$tmp"; die "$src n'est pas un module Navirack construit (package.json « gsm » et dist/server/index.js attendus)"; fi
   chown -R 0:0 "$tmp"; chmod -R u+rwX,go+rX,go-w "$tmp"
   rm -rf "$dest.old"
   if [ -d "$dest" ]; then mv "$dest" "$dest.old"; fi
@@ -570,7 +602,7 @@ EOF
 for k in MAIL_RO_PASSWORD AGENT_TOKEN AGENT_REPO_PASSWORD MARIADB_ROOT_PASSWORD PDNS_API_KEY STALWART_MASTER_PASSWORD; do   # added by later versions
   grep -q "^$k=" "$GSM_DATA/secrets.env" || echo "$k=$(rand 40)" >> "$GSM_DATA/secrets.env"
 done
-# Settings of the panel itself; edit then "gsm restart". Not overwritten by updates.
+# Settings of the panel itself; edit then "navirack restart". Not overwritten by updates.
 [ -f "$GSM_HOME/gsm.env" ] || cat > "$GSM_HOME/gsm.env" <<EOF
 PUBLIC_URL=$PUBLIC_URL
 ORCHESTRATOR=$ENGINE
@@ -621,8 +653,6 @@ if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
 else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
 
 # ------------------------------------------------------------------ agent serveur (service systemd, socket local)
-GSM_AGENT_BIN=${GSM_AGENT_BIN:-/usr/local/bin/gsm-agent}
-SYSTEMD_DIR=${GSM_SYSTEMD_DIR:-/etc/systemd/system}
 AGENT_OK=0
 # Sites' network (also joined by the shared MariaDB) and, for the native engine, the low-priority builder.
 ensure_edge_network
@@ -648,9 +678,10 @@ $(engine_env)
 EOA
   umask 022
   mkdir -p "$SYSTEMD_DIR"
-  cat > "$SYSTEMD_DIR/gsm-agent.service" <<EOU
+  retire_legacy_agent; link_legacy_agent_bin
+  cat > "$SYSTEMD_DIR/$AGENT_UNIT.service" <<EOU
 [Unit]
-Description=GSM host agent (backups, files, WP-CLI, monitoring)
+Description=Navirack host agent (backups, files, WP-CLI, monitoring)
 After=docker.service
 Wants=docker.service
 
@@ -669,10 +700,10 @@ IOWeight=20
 [Install]
 WantedBy=multi-user.target
 EOU
-  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload && systemctl enable --now gsm-agent >/dev/null 2>&1 && systemctl restart gsm-agent
+  if has_systemd; then
+    systemctl daemon-reload && systemctl enable --now $AGENT_UNIT >/dev/null 2>&1 && systemctl restart $AGENT_UNIT
     i=0; while [ $i -lt 20 ] && [ ! -S /run/gsm/agent.sock ]; do i=$((i + 1)); sleep 0.5; done
-    if [ -S /run/gsm/agent.sock ]; then AGENT_OK=1; ok "Agent serveur démarré ($($GSM_AGENT_BIN -version))."; else warn "Agent : le service ne démarre pas (journalctl -u gsm-agent)."; fi
+    if [ -S /run/gsm/agent.sock ]; then AGENT_OK=1; ok "Agent serveur démarré ($($GSM_AGENT_BIN -version))."; else warn "Agent : le service ne démarre pas (journalctl -u $AGENT_UNIT)."; fi
   else
     warn "Agent installé ($GSM_AGENT_BIN) mais systemd absent : démarrez-le avec « set -a; . $GSM_DATA/agent.env; $GSM_AGENT_BIN »."
   fi
@@ -690,12 +721,12 @@ if [ "$WITH_DNS" = 1 ]; then
 fi
 dc up -d
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
-  i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « gsm start »."; }
+  i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 gsm >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « navirack start »."; }
   sleep 1
 done
 health=$(curl -fsS "http://127.0.0.1:$PORT/healthz")
 ok "Panneau en ligne : $health"
-# GSM's own proxy: after the panel, so that it can join the panel's network for the panel's own domain.
+# Navirack's own proxy: after the panel, so that it can join the panel's network for the panel's own domain.
 if [ "$PROXY_MODE" = gsm ]; then write_panel_route "$DOMAIN"; write_webmail_route; start_proxy; fi
 if [ "$WITH_WEBMAIL" = 1 ] && [ "$PROXY_MODE" = none ]; then warn "Webmail : aucun proxy géré ; publiez 127.0.0.1:${WEBMAIL_PORT:-8092} avec votre propre proxy (webmail.$MAIL_HOSTNAME)."; fi
 
@@ -729,7 +760,7 @@ if [ -n "$LICENCE_FILE" ]; then
         dc restart gsm >/dev/null
         i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 || [ $i -ge 90 ]; do i=$((i + 1)); sleep 1; done
       fi ;;
-    *) warn "Licence refusée : $(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p') — « gsm licence install <fichier> » une fois corrigée." ;;
+    *) warn "Licence refusée : $(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p') — « navirack licence install <fichier> » une fois corrigée." ;;
   esac
 fi
 
@@ -747,10 +778,10 @@ EOF
 
 say ""
 ok "Installation terminée."
-via=; case "$PROXY_MODE" in gsm) via="(via le proxy GSM)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
+via=; case "$PROXY_MODE" in gsm) via="(via le proxy Navirack)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
 say "  Adresse      : ${DOMAIN:+https://$DOMAIN  $via  }http://$BIND:$PORT"
 case "$ENGINE" in
-  native) say "  Moteur       : natif (Docker piloté par GSM, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
+  native) say "  Moteur       : natif (Docker piloté par Navirack, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
   coolify) say "  Moteur       : connecteur Coolify ($COOLIFY_URL)" ;;
 esac
 if [ -n "$ADMIN_PASSWORD" ]; then
@@ -761,11 +792,11 @@ else
 fi
 if grep -q '^ORCHESTRATOR=fake' "$GSM_HOME/gsm.env"; then
   warn "  Mode simulation (ORCHESTRATOR=fake, installation antérieure) : aucun site n'est réellement déployé."
-  warn "  Mettez ORCHESTRATOR=native dans $GSM_HOME/gsm.env (moteur natif, sans Coolify), puis « gsm restart »."
+  warn "  Mettez ORCHESTRATOR=native dans $GSM_HOME/gsm.env (moteur natif, sans Coolify), puis « navirack restart »."
 elif [ "$AGENT_OK" != 1 ]; then
-  warn "  Agent serveur arrêté : tant que gsm-agent ne tourne pas, le panneau reste en simulation (systemctl status gsm-agent)."
+  warn "  Agent serveur arrêté : tant que $AGENT_UNIT ne tourne pas, le panneau reste en simulation (systemctl status $AGENT_UNIT)."
 fi
-[ "$ENGINE" = native ] && [ "$PROXY_MODE" = none ] && warn "  Aucun proxy sur 80/443 : les sites tournent mais ne sont pas publiés (« gsm proxy start » une fois les ports libres)."
+[ "$ENGINE" = native ] && [ "$PROXY_MODE" = none ] && warn "  Aucun proxy sur 80/443 : les sites tournent mais ne sont pas publiés (« navirack proxy start » une fois les ports libres)."
 if [ "$WITH_MAIL" = 1 ]; then
   say "  Messagerie   : $MAIL_HOSTNAME — annuaire SQL de Stalwart (administration locale : http://127.0.0.1:8091) :"
   say "     base PostgreSQL « gsm » sur l'hôte « postgres », utilisateur gsm_mail_ro (mot de passe : MAIL_RO_PASSWORD dans $GSM_DATA/secrets.env)"
@@ -773,10 +804,10 @@ if [ "$WITH_MAIL" = 1 ]; then
   say '     queryRecipient    : SELECT a.name FROM gsm_mail_accounts a WHERE a.active = true AND (a.name = $1 OR a.name IN (SELECT e.name FROM gsm_mail_emails e WHERE e.address = $1))'
   say '     queryMemberOf     : SELECT member_of FROM gsm_mail_group_members WHERE name = $1'
   say '     queryEmailAliases : SELECT address FROM gsm_mail_emails WHERE name = $1'
-  say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $GSM_HOME/gsm.env et « gsm restart »."
+  say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $GSM_HOME/gsm.env et « navirack restart »."
   say "     Export, import, répondeur et filtres : créez dans Stalwart le compte gsm-master avec la permission"
   say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $GSM_DATA/secrets.env."
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
-if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($GSM_PRO_HOST_DIR) — état de la licence : gsm licence status"; fi
-say "  Commandes    : gsm status | gsm update | gsm backup | gsm uninstall [--purge]"
+if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($GSM_PRO_HOST_DIR) — état de la licence : navirack licence status"; fi
+say "  Commandes    : navirack status | navirack update | navirack backup | navirack uninstall [--purge]"

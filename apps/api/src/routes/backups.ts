@@ -202,7 +202,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
 function recoveryKit(target: any, repoPassword: string) {
   const repo = repositoryOf(target);
   return [
-    t('GSM: backup recovery kit'),
+    t('Navirack: backup recovery kit'),
     '=====================================',
     t('Keep this file OFF the server (password manager, vault). Without it, the backups'),
     t('are encrypted and cannot be read if the server is lost.'),
@@ -212,8 +212,8 @@ function recoveryKit(target: any, repoPassword: string) {
     `RESTIC_PASSWORD=${repoPassword}`,
     ...(target.provider === 'local' ? [] : [`AWS_ACCESS_KEY_ID=${target.access_key}`, t('AWS_SECRET_ACCESS_KEY=<the secret key entered at creation>'), ...(target.region ? [`AWS_DEFAULT_REGION=${target.region}`] : [])]),
     '',
-    t('On a new server: install GSM, then'),
-    t('  gsm restore-platform --kit <this file>           (panel database + every site, last platform backup)'),
+    t('On a new server: install Navirack, then'),
+    t('  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)'),
     t('or, by hand with restic:'),
     t('  restic snapshots --tag gsm-panel                 (panel database backups)'),
     t('  restic snapshots --tag gsm                       (site backups)'),

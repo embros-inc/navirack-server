@@ -1,5 +1,5 @@
 /**
- * Servers: the panel's own host ("local") and secondary servers. A secondary server runs gsm-agent in
+ * Servers: the panel's own host ("local") and secondary servers. A secondary server runs the agent (navirack-agent) in
  * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
  */
 import type { Readable } from 'node:stream';
@@ -142,7 +142,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     token,
     // The token goes through the environment, never on the command line (it would show in ps and the shell history).
     // Run as root on the new server: the script comes from the panel itself.
-    command: `export GSM_JOIN_TOKEN='${token}'; printf 'header = "Authorization: Bearer %s"\\n' "$GSM_JOIN_TOKEN" | curl -fsS --config - -o /tmp/gsm-install.sh ${ctx.cfg.publicUrl}/api/agent/install.sh && sh /tmp/gsm-install.sh --join ${ctx.cfg.publicUrl} --panel-key ${panelPublicKey(ctx.cfg.appKey)} --install-docker`,
+    command: `export NAVIRACK_JOIN_TOKEN='${token}'; printf 'header = "Authorization: Bearer %s"\\n' "$NAVIRACK_JOIN_TOKEN" | curl -fsS --config - -o /tmp/navirack-install.sh ${ctx.cfg.publicUrl}/api/agent/install.sh && sh /tmp/navirack-install.sh --join ${ctx.cfg.publicUrl} --panel-key ${panelPublicKey(ctx.cfg.appKey)} --install-docker`,
   });
 
   app.post('/api/servers', async (req) => {
