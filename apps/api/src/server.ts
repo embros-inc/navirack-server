@@ -57,6 +57,7 @@ import { registerWebhooks } from './routes/webhooks.js';
 import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
+import { registerServerTerminal } from './routes/server-terminal.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
@@ -184,6 +185,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWebhooks(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
+  registerServerTerminal(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);

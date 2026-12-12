@@ -25,6 +25,7 @@ type joinCall struct {
 	ID     string          `json:"id"`
 	Method string          `json:"method"`
 	Args   json.RawMessage `json:"args"`
+	free   bool            // runs without taking a slot
 }
 
 type joinResult struct {
@@ -141,7 +142,9 @@ func (j *joiner) post(path string, body interface{}, out interface{}) error {
 var errUnauthorized = errors.New("panel refused the server token (revoked or rotated?)")
 
 func (j *joiner) run1(c joinCall) {
-	defer func() { <-j.slots }()
+	if !c.free {
+		defer func() { <-j.slots }()
+	}
 	r := joinResult{ID: c.ID}
 	if panelOnly[c.Method] {
 		r.Error = "not available on a secondary server"
@@ -191,7 +194,12 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		resp.Calls = calls
 	}
 	for _, c := range resp.Calls {
-		j.slots <- struct{}{}
+		// Terminal exchanges are short and interactive: they never wait behind long jobs for a slot.
+		if !strings.HasPrefix(c.Method, "term") {
+			j.slots <- struct{}{}
+		} else {
+			c.free = true
+		}
 		wg.Add(1)
 		go func(c joinCall) { defer wg.Done(); j.run1(c) }(c)
 	}

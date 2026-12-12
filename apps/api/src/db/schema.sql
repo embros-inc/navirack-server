@@ -984,3 +984,21 @@ ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_status TEXT CHECK (install_
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_log TEXT;
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_host_key TEXT;
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS install_at TIMESTAMPTZ;
+-- v30 (continued): root terminal of a server, relayed by its agent. What the terminal showed is kept
+-- (gzip, first 4 MB) with who opened it, from where and for how long.
+CREATE TABLE IF NOT EXISTS host_terminal_sessions (
+  id                   TEXT PRIMARY KEY,
+  server_id            INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  user_id              INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ip                   TEXT,
+  status               TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','open','closed')),
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  opened_at            TIMESTAMPTZ,
+  closed_at            TIMESTAMPTZ,
+  bytes_in             BIGINT NOT NULL DEFAULT 0,
+  bytes_out            BIGINT NOT NULL DEFAULT 0,
+  close_reason         TEXT,
+  transcript           BYTEA,
+  transcript_truncated BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS host_terminal_sessions_server ON host_terminal_sessions (server_id, created_at DESC);

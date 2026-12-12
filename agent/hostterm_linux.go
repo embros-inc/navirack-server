@@ -1,0 +1,285 @@
+package main
+
+// Root terminal of the server, relayed by the agent: the panel opens a session, then exchanges input
+// and output with short calls (termIO), which work the same over the local socket and over join
+// mode's long poll, through any proxy. The server's owner can switch it off on the server itself:
+// AGENT_ROOT_TERMINAL=off in the agent's environment, or the file $GSM_DATA/root-terminal.off.
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const (
+	termMaxSessions = 4
+	termOutMax      = 1 << 20          // output kept while nobody reads (oldest dropped)
+	termIdle        = 2 * time.Minute  // a session nobody reads is closed
+	termMaxWait     = 20 * time.Second // longest wait of one termIO for output
+)
+
+var termIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+
+type hostTerm struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	pty    *os.File
+	cmd    *exec.Cmd
+	out    []byte
+	closed bool
+	code   int
+	seen   time.Time
+}
+
+var (
+	termsMu sync.Mutex
+	terms   = map[string]*hostTerm{}
+)
+
+type termArgs struct {
+	Session string `json:"session"`
+	Input   string `json:"input"` // base64
+	Cols    int    `json:"cols"`
+	Rows    int    `json:"rows"`
+	WaitMs  int    `json:"waitMs"`
+	// WriteOnly sends input (and a size) without taking any output: only the panel's reading loop
+	// drains the output, so it reaches the browser in order.
+	WriteOnly bool `json:"writeOnly"`
+}
+
+func (a *Agent) rootTerminalAllowed() error {
+	if v := os.Getenv("AGENT_ROOT_TERMINAL"); v == "off" || v == "0" || v == "false" {
+		return errors.New("root terminal switched off on this server (AGENT_ROOT_TERMINAL=off)")
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.DataDir, "root-terminal.off")); err == nil {
+		return errors.New("root terminal switched off on this server (" + filepath.Join(a.cfg.DataDir, "root-terminal.off") + ")")
+	}
+	return nil
+}
+
+func (a *Agent) hostTerm(method string, raw json.RawMessage) (interface{}, error) {
+	var x termArgs
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+	}
+	if method == "termAllowed" {
+		return map[string]interface{}{"allowed": a.rootTerminalAllowed() == nil}, nil
+	}
+	if !termIDRe.MatchString(x.Session) {
+		return nil, errors.New("invalid terminal session")
+	}
+	switch method {
+	case "termOpen":
+		if err := a.rootTerminalAllowed(); err != nil {
+			return nil, err
+		}
+		return nil, openHostTerm(x)
+	case "termIO":
+		return ioHostTerm(x)
+	case "termClose":
+		closeHostTerm(x.Session)
+		return nil, nil
+	}
+	return nil, fmt.Errorf("unknown method %s", method)
+}
+
+func openHostTerm(x termArgs) error {
+	termsMu.Lock()
+	defer termsMu.Unlock()
+	reapTermsLocked()
+	if _, ok := terms[x.Session]; ok {
+		return errors.New("terminal session already open")
+	}
+	if len(terms) >= termMaxSessions {
+		return fmt.Errorf("%d root terminals already open on this server", termMaxSessions)
+	}
+	master, slave, err := openPTY()
+	if err != nil {
+		return err
+	}
+	setWinsize(master, x.Cols, x.Rows)
+	shell := "/bin/bash"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/bin/sh"
+	}
+	cmd := exec.Command(shell, "-l")
+	cmd.Dir = "/root"
+	if _, err := os.Stat(cmd.Dir); err != nil {
+		cmd.Dir = "/"
+	}
+	cmd.Env = []string{"TERM=xterm-256color", "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=" + shell, "LANG=C.UTF-8",
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		master.Close()
+		slave.Close()
+		return err
+	}
+	slave.Close()
+	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now()}
+	t.cond = sync.NewCond(&t.mu)
+	terms[x.Session] = t
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := master.Read(buf)
+			t.mu.Lock()
+			if n > 0 {
+				t.out = append(t.out, buf[:n]...)
+				if len(t.out) > termOutMax {
+					t.out = t.out[len(t.out)-termOutMax:]
+				}
+			}
+			if err != nil {
+				t.closed = true
+			}
+			t.cond.Broadcast()
+			t.mu.Unlock()
+			if err != nil {
+				break
+			}
+		}
+		code := 0
+		if err := cmd.Wait(); err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			}
+		}
+		t.mu.Lock()
+		t.code, t.closed = code, true
+		t.cond.Broadcast()
+		t.mu.Unlock()
+	}()
+	return nil
+}
+
+func ioHostTerm(x termArgs) (interface{}, error) {
+	termsMu.Lock()
+	t := terms[x.Session]
+	termsMu.Unlock()
+	if t == nil {
+		return map[string]interface{}{"output": "", "closed": true, "code": 0}, nil
+	}
+	if x.Input != "" {
+		in, err := base64.StdEncoding.DecodeString(x.Input)
+		if err != nil {
+			return nil, errors.New("invalid input")
+		}
+		if _, err := t.pty.Write(in); err != nil && !errors.Is(err, os.ErrClosed) {
+			return nil, err
+		}
+	}
+	if x.Cols > 0 && x.Rows > 0 {
+		setWinsize(t.pty, x.Cols, x.Rows)
+	}
+	if x.WriteOnly {
+		t.mu.Lock()
+		t.seen = time.Now()
+		t.mu.Unlock()
+		return map[string]interface{}{"output": "", "closed": false, "code": 0}, nil
+	}
+	wait := time.Duration(x.WaitMs) * time.Millisecond
+	if wait > termMaxWait {
+		wait = termMaxWait
+	}
+	deadline := time.Now().Add(wait)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.seen = time.Now()
+	for len(t.out) == 0 && !t.closed && time.Now().Before(deadline) {
+		// sync.Cond has no timeout: a timer wakes the wait at the deadline.
+		tm := time.AfterFunc(time.Until(deadline), func() { t.mu.Lock(); t.cond.Broadcast(); t.mu.Unlock() })
+		t.cond.Wait()
+		tm.Stop()
+	}
+	out := base64.StdEncoding.EncodeToString(t.out)
+	t.out = t.out[:0]
+	t.seen = time.Now()
+	closed := t.closed && len(out) == 0
+	if closed {
+		go closeHostTerm(x.Session)
+	}
+	return map[string]interface{}{"output": out, "closed": closed, "code": t.code}, nil
+}
+
+func closeHostTerm(id string) {
+	termsMu.Lock()
+	t := terms[id]
+	delete(terms, id)
+	termsMu.Unlock()
+	if t == nil {
+		return
+	}
+	if t.cmd.Process != nil {
+		// The whole session (the shell and what it started) gets SIGHUP, like a closed SSH connection.
+		syscall.Kill(-t.cmd.Process.Pid, syscall.SIGHUP)
+	}
+	t.pty.Close()
+}
+
+// reapTermsLocked closes the sessions nobody has read for termIdle (the panel went away).
+func reapTermsLocked() {
+	for id, t := range terms {
+		t.mu.Lock()
+		idle := time.Since(t.seen) > termIdle
+		t.mu.Unlock()
+		if idle {
+			go closeHostTerm(id)
+			delete(terms, id)
+		}
+	}
+}
+
+func init() {
+	go func() {
+		for range time.Tick(30 * time.Second) {
+			termsMu.Lock()
+			reapTermsLocked()
+			termsMu.Unlock()
+		}
+	}()
+}
+
+func openPTY() (*os.File, *os.File, error) {
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var unlock int32
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); e != 0 {
+		master.Close()
+		return nil, nil, e
+	}
+	var n uint32
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); e != 0 {
+		master.Close()
+		return nil, nil, e
+	}
+	slave, err := os.OpenFile("/dev/pts/"+strconv.Itoa(int(n)), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		master.Close()
+		return nil, nil, err
+	}
+	return master, slave, nil
+}
+
+func setWinsize(f *os.File, cols, rows int) {
+	if cols < 20 || rows < 5 || cols > 500 || rows > 300 {
+		return
+	}
+	ws := struct{ Row, Col, X, Y uint16 }{uint16(rows), uint16(cols), 0, 0}
+	syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+}

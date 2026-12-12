@@ -60,6 +60,8 @@ export interface Agent {
   usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
+  /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
+  termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
@@ -404,6 +406,29 @@ export class FakeAgent implements Agent {
   async dumpDatabase(dbName: string) {
     const { gzipSync } = await import('node:zlib');
     return gzipSync(this.dumps.get(dbName) ?? Buffer.from(`-- Dump de ${dbName}\nCREATE TABLE wp_options (option_id int);\n`));
+  }
+  /** A pretend shell: echoes what is typed, answers "ok" to each line, ends on "exit". */
+  terms = new Map<string, { out: string; closed: boolean }>();
+  termAllowed = true;
+  async termCall(method: string, a: any) {
+    if (method === 'termAllowed') return { allowed: this.termAllowed };
+    if (method === 'termOpen') {
+      if (!this.termAllowed) throw new Error('root terminal switched off on this server');
+      this.terms.set(a.session, { out: 'root@fake:~# ', closed: false }); return null;
+    }
+    const s = this.terms.get(a.session);
+    if (method === 'termClose') { this.terms.delete(a.session); return null; }
+    if (!s) return { output: '', closed: true, code: 0 };
+    if (a.input) {
+      const text = Buffer.from(a.input, 'base64').toString();
+      s.out += text.replace(/\r/g, '\r\n');
+      if (/exit\r/.test(text)) s.closed = true; else if (/\r/.test(text)) s.out += 'ok\r\nroot@fake:~# ';
+    }
+    if (a.writeOnly) return { output: '', closed: false, code: 0 };
+    if (!s.out && !s.closed) await new Promise((r) => setTimeout(r, Math.min(a.waitMs ?? 0, 50)));
+    const output = Buffer.from(s.out).toString('base64'); s.out = '';
+    if (s.closed && !output) this.terms.delete(a.session);
+    return { output, closed: s.closed && !output, code: 0 };
   }
   async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
   async importDatabase(dbName: string, data: Buffer) {

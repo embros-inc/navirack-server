@@ -738,7 +738,13 @@ var fr = {
   "Unexpected SSH server key ({value}): connection refused": "Cl\xE9 du serveur SSH inattendue ({value}) : connexion refus\xE9e",
   "Installation finished.": "Installation termin\xE9e.",
   "Installation failed (exit code {value}).": "\xC9chec de l'installation (code de sortie {value}).",
-  "SSH connection failed: {value}": "Connexion SSH impossible : {value}"
+  "SSH connection failed: {value}": "Connexion SSH impossible : {value}",
+  "This server's agent is not connected": "L'agent de ce serveur n'est pas connect\xE9",
+  "{value} root terminals open at most: close one first": "{value} terminaux root ouverts au plus : fermez-en un d'abord",
+  "The root terminal is switched off on this server by its owner": "Le terminal root est d\xE9sactiv\xE9 sur ce serveur par son propri\xE9taire",
+  "Recording": "Enregistrement",
+  "refused by the server": "refus\xE9 par le serveur",
+  "Reserved for the platform owner": "R\xE9serv\xE9 au propri\xE9taire de la plateforme"
 };
 
 // apps/api/src/lib/i18n.ts
