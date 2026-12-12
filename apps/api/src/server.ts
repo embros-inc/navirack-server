@@ -226,7 +226,15 @@ if (isMain) {
   const stopWorker = startWorker(ctx);
   const port = Number(process.env.PORT ?? 3001);
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
-  const shutdown = async () => { stopWorker(); await app.close(); await ctx.db.close(); process.exit(0); };
+  // On stop (update, restart), let the operation in progress finish within the stop grace period (stack.yml);
+  // whatever is still cut short is closed as interrupted at the next start (recoverInterrupted).
+  const drainMs = Number(process.env.GSM_STOP_DRAIN_MS ?? 50_000);
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return; stopping = true;
+    await Promise.race([stopWorker(), new Promise((r) => setTimeout(r, drainMs))]);
+    await app.close(); await ctx.db.close(); process.exit(0);
+  };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }
