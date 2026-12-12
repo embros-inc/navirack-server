@@ -152,6 +152,21 @@ export async function buildApp(opts: BuildOptions = {}) {
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
     logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+  // Browser protections on every answer: no framing by other sites (clickjacking of the panel), no MIME
+  // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
+  // also get a content policy: scripts only from the panel itself.
+  const hsts = cfg.publicUrl.startsWith('https://');
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('referrer-policy', 'same-origin');
+    reply.header('x-frame-options', 'SAMEORIGIN');
+    reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    if (hsts) reply.header('strict-transport-security', 'max-age=31536000');
+    if (String(reply.getHeader('content-type') ?? '').startsWith('text/html')) {
+      reply.header('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
+    }
+    return payload;
+  });
   // Web terminal gateway: the configured ContainerSSH, or the demo gateway for development.
   if (cfg.terminalSshHost) ctx.terminalTarget = { host: cfg.terminalSshHost, port: cfg.terminalSshPort, fingerprint: cfg.terminalHostFingerprint };
   else if (opts.terminalDemo ?? (process.env.NODE_ENV !== 'production' && !process.env.VITEST)) {
