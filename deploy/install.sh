@@ -582,6 +582,17 @@ DNS_TARGET=$( [ -n "$DNS_IP" ] && echo "$DNS_IP" )
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
 
+# Link to Navirack Cloud: the install command of the customer's Navirack Cloud area passes these two variables.
+# The panel then reports its servers every minute (apps/api/src/services/cloud-link.ts).
+if [ -n "${NAVIRACK_CLOUD_URL:-}" ] || [ -n "${NAVIRACK_CLOUD_TOKEN:-}" ]; then
+  printf '%s' "${NAVIRACK_CLOUD_URL:-}" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$' || die "NAVIRACK_CLOUD_URL invalide : $NAVIRACK_CLOUD_URL"
+  printf '%s' "${NAVIRACK_CLOUD_TOKEN:-}" | grep -Eq '^gsmp_[0-9]+_[A-Za-z0-9_-]{20,100}$' || die "NAVIRACK_CLOUD_TOKEN invalide : recopiez la commande affichée dans votre espace Navirack Cloud."
+  sed -i '/^NAVIRACK_CLOUD_URL=/d; /^NAVIRACK_CLOUD_TOKEN=/d' "$GSM_HOME/gsm.env"
+  printf 'NAVIRACK_CLOUD_URL=%s\nNAVIRACK_CLOUD_TOKEN=%s\n' "${NAVIRACK_CLOUD_URL%/}" "$NAVIRACK_CLOUD_TOKEN" >> "$GSM_HOME/gsm.env"
+  chmod 600 "$GSM_HOME/gsm.env"
+  ok "Panneau relié à Navirack Cloud ($NAVIRACK_CLOUD_URL)"
+fi
+
 # Mail tools (export / import / Sieve) use a Stalwart master account; webmail link shown in the panel.
 if [ "$WITH_MAIL" = 1 ]; then
   mkdir -p "$GSM_DATA/mail-work" "$GSM_DATA/webmail"

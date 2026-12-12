@@ -9,6 +9,7 @@ import { audit, HttpError } from '../lib/core.js';
 import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources.js';
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
+import { cloudLinkState } from '../services/cloud-link.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -56,7 +57,6 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     };
   });
 
-  // History of host resources: 24 h in 5-minute steps (from minute samples), 7 or 30 days hourly.
   // Resources: how hard the panel works in the background (worker pace, heavy jobs at once, periodic jobs).
   app.get('/api/server/resources', async (req) => {
     requireStaff(me(req));
@@ -70,7 +70,13 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
     return { settings, defaults: RESOURCE_DEFAULTS };
   });
+  // Link to Navirack Cloud (heartbeat state and the last orders received), for the administrators.
+  app.get('/api/server/cloud-link', async (req) => {
+    requireStaff(me(req));
+    return cloudLinkState;
+  });
 
+  // History of host resources: 24 h in 5-minute steps (from minute samples), 7 or 30 days hourly.
   app.get('/api/server/metrics', async (req) => {
     requireStaff(me(req));
     const range = ((req.query as any).range ?? '24h') as string;
