@@ -2,6 +2,7 @@
  * Servers: the panel's own host ("local") and secondary servers. A secondary server runs gsm-agent in
  * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
  */
+import type { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -39,7 +40,8 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   };
   app.post('/api/agent/poll', async (req) => {
     const s = await serverFromToken(req);
-    const b = z.object({ version: z.string().max(40).optional() }).parse(req.body ?? {});
+    const b = z.object({ version: z.string().max(40).optional(), features: z.array(z.string().max(40)).max(50).optional() }).parse(req.body ?? {});
+    ctx.hub.setFeatures(s.id, b.features);
     if (!s.agent_seen_at || Date.now() - new Date(s.agent_seen_at).getTime() > 30_000) {
       await db.query(`UPDATE servers SET agent_seen_at=now(), agent_version=$2, agent_ip=$3 WHERE id=$1`, [s.id, b.version ?? null, req.ip]);
     }
@@ -57,6 +59,24 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const s = await serverFromToken(req);
     const b = z.object({ id: z.string().uuid(), ok: z.boolean(), result: z.unknown().optional(), error: z.string().max(10_000).optional() }).parse(req.body);
     return { accepted: ctx.hub.result(s.id, b) };
+  });
+
+  /** Bytes of a streamed call (file download, database export), posted by the agent for its ticket. */
+  app.register(async (scope) => {
+    scope.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload));
+    scope.post('/api/agent/stream/:ticket', async (req) => {
+      const s = await serverFromToken(req);
+      const ticket = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/).parse((req.params as { ticket: string }).ticket);
+      const error = req.headers['x-stream-error'];
+      const body = (req.body as Readable | undefined) ?? req.raw;
+      // A transfer that stops for 5 minutes is cut; the reader then sees an error.
+      req.raw.socket?.setTimeout?.(300_000, () => req.raw.destroy(new Error('idle stream')));
+      const done = ctx.hub.deliver(s.id, ticket, error ? null : body, typeof error === 'string' ? error : undefined);
+      if (done === false) { req.raw.resume(); throw new HttpError(404, t('Unknown or expired stream')); }
+      await done;
+      req.raw.socket?.setTimeout?.(0);
+      return { ok: true };
+    });
   });
 
   // ---------------------------------------------------------------- platform staff

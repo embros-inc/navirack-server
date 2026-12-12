@@ -11,11 +11,11 @@ import type { AgentHub } from './services/agent-hub.js';
 import { t } from './lib/i18n.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
-  'fsList', 'fsRead', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
+  'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
   'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'restorePath',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
-const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'importDatabase']);
+const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
 
@@ -33,7 +33,7 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
   const agentFor = (s: Remote | undefined): Agent => {
     if (!s || s.is_local) return local;
     let a = remotes.get(s.id);
-    if (!a) remotes.set(s.id, (a = HostAgent.over((m, args, t) => hub.call(s.id, s.name, m, args, t))));
+    if (!a) remotes.set(s.id, (a = HostAgent.over((m, args, t) => hub.call(s.id, s.name, m, args, t), (m, args) => hub.openStream(s.id, s.name, m, args))));
     return a;
   };
   const serverOfEnv = async (slug: string) =>

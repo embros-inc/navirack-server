@@ -4,9 +4,11 @@
  * be picked up and those in flight. In memory: a panel restart fails the calls in flight, which the
  * operations that made them report as failed.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { t } from '../lib/i18n.js';
 
+interface Ticket { serverId: number; resolve: (r: Readable) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 interface Pending { id: string; method: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 
 export class AgentHub {
@@ -14,6 +16,8 @@ export class AgentHub {
   private inflight = new Map<string, Pending & { serverId: number }>();
   private waiters = new Map<number, () => void>();
   private lastPoll = new Map<number, number>();
+  private features = new Map<number, Set<string>>();
+  private tickets = new Map<string, Ticket>();
 
   constructor(private offlineAfterMs = 90_000) {}
   /** Set by the agent router; called when servers are added or removed. */
@@ -58,6 +62,43 @@ export class AgentHub {
     const out = q.splice(0, max);
     for (const p of out) this.inflight.set(p.id, { ...p, serverId });
     return out.map((p) => ({ id: p.id, method: p.method, args: p.args }));
+  }
+
+  /** What the server's agent said it can do, at its last poll (absent: an agent from before features). */
+  setFeatures(serverId: number, features: string[] | undefined) { this.features.set(serverId, new Set(features ?? [])); }
+
+  /**
+   * Opens the bytes of a streamable call (file download, database export): the agent posts them to
+   * /api/agent/stream/<ticket> and the panel passes them on as they arrive. Null when the agent
+   * cannot stream (older version): the caller falls back to a plain call.
+   */
+  openStream(serverId: number, serverName: string, method: string, args: Record<string, unknown>, waitMs = 120_000): Promise<Readable | null> {
+    if (!this.features.get(serverId)?.has('stream')) return Promise.resolve(null);
+    const ticket = randomBytes(32).toString('base64url');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.tickets.delete(ticket); reject(new Error(t('server “{serverName}”: timed out ({method})', { serverName, method }))); }, waitMs);
+      timer.unref?.();
+      this.tickets.set(ticket, { serverId, resolve, reject, timer });
+      // The call itself only says whether the bytes were sent; its failure ends a ticket still waiting.
+      this.call(serverId, serverName, 'stream', { ticket, method, args }, 6 * 3600_000).catch((e) => {
+        const tk = this.tickets.get(ticket);
+        if (!tk) return;
+        this.tickets.delete(ticket); clearTimeout(tk.timer); reject(e);
+      });
+    });
+  }
+
+  /** Bytes (or an error) posted by a server for one of its tickets. Settles once the reader is done with
+   *  them, so the agent's upload stays open while they are passed on. False: unknown ticket. */
+  deliver(serverId: number, ticket: string, body: Readable | null, error?: string): Promise<void> | false {
+    const tk = this.tickets.get(ticket);
+    if (!tk || tk.serverId !== serverId) return false;
+    this.tickets.delete(ticket); clearTimeout(tk.timer);
+    if (!body) { tk.reject(new Error(`agent : ${error || t('stream refused')}`)); return Promise.resolve(); }
+    return new Promise<void>((done) => {
+      body.once('end', () => done()); body.once('close', () => done()); body.once('error', () => done());
+      tk.resolve(body);
+    });
   }
 
   /** A result posted by a server; ignored if it is not that server's call (or it already timed out). */

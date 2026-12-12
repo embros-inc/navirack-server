@@ -3,6 +3,7 @@
  * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
  */
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
@@ -14,13 +15,45 @@ export interface HostInfo {
 }
 
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
+/** Opens the bytes of a streamable call; null when the agent is too old to stream (the caller falls back to a plain call). */
+export type StreamTransport = (method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>) => Promise<Readable | null>;
 
 export class HostAgent implements Agent {
   readonly name: string = 'host';
-  constructor(private socketPath: string, private token: string, private transport?: AgentTransport) {}
+  constructor(private socketPath: string, private token: string, private transport?: AgentTransport, private streams?: StreamTransport) {}
 
   /** Same driver over another transport (a secondary server's agent). */
-  static over(transport: AgentTransport): HostAgent { const h = new HostAgent('', '', transport); (h as { name: string }).name = 'remote'; return h; }
+  static over(transport: AgentTransport, streams?: StreamTransport): HostAgent { const h = new HostAgent('', '', transport, streams); (h as { name: string }).name = 'remote'; return h; }
+
+  /** Streamed call: the local socket's /v1/stream, or the remote transport. Null: the agent predates streams. */
+  private stream(method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>): Promise<Readable | null> {
+    if (this.transport) return this.streams ? this.streams(method, args) : Promise.resolve(null);
+    const body = JSON.stringify({ method, args });
+    return new Promise((resolve, reject) => {
+      const req = http.request({ socketPath: this.socketPath, path: '/v1/stream', method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), authorization: `Bearer ${this.token}` } }, (res) => {
+        if (res.statusCode === 200) {
+          // An idle transfer (agent stuck) is cut after 5 minutes without a byte.
+          res.socket.setTimeout(300_000, () => res.destroy(new Error(t('agent: timed out ({method})', { method }))));
+          res.once('end', () => res.socket?.setTimeout(0));
+          return resolve(res);
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (res.statusCode === 404) return resolve(null);
+          if (res.statusCode === 401) return reject(new Error(t('agent: token refused (AGENT_TOKEN)')));
+          let msg = Buffer.concat(chunks).toString('utf8').slice(0, 2000);
+          try { msg = JSON.parse(msg).error ?? msg; } catch { /* plain text */ }
+          reject(new Error(`agent : ${msg}`));
+        });
+      });
+      req.setTimeout(120_000, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
+      req.on('response', () => req.setTimeout(0));
+      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.end(body);
+    });
+  }
 
   /** Raw call; throws with the agent's message on failure. */
   call<T>(method: string, args: Record<string, unknown> = {}, timeoutMs = 6 * 3600_000): Promise<T> {
@@ -72,6 +105,7 @@ export class HostAgent implements Agent {
   healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 60_000); }
   fsList(envSlug: string, path: string) { return this.call<FileEntry[]>('fsList', { envSlug, path }, 60_000); }
   async fsRead(envSlug: string, path: string) { return Buffer.from(await this.call<string>('fsRead', { envSlug, path }, 120_000), 'base64'); }
+  async fsReadStream(envSlug: string, path: string) { return (await this.stream('fsRead', { envSlug, path })) ?? Readable.from([await this.fsRead(envSlug, path)]); }
   fsWrite(envSlug: string, path: string, data: Buffer) { return this.call<void>('fsWrite', { envSlug, path, data: data.toString('base64') }, 120_000); }
   fsMkdir(envSlug: string, path: string) { return this.call<void>('fsMkdir', { envSlug, path }, 60_000); }
   fsRename(envSlug: string, from: string, to: string) { return this.call<void>('fsRename', { envSlug, from, to }, 60_000); }
@@ -84,6 +118,7 @@ export class HostAgent implements Agent {
   wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
   usage(envSlug: string) { return this.call<{ cpuPct: number; memMb: number; diskMb: number }>('usage', { envSlug }, 180_000); }
   async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
+  async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   importDatabase(dbName: string, data: Buffer) { return this.call<void>('importDatabase', { dbName, data: data.toString('base64') }); }
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
   wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }

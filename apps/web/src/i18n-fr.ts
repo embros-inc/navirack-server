@@ -960,4 +960,6 @@ export const fr: Record<string, string> = {
   "Saving…": "Enregistrement…",
   "Back to defaults": "Revenir aux valeurs par défaut",
   "Only the platform owner can change these settings.": "Seul le propriétaire de la plateforme peut modifier ces réglages.",
+  "Downloads per client": "Téléchargements par client",
+  "Large file downloads and database exports running at the same time for one client.": "Gros téléchargements de fichiers et exports de base en même temps pour un même client.",
 };

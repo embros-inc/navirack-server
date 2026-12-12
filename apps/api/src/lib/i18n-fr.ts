@@ -725,4 +725,7 @@ export const fr: Record<string, string> = {
   "Site unreachable: {domain}": "Site injoignable — {domain}",
   "Site suspended: {site}": "Site suspendu — {site}",
   "API token suspended: {token}": "Jeton d'API suspendu — {token}",
+  "{value} downloads already running for this client: try again when one ends": "{value} téléchargements déjà en cours pour ce client : réessayez quand l'un d'eux sera fini",
+  "Unknown or expired stream": "Transfert inconnu ou expiré",
+  "stream refused": "transfert refusé",
 };

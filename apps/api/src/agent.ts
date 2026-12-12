@@ -42,6 +42,8 @@ export interface Agent {
   // the real agent must still resolve them under the volume root and refuse symlinks that escape it.
   fsList(envSlug: string, path: string): Promise<FileEntry[]>;
   fsRead(envSlug: string, path: string): Promise<Buffer>;
+  /** Same bytes as fsRead, streamed: neither the agent nor the panel holds the whole file (downloads up to 10 GB). */
+  fsReadStream(envSlug: string, path: string): Promise<Readable>;
   fsWrite(envSlug: string, path: string, data: Buffer): Promise<void>;
   fsMkdir(envSlug: string, path: string): Promise<void>;
   fsRename(envSlug: string, from: string, to: string): Promise<void>;
@@ -58,6 +60,8 @@ export interface Agent {
   usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
+  /** Same gzip dump as dumpDatabase, streamed. */
+  dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
   importDatabase(dbName: string, data: Buffer): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
@@ -152,6 +156,7 @@ export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'inva
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
+import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -400,6 +405,7 @@ export class FakeAgent implements Agent {
     const { gzipSync } = await import('node:zlib');
     return gzipSync(this.dumps.get(dbName) ?? Buffer.from(`-- Dump de ${dbName}\nCREATE TABLE wp_options (option_id int);\n`));
   }
+  async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
   async importDatabase(dbName: string, data: Buffer) {
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
@@ -518,6 +524,7 @@ export class FakeAgent implements Agent {
     if (n.type !== 'file') throw new Error(t('{p} is a folder', { p }));
     return n.data;
   }
+  async fsReadStream(env: string, p: string) { return Readable.from([await this.fsRead(env, p)]); }
   async fsWrite(env: string, p: string, data: Buffer) { this.vol(env).write(p, data); }
   async fsMkdir(env: string, p: string) {
     const v = this.vol(env);

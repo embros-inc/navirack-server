@@ -8,6 +8,8 @@ import { posix } from 'node:path';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
+import type { Readable } from 'node:stream';
+import { takeTransferSlot } from '../lib/transfers.js';
 import { createHash } from 'node:crypto';
 import { audit, HttpError } from '../lib/core.js';
 import { beforeHook } from '../services/modules.js';
@@ -136,7 +138,10 @@ export function registerFiles(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'files');
     const path = safePath(String((req.query as { path?: string }).path ?? ''));
-    const data = await run(() => agent.fsRead(env.slug, path));
+    const release = await takeTransferSlot(db, env.client_id);
+    let data: Readable;
+    try { data = await run(() => agent.fsReadStream(env.slug, path)); } catch (e) { release(); throw e; }
+    release(data);
     const name = posix.basename(path);
     return reply
       .header('content-type', 'application/octet-stream')
