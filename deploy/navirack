@@ -94,6 +94,53 @@ cmd_proxy() {
   esac
 }
 
+# The panel's own certificate, given by hand (a Cloudflare Origin CA certificate made in the Cloudflare dashboard, or
+# any other): SSL "Full (strict)" without a Cloudflare token. Same checks and same file as install.sh --panel-cert;
+# Traefik picks the change up at once (watched folder), nothing restarts.
+cmd_panel_cert() {
+  dyn="$GSM_DATA/proxy/dynamic"; yml="$dyn/gsm-panel-cert.yml"; route="$dyn/gsm-panel.yml"
+  [ "${GSM_PROXY:-}" = gsm ] || die "le certificat du panneau sert au proxy Navirack (gsm-proxy), absent ici."
+  [ -f "$route" ] || die "le panneau n'a pas d'adresse publique ($route absent) : installez avec --domain."
+  domain=$(sed -n 's/.*Host(`\([^`]*\)`).*/\1/p' "$route" | head -n1)
+  resolver=gsmle; [ -f "$GSM_DATA/proxy/cloudflare.env" ] && resolver=gsmcf
+  case "${1:-status}" in
+    status)
+      if [ -f "$yml" ]; then say "Certificat du panneau ($domain) : le vôtre, enregistré dans $yml"
+      else say "Certificat du panneau ($domain) : Let's Encrypt ($resolver), automatique"; fi ;;
+    --remove)
+      [ -f "$yml" ] || { ok "Aucun certificat manuel : le panneau utilise déjà Let's Encrypt."; return 0; }
+      sed -i "s/^      tls: {}\$/      tls:\\n        certResolver: $resolver/" "$route"
+      rm -f "$yml"
+      sed -i "s/\"panel_certificate\": *\"[a-z]*\"/\"panel_certificate\": \"$resolver\"/" "$GSM_DATA/install.json" 2>/dev/null || true
+      ok "Certificat manuel retiré : le panneau revient à Let's Encrypt ($resolver). Avec le proxy Cloudflare actif, ajoutez un jeton ou passez le nom en « DNS only »." ;;
+    -*) die "usage : navirack panel-cert <certificat.pem> <clé.pem> | navirack panel-cert --remove | navirack panel-cert status" ;;
+    *)
+      cert=$1; key=${2:-}
+      [ -n "$key" ] || die "usage : navirack panel-cert <certificat.pem> <clé.pem>"
+      [ -r "$cert" ] || die "fichier illisible : $cert"
+      [ -r "$key" ] || die "fichier illisible : $key"
+      grep -q -- '-----BEGIN CERTIFICATE-----' "$cert" || die "$cert n'est pas un certificat PEM (-----BEGIN CERTIFICATE-----)."
+      grep -q -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$key" || die "$key n'est pas une clé privée PEM (-----BEGIN PRIVATE KEY-----)."
+      if command -v openssl >/dev/null 2>&1; then
+        a=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null) || a=
+        b=$(openssl pkey -in "$key" -pubout 2>/dev/null | openssl sha256 2>/dev/null) || b=
+        [ -n "$a" ] && [ "$a" = "$b" ] || die "la clé privée ne correspond pas au certificat (ou un des fichiers est illisible)."
+        openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 || die "certificat expiré."
+        openssl x509 -in "$cert" -noout -checkhost "$domain" 2>/dev/null | grep -q 'does match' || die "le certificat ne couvre pas $domain."
+      else warn "openssl absent : certificat enregistré sans vérification."; fi
+      pem() { awk 'BEGIN{ORS=""} {sub(/\r$/,""); if ($0 != "") print $0 "\\n"}' "$1"; }
+      umask 077
+      { echo "# Managed by Navirack (install.sh, navirack panel-cert): the panel's own certificate."
+        echo "tls:"; echo "  certificates:"
+        printf '    - "certFile": "%s"\n      "keyFile": "%s"\n' "$(pem "$cert")" "$(pem "$key")"; } > "$yml.tmp"
+      chmod 600 "$yml.tmp"; mv "$yml.tmp" "$yml"; umask 022
+      sed -i '/^      tls:$/{N;s/^      tls:\n        certResolver: .*/      tls: {}/}' "$route"
+      sed -i 's/"panel_certificate": *"[a-z]*"/"panel_certificate": "manual"/' "$GSM_DATA/install.json" 2>/dev/null || true
+      ok "Certificat du panneau enregistré pour $domain$(command -v openssl >/dev/null 2>&1 && printf ' (valable jusqu’au %s)' "$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)")."
+      say "Chez Cloudflare : nom du panneau proxifié (nuage orange) et SSL/TLS en « Full (strict) »." ;;
+  esac
+}
+
 dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (written aside, then renamed)
   mkdir -p "$(dirname "$1")"
   dc exec -T postgres pg_dump -U gsm --clean --if-exists gsm | gzip > "$1.tmp" && mv "$1.tmp" "$1"
@@ -716,6 +763,7 @@ case "${1:-help}" in
   tools-build) shift; cmd_tools_build "$@" ;;
   waf-setup) cmd_waf_setup ;;
   proxy) shift; cmd_proxy "$@" ;;
+  panel-cert) shift; is_root || die "à lancer en root"; cmd_panel_cert "$@" ;;
   licence|license) shift; cmd_licence "$@" ;;
   pro) shift; cmd_pro "$@" ;;
   version) say "$GSM_VERSION"; health || true; echo ;;
@@ -736,6 +784,7 @@ Usage : navirack <commande>
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
   doctor                 vérifications (Docker, moteur, proxy, mémoire, disque)
   proxy [status|start|restart|stop]   proxy Navirack des sites (Traefik sur 80/443)
+  panel-cert <cert.pem> <clé.pem> | --remove | status   certificat du panneau fourni à la main (ex. Cloudflare Origin CA, Full strict sans jeton)
   tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
   waf-setup              pare-feu applicatif (CrowdSec AppSec, patch virtuel) pour les sites
   licence [status|install <fichier>]   licence du module Hébergeurs (état, serveurs utilisés / autorisés, échéance)
