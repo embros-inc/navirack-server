@@ -3,6 +3,7 @@
 #   curl -fsSL <url>/install.sh | sudo sh
 #   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the Navirack proxy; defaults to the administrator's e-mail)
+#                      [--cloudflare-token <token>]   (panel certificate by DNS through Cloudflare: works behind the orange proxy, SSL Full (strict); token: Zone > DNS > Edit + Zone > Zone > Read; or NAVIRACK_CLOUDFLARE_TOKEN)
 #                      [--no-proxy]   (no Navirack proxy on 80/443: sites are not published by Navirack)
 #                      [--no-builder] (builds with Docker's builder, without the low-priority builder)
 #                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <Coolify API token>]   (optional Coolify connector;
@@ -40,6 +41,7 @@ GSM_SOURCE=${GSM_SOURCE:-https://raw.githubusercontent.com/embros-inc/navirack-s
 VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL= PANEL_KEY=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
+CF_TOKEN=${NAVIRACK_CLOUDFLARE_TOKEN:-}
 PRO_SRC= LICENCE_FILE=
 if [ -n "${GSM_PRO_HOST_DIR:-}" ]; then :; elif [ -f /opt/gsm-pro/package.json ] && [ ! -e /opt/navirack-pro ]; then GSM_PRO_HOST_DIR=/opt/gsm-pro
 else GSM_PRO_HOST_DIR=/opt/navirack-pro; fi
@@ -79,6 +81,7 @@ while [ $# -gt 0 ]; do
     --coolify-token) COOLIFY_TOKEN=$2; shift ;;
     --engine) ENGINE=$2; shift ;;
     --acme-email) ACME_EMAIL=$2; shift ;;
+    --cloudflare-token) CF_TOKEN=$2; shift ;;
     --no-proxy) WITH_PROXY=0 ;;
     --no-builder) WITH_BUILDER=0 ;;
     --with-mail) WITH_MAIL=1 ;;
@@ -96,7 +99,7 @@ while [ $# -gt 0 ]; do
     --pro) PRO_SRC=$2; shift ;;
     --licence) LICENCE_FILE=$2; shift ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -215,6 +218,29 @@ decide_proxy() {
 ensure_edge_network() {
   docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label gsm.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
 }
+# Panel certificate through Cloudflare (--cloudflare-token): Let's Encrypt DNS-01, so the panel's name can stay
+# behind Cloudflare's orange proxy with SSL "Full (strict)" (HTTP-01 does not get through that proxy). The token
+# (Zone > DNS > Edit, Zone > Zone > Read) is kept in $GSM_DATA/proxy/cloudflare.env (600), read by gsm-proxy only;
+# a reinstall over the same data keeps using it. The sites keep their own resolver (gsmle, or Origin CA from the panel).
+CF_ENV=$GSM_DATA/proxy/cloudflare.env
+save_cloudflare_token() {
+  [ -n "$CF_TOKEN" ] || return 0
+  case "$CF_TOKEN" in *[!A-Za-z0-9_-]*) die "--cloudflare-token : jeton invalide (lettres, chiffres, - et _ seulement)" ;; esac
+  v=$(curl -sS --max-time 15 -H "Authorization: Bearer $CF_TOKEN" https://api.cloudflare.com/client/v4/user/tokens/verify 2>/dev/null) || v=
+  case "$v" in
+    *'"success":true'*) ok "Jeton Cloudflare valide." ;;
+    *'"success":false'*) die "jeton Cloudflare refusé par Cloudflare : vérifiez-le (droits Zone > DNS > Edit et Zone > Zone > Read sur la zone du panneau)." ;;
+    *) warn "Jeton Cloudflare non vérifié (api.cloudflare.com injoignable) : il est enregistré tel quel." ;;
+  esac
+  mkdir -p "$GSM_DATA/proxy"; umask 077
+  printf 'CF_DNS_API_TOKEN=%s\n' "$CF_TOKEN" > "$CF_ENV"; chmod 600 "$CF_ENV"; umask 022
+}
+cloudflare_resolver() {
+  [ -f "$CF_ENV" ] || return 0
+  printf '  gsmcf:\n    acme:\n      email: "%s"\n      storage: /acme/acme-cloudflare.json\n      dnsChallenge:\n        provider: cloudflare\n        resolvers:\n          - "1.1.1.1:53"\n          - "1.0.0.1:53"\n' "$ACME_EMAIL"
+}
+panel_resolver() { if [ -f "$CF_ENV" ]; then echo gsmcf; else echo gsmle; fi; }
+
 # Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
 # file provider for the shared middlewares (gsm-waf@file, written by "navirack waf-setup") and the panel's route.
 write_proxy_config() {
@@ -244,6 +270,7 @@ certificatesResolvers:
       storage: /acme/acme.json
       httpChallenge:
         entryPoint: web
+$(cloudflare_resolver)
 api:
   dashboard: false
 ping: {}
@@ -266,7 +293,7 @@ http:
       entryPoints: [websecure]
       service: gsm-panel
       tls:
-        certResolver: gsmle
+        certResolver: $(panel_resolver)
     gsm-panel-http:
       rule: "Host(\`$1\`)"
       entryPoints: [web]
@@ -337,6 +364,7 @@ docker run -d --name gsm-proxy --restart unless-stopped \\
   -v "$GSM_DATA/proxy/traefik.yml:/etc/traefik/traefik.yml:ro" \\
   -v "$GSM_DATA/proxy/dynamic:/etc/traefik/dynamic:ro" \\
   -v "$GSM_DATA/proxy/acme:/acme" -v "$GSM_DATA/proxy/plugins:/plugins-storage" \\
+  $( [ -f "$CF_ENV" ] && printf -- '--env-file %s' "$CF_ENV" ) \\
   "$PROXY_IMAGE" >/dev/null
 # The panel's route needs the panel's network (main server only).
 if docker network inspect gsm >/dev/null 2>&1; then docker network connect gsm gsm-proxy >/dev/null 2>&1 || true; fi
@@ -488,6 +516,10 @@ else
 fi
 if [ -n "$DOMAIN" ] && [ "$PROXY_MODE" != none ]; then BIND=127.0.0.1; fi   # published by a proxy, not on a public port
 [ -z "$ACME_EMAIL" ] && ACME_EMAIL=$ADMIN_EMAIL
+if [ -n "$CF_TOKEN" ]; then
+  [ "$PROXY_MODE" = gsm ] || die "--cloudflare-token sert au proxy Navirack (ports 80/443), absent ici (proxy : $PROXY_MODE)."
+  [ -n "$ACME_EMAIL" ] || die "--cloudflare-token demande --admin-email ou --acme-email (contact Let's Encrypt)."
+fi
 if [ "$WITH_DNS" = 1 ]; then
   [ -n "$NAMESERVERS" ] || die "--with-dns demande --nameservers ns1.exemple.ci,ns2.exemple.ci (noms qui pointent vers ce serveur)"
   [ -n "$DNS_IP" ] || DNS_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
@@ -516,6 +548,7 @@ fi
 # ------------------------------------------------------------------ program files
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
+save_cloudflare_token
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
 for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql navirack; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
@@ -775,13 +808,17 @@ cat > "$GSM_DATA/install.json" <<EOF
   "mail": $([ "$WITH_MAIL" = 1 ] && echo true || echo false), "mail_hostname": "$MAIL_HOSTNAME", "webmail": $([ "$WITH_WEBMAIL" = 1 ] && echo true || echo false),
   "mariadb": $([ "$WITH_MARIADB" = 1 ] && echo true || echo false), "agent": $([ "$AGENT_OK" = 1 ] && echo true || echo false),
   "dns": $([ "$WITH_DNS" = 1 ] && echo true || echo false), "nameservers": "$NAMESERVERS", "dns_ip": "$DNS_IP",
-  "engine": "$ENGINE", "proxy": "$PROXY_MODE" }
+  "engine": "$ENGINE", "proxy": "$PROXY_MODE", "panel_certificate": "$( [ "$PROXY_MODE" = gsm ] && panel_resolver )" }
 EOF
 
 say ""
 ok "Installation terminée."
 via=; case "$PROXY_MODE" in gsm) via="(via le proxy Navirack)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
 say "  Adresse      : ${DOMAIN:+https://$DOMAIN  $via  }http://$BIND:$PORT"
+if [ "$PROXY_MODE" = gsm ]; then
+  if [ -f "$CF_ENV" ]; then say "  Certificat   : Let's Encrypt par DNS Cloudflare (le nom du panneau peut rester proxifié, SSL « Full (strict) »)"
+  else say "  Certificat   : Let's Encrypt par HTTP (nom du panneau en « DNS only » chez Cloudflare)"; fi
+fi
 case "$ENGINE" in
   native) say "  Moteur       : natif (Docker piloté par Navirack, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
   coolify) say "  Moteur       : connecteur Coolify ($COOLIFY_URL)" ;;
