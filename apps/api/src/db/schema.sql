@@ -1011,3 +1011,6 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   kid        TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- v31: a certificate pasted by the user (with its key) for a site's domains, beside the automatic ones.
+ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
+ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual'));

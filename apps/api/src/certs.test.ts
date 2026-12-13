@@ -167,3 +167,38 @@ describe('Let\'s Encrypt par DNS-01', () => {
     expect(acme.stats.orders).toBe(2); // one account, two orders
   });
 });
+
+describe('certificate imported by hand (no DNS token)', () => {
+  const make = (names: string[], days = 5475) => {
+    const k = newKey(), ca = newKey();
+    return { cert: issue(ca.key, spkiFromCsr(csr(k.key, names)), names, days), key: k.pem };
+  };
+  it('refuses unreadable text, a key of another certificate and a certificate for other domains', async () => {
+    const url = `/api/environments/${envId}/certs/manual`;
+    const a = make(['hors-zone.ci']), b = make(['hors-zone.ci']);
+    expect((await owner.call('POST', url, { cert: 'pas un certificat', key: a.key })).status).toBe(422);
+    const wrong = await owner.call('POST', url, { cert: a.cert, key: b.key });
+    expect(wrong.status).toBe(422);
+    expect(wrong.body.error).toMatch(/ne correspond pas/);
+    const elsewhere = make(['ailleurs.ci']);
+    expect((await owner.call('POST', url, { cert: elsewhere.cert, key: elsewhere.key })).body.error).toMatch(/aucun domaine/);
+    expect((await other.call('POST', url, a)).status).toBeGreaterThanOrEqual(403);
+  });
+  it('installs it for the site domains it covers; those domains leave the other certificates', async () => {
+    const before = (await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.certs;
+    const c = make(['hors-zone.ci', 'kouadio.ci', 'nimporte.ci']);
+    const r = await owner.call('POST', `/api/environments/${envId}/certs/manual`, { cert: c.cert, key: c.key });
+    expect(r.status).toBe(200);
+    expect(r.body.domains.sort()).toEqual(['hors-zone.ci', 'kouadio.ci']);
+    const after = (await owner.call('GET', `/api/environments/${envId}/cloudflare`)).body.certs;
+    const manual = after.find((x: any) => x.kind === 'manual');
+    expect(manual.domains.sort()).toEqual(['hors-zone.ci', 'kouadio.ci']);
+    for (const x of after.filter((y: any) => y.kind !== 'manual')) expect(x.domains).not.toContain('kouadio.ci');
+    expect(after.length).toBeGreaterThanOrEqual(before.filter((x: any) => (x.domains as string[]).some((d) => d !== 'kouadio.ci' && d !== 'hors-zone.ci')).length + 1);
+    const installed = await agent.engineCertInfo((await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug);
+    expect(installed.some((i: any) => i.fingerprint === certInfo(c.cert).fingerprint)).toBe(true);
+    const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='certificate.imported'`)).rows;
+    expect(log).toHaveLength(1);
+    expect(JSON.stringify(log[0].details)).not.toContain('PRIVATE KEY');
+  });
+});
