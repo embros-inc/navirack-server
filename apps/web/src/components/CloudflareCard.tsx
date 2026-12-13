@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert, CircleDashed, ShieldCheck, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleAlert, CircleDashed, FileKey2, ShieldCheck, Trash2 } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ErrorBox, useToast } from './ui';
 import { t } from '../i18n';
@@ -12,7 +12,34 @@ const SSL: Record<string, [string, string]> = {
   flexible: [t('Flexible, unencrypted up to the server'), 'bg-red-50 text-red-800'],
   off: [t('SSL off'), 'bg-red-50 text-red-800'],
 };
+const KIND: Record<string, string> = { letsencrypt: 'Let\'s Encrypt', cloudflare_origin: t('Cloudflare origin'), manual: t('Imported') };
 const fmtDay = (d: string) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+
+/** A certificate and its key pasted by the user, for the site's domains it covers: no DNS token needed. */
+function ManualCert({ envId, onDone }: { envId: number; onDone: () => void }) {
+  const toast = useToast();
+  const [cert, setCert] = useState('');
+  const [key, setKey] = useState('');
+  const m = useMutation({
+    mutationFn: () => post(`/environments/${envId}/certs/manual`, { cert, key }),
+    onSuccess: (r: any) => { setCert(''); setKey(''); toast(t('Certificate installed for {value}', { value: r.domains.join(', ') })); onDone(); },
+  });
+  return (
+    <details className="rounded-lg border border-stone-200">
+      <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-medium"><FileKey2 className="h-4 w-4 text-brand-700" aria-hidden />{t('Import a certificate by hand')}</summary>
+      <div className="space-y-3 border-t border-stone-100 px-3 py-3">
+        <p className="text-sm text-stone-600">{t('Without a Cloudflare token: in the Cloudflare dashboard, SSL/TLS → Origin Server → Create Certificate (PEM format), then paste the certificate and its private key here. Any other certificate works too. It covers the site\'s domains it names; the zone then goes in Full (strict) in Cloudflare.')}</p>
+        <div><label className="label" htmlFor={`mc-cert-${envId}`}>{t('Certificate (PEM)')}</label>
+          <textarea id={`mc-cert-${envId}`} className="input h-28 font-mono text-xs" spellCheck={false} placeholder="-----BEGIN CERTIFICATE-----" value={cert} onChange={(e) => setCert(e.target.value)} /></div>
+        <div><label className="label" htmlFor={`mc-key-${envId}`}>{t('Private key (PEM)')}</label>
+          <textarea id={`mc-key-${envId}`} className="input h-28 font-mono text-xs" spellCheck={false} autoComplete="off" placeholder="-----BEGIN PRIVATE KEY-----" value={key} onChange={(e) => setKey(e.target.value)} />
+          <p className="mt-1 text-xs text-stone-500">{t('The key is encrypted in the panel and never shown again.')}</p></div>
+        <button className="btn-primary" disabled={m.isPending || !cert.trim() || !key.trim()} onClick={() => m.mutate()}>{m.isPending ? t('Installing…') : t('Install the certificate')}</button>
+        <ErrorBox error={m.error} />
+      </div>
+    </details>
+  );
+}
 
 function Check({ ok, pending, children }: { ok: boolean; pending?: boolean; children: React.ReactNode }) {
   const Icon = ok ? CheckCircle2 : pending ? CircleDashed : CircleAlert;
@@ -53,7 +80,7 @@ export function CloudflareCard({ envId }: { envId: number }) {
       {!d ? <ErrorBox error={q.error} /> : (
         <div className="space-y-4">
           {!d.supported && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Ce serveur n'utilise pas le proxy GSM : les certificats d'origine ne peuvent pas y être installés.</p>}
-          {d.zones.length === 0 && <p className="text-sm text-stone-600">Aucun domaine de ce site n'est dans une zone Cloudflare connectée. <Link to="/dns" className="text-brand-700 hover:underline">Connecter Cloudflare</Link></p>}
+          {d.zones.length === 0 && <p className="text-sm text-stone-600">{t('Automatic mode: no domain of this site is in a connected Cloudflare zone.')} <Link to="/dns" className="text-brand-700 hover:underline">{t('Connect Cloudflare')}</Link> {t('Or import your certificate by hand below.')}</p>}
           {d.zones.map((z: any) => {
             const [sslLabel, sslTone] = SSL[z.ssl] ?? [z.ssl ?? 'inconnu', 'bg-stone-100 text-stone-700'];
             const done = z.ssl === 'strict' && z.domains.every((x: any) => x.pointed && (x.proxied || x.cert?.kind === 'letsencrypt') && x.cert?.installed);
@@ -76,7 +103,7 @@ export function CloudflareCard({ envId }: { envId: number }) {
                       <span className="flex flex-wrap gap-x-4 gap-y-1">
                         <Check ok={x.pointed}>{x.pointed ? t('Points to {target}', { target: d.target }) : x.records.length ? t('Points to {value}', { value: x.records.map((y: any) => y.content).join(', ') }) : 'Aucun enregistrement'}</Check>
                         <Check ok={x.proxied || x.cert?.kind === 'letsencrypt'}>{x.proxied ? 'Proxy Cloudflare' : 'Hors proxy'}</Check>
-                        <Check ok={!!x.cert?.installed} pending={x.cert && x.cert.installed === null}>{x.cert ? (x.cert.installed === false ? t('Certificate missing from the server') : x.cert.kind === 'letsencrypt' ? t('Let\'s Encrypt until {value}', { value: fmtDay(x.cert.not_after) }) : t('Origin certificate until {value}', { value: fmtDay(x.cert.not_after) })) : t('No certificate on the server')}</Check>
+                        <Check ok={!!x.cert?.installed} pending={x.cert && x.cert.installed === null}>{x.cert ? (x.cert.installed === false ? t('Certificate missing from the server') : x.cert.kind === 'letsencrypt' ? t('Let\'s Encrypt until {value}', { value: fmtDay(x.cert.not_after) }) : x.cert.kind === 'manual' ? t('Imported certificate until {value}', { value: fmtDay(x.cert.not_after) }) : t('Origin certificate until {value}', { value: fmtDay(x.cert.not_after) })) : t('No certificate on the server')}</Check>
                       </span>
                     </li>
                   ))}
@@ -114,6 +141,7 @@ export function CloudflareCard({ envId }: { envId: number }) {
               </div>
             );
           })}
+          {d.supported && <ManualCert envId={envId} onDone={refresh} />}
           {d.outside.length > 0 && d.zones.length > 0 && <p className="text-xs text-stone-500">Hors Cloudflare : {d.outside.join(', ')} (certificat Let's Encrypt habituel).</p>}
           {d.certs.length > 0 && (
             <details className="text-sm">
@@ -121,7 +149,7 @@ export function CloudflareCard({ envId }: { envId: number }) {
               <ul className="mt-2 space-y-1">
                 {d.certs.map((c: any) => (
                   <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="break-all">{c.kind === 'letsencrypt' ? 'Let\'s Encrypt' : t('Cloudflare origin')} · {c.domains.join(', ')} · jusqu'au {fmtDay(c.not_after)}</span>
+                    <span className="break-all">{KIND[c.kind] ?? c.kind} · {c.domains.join(', ')} · jusqu'au {fmtDay(c.not_after)}</span>
                     <button className="rounded-md p-1 text-stone-400 hover:bg-red-50 hover:text-red-700" aria-label={t('Remove the certificate of {value}', { value: c.domains.join(', ') })} disabled={remove.isPending}
                       onClick={() => { if (confirm(t('Remove this certificate? An origin certificate is also revoked at Cloudflare. If the zone stays in Full (strict), these domains will show error 526 until another valid certificate is in place.'))) remove.mutate(c.id); }}>
                       <Trash2 className="h-3.5 w-3.5" />
