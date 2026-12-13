@@ -70,7 +70,7 @@ describe('install a secondary server over SSH', () => {
     expect(s.install_host_key).toBe(hostFp);
     const sent = scripts.at(-1)!;
     expect(sent.command).toBe('sh -s');
-    const token = /GSM_JOIN_TOKEN='(gsmsrv_[A-Za-z0-9_-]+)'/.exec(sent.stdin)![1];
+    const token = /NAVIRACK_JOIN_TOKEN='(gsmsrv_[A-Za-z0-9_-]+)'/.exec(sent.stdin)![1];
     expect(createHash('sha256').update(token).digest('hex')).toBe(s.agent_token_hash);
     expect(sent.stdin).toMatch(/--panel-key '[A-Za-z0-9_-]{43}'/);
     expect(sent.stdin).toContain('/api/agent/install.sh');

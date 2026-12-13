@@ -65,7 +65,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Traefik labels for the environment's middlewares, plus the ordered middleware chain to attach to its routers. */
 export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on' || (r.noindex === 'auto' && envName !== 'production');
 
-/** Shared middleware of the application firewall, declared once in the proxy's file configuration by "gsm waf-setup".
+/** Shared middleware of the application firewall, declared once in the proxy's file configuration by "navirack waf-setup".
  *  A single instance for every site: the CrowdSec plugin requires aligned parameters across middlewares, and one
  *  instance keeps one connection pool (no per-site process). */
 export const WAF_MIDDLEWARE = 'gsm-waf@file';

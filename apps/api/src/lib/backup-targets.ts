@@ -33,7 +33,7 @@ export interface TargetSpec {
 }
 
 /** restic repository string: local path, or s3:<scheme>://<endpoint>/<bucket>/<prefix>. */
-export function repositoryOf(t: { provider: string; endpoint?: string | null; bucket?: string | null; prefix: string }, localRoot = '/var/lib/gsm/backups/restic'): string {
+export function repositoryOf(t: { provider: string; endpoint?: string | null; bucket?: string | null; prefix: string }, localRoot = `${process.env.GSM_DATA || '/var/lib/gsm'}/backups/restic`): string {
   if (t.provider === 'local') return `${localRoot}/${t.prefix}`;
   const ep = (t.endpoint ?? '').replace(/\/+$/, '');
   const withScheme = /^https?:\/\//.test(ep) ? ep : `https://${ep}`;
