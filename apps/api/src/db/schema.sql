@@ -1015,7 +1015,7 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
 ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
 ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual'));
 
--- v31: AI accesses (secure AI control): a personal token made for an agent, narrowed to a
+-- v32: AI accesses (secure AI control): a personal token made for an agent, narrowed to a
 -- risk level, permissions, clients, sites, production or not, addresses and a daily budget (lib/ai-policy.ts).
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'personal';
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS max_level INTEGER;
@@ -1028,7 +1028,7 @@ ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS daily_budget INTEGER;
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS seen_ips TEXT[] NOT NULL DEFAULT '{}';
 -- AI agents are a plan option, off unless the plan includes it (new plans too).
 ALTER TABLE plans ALTER COLUMN disabled_features SET DEFAULT '{ai_agents}';
--- v31 (continued): assistants (Claude, ChatGPT…) connect through OAuth 2.1 (routes/oauth.ts, cloud edition). A client
+-- v32 (continued): assistants (Claude, ChatGPT…) connect through OAuth 2.1 (routes/oauth.ts, cloud edition). A client
 -- registers itself (RFC 7591) or is described by a metadata document at its client_id URL; the grant the user approves
 -- becomes an AI access whose token is short-lived and renewed with a rotating refresh token.
 CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -1056,7 +1056,7 @@ ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS oauth_client_id TEXT REFERENCES 
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS access_expires_at TIMESTAMPTZ;
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS refresh_hash TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS api_tokens_refresh ON api_tokens (refresh_hash) WHERE refresh_hash IS NOT NULL;
--- v31 (continued): journal of AI activity, chained per user: each entry seals the previous one (hash of the previous
+-- v32 (continued): journal of AI activity, chained per user: each entry seals the previous one (hash of the previous
 -- hash and of the entry), so that a removed or altered entry shows. prev_id is unique per user: two writers cannot fork it.
 CREATE TABLE IF NOT EXISTS ai_journal (
   id          BIGSERIAL PRIMARY KEY,
