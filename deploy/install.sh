@@ -256,6 +256,7 @@ EOT
 # The panel's own address through gsm-proxy (when --domain is given and Navirack's proxy serves this server).
 write_panel_route() {
   [ -n "$1" ] || { rm -f "$GSM_DATA/proxy/dynamic/gsm-panel.yml"; return 0; }
+  mkdir -p "$GSM_DATA/proxy/dynamic"   # first install: written before start_proxy creates the proxy folders
   cat > "$GSM_DATA/proxy/dynamic/gsm-panel.yml" <<EOT
 # Managed by Navirack (install.sh): the panel, reached on the "gsm" network.
 http:
@@ -286,6 +287,7 @@ EOT
 # The webmail's address through gsm-proxy (reached on the "gsm" network, like the panel).
 write_webmail_route() {
   if [ "$WITH_WEBMAIL" != 1 ] || [ -z "$MAIL_HOSTNAME" ]; then rm -f "$GSM_DATA/proxy/dynamic/gsm-webmail.yml"; return 0; fi
+  mkdir -p "$GSM_DATA/proxy/dynamic"
   cat > "$GSM_DATA/proxy/dynamic/gsm-webmail.yml" <<EOT
 # Managed by Navirack (install.sh): the webmail, reached on the "gsm" network.
 http:
