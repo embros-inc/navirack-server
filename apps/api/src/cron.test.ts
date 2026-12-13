@@ -6,6 +6,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer, flushOutbox } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import { schedulerTick } from './services/automation.js';
+import { saveResources } from './lib/resources.js';
 import { describeCron, minIntervalMinutes, nextRun, parseCron } from './lib/cron.js';
 
 const agent = new FakeAgent();
@@ -22,6 +23,9 @@ let envId: number, envSlug: string;
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer, pollMs: 0 }));
   await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  // The scheduler queues an automatic backup that waits while the host is busy (real load of the machine running
+  // the tests). On a loaded CI runner it would hold this site's queue and the stop action behind it.
+  await saveResources(ctx.db, { deferWhenBusy: false });
   await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body[0];
   const c = await call('POST', '/api/clients', { name: 'Agence', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@agence.test' } });
