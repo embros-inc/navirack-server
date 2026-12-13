@@ -4,6 +4,7 @@
 #   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
 #                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the Navirack proxy; defaults to the administrator's e-mail)
 #                      [--cloudflare-token <token>]   (panel certificate by DNS through Cloudflare: works behind the orange proxy, SSL Full (strict); token: Zone > DNS > Edit + Zone > Zone > Read; or NAVIRACK_CLOUDFLARE_TOKEN)
+#                      [--panel-cert <cert.pem> --panel-key <key.pem>]   (the panel's own certificate, e.g. a Cloudflare Origin CA certificate made by hand: Full (strict) without a token; later: navirack panel-cert)
 #                      [--no-proxy]   (no Navirack proxy on 80/443: sites are not published by Navirack)
 #                      [--no-builder] (builds with Docker's builder, without the low-priority builder)
 #                      [--engine coolify --coolify-url http://ip:8000 --coolify-token <Coolify API token>]   (optional Coolify connector;
@@ -42,6 +43,8 @@ VERSION=${GSM_VERSION:-latest}
 PORT=8090 BIND=0.0.0.0 DOMAIN= ADMIN_EMAIL= ASSUME_YES=0 INSTALL_DOCKER=0 COOLIFY_URL=${COOLIFY_URL:-} COOLIFY_TOKEN=${COOLIFY_TOKEN:-} WITH_MAIL=0 WITH_WEBMAIL=0 MAIL_HOSTNAME=${MAIL_HOSTNAME:-} WITH_MARIADB=1 WITH_AV=0 WITH_DNS=0 NAMESERVERS= DNS_IP= JOIN_URL= PANEL_KEY=
 ENGINE= WITH_PROXY=1 WITH_BUILDER=1 ACME_EMAIL=
 CF_TOKEN=${NAVIRACK_CLOUDFLARE_TOKEN:-}
+PANEL_CERT=
+PANEL_KEY=
 PRO_SRC= LICENCE_FILE=
 if [ -n "${GSM_PRO_HOST_DIR:-}" ]; then :; elif [ -f /opt/gsm-pro/package.json ] && [ ! -e /opt/navirack-pro ]; then GSM_PRO_HOST_DIR=/opt/gsm-pro
 else GSM_PRO_HOST_DIR=/opt/navirack-pro; fi
@@ -82,6 +85,8 @@ while [ $# -gt 0 ]; do
     --engine) ENGINE=$2; shift ;;
     --acme-email) ACME_EMAIL=$2; shift ;;
     --cloudflare-token) CF_TOKEN=$2; shift ;;
+    --panel-cert) PANEL_CERT=$2; shift ;;
+    --panel-key) PANEL_KEY=$2; shift ;;
     --no-proxy) WITH_PROXY=0 ;;
     --no-builder) WITH_BUILDER=0 ;;
     --with-mail) WITH_MAIL=1 ;;
@@ -99,7 +104,7 @@ while [ $# -gt 0 ]; do
     --pro) PRO_SRC=$2; shift ;;
     --licence) LICENCE_FILE=$2; shift ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -239,7 +244,39 @@ cloudflare_resolver() {
   [ -f "$CF_ENV" ] || return 0
   printf '  gsmcf:\n    acme:\n      email: "%s"\n      storage: /acme/acme-cloudflare.json\n      dnsChallenge:\n        provider: cloudflare\n        resolvers:\n          - "1.1.1.1:53"\n          - "1.0.0.1:53"\n' "$ACME_EMAIL"
 }
-panel_resolver() { if [ -f "$CF_ENV" ]; then echo gsmcf; else echo gsmle; fi; }
+panel_resolver() { if [ -f "$PANEL_CERT_YML" ]; then echo manual; elif [ -f "$CF_ENV" ]; then echo gsmcf; else echo gsmle; fi; }
+# TLS of the panel's route: its own certificate when one was given (served from Traefik's store), else a resolver.
+panel_tls() { if [ "$(panel_resolver)" = manual ]; then printf '      tls: {}'; else printf '      tls:\n        certResolver: %s' "$(panel_resolver)"; fi; }
+
+# The panel's own certificate, given by hand (--panel-cert/--panel-key, or "navirack panel-cert" later): a Cloudflare
+# Origin CA certificate made in the Cloudflare dashboard, or any certificate bought elsewhere. Full (strict) without
+# any token. Checked (key, validity, domain) with openssl when present, then written in Traefik's TLS store
+# ($GSM_DATA/proxy/dynamic/gsm-panel-cert.yml, 600, PEM inline): it wins over Let's Encrypt for the panel's name.
+PANEL_CERT_YML=$GSM_DATA/proxy/dynamic/gsm-panel-cert.yml
+pem_json() { awk 'BEGIN{ORS=""} {sub(/\r$/,""); if ($0 != "") print $0 "\\n"}' "$1"; }
+save_panel_cert() {
+  [ -n "$PANEL_CERT$PANEL_KEY" ] || return 0
+  [ -n "$PANEL_CERT" ] && [ -n "$PANEL_KEY" ] || die "--panel-cert et --panel-key vont ensemble (certificat et clé privée, format PEM)."
+  [ -r "$PANEL_CERT" ] || die "--panel-cert : fichier illisible : $PANEL_CERT"
+  [ -r "$PANEL_KEY" ] || die "--panel-key : fichier illisible : $PANEL_KEY"
+  grep -q -- '-----BEGIN CERTIFICATE-----' "$PANEL_CERT" || die "--panel-cert : ce n'est pas un certificat PEM (-----BEGIN CERTIFICATE-----)."
+  grep -q -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$PANEL_KEY" || die "--panel-key : ce n'est pas une clé privée PEM (-----BEGIN PRIVATE KEY-----)."
+  if command -v openssl >/dev/null 2>&1; then
+    a=$(openssl x509 -in "$PANEL_CERT" -noout -pubkey 2>/dev/null | openssl sha256 2>/dev/null) || a=
+    b=$(openssl pkey -in "$PANEL_KEY" -pubout 2>/dev/null | openssl sha256 2>/dev/null) || b=
+    [ -n "$a" ] && [ "$a" = "$b" ] || die "la clé privée ne correspond pas au certificat (ou un des fichiers est illisible)."
+    openssl x509 -in "$PANEL_CERT" -noout -checkend 0 >/dev/null 2>&1 || die "--panel-cert : certificat expiré."
+    if [ -n "$DOMAIN" ] && ! openssl x509 -in "$PANEL_CERT" -noout -checkhost "$DOMAIN" 2>/dev/null | grep -q 'does match'; then
+      die "--panel-cert : le certificat ne couvre pas $DOMAIN."
+    fi
+    ok "Certificat du panneau valide jusqu'au $(openssl x509 -in "$PANEL_CERT" -noout -enddate | cut -d= -f2)."
+  else warn "openssl absent : certificat du panneau enregistré sans vérification."; fi
+  mkdir -p "$GSM_DATA/proxy/dynamic"; umask 077
+  { echo "# Managed by Navirack (install.sh, navirack panel-cert): the panel's own certificate."
+    echo "tls:"; echo "  certificates:"
+    printf '    - "certFile": "%s"\n      "keyFile": "%s"\n' "$(pem_json "$PANEL_CERT")" "$(pem_json "$PANEL_KEY")"; } > "$PANEL_CERT_YML.tmp"
+  chmod 600 "$PANEL_CERT_YML.tmp"; mv "$PANEL_CERT_YML.tmp" "$PANEL_CERT_YML"; umask 022
+}
 
 # Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
 # file provider for the shared middlewares (gsm-waf@file, written by "navirack waf-setup") and the panel's route.
@@ -292,8 +329,7 @@ http:
       rule: "Host(\`$1\`)"
       entryPoints: [websecure]
       service: gsm-panel
-      tls:
-        certResolver: $(panel_resolver)
+$(panel_tls)
     gsm-panel-http:
       rule: "Host(\`$1\`)"
       entryPoints: [web]
@@ -520,6 +556,10 @@ if [ -n "$CF_TOKEN" ]; then
   [ "$PROXY_MODE" = gsm ] || die "--cloudflare-token sert au proxy Navirack (ports 80/443), absent ici (proxy : $PROXY_MODE)."
   [ -n "$ACME_EMAIL" ] || die "--cloudflare-token demande --admin-email ou --acme-email (contact Let's Encrypt)."
 fi
+if [ -n "$PANEL_CERT$PANEL_KEY" ]; then
+  [ "$PROXY_MODE" = gsm ] || die "--panel-cert sert au proxy Navirack (ports 80/443), absent ici (proxy : $PROXY_MODE)."
+  [ -n "$DOMAIN" ] || die "--panel-cert demande --domain (le nom couvert par le certificat)."
+fi
 if [ "$WITH_DNS" = 1 ]; then
   [ -n "$NAMESERVERS" ] || die "--with-dns demande --nameservers ns1.exemple.ci,ns2.exemple.ci (noms qui pointent vers ce serveur)"
   [ -n "$DNS_IP" ] || DNS_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
@@ -549,6 +589,7 @@ fi
 mkdir -p "$GSM_HOME" "$GSM_DATA/postgres" "$GSM_DATA/backups"
 chmod 700 "$GSM_DATA"
 save_cloudflare_token
+save_panel_cert
 here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)
 for f in stack.yml stack.coolify.yml stack.webmail-coolify.yml stack.mail.yml stack.mariadb.yml stack.dns.yml stack.pro.yml mail-directory.sql navirack; do
   if [ -f "$here/$f" ]; then cp "$here/$f" "$GSM_HOME/$f"
@@ -816,7 +857,8 @@ ok "Installation terminée."
 via=; case "$PROXY_MODE" in gsm) via="(via le proxy Navirack)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
 say "  Adresse      : ${DOMAIN:+https://$DOMAIN  $via  }http://$BIND:$PORT"
 if [ "$PROXY_MODE" = gsm ]; then
-  if [ -f "$CF_ENV" ]; then say "  Certificat   : Let's Encrypt par DNS Cloudflare (le nom du panneau peut rester proxifié, SSL « Full (strict) »)"
+  if [ -f "$PANEL_CERT_YML" ]; then say "  Certificat   : le vôtre (--panel-cert), par ex. Cloudflare Origin CA : SSL « Full (strict) » ; à remplacer : navirack panel-cert"
+  elif [ -f "$CF_ENV" ]; then say "  Certificat   : Let's Encrypt par DNS Cloudflare (le nom du panneau peut rester proxifié, SSL « Full (strict) »)"
   else say "  Certificat   : Let's Encrypt par HTTP (nom du panneau en « DNS only » chez Cloudflare)"; fi
 fi
 case "$ENGINE" in
