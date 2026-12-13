@@ -35,7 +35,7 @@ export const RULES: Rule[] = [
   ['GET', '/api/dns', 0], ['GET', '/api/dns/accounts/:id/zones', 0], ['GET', '/api/dns/zones/:id/records', 0], ['GET', '/api/dns/zones/:id/security', 0],
   ['GET', '/api/plans', 0], ['GET', '/api/clients', 0], ['GET', '/api/clients/:id', 0],
   ['GET', '/api/server', 0], ['GET', '/api/server/metrics', 0], ['GET', '/api/servers', 0], ['GET', '/api/servers/:id', 0],
-  ['GET', '/api/audit', 0], ['GET', '/api/me/ai-activity', 0],
+  ['GET', '/api/audit', 0], ['GET', '/api/me/ai-activity', 0], ['GET', '/api/me/ai-context', 0], ['GET', '/api/me/ai-journal', 0],
   ['POST', '/api/mcp', 0], ['GET', '/api/mcp', 0], ['DELETE', '/api/mcp', 0],
 
   // ---------------------------------------------------------------- N1: benign actions (a backup, a restart, a run)

@@ -75,6 +75,12 @@ export class TokenGuard {
     return true;
   }
 
+  /** Actions already counted today against the daily budget. */
+  spent(tokenId: number, now = Date.now()): number {
+    const d = this.daily.get(tokenId);
+    return d && d.day === new Date(now).toISOString().slice(0, 10) ? d.n : 0;
+  }
+
   forget(tokenId: number) {
     this.daily.delete(tokenId);
     this.reads.delete(tokenId);

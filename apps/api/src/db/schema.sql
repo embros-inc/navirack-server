@@ -1028,3 +1028,46 @@ ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS daily_budget INTEGER;
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS seen_ips TEXT[] NOT NULL DEFAULT '{}';
 -- AI agents are a plan option, off unless the plan includes it (new plans too).
 ALTER TABLE plans ALTER COLUMN disabled_features SET DEFAULT '{ai_agents}';
+-- v31 (continued): assistants (Claude, ChatGPT…) connect through OAuth 2.1 (routes/oauth.ts, cloud edition). A client
+-- registers itself (RFC 7591) or is described by a metadata document at its client_id URL; the grant the user approves
+-- becomes an AI access whose token is short-lived and renewed with a rotating refresh token.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id         TEXT PRIMARY KEY,
+  name              TEXT NOT NULL,
+  redirect_uris     TEXT[] NOT NULL,
+  secret_hash       TEXT,
+  metadata_url      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_ip        TEXT,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  fetched_at        TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash         TEXT PRIMARY KEY,
+  client_id         TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri      TEXT NOT NULL,
+  code_challenge    TEXT NOT NULL,
+  resource          TEXT,
+  token_id          INTEGER NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+  expires_at        TIMESTAMPTZ NOT NULL,
+  used_at           TIMESTAMPTZ
+);
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS oauth_client_id TEXT REFERENCES oauth_clients(client_id) ON DELETE CASCADE;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS access_expires_at TIMESTAMPTZ;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS refresh_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS api_tokens_refresh ON api_tokens (refresh_hash) WHERE refresh_hash IS NOT NULL;
+-- v31 (continued): journal of AI activity, chained per user: each entry seals the previous one (hash of the previous
+-- hash and of the entry), so that a removed or altered entry shows. prev_id is unique per user: two writers cannot fork it.
+CREATE TABLE IF NOT EXISTS ai_journal (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  prev_id     BIGINT NOT NULL,
+  at          TIMESTAMPTZ NOT NULL,
+  action      TEXT NOT NULL,
+  environment_id INTEGER,
+  details     JSONB NOT NULL DEFAULT '{}',
+  ip          TEXT,
+  hash        TEXT NOT NULL,
+  UNIQUE (user_id, prev_id)
+);
+CREATE INDEX IF NOT EXISTS ai_journal_user ON ai_journal (user_id, id DESC);
