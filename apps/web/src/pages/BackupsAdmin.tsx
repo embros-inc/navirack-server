@@ -77,7 +77,7 @@ export function BackupsAdminPage() {
           <h2 className="font-semibold">Sauvegardes globales</h2>
           <button className="btn-primary" disabled={busy || startAll.isPending} onClick={() => startAll.mutate()}>{busy ? 'Sauvegarde globale en cours…' : t('Back up the whole platform')}</button>
         </div>
-        <p className="mb-2 text-xs text-stone-500">{t('Panel database + every site, in one go. To rebuild a lost server: install GSM on the new server, then')}{' '}<span className="font-mono">gsm restore-platform --kit &lt;kit de reprise&gt;</span>.</p>
+        <p className="mb-2 text-xs text-stone-500">{t('Panel database + every site, in one go. To rebuild a lost server: install Navirack on the new server, then')}{' '}<span className="font-mono">navirack restore-platform --kit &lt;kit de reprise&gt;</span>.</p>
         <ErrorBox error={startAll.error} />
         {pb.data.length === 0 ? <p className="text-sm text-stone-500">Aucune sauvegarde globale.</p> : (
           <div className="card overflow-x-auto"><table className="w-full text-sm">
@@ -99,7 +99,7 @@ export function BackupsAdminPage() {
       <Modal open={!!restoring} onClose={() => setRestoring(null)} title={t('Restore every site')}>
         {restoring && <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); restoreAll.mutate(); }}>
           <p>Les {restoring.sites_ok} site(s) de la sauvegarde globale du {fmtDate(restoring.created_at)} vont être restaurés. Chaque site est d'abord sauvegardé dans son état actuel, et vous pourrez <b>{t('put everything back as before')}</b> pendant 7 jours.</p>
-          <p className="text-stone-500">La base du panneau (clients, réglages) n'est pas remplacée depuis l'interface : sur un nouveau serveur, utilisez <span className="font-mono">gsm restore-platform</span>.</p>
+          <p className="text-stone-500">La base du panneau (clients, réglages) n'est pas remplacée depuis l'interface : sur un nouveau serveur, utilisez <span className="font-mono">navirack restore-platform</span>.</p>
           <div><label className="label" htmlFor="confirm-restore">{t('Type RESTAURER to confirm')}</label><input id="confirm-restore" className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /></div>
           <ErrorBox error={restoreAll.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setRestoring(null)}>{t('Cancel')}</button><button className="btn-danger" disabled={typed !== 'RESTAURER' || restoreAll.isPending}>Restaurer</button></div>

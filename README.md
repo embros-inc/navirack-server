@@ -53,7 +53,7 @@ Une restauration, elle, garde la priorité normale : un site attend.
 | E-mails système | File d'envoi avec reprises (SMTP), modèles sans secret, copie de chaque alerte dans le panneau (cloche), préférences par famille (sécurité et compte non désactivables) |
 | Boîtes mail | Domaines de messagerie (clé DKIM générée, enregistrements DNS à copier et vérifiés : MX, SPF fusionné, DKIM, DMARC, autoconfiguration), boîtes (mot de passe, taille, suspension, espace utilisé), alias et listes de diffusion, adresse attrape-tout, suppression confirmée par l'adresse ; limites par forfait. Serveur Stalwart (option `--with-mail`) lisant les comptes dans des vues SQL via un rôle en lecture seule. **Vos données restent à vous** : export d'une boîte en tâche de fond (ZIP avec chaque dossier et chaque message en .eml, pièces jointes comprises, un fichier mbox par dossier pour Thunderbird ou Apple Mail, inventaire `manifest.json` ; en option un second ZIP des seules pièces jointes, sans doublons), lien de téléchargement valable 24 h et une seule fois, puis fichier effacé ; import depuis un autre serveur IMAP (dossiers et indicateurs copiés, reprise sans doublon par Message-ID + taille, mot de passe gardé chiffré pendant la tâche puis effacé, jamais journalisé ; serveurs des réseaux privés refusés) ou depuis un fichier .zip de .eml ou .mbox (envoi direct limité en taille, ou fichier déposé par SFTP dans un site), avec progression, rapport et erreurs. Répondeur (objet, message, dates), filtres simples (expéditeur ou objet contient → dossier, suppression, transfert) et antispam par boîte (sensibilité, expéditeurs acceptés ou refusés) appliqués par un script Sieve géré par le panneau. Webmail SnappyMail en option (`--with-webmail`, sur `webmail.<nom du serveur de messagerie>`). Une seule tâche de messagerie à la fois, message par message, sans processus permanent |
 | E-mails des sites | Identifiants SMTP par environnement injectés en variables, quotas horaire et journalier par forfait (en destinataires), blocage automatique et alerte en cas de pic, refus de l'usurpation d'expéditeur, capture hors production, journal sans contenu (30 jours), vérification SPF/DKIM/DMARC |
-| Pare-feu applicatif (WAF) | CrowdSec AppSec vérifié par le proxy : règles de patch virtuel des failles publiées et règles génériques (injections, XSS…). Une seule instance partagée, sans processus par site ; actif d'office pour WordPress, au choix pour les autres applications (règles web) ; laisse passer si le pare-feu ne répond pas. Installation : `gsm waf-setup` |
+| Pare-feu applicatif (WAF) | CrowdSec AppSec vérifié par le proxy : règles de patch virtuel des failles publiées et règles génériques (injections, XSS…). Une seule instance partagée, sans processus par site ; actif d'office pour WordPress, au choix pour les autres applications (règles web) ; laisse passer si le pare-feu ne répond pas. Installation : `navirack waf-setup` |
 | Multi-clients | Données par client, accès et permissions par site, étanchéité entre clients (404). Le modèle de données sait représenter des sous-clients (`clients.parent_id`) : leurs droits et quotas sont toujours appliqués, mais la création et la gestion de revendeurs relèvent du module Hébergeurs (voir « Édition libre et module Hébergeurs ») |
 | Import de sites | Sauvegarde complète cPanel ou archive d'un site WordPress, PHP ou statique (.tar, .tar.gz, .zip), déposée par SFTP ou donnée par un lien https : extraction sûre, fichiers remplacés, base importée, WordPress rebranché sur sa nouvelle base et sa nouvelle adresse ; sauvegarde avant, restauration automatique en cas d'échec, rapport |
 | DNS | Connexion Cloudflare avec le compte de chaque client (jeton d'API vérifié, chiffré, jamais réaffiché) : zones, enregistrements (A, AAAA, CNAME, MX, TXT, CAA, SRV, NS, proxy Cloudflare), « pointer ce site vers le serveur », options de sécurité par zone (chiffrement complet ou strict, HTTPS forcé, TLS minimal, niveau de sécurité dont le mode « sous attaque », contrôle du navigateur), vidage du cache. Ou DNS faisant autorité sur le serveur (PowerDNS, option `--with-dns`) pour ceux qui ne veulent pas de Cloudflare |
@@ -63,7 +63,7 @@ Une restauration, elle, garde la priorité normale : un site attend.
 
 ## Édition libre et module Hébergeurs
 
-**Le cœur (gsm-server) est libre et gratuit**, pour les particuliers comme pour les agences : tout ce qui est décrit dans ce document (sites, technologies, sauvegardes, sécurité, messagerie, DNS, plusieurs serveurs, modules externes…) fonctionne sans licence ni limite. Le code est destiné à être publié sous licence AGPL-3.0.
+**Le cœur (navirack-server) est libre et gratuit**, pour les particuliers comme pour les agences : tout ce qui est décrit dans ce document (sites, technologies, sauvegardes, sécurité, messagerie, DNS, plusieurs serveurs, modules externes…) fonctionne sans licence ni limite. Le code est destiné à être publié sous licence AGPL-3.0.
 
 Le **module Hébergeurs** est un module privé, payant, pensé pour les sociétés d'hébergement. Il est facturé **par serveur et par mois** et activé par une **clé de licence signée**. Il ajoute :
 - **revendeurs** : l'équipe fait d'un client un revendeur (forfaits qu'il peut vendre, quotas de clients et de sites) ; le revendeur crée et gère ses propres clients, et se connecte « en tant que » eux (journalisé) ;
@@ -72,9 +72,9 @@ Le **module Hébergeurs** est un module privé, payant, pensé pour les sociét�
 
 Sans le module, ces écrans et ces routes n'existent pas : le panneau affiche la marque Navirack par défaut et fonctionne normalement.
 
-**Chargement.** Au démarrage, le panneau cherche le module dans `GSM_PRO_DIR` (par défaut `/opt/gsm-pro`, monté en lecture seule). Il ne le charge que si une licence valide de la même édition est installée ; le module s'enregistre alors dans le processus du panneau par une interface stable et documentée (`apps/api/src/extensions/types.ts` côté API, `apps/web/src/extension-host.ts` côté interface). Les pages du module ne font pas partie de l'interface libre : le navigateur les charge à la demande depuis le panneau lui-même (`/api/extensions/…`, même origine, sans `eval`).
+**Chargement.** Au démarrage, le panneau cherche le module dans `GSM_PRO_DIR` (`/opt/gsm-pro` dans le conteneur, monté en lecture seule depuis `/opt/navirack-pro` sur l'hôte). Il ne le charge que si une licence valide de la même édition est installée ; le module s'enregistre alors dans le processus du panneau par une interface stable et documentée (`apps/api/src/extensions/types.ts` côté API, `apps/web/src/extension-host.ts` côté interface). Les pages du module ne font pas partie de l'interface libre : le navigateur les charge à la demande depuis le panneau lui-même (`/api/extensions/…`, même origine, sans `eval`).
 
-**Licences.** Une licence est un petit fichier JSON signé (Ed25519) : titulaire, édition, nombre de serveurs autorisés, fonctions, dates d'émission et d'échéance. Elle est vérifiée hors ligne avec une clé publique intégrée au panneau (`apps/api/src/extensions/licence-keys.ts`) ; aucune clé privée ne se trouve dans ce dépôt. Installation : `gsm licence install <fichier>` (ou la page « Licence » de l'administration, réservée au super-admin) ; état : `gsm licence status`. Le module s'ajoute avec `install.sh --pro <archive> [--licence <fichier>]` ou `gsm pro install <archive>`.
+**Licences.** Une licence est un petit fichier JSON signé (Ed25519) : titulaire, édition, nombre de serveurs autorisés, fonctions, dates d'émission et d'échéance. Elle est vérifiée hors ligne avec une clé publique intégrée au panneau (`apps/api/src/extensions/licence-keys.ts`) ; aucune clé privée ne se trouve dans ce dépôt. Installation : `navirack licence install <fichier>` (ou la page « Licence » de l'administration, réservée au super-admin) ; état : `navirack licence status`. Le module s'ajoute avec `install.sh --pro <archive> [--licence <fichier>]` ou `navirack pro install <archive>`.
 
 **Une licence échue ou dépassée n'arrête ni ne ralentit jamais un site.** Pendant 14 jours (après l'échéance, ou après le premier constat d'un nombre de serveurs supérieur à la licence), tout continue avec un avertissement ; ensuite, seules les actions d'administration du module (écritures) sont refusées, avec un message clair. La consultation, la marque blanche déjà en place, les connexions et tout le reste du panneau continuent de fonctionner.
 
@@ -102,7 +102,7 @@ Le panneau dialogue avec deux abstractions :
   - `docker stats` et `docker logs` ;
   - état du système (apt/dnf), événements SSH (journald), archives zstd, CrowdSec.
 
-  L'agent est livré dans l'image du panneau et installé par `install.sh` (service `gsm-agent`). Sans lui, le panneau reste en simulation.
+  L'agent est livré dans l'image du panneau et installé par `install.sh` (service `navirack-agent`). Sans lui, le panneau reste en simulation.
 
 Base de données : PostgreSQL en production ; PGlite (Postgres embarqué) en développement et pour les tests (`DATABASE_URL=pglite:./.data/gsm` ou `pglite:memory`).
 
@@ -221,7 +221,7 @@ Tout objet créé porte `gsm.managed=true` et `gsm.env=<site>` (les noms trop lo
 Depuis le dépôt (privé ou public), sur un serveur avec Docker (avec ou sans Coolify), en root ou avec sudo :
 
 ```bash
-git clone <dépôt> /opt/gsm-src && cd /opt/gsm-src
+git clone <dépôt> /opt/navirack-src && cd /opt/navirack-src
 sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 # options : --domain panel.exemple.ci  --port 8090  --acme-email moi@exemple.ci  --install-docker  --security-updates
 #           --no-proxy  (pas de proxy Navirack sur 80/443)   --no-builder  (pas de constructeur à faible priorité)
@@ -229,12 +229,12 @@ sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 #           --image <registre/image> --version <tag>   (utiliser une image publiée au lieu de construire)
 #           --no-mariadb  (pas de base partagée pour les sites)   --with-antivirus  (ClamAV sur l'hôte)
 #           --with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <IP publique>]   (DNS du serveur, PowerDNS)
-#           --pro gsm-pro-<version>.tar.gz [--licence <fichier>]   (module Hébergeurs sous licence, facultatif)
+#           --pro navirack-pro-<version>.tar.gz [--licence <fichier>]   (module Hébergeurs sous licence, facultatif)
 ```
 
-- **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `gsm update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
-- **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/gsm_deploy`, puis `gh repo deploy-key add gsm_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
-- **Moteur** : natif par défaut (Docker piloté par Navirack, sans Coolify). Le proxy Navirack (`gsm-proxy`) est démarré si les ports 80/443 sont libres ; si le proxy de Coolify les tient, interconnexion (voir « Moteur natif ») ; si un autre programme les tient, les sites tournent sans être publiés (`gsm proxy start` une fois les ports libérés).
+- **Image construite sur le serveur** : lancé depuis une copie du dépôt, l'installeur construit l'image `gsm-local:src-<commit>` (quelques minutes, environ 1 Go de mémoire pendant la construction). `navirack update` fait `git pull`, reconstruit, sauvegarde, et revient en arrière si la nouvelle version ne démarre pas.
+- **Dépôt privé** : donnez au serveur une clé de déploiement en lecture seule (`ssh-keygen -t ed25519 -f ~/.ssh/navirack_deploy`, puis `gh repo deploy-key add navirack_deploy.pub -R <propriétaire>/<dépôt>`), et clonez avec cette clé.
+- **Moteur** : natif par défaut (Docker piloté par Navirack, sans Coolify). Le proxy Navirack (`gsm-proxy`) est démarré si les ports 80/443 sont libres ; si le proxy de Coolify les tient, interconnexion (voir « Moteur natif ») ; si un autre programme les tient, les sites tournent sans être publiés (`navirack proxy start` une fois les ports libérés).
 - **Systèmes** : Debian et Ubuntu sont la cible principale (testée). Famille Red Hat (RHEL, Rocky, Alma, CentOS Stream, Fedora) détectée et prise en charge via Docker, moins éprouvée. Windows Server : non pris en charge (Linux et Docker requis).
 - **Mises à jour de sécurité du système** (option) : `--security-updates` active unattended-upgrades (Debian/Ubuntu) ou dnf-automatic en mode sécurité (Red Hat).
 - **DNS du serveur** (option) : `--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci` ajoute PowerDNS, publié sur le port 53 de l'adresse publique seulement (`--dns-ip`, détectée sinon). Les deux noms doivent pointer vers ce serveur (enregistrements « glue » chez le registraire). Sans cette option, la page DNS propose Cloudflare seulement.
@@ -242,62 +242,74 @@ sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 - **Webmail** (option, avec `--with-mail`) : `--with-webmail` ajoute SnappyMail sur `webmail.<mail-hostname>` via le proxy de Coolify (ou sur `127.0.0.1:8092` pour un autre proxy) et affiche le lien « Webmail » dans la page des boîtes. Choix de SnappyMail plutôt que Roundcube : il ne parle qu'IMAP/SMTP, n'a besoin d'aucune base de données (réglages en fichiers) et occupe environ 50 Mo au repos ; Roundcube demande une base (au minimum SQLite) et plus de mémoire. Démarré seulement avec cette option (profil Compose `webmail`).
 - **À côté de Coolify** : projet, réseaux et ports séparés (8000 jamais utilisé ; 80/443 laissés au proxy de Coolify s'il les tient). Avec `--domain`, le panneau est publié par le proxy qui sert les sites (Navirack ou Coolify) et n'ouvre aucun port public.
 - Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
-- **Coolify : connecteur optionnel**. Pour déployer les sites par Coolify plutôt que par le moteur natif : `--engine coolify --coolify-url … --coolify-token …` (ou, après coup, `ORCHESTRATOR=coolify`, `COOLIFY_URL` et `COOLIFY_TOKEN` dans `/opt/gsm/gsm.env`, puis `gsm restart`). Le panneau ne reste en simulation que si l'agent serveur ne tourne pas (ou avec `ORCHESTRATOR=fake` d'une installation antérieure : passez `ORCHESTRATOR=native`).
+- **Coolify : connecteur optionnel**. Pour déployer les sites par Coolify plutôt que par le moteur natif : `--engine coolify --coolify-url … --coolify-token …` (ou, après coup, `ORCHESTRATOR=coolify`, `COOLIFY_URL` et `COOLIFY_TOKEN` dans `/opt/navirack/gsm.env`, puis `navirack restart`). Le panneau ne reste en simulation que si l'agent serveur ne tourne pas (ou avec `ORCHESTRATOR=fake` d'une installation antérieure : passez `ORCHESTRATOR=native`).
 
 | Emplacement | Contenu | À la désinstallation |
 |---|---|---|
-| `/opt/gsm` | fichiers de la pile, réglages (`gsm.env`) | retiré |
-| `/usr/local/bin/gsm` | commande d'administration | retirée |
-| `/var/lib/gsm` | base de données, **secrets** (`secrets.env`), sauvegardes, `install.json` | conservé, sauf `--purge` |
-| `/opt/gsm-pro` | module Hébergeurs, s'il est installé (lecture seule pour le panneau) | conservé (`gsm pro remove` pour le retirer) |
+| `/opt/navirack` | fichiers de la pile, réglages (`gsm.env`) | retiré |
+| `/usr/local/bin/navirack` | commande d'administration (`gsm`, son ancien nom, reste un lien vers elle) | retirée |
+| `/usr/local/bin/navirack-agent` | agent serveur, service systemd `navirack-agent` | retiré |
+| `/var/lib/navirack` | base de données, **secrets** (`secrets.env`), sauvegardes, `install.json` | conservé, sauf `--purge` |
+| `/opt/navirack-pro` | module Hébergeurs, s'il est installé (lecture seule pour le panneau) | conservé (`navirack pro remove` pour le retirer) |
 
-### Commande `gsm`
+**Installations antérieures au nom Navirack** (commande `gsm`). Rien n'est à faire à la main et rien n'est perdu : la commande d'installation (relancée, elle met à jour) ou `gsm update` suffit.
+
+- `gsm` reste disponible : c'est un lien vers `navirack`, avec un rappel du nouveau nom.
+- `/opt/gsm` est déplacé vers `/opt/navirack` à la première commande `navirack`, et un lien reste à l'ancien emplacement.
+- Le service `gsm-agent` devient `navirack-agent` (mêmes réglages) pendant `navirack update`, une fois les opérations en cours terminées, ou avec `navirack migrate`.
+- Le dossier de données `/var/lib/gsm` ne bouge pas : base, sauvegardes et chemins des sites restent valables. `/var/lib/navirack` devient un lien vers lui.
+- Le module Hébergeurs reste dans `/opt/gsm-pro` s'il y est déjà.
+- Les noms internes restent inchangés pour ne rien recréer : projet Docker Compose, conteneurs `gsm-*`, réseau `gsm-edge`, étiquettes `gsm.*`, variables `GSM_*` de `stack.env`, socket `/run/gsm/agent.sock`.
+- Les serveurs secondaires gardent leur service `gsm-agent` jusqu'à ce qu'ils soient rejoints de nouveau.
+
+### Commande `navirack`
 
 ```bash
-gsm status            # services, version, espace utilisé
-gsm backup            # export de la base (10 derniers gardés dans /var/lib/gsm/backups)
-gsm backup --all      # sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
-gsm restore-platform --kit <kit>   # serveur perdu : reconstruit le panneau puis restaure tous les sites (confirmation : RESTAURER)
-gsm update [version]  # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
-gsm rollback          # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
-gsm restore <fichier> # confirmation demandée
-gsm uninstall         # retire le panneau, CONSERVE les données (confirmation oui/non)
-gsm uninstall --purge # supprime aussi toutes les données : il faut taper SUPPRIMER
-                      # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
-gsm doctor            # Docker, moteur, proxy, mémoire, disque
-gsm proxy status      # proxy Navirack des sites (start | restart | stop)
-gsm licence status    # licence du module Hébergeurs : état, serveurs utilisés / autorisés, échéance
-gsm licence install <fichier>      # installe une licence (lue par le panneau sur l'entrée standard), puis redémarre le panneau
-gsm pro install <archive>          # ajoute ou met à jour le module Hébergeurs ; gsm pro remove pour le retirer
+navirack status                     # services, version, espace utilisé
+navirack backup                     # export de la base (10 derniers gardés dans /var/lib/navirack/backups)
+navirack backup --all               # sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
+navirack restore-platform --kit <kit> # serveur perdu : reconstruit le panneau puis restaure tous les sites (confirmation : RESTAURER)
+navirack update [version]           # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
+navirack rollback                   # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
+navirack restore <fichier>          # confirmation demandée
+navirack uninstall                  # retire le panneau, CONSERVE les données (confirmation oui/non)
+navirack uninstall --purge          # supprime aussi toutes les données : il faut taper SUPPRIMER
+                                    # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
+navirack doctor                     # Docker, moteur, proxy, mémoire, disque
+navirack proxy status               # proxy Navirack des sites (start | restart | stop)
+navirack licence status             # licence du module Hébergeurs : état, serveurs utilisés / autorisés, échéance
+navirack licence install <fichier>  # installe une licence (lue par le panneau sur l'entrée standard), puis redémarre le panneau
+navirack pro install <archive>      # ajoute ou met à jour le module Hébergeurs ; navirack pro remove pour le retirer
+navirack migrate                    # installation antérieure au nom Navirack : renomme commande, dossier et agent (fait aussi par update)
 ```
 
 Les sites (conteneurs `gsm-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés.
 
 ### Mises à jour sans perte
 
-`gsm update` ne touche jamais aux sites (conteneurs, fichiers, bases des sites) : seul le panneau change. Dans l'ordre :
+`navirack update` ne touche jamais aux sites (conteneurs, fichiers, bases des sites) : seul le panneau change. Dans l'ordre :
 
 1. nouvelle image construite (ou téléchargée) pendant que l'ancienne version continue de tourner ; un échec ici ne change rien ;
 2. attente de la fin des opérations en cours (déploiement, sauvegarde, restauration, import), 30 minutes au plus (`GSM_UPDATE_WAIT`, en minutes) ;
-3. export de la base du panneau dans `/var/lib/gsm/backups/pre-update/` (5 derniers gardés, à part des exports quotidiens) et copie des fichiers de la pile ;
+3. export de la base du panneau dans `/var/lib/navirack/backups/pre-update/` (5 derniers gardés, à part des exports quotidiens) et copie des fichiers de la pile ;
 4. redémarrage sur la nouvelle version, qui met le schéma à niveau elle-même ;
 5. si elle ne répond pas en 2 minutes : fichiers, version et données d'avant remis en place automatiquement.
 
 À l'arrêt, le panneau laisse jusqu'à 50 s à l'opération en cours pour finir. Une opération coupée malgré tout (redémarrage, panne) est close comme « interrompue » au démarrage suivant, pour ne pas bloquer la file de son site : il suffit de la relancer.
 
-Si un problème apparaît plus tard, `gsm rollback` revient à la version précédente avec les données du panneau d'avant la mise à jour (export des données du moment gardé avant). Ce qui a été fait dans le panneau entre-temps est perdu : à utiliser peu après une mise à jour. Un seul retour est possible, et l'image précédente doit encore être sur le serveur (ne pas lancer `docker image prune -a` juste après une mise à jour).
+Si un problème apparaît plus tard, `navirack rollback` revient à la version précédente avec les données du panneau d'avant la mise à jour (export des données du moment gardé avant). Ce qui a été fait dans le panneau entre-temps est perdu : à utiliser peu après une mise à jour. Un seul retour est possible, et l'image précédente doit encore être sur le serveur (ne pas lancer `docker image prune -a` juste après une mise à jour).
 
 ### Réinstallation et reprise
 
-Après `gsm uninstall` (données conservées), relancer `install.sh` reprend tout tel quel : mêmes secrets, comptes, clients, sites et configuration ; le port et le domaine précédents sont retrouvés. Une version **plus récente** met les données à niveau automatiquement (version du schéma enregistrée en base) ; une version **plus ancienne** refuse de démarrer sur des données plus récentes plutôt que de les abîmer.
+Après `navirack uninstall` (données conservées), relancer `install.sh` reprend tout tel quel : mêmes secrets, comptes, clients, sites et configuration ; le port et le domaine précédents sont retrouvés. Une version **plus récente** met les données à niveau automatiquement (version du schéma enregistrée en base) ; une version **plus ancienne** refuse de démarrer sur des données plus récentes plutôt que de les abîmer.
 
-`secrets.env` contient la clé de chiffrement : sans elle, les mots de passe stockés sont illisibles. Sauvegardez `/var/lib/gsm` en entier.
+`secrets.env` contient la clé de chiffrement : sans elle, les mots de passe stockés sont illisibles. Sauvegardez `/var/lib/navirack` en entier.
 
 ### Ressources
 
 Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
-Tests de l'installation : `sh e2e/install/test-install.sh` (74 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, mise à jour pendant une opération puis `gsm rollback`, protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
+Tests de l'installation : `sh e2e/install/test-install.sh` (74 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, mise à jour pendant une opération puis `navirack rollback`, migration d'une installation antérieure au renommage (`gsm` → `navirack`), protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite).
 
 ## Variante : déploiement comme ressource Coolify
 
@@ -397,7 +409,7 @@ Ces points sont isolés derrière des interfaces et couverts par des simulations
 0. **Moteur natif** (`agent/engine.go`, testé avec un Docker simulé) : construction (`docker build` / `docker buildx build --builder gsm-builder --load`, options du constructeur `cpu-shares`, `memory`, `default-load`), bascule sans coupure (Traefik sert les deux conteneurs pendant le recouvrement), sonde HTTP depuis l'hôte vers l'adresse du conteneur sur `gsm-edge`, fichiers `--env-file`/`--label-file`, `docker network connect` des réseaux supplémentaires, bases Valkey (utilisateur et script de démarrage, `docker-entrypoint.sh`) et PostgreSQL, propriétaire des volumes neufs pour les packs Node/Python/Go/Java (`/app/storage`), mode Git des packs PHP et statique (le volume couvre le dossier servi : il n'est rempli depuis l'image qu'au premier déploiement), `gsm-proxy` (Traefik v3 : contraintes du fournisseur Docker, défi HTTP-01, adresse e-mail facultative, système de fichiers en lecture seule, dossier des plugins), interconnexion avec le proxy de Coolify (entrées `http`/`https`, résolveur `letsencrypt`, `exposedByDefault`).
 0 bis. **Moteur Kubernetes** (`apps/api/src/orchestrator-kubernetes.ts`, `apps/api/src/k8s/`, testé contre une API simulée) : application côté serveur (`application/apply-patch+yaml` en JSON, `fieldManager=gsm`), propagation du `RoleBinding` juste après la création d'un espace, `ValidatingAdmissionPolicy` (`namespaceObject`, opération `CONNECT` de `pods/exec`), verbe `create` ou `get` de `pods/exec`, protocole `v5.channel.k8s.io` / `v4.channel.k8s.io`, BuildKit rootless (`moby/buildkit:rootless`, `--oci-worker-no-process-sandbox`, `appArmorProfile` ou annotation selon la version), poussée avec `DOCKER_CONFIG`, message de fin du conteneur `git` (empreinte du commit), copie du `ConfigMap` de contexte (`cp -RL`), conditions de déploiement et retour automatique, amorçage d'un volume neuf, affinité des pods pour un volume `ReadWriteOnce`, uid des utilisateurs des packs, sondes TCP, `NetworkPolicy` selon le CNI (y compris `ipBlock` vers des adresses de pods), Pod Security `baseline` sur les espaces clients, cert-manager par annotation d'`Ingress`, `ResourceQuota` avec les conteneurs d'amorçage, `metrics.k8s.io`, et le gestionnaire de fichiers avec le shell de busybox.
 1. **API Coolify** : les appels déploiement, statut, annulation, démarrage, arrêt et redémarrage suivent la documentation officielle. Les appels de création d'application, de variables et de récupération des journaux de build sont marqués `[P-1]` dans `apps/api/src/orchestrator.ts` : noms de champs à confirmer.
-Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Coolify et son API, proxy et HTTP/3, agent, restic, journald, CrowdSec, ClamAV, MariaDB et ses réseaux, étiquettes et volumes des sites, image WP-CLI, DNS et HTTPS du panneau). Il écrit un rapport sans aucun secret dans `/var/lib/gsm/validation-*.txt` : envoyez-le pour analyse.
+Sur votre serveur, `navirack validate` vérifie tous ces points d'un coup (Docker, Coolify et son API, proxy et HTTP/3, agent, restic, journald, CrowdSec, ClamAV, MariaDB et ses réseaux, étiquettes et volumes des sites, image WP-CLI, DNS et HTTPS du panneau). Il écrit un rapport sans aucun secret dans `/var/lib/navirack/validation-*.txt` : envoyez-le pour analyse.
 
 2. **Agent serveur sur un hôte réel** : écrit et testé ici (restic réel, Docker réel pour volumes, étiquettes, statistiques, journaux ; fichiers et quarantaine réels ; commandes WP-CLI, MariaDB, ClamAV, journald, CrowdSec vérifiées par leur ligne de commande). À valider :
    - les conventions avec Coolify : nom des volumes (`AGENT_VOLUME_PATTERN`, `gsm_vol_{slug}` par défaut), étiquette `gsm.env` sur les conteneurs des sites, racine web (`AGENT_WEBROOT`) ;
@@ -414,7 +426,7 @@ Sur votre serveur, `gsm validate` vérifie tous ces points d'un coup (Docker, Co
 10. **Règles web** : noms des middlewares Traefik v3 et rattachement aux routeurs créés par Coolify (champ `custom_labels`) ; pour les fichiers sensibles, noms des points d'entrée (`http`, `https`) et du résolveur de certificats (`letsencrypt`) de Coolify.
 11. **Variantes d'image PHP** : construction des images OpenLiteSpeed, Nginx + PHP-FPM et Apache + mod_php (écoute sur `$PORT`, utilisateur non privilégié). Essai avec Docker réel (02/12/2026) : **Apache + mod_php** construit, démarre et sert un site en mode Git ; c'est la variante par défaut. **OpenLiteSpeed** se construit mais ne démarre pas (l'image `litespeedtech/openlitespeed` doit démarrer en root, son écoute et son dossier web ne suivent pas le contrat du pack). **Nginx + PHP-FPM** se construit mais ne démarre que PHP-FPM (port 9000) : il manque la configuration nginx et un lanceur pour les deux processus. Sur PHP 8.5, les lignes `extension=opcache` et `extension=mbstring` du fichier ini produisent des avertissements (extensions déjà intégrées).
 12. **Mises à jour de sécurité du système** : `--security-updates` vérifié avec un `apt-get` simulé ; à valider sur Debian/Ubuntu réels et sur la famille Red Hat (dnf-automatic).
-13. **Sauvegardes restic** : dépôts S3/R2 (`s3:https://<service>/<bucket>/<dossier>`), `forget --prune` des sauvegardes expirées, instantané du panneau (`gsm.dump` + `secrets.env`, étiquette `gsm-panel`) ; `gsm restore-platform` vérifié avec un restic simulé et un PostgreSQL réel ; restic à installer sur l'hôte.
+13. **Sauvegardes restic** : dépôts S3/R2 (`s3:https://<service>/<bucket>/<dossier>`), `forget --prune` des sauvegardes expirées, instantané du panneau (`gsm.dump` + `secrets.env`, étiquette `gsm-panel`) ; `navirack restore-platform` vérifié avec un restic simulé et un PostgreSQL réel ; restic à installer sur l'hôte.
 14. **Transfert de site** : déplacement de la ressource vers le projet Coolify du nouveau client.
 15. **Terminal web** : passerelle ContainerSSH joignable depuis le conteneur du panneau, webhooks `pubkey` et `config` pour les utilisateurs `t-<session>`, images d'outils `gsm/tools-<techno>:<version>`.
 16. **HTTP/3** : activation dans le proxy de Coolify ; le diagnostic vérifie seulement l'annonce Alt-Svc.

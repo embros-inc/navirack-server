@@ -21,10 +21,10 @@ export function joinScript(o: { panelUrl: string; token: string; panelKey: strin
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   return [
     'set -eu',
-    `GSM_JOIN_TOKEN=${q(o.token)}; export GSM_JOIN_TOKEN`,
+    `NAVIRACK_JOIN_TOKEN=${q(o.token)}; export NAVIRACK_JOIN_TOKEN`,
     'command -v curl >/dev/null 2>&1 || { (apt-get update -qq && apt-get install -y -qq curl) >/dev/null 2>&1 || dnf install -y -q curl >/dev/null 2>&1 || { echo "curl is missing" >&2; exit 1; }; }',
     'f=$(mktemp)',
-    `printf 'header = "Authorization: Bearer %s"\\n' "$GSM_JOIN_TOKEN" | curl -fsS --config - -o "$f" ${q(o.panelUrl + '/api/agent/install.sh')}`,
+    `printf 'header = "Authorization: Bearer %s"\\n' "$NAVIRACK_JOIN_TOKEN" | curl -fsS --config - -o "$f" ${q(o.panelUrl + '/api/agent/install.sh')}`,
     `sh "$f" --join ${q(o.panelUrl)} --panel-key ${q(o.panelKey)} --yes${o.installDocker ? ' --install-docker' : ''}`,
     'rc=$?; rm -f "$f"; exit $rc',
     '',

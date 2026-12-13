@@ -34,7 +34,7 @@ export interface ExtensionOptions {
   now?: () => Date;
   /**
    * Licence file installed at start-up when it differs from the stored one (default: GSM_LICENCE_FILE). For
-   * deployments that mount the licence (e.g. as a Coolify resource) and for tests; `gsm licence install` stores
+   * deployments that mount the licence (e.g. as a Coolify resource) and for tests; `navirack licence install` stores
    * it in the database instead.
    */
   licenceFile?: string | null;
