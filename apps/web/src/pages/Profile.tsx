@@ -51,7 +51,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       {!forced && !me.impersonatorId && <PasswordForm />}
       {!forced && <NotificationPrefs />}
       {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
-      {!forced && !me.impersonatorId && hasFeature(me, 'ai_agents') && <AiAccesses />}
+      {!forced && !me.impersonatorId && hasFeature(me, 'ai_agents') && <><AiAccesses /><AiJournal /></>}
     </>
   );
 }
@@ -364,6 +364,47 @@ function AiAccesses() {
       <ErrorBox error={create.error ?? revoke.error} />
       {manual.length ? <ul className="divide-y divide-stone-100 text-sm">{manual.map(row)}</ul>
         : <p className="text-sm text-stone-500">{t('No AI access created by hand.')}</p>}
+    </section>
+  );
+}
+
+/** Readable line of a journal entry. Third-party words (tool arguments) are shown as text, never as markup. */
+function journalLine(e: any): string {
+  const d = e.details ?? {};
+  switch (e.action) {
+    case 'mcp.tool_called': return d.decision === 'allowed' || d.decision === 'ok' ? t('Tool {tool}', { tool: d.tool }) : t('Tool {tool}: {decision}', { tool: d.tool, decision: d.decision });
+    case 'ai.action': return t('Action {method} {route} (N{level}): {status}', { method: d.method, route: d.route, level: d.level, status: d.status });
+    case 'ai.refused': return t('Refused {method} {route} (N{level}): {reason}', { method: d.method, route: d.route, level: d.level, reason: d.reason });
+    case 'ai.oauth_connected': return t('Assistant connected: {client}', { client: d.client });
+    case 'ai.access_created': return d.oauth_client ? t('Connection approved: {name}', { name: d.name }) : t('AI access created: {name}', { name: d.name });
+    case 'ai.access_revoked': return t('AI access revoked: {name}', { name: d.name });
+    case 'ai.new_ip': return t('New address for {access}', { access: d.access });
+    case 'ai.ip_refused': return t('Address refused for {access}', { access: d.access });
+    default: return e.action;
+  }
+}
+
+/** Chained journal of the user's AI activity, with the result of the integrity check of the whole chain. */
+function AiJournal() {
+  const q = useQuery<any>({ queryKey: ['ai-journal'], queryFn: () => get('/me/ai-journal?limit=50') });
+  const integrity = q.data?.integrity;
+  return (
+    <section className="card mt-4 max-w-xl p-5">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h2 className="font-semibold">{t('AI activity')}</h2>
+        {integrity?.entries > 0 && (integrity.ok
+          ? <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800" title={t('Each entry seals the previous one: a removed or altered entry would show.')}>{t('Journal intact ({n} entries)', { n: integrity.entries })}</span>
+          : <span className="rounded bg-red-50 px-2 py-0.5 text-xs text-red-700">{t('Journal altered from entry #{id}', { id: integrity.brokenAt })}</span>)}
+      </div>
+      <ErrorBox error={q.error} />
+      {q.data?.entries?.length ? (
+        <ul className="divide-y divide-stone-100 text-sm">{q.data.entries.map((e: any) => (
+          <li key={e.id} className="flex items-baseline justify-between gap-3 py-1.5">
+            <span className="min-w-0 truncate">{journalLine(e)}{e.site ? <span className="text-stone-500"> · {e.site}{e.environment ? ` (${e.environment})` : ''}</span> : null}</span>
+            <span className="shrink-0 text-xs text-stone-500">{fmtDate(e.at)}</span>
+          </li>
+        ))}</ul>
+      ) : q.data && <p className="text-sm text-stone-500">{t('No AI activity yet.')}</p>}
     </section>
   );
 }
