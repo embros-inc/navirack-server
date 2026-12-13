@@ -187,9 +187,9 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
   if (!ai && !token.startsWith(API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
     `SELECT u.*, t.id AS token_id, t.name AS token_name, t.kind, t.read_only, t.last_used_at, t.suspended_at, t.max_level, t.permissions, t.client_ids, t.site_ids,
-            t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips,
+            t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips, t.oauth_client_id,
             EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
-      WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
+      WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND (t.access_expires_at IS NULL OR t.access_expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   // A token's kind must match its prefix: a personal token cannot pass for an AI access, nor the reverse.
   if (!u || (u.kind === 'ai') !== ai) return null;
@@ -198,7 +198,8 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
     await audit(q, { actorId: u.id, clientId: u.client_id, ip, action: 'ai.ip_refused', details: { access: u.token_name, token: u.token_id } });
     throw new HttpError(403, t('This AI access is not allowed from this IP address'));
   }
-  if (ai && ip && !(u.seen_ips ?? []).includes(ip)) {
+  // Assistants connected through OAuth call from their provider's servers, whose addresses change all the time: no alert for them.
+  if (ai && ip && !u.oauth_client_id && !(u.seen_ips ?? []).includes(ip)) {
     // First use from a new address: the owner is told (not on the very first use of the access).
     await q.query(`UPDATE api_tokens SET seen_ips = (array_append(seen_ips, $2::text))[greatest(1, cardinality(seen_ips) - 18):] WHERE id=$1`, [u.token_id, ip]);
     if ((u.seen_ips ?? []).length) {
