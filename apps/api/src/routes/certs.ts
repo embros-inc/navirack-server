@@ -16,6 +16,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import tls from 'node:tls';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
@@ -278,6 +279,55 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     steps.push({ step: 'strict', ok: true, detail: `Zone ${zn.row.name} en « Full (strict) »` });
     await log(a, env, 'cloudflare.strict_enabled', { zone: zn.row.name, names, others, kind, proxied });
     return { status: 'ok', steps };
+  });
+
+  // ---------------------------------------------------------------- manual: a certificate and its key, pasted
+  /**
+   * A certificate the user already has (Cloudflare Origin CA made in the Cloudflare dashboard, a certificate
+   * bought elsewhere…), for the site's domains it covers. No DNS token needed. Those domains leave any other
+   * certificate of the site (a domain is served by one certificate only) and leave Let's Encrypt.
+   */
+  app.post('/api/environments/:id/certs/manual', async (req) => {
+    const a = me(req);
+    const env = await load(a, id.parse((req.params as any).id));
+    const b = z.object({ cert: z.string().trim().min(1).max(64 * 1024), key: z.string().trim().min(1).max(16 * 1024) }).parse(req.body);
+    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the GSM proxy'));
+    const certPem = b.cert.replace(/\r\n/g, '\n') + '\n';
+    const keyPem = b.key.replace(/\r\n/g, '\n') + '\n';
+    let leaf: X509Certificate;
+    try { leaf = new X509Certificate(certPem); } catch { throw new HttpError(422, t('Unreadable certificate: paste the PEM text, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----')); }
+    let key;
+    try { key = createPrivateKey(keyPem); } catch { throw new HttpError(422, t('Unreadable private key: paste the PEM text, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----')); }
+    if (!leaf.checkPrivateKey(key)) throw new HttpError(422, t('This private key does not belong to this certificate'));
+    const now = Date.now();
+    if (new Date(leaf.validFrom).getTime() > now || new Date(leaf.validTo).getTime() < now) throw new HttpError(422, t('This certificate is not valid today (valid from {from} to {to})', { from: new Date(leaf.validFrom).toLocaleDateString('fr-FR'), to: new Date(leaf.validTo).toLocaleDateString('fr-FR') }));
+    const domains = (env.domains as string[]).filter((d) => !d.endsWith('.localhost') && leaf.checkHost(d) !== undefined);
+    if (!domains.length) throw new HttpError(422, t('This certificate covers none of this site\'s domains ({value})', { value: certInfo(certPem).hosts.join(', ') || leaf.subject }));
+    const info = certInfo(certPem);
+    const before = await certsOf(env.id);
+    await db.tx(async (q) => {
+      for (const c of before) {
+        const left = (c.domains as string[]).filter((d) => !domains.includes(d));
+        if (left.length === (c.domains as string[]).length) continue;
+        if (left.length) await q.query(`UPDATE environment_certs SET domains=$2 WHERE id=$1`, [c.id, JSON.stringify(left)]);
+        else await q.query(`DELETE FROM environment_certs WHERE id=$1`, [c.id]);
+      }
+      await q.query(`INSERT INTO environment_certs (environment_id, zone_id, kind, domains, cert_pem, key_enc, fingerprint, not_after, created_by)
+                     VALUES ($1,NULL,'manual',$2,$3,$4,$5,$6,$7)`,
+        [env.id, JSON.stringify(domains), certPem, encryptSecret(ctx.cfg.appKey, keyPem), info.fingerprint, info.notAfter, a.id]);
+    });
+    try { await push(env); } catch (e) {
+      // Not installed: the previous set comes back, so the panel and the server stay in step.
+      await db.tx(async (q) => {
+        await q.query(`DELETE FROM environment_certs WHERE environment_id=$1`, [env.id]);
+        for (const c of before) await q.query(`INSERT INTO environment_certs (id, environment_id, zone_id, kind, domains, cert_pem, key_enc, provider_ref, fingerprint, not_after, created_by, created_at)
+                                                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [c.id, c.environment_id, c.zone_id, c.kind, JSON.stringify(c.domains), c.cert_pem, c.key_enc, c.provider_ref, c.fingerprint, c.not_after, c.created_by, c.created_at]);
+      });
+      throw e;
+    }
+    await log(a, env, 'certificate.imported', { domains, issuer: info.issuer, until: info.notAfter });
+    return { domains, issuer: info.issuer, not_after: info.notAfter, fingerprint: info.fingerprint };
   });
 
   /** Installs the panel's certificates again (server reinstalled, site moved to another server). */
