@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { EventEmitter } from 'node:events';
 import type { Queryable } from '../db/index.js';
 import { t } from './i18n.js';
+import { appendAiJournal, isAiAction } from './ai-journal.js';
 
 // ---------- configuration ----------
 export interface Config {
@@ -32,6 +33,8 @@ export interface Config {
   aiModel: string;
   /** AI_ACCESS=on|off: the MCP server for AI agents (default on). off answers 503 at once, without a restart of the sites. */
   aiAccess: boolean;
+  /** OAuth 2.1 for AI assistants (routes/oauth.ts): on by default in the cloud edition, AI_OAUTH=on|off. */
+  aiOAuth: boolean;
   /** Per API token: requests per minute (TOKEN_READS_PER_MINUTE) and changes per hour (TOKEN_WRITES_PER_HOUR). */
   tokenReadsPerMinute: number;
   tokenWritesPerHour: number;
@@ -81,6 +84,7 @@ export function loadConfig(env = process.env): Config {
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     aiModel: env.AI_MODEL ?? 'claude-sonnet-5-5',
     aiAccess: onOff(env.AI_ACCESS, true),
+    aiOAuth: onOff(env.AI_OAUTH, env.GSM_EDITION === 'cloud'),
     tokenReadsPerMinute: Number(env.TOKEN_READS_PER_MINUTE ?? 120),
     tokenWritesPerHour: Number(env.TOKEN_WRITES_PER_HOUR ?? 60),
     tokenFailuresMax: Number(env.TOKEN_FAILURES_MAX ?? 20),
@@ -175,4 +179,8 @@ export async function audit(q: Queryable, a: AuditInput): Promise<void> {
       WHERE w.active AND (w.client_id IS NULL OR w.client_id = $2::int)
         AND EXISTS (SELECT 1 FROM unnest(w.events) e WHERE e = '*' OR e = $1 OR $1 LIKE e || '.%')`,
     [a.action, a.clientId ?? null, JSON.stringify(payload)]);
+  // AI activity is also kept in the user's chained journal (lib/ai-journal.ts).
+  if (a.actorId && isAiAction(a.action)) {
+    await appendAiJournal(q, a.actorId, { action: a.action, environment_id: a.environmentId ?? null, details: a.details ?? {}, ip: a.ip ?? null });
+  }
 }

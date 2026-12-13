@@ -33,6 +33,7 @@ const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
 const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
+const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsentPage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
@@ -208,6 +209,8 @@ function App() {
     <Routes>
       <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
       <Route path="/signaler" element={<Suspense fallback={null}><PublicAbusePage /></Suspense>} />
+      {/* An AI assistant connecting through OAuth: sign in first if needed, then the consent screen. */}
+      <Route path="/oauth/authorize" element={meQ.data ? <Suspense fallback={<Loading />}><OAuthConsentPage /></Suspense> : <LoginPage />} />
       <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
           <ExtensionsProvider>

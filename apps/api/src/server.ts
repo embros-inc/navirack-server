@@ -73,6 +73,8 @@ import { startWorker } from './services/operations.js';
 import { startCloudLink } from './services/cloud-link.js';
 import type { Ctx } from './app-context.js';
 import { t } from './lib/i18n.js';
+import { configureAiJournal } from './lib/ai-journal.js';
+import { registerOAuth } from './routes/oauth.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -112,6 +114,7 @@ z.config(z.locales.fr());
 
 export async function buildApp(opts: BuildOptions = {}) {
   const cfg = { ...loadConfig(), ...opts.cfg };
+  configureAiJournal(cfg.appKey);
   const db = await openDb(cfg.databaseUrl);
   const mig = await migrate(db);
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
@@ -220,6 +223,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServers(app, ctx);
   registerServices(app, ctx);
   registerExports(app, ctx);
+  registerOAuth(app, ctx);
   registerMcp(app, ctx);
   // Private modules (e.g. hosting providers): loaded only when present and licensed; the core works the same without.
   ctx.extensions = await setupExtensions(app, ctx, opts.extensions);
