@@ -141,7 +141,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
       if (!req.actor) throw new HttpError(401, t('Invalid or expired API token'));
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
-      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys|ai-access)|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys|ai-access)|oauth\/|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, t('Turn on two-factor authentication to continue'), { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
       const path = req.url.split('?')[0];
