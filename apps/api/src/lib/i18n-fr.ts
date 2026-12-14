@@ -825,4 +825,7 @@ export const fr: Record<string, string> = {
   "Navirack hosting platform. Start with whoami, then list_sites.": "Plateforme d'hébergement Navirack. Commencez par whoami, puis list_sites. ",
   "Unknown tool: {name}": "Outil inconnu : {name}",
   "Missing argument: {k}": "Argument manquant : {k}",
+  "Before WordPress install": "Avant installation de WordPress",
+  "WordPress is already installed on this environment": "WordPress est déjà installé sur cet environnement",
+  "An installation is already in progress on this environment": "Une installation est déjà en cours sur cet environnement",
 };

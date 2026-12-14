@@ -71,16 +71,33 @@ export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: '
   return client;
 }
 
+/** One-click application (WordPress) to install, for a new site or an existing environment. */
+export const appBody = z.object({
+  kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
+  admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, t('Id: 4 to 40 letters, digits, . _ -')).refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), t('Id too common (admin, administrator, root, test…): it is the first one bots try')),
+  locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
+});
+
+/**
+ * Queues the install of an application into an environment (after any queued deployment: one operation at a time).
+ * The password is shown once and never stored in clear. `backup` takes a safety backup first (existing environments).
+ */
+export async function queueAppInstall(ctx: Ctx, a: Actor, env: { id: number; domains: string[] }, app: z.infer<typeof appBody>, opts: { backup?: boolean } = {}) {
+  const password = randomPassword(20);
+  // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
+  const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
+  const op = await enqueue(ctx.db, env.id, 'app-install', { app: app.kind, title: app.title, locale: app.locale, admin_user: app.admin_user, table_prefix: tablePrefix,
+    admin_email: app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password), backup: !!opts.backup }, a.id);
+  const host = env.domains.find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+  return { operationId: op.id, kind: app.kind, admin_user: app.admin_user, admin_password: password, admin_url: `https://${host}/wp-admin/`, table_prefix: tablePrefix };
+}
+
 export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
   domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
   git_repo: z.string().url().optional(), git_branch: z.string().optional(),
-  app: z.object({
-    kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
-    admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, t('Id: 4 to 40 letters, digits, . _ -')).refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), t('Id too common (admin, administrator, root, test…): it is the first one bots try')),
-    locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
-  }).optional(),
+  app: appBody.optional(),
 });
 
 /** Creates a site and its production environment with every panel check (also offered to extension modules, see extensions/types.ts). */
@@ -113,13 +130,8 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
   });
   if (b.app) {
-    // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
-    const password = randomPassword(20);
-    // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
-    const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
-    await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user, table_prefix: tablePrefix,
-      admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
-    return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/`, table_prefix: tablePrefix } };
+    const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
+    return { site, environment: env, app };
   }
   return { site, environment: env };
 }
