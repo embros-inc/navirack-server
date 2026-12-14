@@ -2,8 +2,9 @@
 # OpenLiteSpeed + LSPHP. The image's entrypoint starts the server as root (it chowns its configuration),
 # then OpenLiteSpeed serves and runs PHP as www-data; the web admin console is disabled.
 FROM litespeedtech/openlitespeed:{{ols_version}}-lsphp{{branch_nodot}}
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      {{lsphp_packages}} \
+# msmtp: PHP's mail() hands mail to the sites' mail gateway (sendmail_path written per environment).
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      {{lsphp_packages}} msmtp \
     && rm -rf /var/lib/apt/lists/*
 COPY navirack/ /usr/local/navirack/
 # Our own server and virtual host configuration (listens on $PORT, document root, .htaccess rewrites).

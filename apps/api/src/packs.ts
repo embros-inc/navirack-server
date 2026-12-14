@@ -342,6 +342,18 @@ export function execForm(cmd: string): string {
   return JSON.stringify(argv);
 }
 
+/** msmtp command line for PHP's sendmail_path, from the SMTP variables of the environment (null when it has no account). */
+export function sendmailPath(v: Record<string, string>): string | null {
+  const host = v.SMTP_HOST, port = v.SMTP_PORT || '587', user = v.SMTP_USER, pass = v.SMTP_PASSWORD;
+  // Only plain values reach the ini line: anything else (quotes, spaces, shell characters) leaves mail() as it was.
+  const safe = (x: string | undefined, re: RegExp) => !!x && re.test(x);
+  if (!safe(host, /^[A-Za-z0-9.-]{1,253}$/) || !safe(port, /^\d{1,5}$/) || !safe(user, /^[A-Za-z0-9._-]{1,64}$/) || !safe(pass, /^[A-Za-z0-9]{8,128}$/)) return null;
+  const tls = v.SMTP_SECURE === 'tls' ? 'on' : 'off';
+  // The envelope sender is read from the message's From header (WordPress: wordpress@<site domain>), so it follows
+  // the site's current domain; the gateway refuses any sender outside the environment's domains.
+  return `/usr/bin/msmtp -t -i --read-envelope-from --host=${host} --port=${port} --tls=${tls} --auth=plain --user=${user} --passwordeval='echo ${pass}'`;
+}
+
 export function buildArtifacts(
   pack: Pack, plan: PlanLimits, env: { runtime_branch: string; runtime_variant: string; version_policy: string; pinned_patch: string | null; settings: Record<string, unknown>; env_vars: Record<string, string> },
 ): Artifacts {
@@ -366,6 +378,11 @@ export function buildArtifacts(
       if (!k.startsWith('php.') || k === 'php.extensions' || v == null) continue;
       lines.push(`${k.slice(4)} = ${iniValue(v)}`);
     }
+    // PHP's mail() (WordPress wp_mail by default, most PHP apps) goes to the sites' mail gateway through msmtp,
+    // with the environment's own SMTP account: nothing to configure in the site.
+    const sendmail = sendmailPath(env.env_vars);
+    // The fifth argument of mail() (-f sender) would clash with --read-envelope-from: it is replaced by a harmless -i.
+    if (sendmail) lines.push(`sendmail_path = "${sendmail}"`, 'mail.force_extra_parameters = "-i"');
     const nodot = branch.branch.replace('.', '');
     out.iniFile = { path: (variant.ini_path ?? '/usr/local/etc/php/conf.d/99-navirack.ini').replace('{{branch_nodot}}', nodot).replace('{{branch}}', branch.branch), content: lines.join('\n') + '\n' };
     out.env.PHP_WORKERS = String(s['runtime.workers']);
