@@ -1077,3 +1077,12 @@ CREATE INDEX IF NOT EXISTS ai_journal_user ON ai_journal (user_id, id DESC);
 ALTER TABLE mail_domains ALTER COLUMN dkim_selector SET DEFAULT 'navirack';
 ALTER TABLE backup_targets ALTER COLUMN prefix SET DEFAULT 'navirack';
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gsm_mail_ro') THEN DROP VIEW IF EXISTS gsm_mail_accounts; DROP VIEW IF EXISTS gsm_mail_emails; DROP VIEW IF EXISTS gsm_mail_group_members; END IF; END $$;
+-- Native engine references of sites set up before the rename (the agent moves their containers to the same names):
+-- site container gsm-<slug> → navirack-<slug>, database gsmdb-<kind>-<slug> → navirackdb-<kind>-<slug> (also the host
+-- in the variables that point at it), images gsm-site/… → navirack-site/…, client names gsm-<client> → navirack-<client>.
+-- Kubernetes references (<namespace>/<name>) are left alone.
+UPDATE environments SET orchestrator_ref = 'navirack-' || substr(orchestrator_ref, 5) WHERE orchestrator_ref ~ '^gsm-[a-z0-9][a-z0-9-]*$';
+UPDATE coolify_services SET orchestrator_ref = 'navirackdb-' || substr(orchestrator_ref, 7) WHERE orchestrator_ref ~ '^gsmdb-(redis|postgresql)-[a-z0-9][a-z0-9-]*$';
+UPDATE environments SET env_vars = replace(env_vars::text, '@gsmdb-', '@navirackdb-')::jsonb WHERE env_vars::text LIKE '%@gsmdb-%';
+UPDATE deployments SET image_tag = 'navirack-site/' || substr(image_tag, 10) WHERE image_tag LIKE 'gsm-site/%';
+UPDATE clients c SET orchestrator_ref = 'navirack-' || substr(c.orchestrator_ref, 5) WHERE c.orchestrator_ref ~ '^gsm-[a-z0-9][a-z0-9-]*$' AND NOT EXISTS (SELECT 1 FROM sites s JOIN environments e ON e.site_id = s.id WHERE s.client_id = c.id AND e.orchestrator_ref LIKE '%/%');

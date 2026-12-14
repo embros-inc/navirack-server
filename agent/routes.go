@@ -5,9 +5,9 @@ package main
 // or a subdomain, or changing a web rule, rewrites that file only: Traefik reloads it within a second, the
 // container keeps running and no image is rebuilt (SaaS sites add customer domains all day long).
 //
-// The container still carries its Traefik service (gsm-<slug>@docker): during a deployment both the old and the
+// The container still carries its Traefik service (navirack-<slug>@docker): during a deployment both the old and the
 // new container serve that service, so the zero-downtime swap is unchanged. Its labels hold one router only,
-// gsm-<slug>-idle, whose rule matches no client: without it the Docker provider would create a default router
+// navirack-<slug>-idle, whose rule matches no client: without it the Docker provider would create a default router
 // (Host(`<container name>`)) that skips the site's middlewares (password, IP allow list).
 //
 // Wildcard domains (*.client.com) are accepted only once a DNS-01 certificate resolver is configured
@@ -149,14 +149,14 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 
 // siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
 // router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
-// traefik.http.middlewares.gsm-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
+// traefik.http.middlewares.navirack-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
 // router without certificate resolver: the proxy serves that certificate from its TLS store (certs.go).
 // nil when the site has no domain.
 func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 	if len(r.Domains) == 0 {
 		return nil
 	}
-	svc := "gsm-" + slug
+	svc := "navirack-" + slug
 	covered := map[string]bool{}
 	for _, d := range own {
 		covered[d] = true
@@ -176,7 +176,7 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 	chain := func(withRedirect bool) []string {
 		out := []string{}
 		for _, m := range r.Middlewares.Chain {
-			if !withRedirect && m == "gsm-"+slug+"-https" {
+			if !withRedirect && m == "navirack-"+slug+"-https" {
 				continue
 			}
 			out = append(out, m)
@@ -320,6 +320,6 @@ func (a *Agent) engineRoutes(slug string, domains []string, m middlewares) (rout
 
 // legacyRouted: the running container still declares its routers in labels (created before live routes).
 func (a *Agent) legacyRouted(slug string) bool {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{index .Config.Labels "traefik.http.routers.gsm-` + slug + `-http.rule"}}`, containerName(slug)}, Timeout: 20 * time.Second})
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{index .Config.Labels "traefik.http.routers.navirack-` + slug + `-http.rule"}}`, containerName(slug)}, Timeout: 20 * time.Second})
 	return err == nil && strings.TrimSpace(string(out)) != ""
 }

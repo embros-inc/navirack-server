@@ -15,23 +15,23 @@ func TestSiteRoutesFile(t *testing.T) {
 	c := EngineConfig{RoutesDir: dir}.withDefaults()
 	r := runSpec{Domains: []string{"boutique.ci", "client1.boutique.ci", "boutique.localhost"}, Port: 8080,
 		Middlewares: middlewares{Labels: map[string]string{
-			"traefik.http.middlewares.gsm-boutique-https.redirectscheme.scheme":                        "https",
-			"traefik.http.middlewares.gsm-boutique-auth.basicauth.users":                               "awa:$2a$10$abc\"def",
-			"traefik.http.middlewares.gsm-boutique-noindex.headers.customresponseheaders.X-Robots-Tag": "noindex, nofollow",
-		}, Chain: []string{"gsm-waf@file", "gsm-boutique-auth", "gsm-boutique-https"}}}
+			"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme":                        "https",
+			"traefik.http.middlewares.navirack-boutique-auth.basicauth.users":                               "awa:$2a$10$abc\"def",
+			"traefik.http.middlewares.navirack-boutique-noindex.headers.customresponseheaders.X-Robots-Tag": "noindex, nofollow",
+		}, Chain: []string{"navirack-waf@file", "navirack-boutique-auth", "navirack-boutique-https"}}}
 	y := string(siteRoutes(c, "boutique", r))
 	for _, want := range []string{
-		`"gsm-boutique-http":`, `"rule": "Host(` + "`boutique.ci`" + `) || Host(` + "`client1.boutique.ci`" + `) || Host(` + "`boutique.localhost`" + `)"`,
-		`"entryPoints": ["web"]`, `"service": "gsm-boutique@docker"`,
-		`"middlewares": ["gsm-waf@file","gsm-boutique-auth","gsm-boutique-https"]`,
-		`"gsm-boutique-https":`, `"entryPoints": ["websecure"]`, `"certResolver": "gsmle"`, `"middlewares": ["gsm-waf@file","gsm-boutique-auth"]`,
+		`"navirack-boutique-http":`, `"rule": "Host(` + "`boutique.ci`" + `) || Host(` + "`client1.boutique.ci`" + `) || Host(` + "`boutique.localhost`" + `)"`,
+		`"entryPoints": ["web"]`, `"service": "navirack-boutique@docker"`,
+		`"middlewares": ["navirack-waf@file","navirack-boutique-auth","navirack-boutique-https"]`,
+		`"navirack-boutique-https":`, `"entryPoints": ["websecure"]`, `"certResolver": "navirackle"`, `"middlewares": ["navirack-waf@file","navirack-boutique-auth"]`,
 		`"users": "awa:$2a$10$abc\"def"`, `"X-Robots-Tag": "noindex, nofollow"`, `"scheme": "https"`,
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %s in\n%s", want, y)
 		}
 	}
-	if strings.Contains(y, "boutique.localhost`)\"\n      \"service\": \"gsm-boutique@docker\"\n      \"tls\"") {
+	if strings.Contains(y, "boutique.localhost`)\"\n      \"service\": \"navirack-boutique@docker\"\n      \"tls\"") {
 		t.Error(".localhost gets no certificate")
 	}
 	if siteRoutes(c, "boutique", runSpec{Port: 80}) != nil {
@@ -39,7 +39,7 @@ func TestSiteRoutesFile(t *testing.T) {
 	}
 	// With the file routes, the container only keeps its service and an idle router (no default router).
 	l := siteLabels(c, "boutique", r)
-	if l["traefik.http.routers.gsm-boutique-idle.rule"] != idleRule || l["traefik.http.services.gsm-boutique.loadbalancer.server.port"] != "8080" {
+	if l["traefik.http.routers.navirack-boutique-idle.rule"] != idleRule || l["traefik.http.services.navirack-boutique.loadbalancer.server.port"] != "8080" {
 		t.Fatalf("labels %v", l)
 	}
 	for k := range l {
@@ -55,7 +55,7 @@ func TestWildcardNeedsDNSResolver(t *testing.T) {
 	if _, err := checkDomain(c, "*.boutique.ci"); err == nil || !strings.Contains(err.Error(), "DNS-01") {
 		t.Fatalf("wildcard without DNS-01 resolver: %v", err)
 	}
-	c.WildcardResolver = "gsmdns"
+	c.WildcardResolver = "navirackdns"
 	for _, bad := range []string{"*.ci`) || Host(`x.ci", "**.boutique.ci", "a.*.boutique.ci"} {
 		if _, err := checkDomain(c, bad); err == nil {
 			t.Errorf("%q accepted", bad)
@@ -66,7 +66,7 @@ func TestWildcardNeedsDNSResolver(t *testing.T) {
 		t.Fatal(d, err)
 	}
 	y := string(siteRoutes(c, "boutique", runSpec{Domains: []string{"boutique.ci", d}, Port: 80}))
-	for _, want := range []string{"HostRegexp(`^[a-z0-9-]+\\\\.boutique\\\\.ci$`)", `"gsm-boutique-wildcard1":`, `"certResolver": "gsmdns"`, `"domains": [{"main":"*.boutique.ci"}]`} {
+	for _, want := range []string{"HostRegexp(`^[a-z0-9-]+\\\\.boutique\\\\.ci$`)", `"navirack-boutique-wildcard1":`, `"certResolver": "navirackdns"`, `"domains": [{"main":"*.boutique.ci"}]`} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %s in\n%s", want, y)
 		}
@@ -128,7 +128,7 @@ func TestLiveRoutesWithoutRestart(t *testing.T) {
 	if _, err := a.engineRoutes("boutique", []string{"boutique.ci"}, middlewares{Chain: []string{"admin@file"}}); err == nil {
 		t.Fatal("foreign middleware accepted")
 	}
-	d.containers["gsm-boutique"]["httprule"] = "Host(`boutique.ci`)"
+	d.containers["navirack-boutique"]["httprule"] = "Host(`boutique.ci`)"
 	if out, _ := a.engineRoutes("boutique", []string{"boutique.ci"}, middlewares{}); out.Applied || out.Reason != "legacy" {
 		t.Fatalf("legacy container: %+v", out)
 	}
@@ -166,7 +166,7 @@ func TestSensitiveDenyRouters(t *testing.T) {
 	c := EngineConfig{RoutesDir: t.TempDir()}.withDefaults()
 	r := runSpec{Domains: []string{"boutique.ci"}, Port: 80, Middlewares: middlewares{BlockSensitive: true}}
 	y := string(siteRoutes(c, "boutique", r))
-	for _, want := range []string{`"gsm-boutique-sensitive-deny-http":`, `"gsm-boutique-sensitive-deny-https":`, `"priority": "100000"`,
+	for _, want := range []string{`"navirack-boutique-sensitive-deny-http":`, `"navirack-boutique-sensitive-deny-https":`, `"priority": "100000"`,
 		`"sourceRange": ["255.255.255.255/32"]`, "(Host(`boutique.ci`)) && PathRegexp("} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %s in\n%s", want, y)
@@ -178,7 +178,7 @@ func TestSensitiveDenyRouters(t *testing.T) {
 	}
 	// Labels routing (Coolify's proxy): same routers in labels.
 	l := siteLabels(EngineConfig{ProxyMode: "coolify"}.withDefaults(), "boutique", runSpec{Domains: []string{"boutique.ci"}, Port: 80, Middlewares: middlewares{BlockSensitive: true}})
-	if l["traefik.http.routers.gsm-boutique-sensitive-deny-https.priority"] != sensitivePriority || l["traefik.http.middlewares.gsm-boutique-sensitive-deny.ipallowlist.sourcerange"] != denyAllRange {
+	if l["traefik.http.routers.navirack-boutique-sensitive-deny-https.priority"] != sensitivePriority || l["traefik.http.middlewares.navirack-boutique-sensitive-deny.ipallowlist.sourcerange"] != denyAllRange {
 		t.Fatalf("labels: %v", l)
 	}
 	if m, _ := checkMiddlewares("boutique", middlewares{BlockSensitive: true}); !m.BlockSensitive {

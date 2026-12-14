@@ -2,15 +2,15 @@
  * Strict isolation from what already runs on the servers (Coolify's applications, the host's containers).
  * Every call that acts on an existing engine resource is refused unless Navirack created that resource itself
  * (its reference is recorded in the panel's database). Navirack never lists, changes, stops or deletes anything else.
- *  - Coolify connector: new projects carry the gsm- prefix and the "managed-by=gsm" description; combined with a
+ *  - Coolify connector: new projects carry the navirack- prefix and the "managed-by=navirack" description; combined with a
  *    Coolify token without the root and read:sensitive permissions (ideally in a team dedicated to Navirack), the panel
  *    cannot reach the applications that were there before it.
- *  - Native engine: references must also have the native shapes (gsm-<slug>, <slug>@<job>, gsmdb-<kind>-<slug>)
+ *  - Native engine: references must also have the native shapes (navirack-<slug>, <slug>@<job>, navirackdb-<kind>-<slug>)
  *    and name an environment of the panel; on the server, the agent itself refuses any container that does not
- *    carry gsm.managed=true for that environment (second barrier, agent/engine.go).
- *  - Kubernetes engine: same rules with its shapes (<namespace>/<slug>, <namespace>/<slug>@<build>, <namespace>/gsmdb-…,
- *    namespaces gsm-<client>); a namespace is only used if recorded for a client of the panel, and the engine itself
- *    refuses any object without gsm.managed=true and the environment's gsm.env label (orchestrator-kubernetes.ts).
+ *    carry navirack.managed=true for that environment (second barrier, agent/engine.go).
+ *  - Kubernetes engine: same rules with its shapes (<namespace>/<slug>, <namespace>/<slug>@<build>, <namespace>/navirackdb-…,
+ *    namespaces navirack-<client>); a namespace is only used if recorded for a client of the panel, and the engine itself
+ *    refuses any object without navirack.managed=true and the environment's navirack.env label (orchestrator-kubernetes.ts).
  */
 import type { Queryable } from './db/index.js';
 import type { Orchestrator } from './orchestrator.js';
@@ -73,7 +73,7 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
         case 'ensureProject':
           return async (slug: string, existing: string | null) => {
             if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(t('Isolation: the project {existing} does not belong to Navirack', { existing }));
-            // Kubernetes: a namespace only ever comes from the client's own slug (gsm-<client>), never from elsewhere.
+            // Kubernetes: a namespace only ever comes from the client's own slug (navirack-<client>), never from elsewhere.
             if (k8s && existing && K8S_PROJECT_RE.test(existing) && existing !== clientNamespace(slug)) throw new IsolationError(t('Isolation: the namespace {existing} is not the one of customer {slug}', { existing, slug }));
             return v.call(target, slug, existing);
           };

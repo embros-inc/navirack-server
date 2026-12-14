@@ -1,14 +1,14 @@
-# GSM — Kubernetes engine: second barrier enforced by the API server itself (Kubernetes 1.30 or later).
+# Navirack — Kubernetes engine: second barrier enforced by the API server itself (Kubernetes 1.30 or later).
 # Whatever RBAC grants it, the panel's service account can only:
-#  - create or change namespaces named gsm-* that carry gsm.managed=true;
-#  - write (create, update, delete, exec) in namespaces labelled gsm.managed=true (client namespaces and gsm-build).
+#  - create or change namespaces named navirack-* that carry navirack.managed=true;
+#  - write (create, update, delete, exec) in namespaces labelled navirack.managed=true (client namespaces and navirack-build).
 # If the service account is renamed, change the user name in matchConditions.
 # [P-1] Expressions to check on a real cluster (namespaceObject on namespaced requests, CONNECT for pods/exec).
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: gsm-panel-scope
+  name: navirack-panel-scope
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -18,23 +18,23 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
         resources: ["*"]
   matchConditions:
-    - name: gsm-panel-only
-      expression: "request.userInfo.username == 'system:serviceaccount:gsm:gsm-panel'"
+    - name: navirack-panel-only
+      expression: "request.userInfo.username == 'system:serviceaccount:navirack:navirack-panel'"
   validations:
     - expression: >-
         request.resource.resource == 'namespaces'
-        ? (object != null && object.metadata.name.startsWith('gsm-')
-           && has(object.metadata.labels) && 'gsm.managed' in object.metadata.labels
-           && object.metadata.labels['gsm.managed'] == 'true')
+        ? (object != null && object.metadata.name.startsWith('navirack-')
+           && has(object.metadata.labels) && 'navirack.managed' in object.metadata.labels
+           && object.metadata.labels['navirack.managed'] == 'true')
         : (namespaceObject != null && has(namespaceObject.metadata.labels)
-           && 'gsm.managed' in namespaceObject.metadata.labels
-           && namespaceObject.metadata.labels['gsm.managed'] == 'true')
-      message: "GSM ne peut agir que dans ses propres espaces de noms (gsm.managed=true)"
+           && 'navirack.managed' in namespaceObject.metadata.labels
+           && namespaceObject.metadata.labels['navirack.managed'] == 'true')
+      message: "Navirack ne peut agir que dans ses propres espaces de noms (navirack.managed=true)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: gsm-panel-scope
+  name: navirack-panel-scope
 spec:
-  policyName: gsm-panel-scope
+  policyName: navirack-panel-scope
   validationActions: ["Deny"]

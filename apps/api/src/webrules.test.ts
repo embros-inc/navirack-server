@@ -35,18 +35,18 @@ afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('web rules → Traefik middlewares', () => {
   it('default: forced HTTPS, nothing else', () => {
-    expect(traefikMiddlewares('blog', ['atelier.ci'], defaultWebRules()).chain).toEqual(['gsm-blog-https']);
+    expect(traefikMiddlewares('blog', ['atelier.ci'], defaultWebRules()).chain).toEqual(['navirack-blog-https']);
   });
   it('canonical domain, redirects, allowed IPs, password', () => {
     const r = webRulesSchema.parse({ hsts: true, canonical: 'apex', ip_allow: ['203.0.113.0/24'], redirects: [{ from: '/ancienne-page', to: '/nouvelle', code: 301 }, { from: '/promo', to: 'https://boutique.ci/soldes', code: 302 }],
       basic_auth: { enabled: true, users: [{ user: 'client', hash: '$2b$10$abcdefghijklmnopqrstuv' }] } });
     const { labels, chain } = traefikMiddlewares('blog', ['atelier.ci', 'www.atelier.ci', 'blog.preview.localhost'], r);
-    expect(chain).toEqual(['gsm-blog-https', 'gsm-blog-ipallow', 'gsm-blog-auth', 'gsm-blog-hsts', 'gsm-blog-canonical', 'gsm-blog-r1', 'gsm-blog-r2']);
-    expect(labels['traefik.http.middlewares.gsm-blog-canonical.redirectregex.regex']).toBe('^https?://www\\.(atelier\\.ci)(.*)');
-    expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.regex']).toBe('^https?://([^/]+)/ancienne-page/?$');
-    expect(labels['traefik.http.middlewares.gsm-blog-r1.redirectregex.replacement']).toBe('https://${1}/nouvelle');
-    expect(labels['traefik.http.middlewares.gsm-blog-r2.redirectregex.permanent']).toBe('false');
-    expect(labels['traefik.http.middlewares.gsm-blog-ipallow.ipallowlist.sourcerange']).toBe('203.0.113.0/24');
+    expect(chain).toEqual(['navirack-blog-https', 'navirack-blog-ipallow', 'navirack-blog-auth', 'navirack-blog-hsts', 'navirack-blog-canonical', 'navirack-blog-r1', 'navirack-blog-r2']);
+    expect(labels['traefik.http.middlewares.navirack-blog-canonical.redirectregex.regex']).toBe('^https?://www\\.(atelier\\.ci)(.*)');
+    expect(labels['traefik.http.middlewares.navirack-blog-r1.redirectregex.regex']).toBe('^https?://([^/]+)/ancienne-page/?$');
+    expect(labels['traefik.http.middlewares.navirack-blog-r1.redirectregex.replacement']).toBe('https://${1}/nouvelle');
+    expect(labels['traefik.http.middlewares.navirack-blog-r2.redirectregex.permanent']).toBe('false');
+    expect(labels['traefik.http.middlewares.navirack-blog-ipallow.ipallowlist.sourcerange']).toBe('203.0.113.0/24');
   });
   it('rejects invalid input', () => {
     expect(webRulesSchema.safeParse({ ip_allow: ['999.1.1.1'] }).success).toBe(false);
@@ -68,7 +68,7 @@ describe('web rules API', () => {
     expect(await bcrypt.compare('mot-de-passe-recette', stored.basic_auth.users[0].hash)).toBe(true);
     await drain();
     const spec = [...orch.deployments.values()].at(-1)!.spec!;
-    expect(spec.middlewares!.chain).toEqual(['gsm-' + env.slug + '-https', 'gsm-' + env.slug + '-auth', 'gsm-' + env.slug + '-canonical', 'gsm-' + env.slug + '-r1']);
+    expect(spec.middlewares!.chain).toEqual(['navirack-' + env.slug + '-https', 'navirack-' + env.slug + '-auth', 'navirack-' + env.slug + '-canonical', 'navirack-' + env.slug + '-r1']);
   });
   it('keeps the existing password if not given again; requires a password for a new user', async () => {
     const before = (await ctx.db.query(`SELECT web_rules FROM environments WHERE id=$1`, [env.id])).rows[0].web_rules.basic_auth.users[0].hash;
@@ -82,11 +82,11 @@ describe('web rules API', () => {
 
 describe('protection of non-production environments', () => {
   it('automatic noindex outside production, can be forced either way', () => {
-    const label = 'traefik.http.middlewares.gsm-s-noindex.headers.customresponseheaders.X-Robots-Tag';
+    const label = 'traefik.http.middlewares.navirack-s-noindex.headers.customresponseheaders.X-Robots-Tag';
     expect(traefikMiddlewares('s', [], defaultWebRules(), 'staging').labels[label]).toBe('noindex, nofollow');
     expect(traefikMiddlewares('s', [], defaultWebRules(), 'production').labels[label]).toBeUndefined();
     expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'on' }), 'production').labels[label]).toBe('noindex, nofollow');
-    expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'off' }), 'staging').chain).not.toContain('gsm-s-noindex');
+    expect(traefikMiddlewares('s', [], webRulesSchema.parse({ noindex: 'off' }), 'staging').chain).not.toContain('navirack-s-noindex');
   });
 });
 
@@ -119,8 +119,8 @@ describe('fichiers sensibles', () => {
   });
   it('Coolify : routeurs de refus prioritaires', () => {
     const l = sensitiveDenyLabels('boutique', ['boutique.ci', 'www.boutique.ci']);
-    expect(l['traefik.http.routers.gsm-boutique-sensitive-deny-https.rule']).toContain('Host(`boutique.ci`) || Host(`www.boutique.ci`)');
-    expect(l['traefik.http.routers.gsm-boutique-sensitive-deny-https.priority']).toBe('100000');
-    expect(l['traefik.http.middlewares.gsm-boutique-sensitive-deny.ipallowlist.sourcerange']).toBe('255.255.255.255/32');
+    expect(l['traefik.http.routers.navirack-boutique-sensitive-deny-https.rule']).toContain('Host(`boutique.ci`) || Host(`www.boutique.ci`)');
+    expect(l['traefik.http.routers.navirack-boutique-sensitive-deny-https.priority']).toBe('100000');
+    expect(l['traefik.http.middlewares.navirack-boutique-sensitive-deny.ipallowlist.sourcerange']).toBe('255.255.255.255/32');
   });
 });

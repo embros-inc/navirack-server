@@ -22,8 +22,8 @@ RUN set -eux; \
 RUN id "${TOOLS_USER}" >/dev/null 2>&1 || useradd -m -u 10001 "${TOOLS_USER}" 2>/dev/null || adduser -D -u 10001 "${TOOLS_USER}"
 COPY zshrc /etc/zsh/zshrc.navirack
 RUN set -eux; mkdir -p /etc/zsh; cat /etc/zsh/zshrc.navirack >> /etc/zsh/zshrc; \
-    mkdir -p /home/gsm && chown "${TOOLS_USER}" /home/gsm
-ENV SHELL=/bin/zsh HOME=/home/gsm
+    mkdir -p /home/navirack && chown "${TOOLS_USER}" /home/navirack
+ENV SHELL=/bin/zsh HOME=/home/navirack
 USER ${TOOLS_USER}
 WORKDIR /workspace
 CMD ["/bin/zsh", "-l"]

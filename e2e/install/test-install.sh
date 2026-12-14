@@ -40,7 +40,7 @@ check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
 check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $T/install.out"
 check "moteur natif par défaut (sans Coolify), plus de mode simulation annoncé pour lui" "grep -q '^ORCHESTRATOR=native' $NAVIRACK_HOME/navirack.env && grep -q 'NAVIRACK_ENGINE=native' $NAVIRACK_HOME/stack.env && ! grep -q 'aucun site n.est réellement déployé' $T/install.out"
-check "80/443 libres : proxy Navirack démarré (réseau des sites, configuration Traefik limitée aux sites gérés), choix noté" "grep -q 'docker network inspect gsm-edge' $FAKE_STATE/calls && grep -q 'docker run -d --name gsm-proxy' $FAKE_STATE/calls && grep -q 'gsm.managed' $NAVIRACK_DATA/proxy/traefik.yml && grep -q 'AGENT_PROXY_MODE=navirack' $NAVIRACK_DATA/agent.env && grep -q '\"proxy\": \"navirack\"' $NAVIRACK_DATA/install.json"
+check "80/443 libres : proxy Navirack démarré (réseau des sites, configuration Traefik limitée aux sites gérés), choix noté" "grep -q 'docker network inspect navirack-edge' $FAKE_STATE/calls && grep -q 'docker run -d --name navirack-proxy' $FAKE_STATE/calls && grep -q 'navirack.managed' $NAVIRACK_DATA/proxy/traefik.yml && ! grep -qi gsm $NAVIRACK_DATA/proxy/traefik.yml $NAVIRACK_DATA/proxy/run.sh && grep -q 'AGENT_PROXY_MODE=navirack' $NAVIRACK_DATA/agent.env && grep -q '\"proxy\": \"navirack\"' $NAVIRACK_DATA/install.json"
 check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
 PW=$(pw_from_output)
 check "mot de passe administrateur affiché une fois" "[ -n \"$PW\" ]"
@@ -164,7 +164,7 @@ kill $HP
 : > $FAKE_STATE/calls
 NAVIRACK_TEST_BUSY_PORTS="80 443" FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
 check "avec un domaine : publié par le proxy Coolify, port local seulement" "[ $rc = 0 ] && grep -q 'NAVIRACK_BIND=127.0.0.1' $NAVIRACK_HOME/stack.env && grep -q 'stack.coolify.yml' $FAKE_STATE/calls"
-check "80/443 tenus par le proxy de Coolify : interconnexion, pas de gsm-proxy" "grep -q 'NAVIRACK_PROXY=coolify' $NAVIRACK_HOME/stack.env && grep -q 'AGENT_PROXY_MODE=coolify' $NAVIRACK_DATA/agent.env && ! grep -q 'name gsm-proxy' $FAKE_STATE/calls"
+check "80/443 tenus par le proxy de Coolify : interconnexion, pas de navirack-proxy" "grep -q 'NAVIRACK_PROXY=coolify' $NAVIRACK_HOME/stack.env && grep -q 'AGENT_PROXY_MODE=coolify' $NAVIRACK_DATA/agent.env && ! grep -q 'name navirack-proxy' $FAKE_STATE/calls"
 
 step "10. Messagerie complète (--with-mail)"
 navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
@@ -238,7 +238,8 @@ echo o | navirack rollback > $T/lg3.out 2>&1; rc=$?
 check "navirack rollback vers la version d'avant le renommage : anciens noms remis, données d'avant la mise à jour" "[ $rc = 0 ] && grep -q '^GSM_VERSION=0.1.0' $NAVIRACK_HOME/stack.env && [ -f $NAVIRACK_HOME/gsm.env ] && psql -h localhost -p 5440 -U gsm -d gsm -tAc 'select 1' | grep -q 1 && curl -fs $B/healthz | grep -q '\"version\":\"0.1.0\"' && login legacy@exemple.ci $PWL && api $B/api/clients | grep -q 'Pharmacie Yao'"
 navirack update 0.2.0 > $T/lg4.out 2>&1; rc=$?
 check "nouvelle mise à jour après le retour : de nouveau aux noms Navirack" "[ $rc = 0 ] && ! grep -q '^GSM_' $NAVIRACK_HOME/stack.env && curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\"' && login legacy@exemple.ci $PWL && api $B/api/clients | grep -q 'Pharmacie Yao'"
-check "aucune trace de gsm dans les réglages du panneau et de l'agent (hors ressources des sites et compte de messagerie, renommés à part)" "! grep -ih gsm $NAVIRACK_HOME/stack.env $NAVIRACK_HOME/navirack.env $NAVIRACK_DATA/agent.env | grep -v -e gsm-edge -e gsm-master | grep -q ."
+grep -iH gsm $NAVIRACK_HOME/stack.env $NAVIRACK_HOME/navirack.env $NAVIRACK_DATA/agent.env | grep -v -e gsm-master | sed "s/^/    reste : /"
+check "aucune trace de gsm dans les réglages du panneau et de l'agent (hors compte de messagerie créé dans Stalwart)" "! grep -ih gsm $NAVIRACK_HOME/stack.env $NAVIRACK_HOME/navirack.env $NAVIRACK_DATA/agent.env | grep -v -e gsm-master | grep -q ."
 
 [ -n "${KEEP:-}" ] || cleanup; [ -n "${STOP_AFTER:-}" ] || true
 

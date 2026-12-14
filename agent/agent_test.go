@@ -34,6 +34,8 @@ func (f *fakeRunner) Run(c Cmd) (Result, error) {
 		}
 		a := c.Args
 		switch {
+		case a[0] == "ps" && contains(a, "label="+legacyLabels.managed+"=true"): // no site under the former names
+			return Result{}, nil
 		case len(a) >= 5 && a[0] == "volume" && a[1] == "inspect":
 			if d, ok := f.volume[a[4]]; ok {
 				return Result{Stdout: []byte(d + "\n")}, nil
@@ -79,8 +81,8 @@ func newTestAgent(t *testing.T) (*Agent, *fakeRunner, string) {
 	os.MkdirAll(filepath.Join(vol, "wp-content"), 0o755)
 	os.WriteFile(filepath.Join(vol, "index.php"), []byte("<?php echo 'v1';"), 0o644)
 	os.WriteFile(filepath.Join(vol, "wp-config.php"), []byte("<?php // config"), 0o644)
-	fr := &fakeRunner{volume: map[string]string{"gsm_vol_boutique": vol}, sql: map[string]string{"gsm_boutique": "CREATE TABLE t (id int);\n"}}
-	cfg := &Config{Token: strings.Repeat("x", 32), DataDir: data, VolumePattern: "gsm_vol_{slug}", ContainerLabel: "gsm.env",
+	fr := &fakeRunner{volume: map[string]string{"navirack_vol_boutique": vol}, sql: map[string]string{"navirack_boutique": "CREATE TABLE t (id int);\n"}}
+	cfg := &Config{Token: strings.Repeat("x", 32), DataDir: data, VolumePattern: "navirack_vol_{slug}", ContainerLabel: "navirack.env",
 		WebRoot: "/var/www/html", WPCLIImage: "wordpress:cli", MariaDB: "navirack-mariadb", PanelPostgres: "navirack-postgres-1", DefaultRepoPW: "mot-de-passe-du-depot",
 		QuarantineKey: deriveKey("k"), SiteUID: os.Getuid()}
 	return &Agent{cfg: cfg, run: fr}, fr, vol
@@ -142,7 +144,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 		t.Skip("restic not installed")
 	}
 	a, fr, vol := newTestAgent(t)
-	snap, err := a.backup("boutique", "gsm_boutique", nil)
+	snap, err := a.backup("boutique", "navirack_boutique", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +153,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(vol, "index.php"), []byte("<?php echo 'piraté';"), 0o644)
 	os.WriteFile(filepath.Join(vol, "shell.php"), []byte("<?php system($_GET['c']);"), 0o644)
-	if err := a.restore("boutique", snap.SnapshotRef, "gsm_boutique", nil); err != nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(vol, "index.php"))
@@ -161,7 +163,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(vol, "shell.php")); err == nil {
 		t.Fatal("file added after the backup must be gone")
 	}
-	if !strings.Contains(fr.imported["gsm_boutique"], "CREATE TABLE t") {
+	if !strings.Contains(fr.imported["navirack_boutique"], "CREATE TABLE t") {
 		t.Fatal("database dump not imported")
 	}
 	if err := a.forget([]string{snap.SnapshotRef}, nil); err != nil {
@@ -305,8 +307,8 @@ func TestQuarantineRoundTrip(t *testing.T) {
 
 func TestArchiveLogs(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
-	a.cfg.Engine.ProxyMode = "coolify" // interconnection: Coolify's proxy serves the sites (default: gsm-proxy)
-	if (EngineConfig{}).withDefaults().proxyContainer() != "gsm-proxy" {
+	a.cfg.Engine.ProxyMode = "coolify" // interconnection: Coolify's proxy serves the sites (default: navirack-proxy)
+	if (EngineConfig{}).withDefaults().proxyContainer() != "navirack-proxy" {
 		t.Fatal("Navirack's own proxy by default")
 	}
 	fr.docker = func(c Cmd) (Result, bool) {
