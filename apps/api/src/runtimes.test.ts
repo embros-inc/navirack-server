@@ -25,8 +25,8 @@ const TODAY = new Date('2026-11-29');
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  expect((await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' })).status).toBe(200);
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  expect((await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' })).status).toBe(200);
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
@@ -81,7 +81,7 @@ describe('generated Dockerfiles', () => {
     expect(g.dockerfile).toContain('--bind=0.0.0.0:8080');
     expect(g.env).toMatchObject({ PORT: '8080', WEB_CONCURRENCY: '3', APP_ENV: 'production' });
     expect(g.healthcheck).toEqual({ path: '/', port: 8080 });
-    expect(g.imageTag).toBe('gsm/python:3.13-gunicorn');
+    expect(g.imageTag).toBe('navirack/python:3.13-gunicorn');
     const u = render(py, '3.11', 'uvicorn', { 'python.app_module': 'main:app', 'python.start_command': 'uvicorn main:app --proxy-headers' });
     expect(u.dockerfile).toContain('FROM python:3.11-slim');
     expect(u.dockerfile).toContain('pip install "uvicorn[standard]"');
@@ -116,7 +116,7 @@ describe('generated Dockerfiles', () => {
     expect(sb.env).toMatchObject({ PORT: '8080', SERVER_PORT: '8080' });
     const jar = render(java, '25', 'jar', { 'java.build_tool': 'maven', 'java.jar_path': 'target/app.jar' });
     expect(jar.dockerfile).toContain('FROM eclipse-temurin:25-jre');
-    expect(jar.dockerfile).toContain('GSM_JAR_PATH=target/app.jar');
+    expect(jar.dockerfile).toContain('NAVIRACK_JAR_PATH=target/app.jar');
     expect(jar.dockerfile).not.toContain('gradle:9');
     expect(jar.dockerfile).not.toContain('SERVER_PORT');
     // An upstream patch such as 21.0.9+10 is tagged with "_" on Docker Hub.
@@ -242,8 +242,8 @@ describe('static and PHP packs: build context and Git mode', () => {
     const packs = loadPacks();
     const st = packs.get('static')!;
     const art = render(st, '1.28', 'nginx');
-    expect(art.dockerfile).toContain('COPY gsm/nginx.conf');
-    const conf = art.files?.find((f) => f.path === 'gsm/nginx.conf');
+    expect(art.dockerfile).toContain('COPY navirack/nginx.conf');
+    const conf = art.files?.find((f) => f.path === 'navirack/nginx.conf');
     expect(conf?.content).toContain('listen 8080;');
     expect(conf?.content).toContain('location ~ /\\. { return 404; }');
   });

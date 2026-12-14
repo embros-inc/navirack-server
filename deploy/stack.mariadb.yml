@@ -1,10 +1,10 @@
 # Shared MariaDB for the sites' databases (one database + one user per environment), created by
 # install.sh unless --no-mariadb. Driven by the host agent (docker exec), never exposed on a public port.
-# It joins the sites' network (gsm-edge, created by install.sh) so that the site containers reach it as gsm-mariadb.
+# It joins the sites' network (navirack-edge, created by install.sh) so that the site containers reach it as "mariadb".
 services:
   mariadb:
     image: mariadb:11.4
-    container_name: gsm-mariadb
+    container_name: navirack-mariadb
     restart: unless-stopped
     environment:
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
@@ -14,15 +14,15 @@ services:
       --innodb-buffer-pool-size=128M --innodb-log-file-size=48M --max-connections=150
       --performance-schema=OFF --skip-name-resolve --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     volumes:
-      - ${GSM_DATA}/mariadb:/var/lib/mysql
+      - ${NAVIRACK_DATA}/mariadb:/var/lib/mysql
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 20
     mem_limit: 512m
-    networks: [gsm, gsm-edge]
+    networks: [navirack, navirack-edge]
 
 networks:
-  gsm-edge:
+  navirack-edge:
     external: true

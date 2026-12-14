@@ -35,7 +35,8 @@ export function LoginPage() {
   const methods: Methods = methodsQ.data ?? { password: true, emailCode: false, passkey: false, passkeyOrigin: '' };
   const passkeyAvailable = methods.passkey && methods.passkeyOrigin === location.origin && browserSupportsWebAuthn();
   const [mode, setMode] = useState<'password' | 'email' | 'code'>('password');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => new URLSearchParams(location.search).get('email') ?? '');
+  const passwordJustSet = new URLSearchParams(location.search).has('password-set');
   const [password, setPassword] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [totp, setTotp] = useState('');
@@ -90,6 +91,8 @@ export function LoginPage() {
             : <><div className="mb-4"><BrandMark b={brand} size="lg" /></div><h1 className="text-xl font-semibold">{brand.product_name}</h1></>}
           <p className="text-sm text-stone-500">{t('Sign in to manage your sites.')}</p>
         </div>
+
+        {passwordJustSet && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{t('Password saved. Sign in with it.')}</p>}
 
         <div><label className="label" htmlFor="email">Adresse e-mail</label>
           <input id="email" className="input" type="email" autoComplete="username webauthn" value={email} onChange={(e) => { setEmail(e.target.value); if (mode === 'code') switchTo('email'); }} readOnly={!!factor} required /></div>

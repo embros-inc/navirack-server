@@ -6,7 +6,7 @@ import { planOf } from '../app-context.js';
 import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
-import { envRecipients, queueMail } from './mail.js';
+import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
@@ -204,7 +204,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     // The previous container keeps serving traffic: restore the previous visible status.
     await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
-    for (const to of await envRecipients(ctx.db, env.client_id)) {
+    for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
     }
   };
@@ -294,7 +294,7 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   } catch (e) {
     await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$2 WHERE id=$1`, [backupId, (e as Error).message]);
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'failed' } });
-    for (const to of await envRecipients(ctx.db, env.client_id)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: (e as Error).message });
+    for (const to of await operationRecipients(ctx.db, env.client_id, null)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: (e as Error).message });
     throw e;
   }
 }
@@ -403,13 +403,19 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
 }
 
 /**
- * One-click application install (WordPress) into a new PHP environment. The administrator password
+ * One-click application install (WordPress) into a PHP environment (new, or existing after a safety backup). The administrator password
  * travels encrypted in the operation payload and is erased from it once the run ends, success or not.
  */
 async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
-  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string };
+  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string; backup?: boolean };
   try {
     if (!p.password_enc) throw new Error(t('admin password missing (operation already run)'));
+    if (p.backup) {
+      // Existing environment: keep what is there (the WordPress download writes index.php at the web root).
+      const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+        [env.id, t('Before WordPress install'), by])).rows[0];
+      await runBackup(ctx, env, pre.id);
+    }
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     if (!dbRow) throw new Error(t('no database for this environment'));
     const host = (env.domains as string[])[0];

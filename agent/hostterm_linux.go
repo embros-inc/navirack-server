@@ -3,7 +3,7 @@ package main
 // Root terminal of the server, relayed by the agent: the panel opens a session, then exchanges input
 // and output with short calls (termIO), which work the same over the local socket and over join
 // mode's long poll, through any proxy. The server's owner can switch it off on the server itself:
-// AGENT_ROOT_TERMINAL=off in the agent's environment, or the file $GSM_DATA/root-terminal.off.
+// AGENT_ROOT_TERMINAL=off in the agent's environment, or the file $NAVIRACK_DATA/root-terminal.off.
 
 import (
 	"encoding/base64"

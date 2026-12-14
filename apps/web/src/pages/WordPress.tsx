@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowUpCircle, Construction, KeyRound } from 'lucide-react';
+import { ArrowRight, ArrowUpCircle, Construction, DatabaseZap, KeyRound, LayoutTemplate, Plus, ShieldCheck } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { useCan } from '../can';
-import { Empty, ErrorBox, Loading, PageHeader, SecretOnce, useToast } from '../components/ui';
-import { isStaff, useMe } from '../me';
+import { Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, useToast } from '../components/ui';
+import { NewSiteModal, suggestLogin, WordPressCreated, WordPressFields, type WpForm } from './Sites';
+import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 
 const TYPE: Record<string, string> = { core: 'WordPress', plugin: 'Extension', theme: t('Theme') };
@@ -23,7 +24,7 @@ export function WordPressTab({ envId }: { envId: number }) {
   const auto = useMutation({ mutationFn: (policy: string) => api('PUT', `/environments/${envId}/wordpress/auto-update`, { policy }), onSuccess: () => { toast(t('Update policy saved')); inv(); } });
   if (!q.data) return <Loading error={q.error} />;
   const w = q.data;
-  if (!w.installed) return <Empty>WordPress n'a pas été détecté sur cet environnement (l'inventaire est mis à jour à chaque analyse de sécurité).</Empty>;
+  if (!w.installed) return <NotInstalled envId={envId} />;
   const upd = (c: any) => w.updates.find((u: any) => u.type === c.type && u.slug === c.slug);
   return (
     <div className="space-y-6">
@@ -84,13 +85,19 @@ export function WordPressFleetPage() {
   const toast = useToast();
   const q = useQuery({ queryKey: ['wp-fleet'], queryFn: () => get('/wordpress') });
   const all = useMutation({ mutationFn: () => post('/wordpress/update-all'), onSuccess: (r: any) => { toast(t('{queued} site(s) queued: backup, update, check', { queued: r.queued })); queryClient.invalidateQueries({ queryKey: ['wp-fleet'] }); } });
+  const [installing, setInstalling] = useState(false);
+  const canInstall = (isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress');
   if (!q.data) return <Loading error={q.error} />;
   const pending = q.data.filter((e: any) => e.updates > 0).length;
+  const empty = q.data.length === 0;
   return (
     <>
       <PageHeader title="WordPress" subtitle={t('{length} WordPress site(s) · {pending} with pending updates', { length: q.data.length, pending })}
-        actions={isStaff(me) && pending > 0 && <button className="btn-primary" disabled={all.isPending} onClick={() => { if (confirm(t('Update {pending} site(s)? Each one is backed up first and restored if anything goes wrong.', { pending }))) all.mutate(); }}>{t('Update everything')}</button>} />
-      {q.data.length === 0 ? <Empty>{t('No WordPress site detected.')}</Empty> : (
+        actions={<>
+          {isStaff(me) && pending > 0 && <button className="btn-primary" disabled={all.isPending} onClick={() => { if (confirm(t('Update {pending} site(s)? Each one is backed up first and restored if anything goes wrong.', { pending }))) all.mutate(); }}>{t('Update everything')}</button>}
+          {canInstall && !empty && <button className={pending > 0 && isStaff(me) ? 'btn-ghost' : 'btn-primary'} onClick={() => setInstalling(true)}><Plus className="h-4 w-4" />{t('Install WordPress')}</button>}
+        </>} />
+      {empty ? (canInstall ? <InstallWordPress /> : <Empty>{t('No WordPress site detected.')}</Empty>) : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">Site</th>{isStaff(me) && <th className="th">{t('Customer')}</th>}<th className="th">WordPress</th><th className="th text-right">{t('Updates')}</th><th className="th text-right">Failles</th><th className="th">Automatique</th></tr></thead>
           <tbody>{q.data.map((e: any) => (
@@ -105,6 +112,120 @@ export function WordPressFleetPage() {
           ))}</tbody>
         </table></div>
       )}
+      {installing && <Modal open onClose={() => setInstalling(false)} title={t('Install WordPress')}><InstallWordPress compact onPicked={() => setInstalling(false)} /></Modal>}
     </>
+  );
+}
+
+/** Environment tab without WordPress: offers the install when the environment can take it. */
+function NotInstalled({ envId }: { envId: number }) {
+  const me = useMe();
+  const can = useCan();
+  const [open, setOpen] = useState(false);
+  const allowed = (isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && can('settings');
+  const cands = useQuery({ queryKey: ['wp-candidates'], queryFn: () => get('/wordpress/candidates'), enabled: allowed });
+  const env = (cands.data ?? []).find((c: any) => c.id === envId);
+  return (
+    <Empty>
+      <p>{t('WordPress was not detected on this environment (the inventory is refreshed at each security scan).')}</p>
+      {env && (env.installing
+        ? <p className="mt-3 font-medium text-brand-700">{t('Installing…')}</p>
+        : <button className="btn-primary mt-4" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Install WordPress')}</button>)}
+      {open && env && <InstallOnExisting env={env} onClose={() => setOpen(false)} />}
+    </Empty>
+  );
+}
+
+/**
+ * Install paths offered when no WordPress site exists yet (and from the page header afterwards):
+ * a new WordPress site, or WordPress on an existing PHP site that has none.
+ */
+function InstallWordPress({ compact = false, onPicked }: { compact?: boolean; onPicked?: () => void }) {
+  const [newSite, setNewSite] = useState(false);
+  const [target, setTarget] = useState<any>(null);
+  const cands = useQuery({ queryKey: ['wp-candidates'], queryFn: () => get('/wordpress/candidates') });
+  const list: any[] = cands.data ?? [];
+  const choices = (
+    <div className="space-y-4">
+      <button type="button" onClick={() => setNewSite(true)}
+        className="group flex w-full items-center gap-4 rounded-xl border border-brand-500/60 bg-brand-50/60 p-4 text-left transition-[border-color,transform] duration-150 ease-out hover:border-brand-500 active:scale-[0.99]">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-brand-600 text-brand-ink"><Plus className="h-5 w-5" /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{t('New WordPress site')}</span>
+          <span className="block text-sm text-stone-600">{t('A PHP site with its database, WordPress installed right after the first deployment.')}</span>
+        </span>
+        <ArrowRight className="h-4 w-4 shrink-0 text-stone-500 transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
+      </button>
+      <div>
+        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">{t('Or on an existing site')}</h3>
+        {!cands.data ? <Loading error={cands.error} /> : list.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-stone-300 px-4 py-3 text-sm text-stone-500">{t('No PHP site in files mode is waiting for WordPress.')}</p>
+        ) : (
+          <ul className="divide-y divide-stone-100 overflow-hidden rounded-xl border border-stone-200 bg-surface">{list.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium">{c.site} <span className="text-stone-400">›</span> {c.environment}</span>
+                <span className="block truncate font-mono text-xs text-stone-500">{c.domain}{c.client ? <span className="font-sans"> · {c.client}</span> : null}</span>
+              </span>
+              {c.installing
+                ? <span className="text-xs font-medium text-brand-700">{t('Installing…')}</span>
+                : <button className="btn-ghost" onClick={() => setTarget(c)}>{t('Install here')}</button>}
+            </li>
+          ))}</ul>
+        )}
+      </div>
+    </div>
+  );
+  return (
+    <>
+      {compact ? choices : (
+        <section className="card grid gap-8 p-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:p-8">
+          <div>
+            <span className="grid h-11 w-11 place-items-center rounded-xl bg-shell text-shell-ink"><LayoutTemplate className="h-5 w-5" /></span>
+            <h2 className="mt-4 text-xl font-semibold leading-snug">{t('No WordPress site yet')}</h2>
+            <p className="mt-2 text-sm text-stone-600">{t('Install the latest version in one click. Navirack then keeps it up to date, backed up and watched.')}</p>
+            <ul className="mt-5 space-y-2.5 text-sm text-stone-600">
+              <li className="flex gap-2.5"><DatabaseZap className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />{t('Dedicated database, random table prefix')}</li>
+              <li className="flex gap-2.5"><KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />{t('Hard-to-guess administrator login, password shown only once')}</li>
+              <li className="flex gap-2.5"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />{t('Updates with backup and automatic rollback')}</li>
+            </ul>
+          </div>
+          {choices}
+        </section>
+      )}
+      <NewSiteModal open={newSite} wordpress onClose={() => { setNewSite(false); onPicked?.(); }} />
+      {target && <InstallOnExisting env={target} onClose={() => { setTarget(null); }} onDone={onPicked} />}
+    </>
+  );
+}
+
+/** WordPress install on an existing environment: a safety backup is taken first, then the files are added at the web root. */
+function InstallOnExisting({ env, onClose, onDone }: { env: any; onClose: () => void; onDone?: () => void }) {
+  const me = useMe();
+  const nav = useNavigate();
+  const [wp, setWp] = useState<WpForm>(() => ({ on: true, title: env.site, admin_user: suggestLogin(), admin_email: me.email ?? '', locale: 'fr_FR' }));
+  const [created, setCreated] = useState<any>(null);
+  const m = useMutation({
+    mutationFn: () => post(`/environments/${env.id}/wordpress/install`, { title: wp.title || env.site, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale }),
+    onSuccess: (r: any) => { setCreated(r); for (const k of [['wp-candidates'], ['wp-fleet'], ['env', env.id]]) queryClient.invalidateQueries({ queryKey: k }); },
+  });
+  const finish = () => { onClose(); onDone?.(); nav(`/environments/${env.id}`); };
+  if (created) return (
+    <Modal open onClose={finish} title="WordPress en cours d'installation">
+      <WordPressCreated app={created} after={t('A backup of the site is taken, then WordPress is installed (about a minute).')} onDone={finish} done={t('I saved the password — open the environment')} />
+    </Modal>
+  );
+  return (
+    <Modal open onClose={onClose} title={t('Install WordPress on {site}', { site: `${env.site} › ${env.environment}` })}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{t('The files already on this site are backed up first. WordPress then writes its files at the web root (index.php included); restore the backup to go back.')}</p>
+        <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={env.site} />
+        <ErrorBox error={m.error} />
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+          <button className="btn-primary" disabled={m.isPending}>{m.isPending ? t('Starting…') : t('Install WordPress')}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }

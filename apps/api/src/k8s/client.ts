@@ -140,9 +140,9 @@ export class KubeClient {
     return r.items ?? [];
   }
 
-  /** Server-side apply (create or update) with the field manager "gsm". [P-1] apply-patch accepted as JSON. */
+  /** Server-side apply (create or update) with the field manager "navirack". [P-1] apply-patch accepted as JSON. */
   async apply<T = any>(path: string, obj: unknown, secrets?: string[]): Promise<T> {
-    return this.request<T>('PATCH', path, obj, { contentType: 'application/apply-patch+yaml', query: { fieldManager: 'gsm', force: true }, secrets });
+    return this.request<T>('PATCH', path, obj, { contentType: 'application/apply-patch+yaml', query: { fieldManager: 'navirack', force: true }, secrets });
   }
 
   async mergePatch<T = any>(path: string, patch: unknown): Promise<T> {

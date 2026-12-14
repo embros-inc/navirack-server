@@ -21,8 +21,8 @@ const drain = async () => { for (let i = 0; i < 30 && (await workOnce(ctx)) > 0;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer, pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel'); // 5120 MB disk
   const c = await call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   env = (await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Blog', runtime_pack: 'php', mode: 'files' })).body.environment;

@@ -12,6 +12,7 @@ import { brandingFor } from '../services/branding.js';
 import { queueMail } from '../services/mail.js';
 import { loginOptions, registerPasskey, registrationOptions, rpFor as rpOf } from '../services/passkeys.js';
 import { setCookie } from './api.js';
+import { describePasswordLink, usePasswordLink } from '../services/password-links.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -46,6 +47,23 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const { token, user } = await loginWithEmailCode(db, rpFor(ctx), b.email, b.code, req.ip, ctx.cfg.sessionTtlHours, { code: b.totp, passkey: b.passkey as any });
     setCookie(reply, token, ctx.cfg.sessionTtlHours);
     return { id: user.id, name: user.name, role: user.role };
+  });
+
+  // ---------------------------------------------------------------- one-time link to choose one's password
+  // Public. The link proves access to the installer's output or to the invited address. It does not sign in: the
+  // person then signs in with the new password and the second factor, if the account has one.
+  const linkToken = z.string().min(20).max(200);
+  app.post('/api/auth/password-link/check', async (req) => {
+    await throttleIp(db, 'password_link_ip', req.ip, 30, 900);
+    const b = z.object({ token: linkToken }).parse(req.body);
+    return describePasswordLink(db, b.token);
+  });
+
+  app.post('/api/auth/password-link', async (req) => {
+    await throttleIp(db, 'password_link_ip', req.ip, 30, 900);
+    const b = z.object({ token: linkToken, password: z.string().max(200) }).parse(req.body);
+    const u = await usePasswordLink(db, b.token, b.password, req.ip);
+    return { ok: true, email: u.email };
   });
 
   // ---------------------------------------------------------------- passkey sign-in

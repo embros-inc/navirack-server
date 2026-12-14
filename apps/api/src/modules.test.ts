@@ -25,8 +25,8 @@ const php = (s: string) => ({ path: '/shell.php', content: s });
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
   await owner.login('awa@kouadio.ci', c.body.initialPassword);
@@ -89,13 +89,13 @@ describe('modules', () => {
     const r = await admin.call('POST', '/api/modules', { base_url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` });
     srv.close();
     const tok = r.body.token as string;
-    expect(tok.startsWith('gsm_')).toBe(true);
+    expect(tok.startsWith('nvk_pat_')).toBe(true);
     const api = (m: string, u: string, p?: unknown) => app.inject({ method: m, url: u, payload: p, headers: { authorization: `Bearer ${tok}` } });
     expect((await api('GET', '/api/sites')).statusCode).toBe(401); // disabled until enabled
     await admin.call('PATCH', '/api/modules/rapports', { enabled: true });
     expect((await api('GET', '/api/sites')).statusCode).toBe(200);
     expect((await api('POST', '/api/clients', { name: 'X', plan_id: 1, owner: { name: 'X', email: 'x@x.ci' } })).statusCode).toBe(403);
-    expect((await actor().login('module-rapports@modules.gsm.invalid', 'quoi-que-ce-soit')).status).toBe(401);
+    expect((await actor().login('module-rapports@modules.navirack.invalid', 'quoi-que-ce-soit')).status).toBe(401);
     // A newer manifest asking for write access is disabled for review.
     man.api = 'write'; man.version = '0.2.0';
     const srv2 = http.createServer((_q, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(man)); });

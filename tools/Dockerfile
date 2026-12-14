@@ -1,6 +1,6 @@
 # Tool image of the web terminal and SFTP/SSH sessions: the site's runtime (php, node, python…)
-# plus a comfortable shell. Built per runtime and version by "gsm tools-build".
-#   docker build --build-arg BASE=php:8.4-cli --build-arg TOOLS_USER=www-data -t gsm/tools-php:8.4 tools/
+# plus a comfortable shell. Built per runtime and version by "navirack tools-build".
+#   docker build --build-arg BASE=php:8.4-cli --build-arg TOOLS_USER=www-data -t navirack/tools-php:8.4 tools/
 ARG BASE=debian:stable-slim
 FROM ${BASE}
 ARG TOOLS_USER=www-data
@@ -20,10 +20,10 @@ RUN set -eux; \
     fi
 # The runtime images of the python, go and java packs run as "app": create it when the base lacks it.
 RUN id "${TOOLS_USER}" >/dev/null 2>&1 || useradd -m -u 10001 "${TOOLS_USER}" 2>/dev/null || adduser -D -u 10001 "${TOOLS_USER}"
-COPY zshrc /etc/zsh/zshrc.gsm
-RUN set -eux; mkdir -p /etc/zsh; cat /etc/zsh/zshrc.gsm >> /etc/zsh/zshrc; \
-    mkdir -p /home/gsm && chown "${TOOLS_USER}" /home/gsm
-ENV SHELL=/bin/zsh HOME=/home/gsm
+COPY zshrc /etc/zsh/zshrc.navirack
+RUN set -eux; mkdir -p /etc/zsh; cat /etc/zsh/zshrc.navirack >> /etc/zsh/zshrc; \
+    mkdir -p /home/navirack && chown "${TOOLS_USER}" /home/navirack
+ENV SHELL=/bin/zsh HOME=/home/navirack
 USER ${TOOLS_USER}
 WORKDIR /workspace
 CMD ["/bin/zsh", "-l"]

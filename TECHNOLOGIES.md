@@ -13,7 +13,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | Go | 1.22+ (bibliothèque standard seulement) | Agent serveur `navirack-agent` sur l'hôte |
 | Node.js | ≥ 22 (image : 24, bookworm-slim) | Exécution de l'API et des commandes de maintenance |
 | npm (workspaces) | — | Dépendances : `apps/api`, `apps/web`, un seul fichier de verrouillage |
-| Shell POSIX (`sh`) | — | Installeur `deploy/install.sh`, commande `gsm` |
+| Shell POSIX (`sh`) | — | Installeur `deploy/install.sh`, commande `navirack` |
 | SQL (PostgreSQL) | — | Schéma versionné `apps/api/src/db/schema.sql` (migrations idempotentes) |
 
 ## 2. API (`apps/api`)
@@ -67,7 +67,7 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 
 | Technologie | Statut | Rôle |
 |---|---|---|
-| Docker, Docker Compose v2 | en place | Panneau et base dans un projet Compose séparé (`gsm`), à côté de Coolify |
+| Docker, Docker Compose v2 | en place | Panneau et base dans un projet Compose séparé (`navirack`), à côté de Coolify |
 | Coolify | en place (API P-1) | Moteur : construction, déploiement, démarrage/arrêt des sites |
 | Traefik v3 (proxy de Coolify) | P-1 | HTTPS, Let's Encrypt, HTTP/2, règles web par labels (redirections, HSTS, listes d'IP, mot de passe, noindex) |
 | GitHub Actions | en place | Intégration continue (`ci.yml`), blocage des montées majeures (`dependabot-majors.yml`) |

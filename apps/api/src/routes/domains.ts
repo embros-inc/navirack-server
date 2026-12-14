@@ -1,11 +1,12 @@
 /**
  * Domains (with ownership protection and DNS check) and environment variables (merge updates,
  * system variables protected, values never returned). Domains and web rules apply live when the engine
- * routes through GSM's proxy (native engine: no restart, no rebuild); otherwise, like variables, they apply
+ * routes through Navirack's proxy (native engine: no restart, no rebuild); otherwise, like variables, they apply
  * on the next deployment and the caller can ask for an immediate redeploy.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { promises as dnsp } from 'node:dns';
+const { Resolver: DnsResolver } = dnsp;
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
@@ -24,7 +25,7 @@ const id = z.coerce.number().int().positive();
 /** Variables written by the platform (database credentials); visible by name, never editable. */
 export const SYSTEM_VARS = new Set(['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_PORT', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', 'MAIL_FROM']);
 const VAR_KEY = /^[A-Z_][A-Z0-9_]{0,63}$/;
-const RESERVED_PREFIXES = ['GSM_', 'COOLIFY_', 'SERVICE_'];
+const RESERVED_PREFIXES = ['NAVIRACK_', 'COOLIFY_', 'SERVICE_'];
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 export const MAX_DOMAINS = 20;
 
@@ -33,17 +34,36 @@ export function normalizeDomain(input: string): string {
 }
 
 export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]> };
-export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'preview'; found: string[] }
+export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[] }
+
+/** The name does not exist, or has no record of this type: a real answer, unlike a timeout or an unreachable resolver. */
+const NO_RECORD = new Set(['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENONAME']);
+const noRecord = (e: any) => NO_RECORD.has(e?.code) || NO_RECORD.has(e?.message);
+
+/**
+ * Public resolvers first: the server's own resolver (systemd-resolved, Docker's DNS) keeps a "does not exist"
+ * answer cached for up to an hour, so a record created after a first check would still show as missing.
+ * Falls back to the system resolver when the public ones cannot be reached (firewalled outbound DNS).
+ */
+export function publicResolver(servers = ['1.1.1.1', '8.8.8.8', '9.9.9.9']): Resolver {
+  const pub = new DnsResolver({ timeout: 1500, tries: 1 });
+  pub.setServers(servers);
+  const ask = <T>(q: (r: Resolver) => Promise<T>) => q(pub).catch((e) => { if (noRecord(e)) throw e; return q(dnsp); });
+  return { resolve4: (h) => ask((r) => r.resolve4(h)), resolveCname: (h) => ask((r) => r.resolveCname(h)) };
+}
+const defaultResolver = publicResolver();
 
 /** Compares the domain's A/CNAME records with the platform target (an IP or a host name). */
-export async function checkDomain(domain: string, target: string | undefined, resolver: Resolver = dnsp, timeoutMs = 3000): Promise<DnsStatus> {
+export async function checkDomain(domain: string, target: string | undefined, resolver: Resolver = defaultResolver, timeoutMs = 4000): Promise<DnsStatus> {
   if (domain.endsWith('.localhost') || domain.endsWith('.preview.localhost')) return { domain, status: 'preview', found: [] };
   const withTimeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
   const found: string[] = [];
+  let answered = false; // at least one query got a real answer (records or "none")
   for (const q of [() => resolver.resolveCname(domain), () => resolver.resolve4(domain)]) {
-    try { found.push(...(await withTimeout(q())).map((x) => x.toLowerCase().replace(/\.$/, ''))); } catch { /* no record of this type */ }
+    try { found.push(...(await withTimeout(q())).map((x) => x.toLowerCase().replace(/\.$/, ''))); answered = true; } catch (e) { if (noRecord(e)) answered = true; }
   }
-  if (!found.length) return { domain, status: 'unresolved', found };
+  // No answer at all (timeouts, resolver unreachable): say the check failed rather than "no record".
+  if (!found.length) return { domain, status: answered ? 'unresolved' : 'unknown', found };
   // Behind Cloudflare's proxy the name resolves to the edge: where it really points is shown by the Cloudflare widget.
   if (found.every(isCloudflareIp)) return { domain, status: 'cloudflare', found };
   if (!target) return { domain, status: 'mismatch', found };
@@ -52,9 +72,9 @@ export async function checkDomain(domain: string, target: string | undefined, re
 
 export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver?: Resolver } = {}) {
   const { db } = ctx;
-  const dnsTarget = process.env.DNS_TARGET;
-  // Several servers: each environment is compared with the address of its own server.
-  const targetOf = async (envId: number) => (await serverTarget(db, envId, dnsTarget ?? null)) ?? undefined;
+  // Several servers: each environment is compared with the address of its own server. The panel's own host:
+  // DNS_TARGET, or the public address detected at start-up (ctx.dns.target, server.ts).
+  const targetOf = async (envId: number) => (await serverTarget(db, envId, ctx.dns.target ?? null)) ?? undefined;
 
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;

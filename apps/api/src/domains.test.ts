@@ -6,6 +6,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import { checkDomain, normalizeDomain } from './routes/domains.js';
+import { detectPublicIp, isPrivateIpv4 } from './lib/dns.js';
 
 const records: Record<string, { a?: string[]; cname?: string[] }> = {
   'boutique.exemple.ci': { a: ['203.0.113.10'] },
@@ -34,8 +35,8 @@ const drain = async () => { for (let i = 0; i < 50 && (await workOnce(ctx)) > 0;
 beforeAll(async () => {
   process.env.DNS_TARGET = '203.0.113.10';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0, resolver }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Pro');
   for (const [who, name, email] of [[a, 'Alpha', 'a@alpha.test'], [b, 'Beta', 'b@beta.test']] as const) {
     const c = await admin.call('POST', '/api/clients', { name, plan_id: plan.id, owner: { name, email } });
@@ -53,6 +54,23 @@ describe('domaines', () => {
     expect((await checkDomain('boutique.exemple.ci', '203.0.113.10', resolver)).status).toBe('ok');
     expect((await checkDomain('ailleurs.exemple.ci', '203.0.113.10', resolver)).status).toBe('mismatch');
     expect((await checkDomain('inconnu.exemple.ci', '203.0.113.10', resolver)).status).toBe('unresolved');
+    // Resolver unreachable: the check failed, which is not the same as "no record".
+    const down = { resolve4: async () => { throw Object.assign(new Error('queryA ETIMEOUT'), { code: 'ETIMEOUT' }); }, resolveCname: async () => { throw Object.assign(new Error('x'), { code: 'ECONNREFUSED' }); } };
+    expect((await checkDomain('boutique.exemple.ci', '203.0.113.10', down)).status).toBe('unknown');
+    const proxied = { resolve4: async () => ['104.21.3.4', '172.67.1.2'], resolveCname: async () => { throw Object.assign(new Error('x'), { code: 'ENODATA' }); } };
+    expect((await checkDomain('test.exemple.ci', '203.0.113.10', proxied)).status).toBe('cloudflare');
+  });
+
+  it('detects the public address when DNS_TARGET is not set', async () => {
+    expect(isPrivateIpv4('10.0.0.4')).toBe(true); expect(isPrivateIpv4('172.20.1.1')).toBe(true); expect(isPrivateIpv4('149.56.135.44')).toBe(false);
+    const noFetch = (async () => { throw new Error('offline'); }) as any;
+    // The panel's own host name points to the server: that address.
+    expect(await detectPublicIp('https://panel.exemple.ci', { resolve4: async () => ['149.56.135.44'], fetch: noFetch })).toBe('149.56.135.44');
+    // Behind Cloudflare's proxy: the host name says nothing, the trace page gives the outgoing address.
+    const trace = (async () => ({ text: async () => 'fl=1\nip=149.56.135.44\nts=1\n' })) as any;
+    expect(await detectPublicIp('https://panel.exemple.ci', { resolve4: async () => ['104.21.3.4'], fetch: trace })).toBe('149.56.135.44');
+    // Nothing public found.
+    expect(await detectPublicIp('http://localhost:8090', { resolve4: async () => [], fetch: noFetch })).toBeNull();
   });
 
   it('saves the domains, redeploys and reports the DNS state', async () => {
@@ -85,7 +103,7 @@ describe('variables', () => {
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { DB_PASSWORD: 'x' } })).status).toBe(422);
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { remove: ['DB_HOST'] })).status).toBe(422);
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { 'bad-key': 'x' } })).status).toBe(422);
-    expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { GSM_X: 'x' } })).status).toBe(422);
+    expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { NAVIRACK_X: 'x' } })).status).toBe(422);
     const rm = await a.call('PATCH', `/api/environments/${envA}/variables`, { remove: ['STRIPE_KEY'], redeploy: true });
     expect(rm.body.deploymentId).toBeTruthy();
     expect((await a.call('GET', `/api/environments/${envA}/variables`)).body.map((v: any) => v.key)).not.toContain('STRIPE_KEY');
