@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, ShieldAlert } from 'lucide-react';
 import { get, post, queryClient } from '../api';
@@ -16,23 +17,43 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
   const [open, setOpen] = useState(false);
   const read = useMutation({ mutationFn: () => post('/notifications/read', {}), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }) });
   const unread = q.data?.unread ?? 0;
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // The panel is drawn in a portal at the page level: inside the sidebar it was clipped by the sidebar's own
+  // scroll area. It is placed under the bell and kept inside the window.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const r = btnRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.min(320, window.innerWidth - 32);
+      const left = tone === 'dark' ? r.left : r.right - width;
+      setPos({ top: r.bottom + 8, left: Math.max(16, Math.min(left, window.innerWidth - width - 16)) });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', esc);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); window.removeEventListener('keydown', esc); };
+  }, [open, tone]);
   // The bell always sits on the indigo shell (sidebar or mobile top bar); `tone` only chooses where the panel opens.
   const btn = 'text-shell-muted hover:bg-white/10 hover:text-shell-ink';
   return (
     <div className="relative">
-      <button className={`relative rounded-md p-1.5 ${btn}`} aria-label={`Notifications${unread ? ` (${unread} non lues)` : ''}`} onClick={() => setOpen((o) => !o)}>
+      <button ref={btnRef} className={`relative rounded-md p-1.5 ${btn}`} aria-label={`Notifications${unread ? ` (${unread} non lues)` : ''}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Bell className="h-5 w-5" />
         {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-brand-ink">{unread > 9 ? '9+' : unread}</span>}
       </button>
-      {open && (
+      {open && pos && createPortal(
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="dialog" aria-label="Notifications" className={`absolute z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-surface text-stone-900 shadow-pop ring-1 ring-stone-200 ${tone === 'dark' ? 'left-0' : 'right-0'}`}>
+          <div role="dialog" aria-label="Notifications" style={{ top: pos.top, left: pos.left }} className="fixed z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl bg-surface text-stone-900 shadow-pop ring-1 ring-stone-200">
             <div className="flex items-center justify-between border-b border-stone-100 px-4 py-2.5">
               <span className="text-sm font-semibold">Notifications</span>
               {unread > 0 && <button className="text-xs text-brand-700 hover:underline" onClick={() => read.mutate()}>{t('Mark all as read')}</button>}
             </div>
-            <ul className="max-h-96 divide-y divide-stone-100 overflow-y-auto">
+            <ul className="max-h-[min(24rem,calc(100vh-8rem))] divide-y divide-stone-100 overflow-y-auto">
               {(q.data?.items ?? []).length === 0 && <li className="px-4 py-8 text-center text-sm text-stone-500">{t('Nothing new.')}</li>}
               {(q.data?.items ?? []).map((n: any) => (
                 <li key={n.id} className={`px-4 py-3 ${n.read_at ? '' : 'bg-brand-50/40'}`}>
@@ -48,7 +69,8 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
               ))}
             </ul>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </div>
   );
