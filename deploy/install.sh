@@ -147,11 +147,17 @@ case "$OS_FAMILY" in
   *) printf 'Attention : système %s non testé. Debian ou Ubuntu sont recommandés.\n' "$OS_ID" ;;
 esac
 
+# apt-get without any question and without reading the terminal. On a new server, Ubuntu's own daily update often
+# holds the dpkg lock for a few minutes: wait for it (up to 10 minutes) instead of failing or looking stuck.
+apt_get() {
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=600 "$@" </dev/null
+}
+
 # Automatic security updates of the host (opt-in): unattended-upgrades on Debian/Ubuntu, dnf-automatic on Red Hat.
 enable_security_updates() {
   case "$OS_FAMILY" in
     debian)
-      DEBIAN_FRONTEND=noninteractive apt-get install -y unattended-upgrades >/dev/null || die "installation de unattended-upgrades impossible"
+      apt_get install -y unattended-upgrades >/dev/null || die "installation de unattended-upgrades impossible"
       mkdir -p "$ETC/apt/apt.conf.d"
       printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$ETC/apt/apt.conf.d/20auto-upgrades"
       ok "Mises à jour de sécurité automatiques activées (unattended-upgrades)." ;;
@@ -168,6 +174,7 @@ enable_security_updates() {
 [ "$(id -u)" = 0 ] || [ "${NAVIRACK_TEST:-0}" = 1 ] || die "lancez l'installation en root (sudo)."
 if ! command -v docker >/dev/null 2>&1; then
   [ "$INSTALL_DOCKER" = 1 ] || die "Docker est requis. Relancez avec --install-docker pour l'installer (script officiel get.docker.com)."
+  say "Installation de Docker (script officiel get.docker.com)…"
   curl -fsSL https://get.docker.com | sh
 fi
 docker info >/dev/null 2>&1 || die "Docker est installé mais ne répond pas (service arrêté ?)."
@@ -182,7 +189,9 @@ install_host_tools() {
   missing=; for t in $want; do b=$t; [ "$t" = clamav ] && b=clamscan; command -v "$b" >/dev/null 2>&1 || missing="$missing $t"; done
   [ -z "$missing" ] && return 0
   case "$OS_FAMILY" in
-    debian) { DEBIAN_FRONTEND=noninteractive apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y $missing; } >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
+    debian)
+      say "Installation des outils du serveur :$missing (apt, une à deux minutes ; attend la fin des mises à jour automatiques d'Ubuntu si elles tournent)…"
+      { apt_get update -q; apt_get install -y $missing; } >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
     rhel) dnf install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible (activez EPEL pour restic)." ;;
     *) warn "Installez à la main :$missing" ;;
   esac
