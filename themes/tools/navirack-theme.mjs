@@ -832,7 +832,14 @@ var fr = {
   "An installation is already in progress on this environment": "Une installation est d\xE9j\xE0 en cours sur cet environnement",
   "This link is no longer valid: it was already used or it expired. Ask for a new one.": "Ce lien n'est plus valable : il a d\xE9j\xE0 servi ou il a expir\xE9. Demandez-en un nouveau.",
   "no active account with this address": "aucun compte actif avec cette adresse",
-  "(ask the team for your access)": "(demandez vos acc\xE8s \xE0 l'\xE9quipe)"
+  "(ask the team for your access)": "(demandez vos acc\xE8s \xE0 l'\xE9quipe)",
+  "An update is already running.": "Une mise \xE0 jour est d\xE9j\xE0 en cours.",
+  "There is no update to undo.": "Aucune mise \xE0 jour \xE0 annuler.",
+  'The server agent is too old for updates from the panel: run "navirack update" once on the server.': "L'agent serveur est trop ancien pour les mises \xE0 jour depuis le panneau : lancez une fois \xAB navirack update \xBB sur le serveur.",
+  "No Navirack installation found on this server (development or simulation).": "Aucune installation Navirack trouv\xE9e sur ce serveur (d\xE9veloppement ou simulation).",
+  "Repository unreachable from the server: {detail}": "D\xE9p\xF4t injoignable depuis le serveur : {detail}",
+  "Unknown action.": "Action inconnue.",
+  "Invalid run.": "Ex\xE9cution invalide."
 };
 
 // apps/api/src/lib/i18n.ts

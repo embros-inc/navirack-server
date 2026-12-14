@@ -58,6 +58,7 @@ import { registerMailboxData } from './routes/mailbox-data.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
+import { registerUpdates } from './routes/updates.js';
 import { registerTokens } from './routes/tokens.js';
 import { registerAiAccess } from './routes/ai-access.js';
 import { TokenGuard } from './services/token-guard.js';
@@ -215,6 +216,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);
+  registerUpdates(app, ctx);
   registerTokens(app, ctx);
   registerAiAccess(app, ctx);
   registerAnnouncements(app, ctx);
