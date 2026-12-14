@@ -56,6 +56,29 @@ say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
+
+# ---- progress: numbered steps with elapsed time; long commands write to a log and report every 30 s.
+# Long commands never read the terminal (stdin is /dev/null): on Ubuntu 26.04, sudo-rs can suspend a program
+# that touches the terminal under "curl … | sudo bash" (Launchpad bug 2150073), which looked like a hang.
+NAVIRACK_LOG=${NAVIRACK_LOG:-/var/log/navirack.log}
+{ : >> "$NAVIRACK_LOG"; } 2>/dev/null || NAVIRACK_LOG=/tmp/navirack.log
+STEP_N=0; RUN_START=$(date +%s)
+fmt_dur() { if [ "$1" -ge 60 ]; then printf '%d min %02d s' $(($1 / 60)) $(($1 % 60)); else printf '%d s' "$1"; fi; }
+step() { STEP_N=$((STEP_N + 1)); printf '\n\033[1m[%d] %s\033[0m  (%s écoulées)\n' "$STEP_N" "$*" "$(fmt_dur $(( $(date +%s) - RUN_START )))"; printf '\n### %s [%d] %s\n' "$(date '+%F %T')" "$STEP_N" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true; }
+long_run() { # long_run "what" command…: output to the log, a line every 30 s, the end of the log on failure
+  lr_what=$1; shift; lr_start=$(date +%s); lr_next=30
+  printf '%s $ %s\n' "$(date '+%T')" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true
+  "$@" </dev/null >> "$NAVIRACK_LOG" 2>&1 &
+  lr_pid=$!
+  while kill -0 "$lr_pid" 2>/dev/null; do
+    sleep 1; lr_e=$(( $(date +%s) - lr_start ))
+    if [ "$lr_e" -ge "$lr_next" ]; then lr_next=$((lr_next + 30)); say "    … $lr_what : en cours depuis $(fmt_dur "$lr_e") (détail en direct : tail -f $NAVIRACK_LOG)"; fi
+  done
+  wait "$lr_pid"; lr_rc=$?
+  if [ "$lr_rc" = 0 ]; then say "    $lr_what : fait en $(fmt_dur $(( $(date +%s) - lr_start )))."
+  else warn "    $lr_what : échec (code $lr_rc). Fin du journal ($NAVIRACK_LOG) :"; tail -n 25 "$NAVIRACK_LOG" | sed 's/^/      /' >&2; fi
+  return "$lr_rc"
+}
 rand() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-40}"; }
 has_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
 # The agent service of an installation made before the rename (gsm-agent) gives way to navirack-agent.
@@ -132,7 +155,11 @@ if [ "${IMAGE_SET:-0}" != 1 ] && [ "${NO_BUILD:-0}" != 1 ] && [ -f "$SRC_DIR/Doc
   fi
 fi
 
+# Nothing below reads the terminal when the script comes through a pipe (curl … | bash): see long_run.
+[ -t 0 ] || exec </dev/null
+
 # ------------------------------------------------------------------ system
+step "Vérification du système"
 ETC=${NAVIRACK_ETC:-/etc}
 OS_ID=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID:-inconnu}") || echo inconnu)
 OS_LIKE=$( (. "$ETC/os-release" 2>/dev/null && echo "${ID_LIKE:-}") || true)
@@ -174,8 +201,8 @@ enable_security_updates() {
 [ "$(id -u)" = 0 ] || [ "${NAVIRACK_TEST:-0}" = 1 ] || die "lancez l'installation en root (sudo)."
 if ! command -v docker >/dev/null 2>&1; then
   [ "$INSTALL_DOCKER" = 1 ] || die "Docker est requis. Relancez avec --install-docker pour l'installer (script officiel get.docker.com)."
-  say "Installation de Docker (script officiel get.docker.com)…"
-  curl -fsSL https://get.docker.com | sh
+  step "Installation de Docker (script officiel get.docker.com, 1 à 3 min)"
+  long_run "Installation de Docker" sh -c 'curl -fsSL https://get.docker.com | sh' || die "installation de Docker impossible (journal ci-dessus)."
 fi
 docker info >/dev/null 2>&1 || die "Docker est installé mais ne répond pas (service arrêté ?)."
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 est requis (paquet docker-compose-plugin)."
@@ -190,8 +217,8 @@ install_host_tools() {
   [ -z "$missing" ] && return 0
   case "$OS_FAMILY" in
     debian)
-      say "Installation des outils du serveur :$missing (apt, une à deux minutes ; attend la fin des mises à jour automatiques d'Ubuntu si elles tournent)…"
-      { apt_get update -q; apt_get install -y $missing; } >/dev/null 2>&1 || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
+      step "Outils du serveur :$missing (apt ; attend la fin des mises à jour automatiques d'Ubuntu si elles tournent)"
+      { long_run "Liste des paquets" apt_get update -q || true; long_run "Installation de$missing" apt_get install -y $missing; } || warn "Installation de$missing impossible : les sauvegardes, archives et déploiements Git en dépendent." ;;
     rhel) dnf install -y $missing >/dev/null 2>&1 || warn "Installation de$missing impossible (activez EPEL pour restic)." ;;
     *) warn "Installez à la main :$missing" ;;
   esac
@@ -613,6 +640,7 @@ if [ "$WITH_WEBMAIL" = 1 ]; then
 fi
 
 # ------------------------------------------------------------------ program files
+step "Fichiers du panneau, secrets et réseau"
 mkdir -p "$NAVIRACK_HOME" "$NAVIRACK_DATA/postgres" "$NAVIRACK_DATA/backups"
 chmod 700 "$NAVIRACK_DATA"
 save_cloudflare_token
@@ -739,11 +767,11 @@ fi
 # ------------------------------------------------------------------ start
 export NAVIRACK_HOME NAVIRACK_BIN
 if [ "$BUILD" = 1 ]; then
-  say "Construction de l'image depuis les sources ($SRC_DIR, version $VERSION) : quelques minutes la première fois…"
-  docker build -q -t "$NAVIRACK_IMAGE:$VERSION" "$SRC_DIR" >/dev/null || die "construction de l'image impossible (voir ci-dessus). Rien n'a été démarré."
+  step "Construction de l'image $NAVIRACK_IMAGE:$VERSION depuis les sources (3 à 8 min la première fois)"
+  long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$VERSION" "$SRC_DIR" || die "construction de l'image impossible (journal ci-dessus). Rien n'a été démarré."
   ok "Image construite : $NAVIRACK_IMAGE:$VERSION"
 else
-  say "Téléchargement et démarrage (image $NAVIRACK_IMAGE:$VERSION)…"
+  step "Téléchargement de l'image $NAVIRACK_IMAGE:$VERSION"
 fi
 dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.mail.yml" "$@"; fi
        if [ "$PRO" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.pro.yml" "$@"; fi
@@ -752,8 +780,10 @@ dc() { if [ "$WITH_MAIL" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.mail.yml" "
        if [ "$PROXY_MODE" = coolify ] && [ -n "$DOMAIN" ]; then set -- -f "$NAVIRACK_HOME/stack.coolify.yml" "$@"; fi
        if [ "$PROXY_MODE" = coolify ] && [ "$WITH_WEBMAIL" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.webmail-coolify.yml" "$@"; fi
        docker compose -p navirack -f "$NAVIRACK_HOME/stack.yml" --env-file "$NAVIRACK_HOME/stack.env" --env-file "$NAVIRACK_DATA/secrets.env" "$@"; }
-if [ "$BUILD" = 1 ]; then dc pull -q postgres 2>/dev/null || true
-else dc pull -q 2>/dev/null || warn "Téléchargement des images impossible : utilisation des images locales."; fi
+if [ "$BUILD" = 1 ]; then long_run "Téléchargement de PostgreSQL" dc pull -q postgres || true
+else long_run "Téléchargement des images" dc pull -q || warn "Téléchargement des images impossible : utilisation des images locales."; fi
+
+step "Agent du serveur et démarrage du panneau"
 
 # ------------------------------------------------------------------ agent serveur (service systemd, socket local)
 AGENT_OK=0
@@ -837,7 +867,8 @@ if [ -f "$NAVIRACK_DATA/postgres/PG_VERSION" ]; then
     ok "Base du panneau reprise sous son nouveau nom (navirack)."
   fi
 fi
-dc up -d
+long_run "Démarrage des conteneurs" dc up -d || true
+say "    Attente de la réponse du panneau (jusqu'à 2 min)…"
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 panel >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « navirack start »."; }
   sleep 1
@@ -858,14 +889,20 @@ if [ "$WITH_MAIL" = 1 ]; then
 fi
 
 # ------------------------------------------------------------------ first administrator (first install only)
-ADMIN_PASSWORD=
+[ "$EXISTING" = 0 ] && step "Premier administrateur"
+# The administrator chooses the password through a one-time link (24 h); the account is created with a random
+# password nobody knows. If the panel cannot make the link (older image), the random password is shown instead.
+ADMIN_PASSWORD=; ADMIN_LINK=
 if [ "$EXISTING" = 0 ]; then
   if [ -z "$ADMIN_EMAIL" ]; then
     if [ -t 0 ] && [ "$ASSUME_YES" = 0 ]; then printf 'E-mail du premier administrateur : '; read -r ADMIN_EMAIL; fi
     [ -n "$ADMIN_EMAIL" ] || ADMIN_EMAIL="admin@$(hostname -d 2>/dev/null || echo localhost)"
   fi
-  ADMIN_PASSWORD=$(rand 20)
-  dc exec -T -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$ADMIN_PASSWORD" panel node apps/api/dist/seed.js >/dev/null
+  seed_password=$(rand 24)
+  dc exec -T -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$seed_password" panel node apps/api/dist/seed.js >/dev/null </dev/null
+  out=$(dc exec -T panel node apps/api/dist/cli.js password-link "$ADMIN_EMAIL" </dev/null 2>/dev/null || true)
+  ADMIN_LINK=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+  [ -n "$ADMIN_LINK" ] || ADMIN_PASSWORD=$seed_password
 fi
 
 # Licence of the module: read on stdin by the panel (never on a command line), then a restart loads the module.
@@ -895,7 +932,7 @@ cat > "$NAVIRACK_DATA/install.json" <<EOF
 EOF
 
 say ""
-ok "Installation terminée."
+ok "Installation terminée en $(fmt_dur $(( $(date +%s) - RUN_START ))). Journal complet : $NAVIRACK_LOG"
 via=; case "$PROXY_MODE" in navirack) via="(via le proxy Navirack)" ;; coolify) via="(via le proxy de Coolify)" ;; esac
 say "  Adresse      : ${DOMAIN:+https://$DOMAIN  $via  }http://$BIND:$PORT"
 if [ "$PROXY_MODE" = navirack ]; then
@@ -907,7 +944,12 @@ case "$ENGINE" in
   native) say "  Moteur       : natif (Docker piloté par Navirack, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
   coolify) say "  Moteur       : connecteur Coolify ($COOLIFY_URL)" ;;
 esac
-if [ -n "$ADMIN_PASSWORD" ]; then
+if [ -n "$ADMIN_LINK" ]; then
+  say "  Administrateur : $ADMIN_EMAIL"
+  say "  Mot de passe   : choisissez-le avec ce lien (valable 24 h, une seule fois ; la double authentification sera demandée ensuite) :"
+  say "                   $ADMIN_LINK"
+  say "                   Nouveau lien à tout moment : navirack password-link $ADMIN_EMAIL"
+elif [ -n "$ADMIN_PASSWORD" ]; then
   say "  Administrateur : $ADMIN_EMAIL"
   say "  Mot de passe   : $ADMIN_PASSWORD   (affiché une seule fois — la double authentification sera demandée)"
 else

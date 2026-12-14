@@ -47,6 +47,29 @@ warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 
+# ---- progress: numbered steps with elapsed time; long commands write to a log and report every 30 s.
+# Long commands never read the terminal (stdin is /dev/null): on Ubuntu 26.04, sudo-rs can suspend a program
+# that touches the terminal under "curl … | sudo bash" (Launchpad bug 2150073), which looked like a hang.
+NAVIRACK_LOG=${NAVIRACK_LOG:-/var/log/navirack.log}
+{ : >> "$NAVIRACK_LOG"; } 2>/dev/null || NAVIRACK_LOG=/tmp/navirack.log
+STEP_N=0; RUN_START=$(date +%s)
+fmt_dur() { if [ "$1" -ge 60 ]; then printf '%d min %02d s' $(($1 / 60)) $(($1 % 60)); else printf '%d s' "$1"; fi; }
+step() { STEP_N=$((STEP_N + 1)); printf '\n\033[1m[%d] %s\033[0m  (%s écoulées)\n' "$STEP_N" "$*" "$(fmt_dur $(( $(date +%s) - RUN_START )))"; printf '\n### %s [%d] %s\n' "$(date '+%F %T')" "$STEP_N" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true; }
+long_run() { # long_run "what" command…: output to the log, a line every 30 s, the end of the log on failure
+  lr_what=$1; shift; lr_start=$(date +%s); lr_next=30
+  printf '%s $ %s\n' "$(date '+%T')" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true
+  "$@" </dev/null >> "$NAVIRACK_LOG" 2>&1 &
+  lr_pid=$!
+  while kill -0 "$lr_pid" 2>/dev/null; do
+    sleep 1; lr_e=$(( $(date +%s) - lr_start ))
+    if [ "$lr_e" -ge "$lr_next" ]; then lr_next=$((lr_next + 30)); say "    … $lr_what : en cours depuis $(fmt_dur "$lr_e") (détail en direct : tail -f $NAVIRACK_LOG)"; fi
+  done
+  wait "$lr_pid"; lr_rc=$?
+  if [ "$lr_rc" = 0 ]; then say "    $lr_what : fait en $(fmt_dur $(( $(date +%s) - lr_start )))."
+  else warn "    $lr_what : échec (code $lr_rc). Fin du journal ($NAVIRACK_LOG) :"; tail -n 25 "$NAVIRACK_LOG" | sed 's/^/      /' >&2; fi
+  return "$lr_rc"
+}
+
 dc() {
   if [ "${NAVIRACK_MAIL:-0}" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.mail.yml" "$@"; fi
   if [ "${NAVIRACK_MARIADB:-0}" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.mariadb.yml" "$@"; fi
@@ -174,7 +197,7 @@ cmd_panel_cert() {
 
 dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (written aside, then renamed)
   mkdir -p "$(dirname "$1")"
-  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" | gzip > "$1.tmp" && mv "$1.tmp" "$1"
+  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null | gzip > "$1.tmp" && mv "$1.tmp" "$1"
   [ -s "$1" ] || die "sauvegarde vide"
 }
 
@@ -493,7 +516,7 @@ pre_update_backup() { # pre_update_backup <version being left>
 }
 
 running_ops() {
-  dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc "SELECT count(*) FROM operations WHERE status='running'" 2>/dev/null | tr -d '[:space:]'
+  dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc "SELECT count(*) FROM operations WHERE status='running'" </dev/null 2>/dev/null | tr -d '[:space:]'
 }
 
 # Lets the operations in progress (deployment, site backup, restore, import…) finish before the panel stops,
@@ -533,8 +556,8 @@ cmd_update() {
   [ "$LAYOUT" = current ] && sed -i '/^NAVIRACK_PREVIOUS_LAYOUT=/d' "$NAVIRACK_HOME/stack.env" && NAVIRACK_PREVIOUS_LAYOUT=
   if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && [ "$target" = latest ]; then
     # Installed from a clone of the repository: pull, rebuild the image (nothing running changes until it is built).
-    say "Récupération des sources ($NAVIRACK_SOURCE_DIR)…"
-    git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
+    step "Récupération des sources ($NAVIRACK_SOURCE_DIR)"
+    git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only </dev/null || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
     # The update is run by the "navirack" command of the sources just fetched, which knows how to move this server.
     if [ -z "${NAVIRACK_UPDATE_REEXEC:-}" ] && [ -f "$NAVIRACK_SOURCE_DIR/deploy/navirack" ] && ! cmp -s "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"; then
       install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
@@ -542,12 +565,14 @@ cmd_update() {
     fi
     target="src-$(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --short HEAD)"
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
-    say "Construction de l'image $NAVIRACK_IMAGE:$target…"
-    docker build -q -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" >/dev/null || die "construction impossible : $prev reste en place."
+    step "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
+    long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
   say "Mise à jour $prev → $target"
+  step "Attente des opérations en cours (déploiements, sauvegardes)"
   wait_idle
   migrate_names
+  step "Sauvegarde de la base avant mise à jour"
   pre_update_backup "$prev"
   save_programs
   moved=0
@@ -567,10 +592,12 @@ cmd_update() {
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env NAVIRACK_VERSION "$target"; NAVIRACK_VERSION=$target
-  [ -n "${NAVIRACK_SOURCE_DIR:-}" ] || dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
-  dc up -d
+  step "Redémarrage du panneau en $target"
+  [ -n "${NAVIRACK_SOURCE_DIR:-}" ] || long_run "Téléchargement de l'image" dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
+  long_run "Démarrage des conteneurs" dc up -d || true
   # Until the agent has moved them, the sites on the former network keep reaching MariaDB there.
   if docker network inspect gsm-edge >/dev/null 2>&1; then docker network connect --alias mariadb gsm-edge navirack-mariadb >/dev/null 2>&1 || true; fi
+  say "    Vérification que le panneau répond (jusqu'à 2 min)…"
   if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then
     refresh_agent
     [ "$moved" = 1 ] && layout_finish
@@ -1028,6 +1055,11 @@ case "${1:-help}" in
   waf-setup) cmd_waf_setup ;;
   proxy) shift; cmd_proxy "$@" ;;
   panel-cert) shift; is_root || die "à lancer en root"; cmd_panel_cert "$@" ;;
+  password-link) shift; [ -n "${1:-}" ] || die "usage : navirack password-link <e-mail> [--hours N]"
+    out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js password-link "$@" </dev/null 2>&1) || true
+    url=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+    [ -n "$url" ] || die "lien impossible : $(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')"
+    ok "Lien pour choisir le mot de passe de $1 (une seule fois ; les sessions ouvertes seront fermées) :"; say "  $url" ;;
   licence|license) shift; cmd_licence "$@" ;;
   pro) shift; cmd_pro "$@" ;;
   version) say "$NAVIRACK_VERSION"; health || true; echo ;;
@@ -1040,6 +1072,7 @@ Usage : navirack <commande>
   backup --all           sauvegarde globale : base du panneau + tous les sites, vers la destination par défaut
   restore-platform --kit <fichier>   reconstruit un serveur perdu depuis le kit de reprise (confirmation : RESTAURER)
   restore <fichier>      remplace les données par une sauvegarde (confirmation)
+  password-link <e-mail> [--hours N]   lien à usage unique pour choisir le mot de passe de ce compte (24 h par défaut)
   update [version]       sauvegarde, mise à jour, retour automatique en cas d'échec
                          (installé depuis le dépôt : git pull + reconstruction de l'image)
   rollback               retour à la version d'avant la dernière mise à jour, avec ses données

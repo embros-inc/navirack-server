@@ -1,3 +1,4 @@
+import { createPasswordLink } from '../services/password-links.js';
 import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/features.js';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -367,7 +368,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
       const client = (await q.query(`INSERT INTO clients (name, slug, plan_id) VALUES ($1,$2,$3) RETURNING *`, [b.name, slug, b.plan_id])).rows[0];
-      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' });
+      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl);
       await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name } });
       return { client, owner: { id: user.id, email: user.email }, initialPassword: user.initialPassword };
     });
@@ -396,7 +397,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const cid = parse(id, (req.params as any).id);
     if (!isStaff(a) && !(a.clientId === cid && a.clientRole === 'owner')) throw forbidden();
     const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']) }), req.body);
-    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role });
+    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role }, ctx.cfg.publicUrl);
     await audit(db, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role } });
     return { id: u.id, email: u.email, initialPassword: u.initialPassword };
   });
@@ -761,12 +762,14 @@ export function accountUsername(envSlug: string, envId: number, suffix = '') {
   return `${envSlug.slice(0, 32 - tail.length).replace(/-+$/, '')}${tail}`;
 }
 
-export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
+export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }, publicUrl?: string) {
   if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, t('Address already in use'));
   const initialPassword = randomPassword(16);
   const row = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
     [u.email, u.name, await hashPassword(initialPassword), u.role, u.clientId, u.clientRole])).rows[0];
-  await queueMail(q, u.email, 'account.invitation', { name: u.name, link: t('(password setup link: to be wired)') });
+  // The invited person chooses a password with a 48 h link; the initial password stays available to the team.
+  const link = publicUrl ? (await createPasswordLink(q, publicUrl, row.id, 'invitation', 48)).url : t('(ask the team for your access)');
+  await queueMail(q, u.email, 'account.invitation', { name: u.name, link });
   return { ...row, initialPassword };
 }
 

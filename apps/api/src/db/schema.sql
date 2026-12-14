@@ -1086,3 +1086,15 @@ UPDATE coolify_services SET orchestrator_ref = 'navirackdb-' || substr(orchestra
 UPDATE environments SET env_vars = replace(env_vars::text, '@gsmdb-', '@navirackdb-')::jsonb WHERE env_vars::text LIKE '%@gsmdb-%';
 UPDATE deployments SET image_tag = 'navirack-site/' || substr(image_tag, 10) WHERE image_tag LIKE 'gsm-site/%';
 UPDATE clients c SET orchestrator_ref = 'navirack-' || substr(c.orchestrator_ref, 5) WHERE c.orchestrator_ref ~ '^gsm-[a-z0-9][a-z0-9-]*$' AND NOT EXISTS (SELECT 1 FROM sites s JOIN environments e ON e.site_id = s.id WHERE s.client_id = c.id AND e.orchestrator_ref LIKE '%/%');
+-- v34: one-time links to choose one's own password (first administrator after the installation, invitations).
+-- Only the SHA-256 of the token is kept; a link works once and expires.
+CREATE TABLE IF NOT EXISTS password_links (
+  id          SERIAL PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash  TEXT NOT NULL UNIQUE,
+  purpose     TEXT NOT NULL CHECK (purpose IN ('setup','invitation','reset')),
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS password_links_user ON password_links (user_id);
