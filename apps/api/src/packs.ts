@@ -451,6 +451,12 @@ export function buildArtifacts(
         path: `navirack/ols/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/ols', f), 'utf8'), vars),
       }));
     }
+    // nginx + PHP-FPM: nginx configuration, FPM pool and the start script that runs both.
+    if (env.runtime_variant === 'fpm') {
+      out.files = ['nginx.conf', 'zz-navirack.conf', 'start.sh'].map((f) => ({
+        path: `navirack/fpm/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/fpm', f), 'utf8'), vars),
+      }));
+    }
   }
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);
   return out;
