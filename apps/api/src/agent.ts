@@ -8,11 +8,31 @@ export interface WpComponent { type: 'core' | 'plugin' | 'theme'; slug: string; 
 export interface Detection { path: string; signature: string; sha256: string }
 export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 
+/** Panel self-update, run on the host by navirack-agent (agent/update.go): the "navirack update|rollback" command, outside
+ *  the panel container it restarts. Steps, versions and result come from the command itself (NAVIRACK_PROGRESS). */
+export interface PanelUpdateStep { key: string; title: string; detail?: string; state: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; startedAt?: number; endedAt?: number }
+export interface PanelUpdateRun {
+  id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string;
+  state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: PanelUpdateStep[];
+}
+export interface PanelUpdateInfo {
+  version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
+  source: { dir: string; channel: 'tags' | 'branch'; tag: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
+  running: PanelUpdateRun | null; runs: PanelUpdateRun[];
+}
+export interface PanelUpdateCheck {
+  mode: 'source' | 'image'; channel?: 'tags' | 'branch'; branch: string; current: string; latest: string; behind: number; diverged: boolean;
+  /** Tags channel: the release versions newer than the installed one, newest first. */
+  releases?: { tag: string; version: string; date: string; subject: string }[];
+  commits: { commit: string; subject: string; author: string; date: string }[]; checkedAt: string; note?: string;
+}
+export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset: number; size: number }
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
-  /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: gsm, env=<slug>). Target null: server default. */
+  /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
@@ -23,8 +43,8 @@ export interface Agent {
   restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> cat config` (or `init` when empty): credentials, bucket and repository password are valid. */
   checkTarget(target: TargetSpec): Promise<{ ok: boolean; detail: string; initialized?: boolean }>;
-  /** [P-1] Panel: `pg_dump -Fc` of the panel database and $GSM_DATA/secrets.env, as one restic snapshot tagged gsm-panel
-   *  (files gsm.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
+  /** [P-1] Panel: `pg_dump -Fc` of the panel database and $NAVIRACK_DATA/secrets.env, as one restic snapshot tagged navirack-panel
+   *  (files navirack.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
   backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
@@ -98,23 +118,23 @@ export interface Agent {
    *  on Red Hat), lines "Accepted <method> for <user> from <ip>", "Failed password for", "Invalid user". null without agent. */
   hostAuthEvents(since: Date): Promise<HostAuthEvent[] | null>;
   /** [P-1] Compresses the previous day's raw logs (SSH/auth, proxy access log, panel) with `zstd -19 -T1`
-   *  into $GSM_DATA/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst on the host and returns what was written. */
+   *  into $NAVIRACK_DATA/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst on the host and returns what was written. */
   archiveLogs(day: string): Promise<LogArchive[]>;
   deleteArchives(names: { day: string; name: string }[]): Promise<void>;
   unblock(decisionId: string): Promise<void>;
 
   // Native engine (NativeOrchestrator): Docker on this server, without Coolify. Every container it creates carries
-  // gsm.managed=true and gsm.env=<slug>; the agent refuses any other container.
-  /** Builds the image (low priority) and swaps the site container gsm-<slug> in the background; returns the job. */
+  // navirack.managed=true and navirack.env=<slug>; the agent refuses any other container.
+  /** Builds the image (low priority) and swaps the site container navirack-<slug> in the background; returns the job. */
   engineDeploy(envSlug: string, spec: EngineSpec): Promise<{ jobId: string; container: string; image: string }>;
-  /** Recreates the site container from a kept image (gsm-site/<slug>:<job>) with the stored settings. */
+  /** Recreates the site container from a kept image (navirack-site/<slug>:<job>) with the stored settings. */
   engineRollback(envSlug: string, image: string): Promise<{ jobId: string; container: string; image: string }>;
   engineJob(envSlug: string, jobId: string): Promise<EngineJob>;
   engineCancel(envSlug: string, jobId: string): Promise<void>;
   /** start | stop | restart | remove (site container and the environment's databases). */
   engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void>;
   engineStatus(envSlug: string): Promise<'running' | 'stopped' | 'error' | 'unknown'>;
-  /** Live routes: new domains and web-rule middlewares served at once by GSM's proxy, without restarting or
+  /** Live routes: new domains and web-rule middlewares served at once by Navirack's proxy, without restarting or
    *  rebuilding the site. applied=false (reason proxy | undeployed | legacy) means a redeployment is needed. */
   engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult>;
   /** Own certificates (Cloudflare Origin CA…): replaces the site's whole set (empty: removes them); their domains
@@ -122,16 +142,26 @@ export interface Agent {
   engineCert(envSlug: string, certs: SiteCertInput[]): Promise<SiteCert[]>;
   /** Own certificates installed on the site's server (fingerprints: to compare with the panel's). */
   engineCertInfo(envSlug: string): Promise<SiteCert[] | null>;
-  /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
+  /** One-click database on the environment's private network navirack_net_<slug> (no published port). */
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
-  /** Docker version, proxy mode (gsm: gsm-proxy; coolify: Coolify's proxy routes the sites) and state. */
+  /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+
+  // Panel self-update (local host only).
+  /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
+  panelUpdateInfo(): Promise<PanelUpdateInfo>;
+  /** `git fetch origin <branch>` of the sources, then the commits an update would bring (nothing else changes). */
+  panelUpdateCheck(): Promise<PanelUpdateCheck>;
+  /** Starts `navirack update` or `navirack rollback` in its own systemd unit; refused while another run is going. */
+  panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun>;
+  /** A run and its output from a byte offset (read again as it grows). */
+  panelUpdateRun(id: string, offset: number): Promise<PanelUpdateRunDetail>;
 }
 
 export interface EngineSpec {
   dockerfile: string;
-  /** Absolute path: copied to that path in the image; relative path (gsm/…): written into the build context. */
+  /** Absolute path: copied to that path in the image; relative path (navirack/…): written into the build context. */
   files: { path: string; content: string }[];
   git: { repo: string; ref: string } | null;
   /** Written to a 0600 env file by the agent, never put on a command line. */
@@ -150,7 +180,7 @@ export interface EngineJob { status: 'queued' | 'running' | 'succeeded' | 'faile
 export interface SiteCertInput { cert: string; key: string; domains: string[] }
 export interface SiteCert { domains: string[]; issuer: string; notAfter: string; fingerprint: string }
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
-export interface EngineInfo { docker: string; proxyMode: 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
+export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
 export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
 export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
@@ -457,7 +487,7 @@ export class FakeAgent implements Agent {
     return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
   }
 
-  // ---- native engine, simulated: same script as the fake orchestrator, image tags gsm-site/<slug>:<job>.
+  // ---- native engine, simulated: same script as the fake orchestrator, image tags navirack-site/<slug>:<job>.
   engine = new Map<string, { state: 'running' | 'stopped'; image?: string; spec?: EngineSpec }>();
   engineJobs = new Map<string, { slug: string; polls: number; fail: boolean; cancelled: boolean; image: string; git: boolean; spec?: EngineSpec }>();
   engineDbs = new Map<string, { kind: string; memoryMb: number }>();
@@ -466,17 +496,17 @@ export class FakeAgent implements Agent {
   private engineSeq = 0;
   private newEngineJob(slug: string, image: string | null, spec?: EngineSpec) {
     const jobId = `j${String(1764400000 + ++this.engineSeq).padStart(10, '0')}-${(this.engineSeq * 2654435).toString(16).slice(-6).padStart(6, '0')}`;
-    const img = image ?? `gsm-site/${slug}:${jobId}`;
+    const img = image ?? `navirack-site/${slug}:${jobId}`;
     const fail = this.failNextEngineDeploy; this.failNextEngineDeploy = false;
     this.engineJobs.set(jobId, { slug, polls: 0, fail, cancelled: false, image: img, git: !!spec?.git, spec });
-    return { jobId, container: `gsm-${slug}`, image: img };
+    return { jobId, container: `navirack-${slug}`, image: img };
   }
   async engineDeploy(envSlug: string, spec: EngineSpec) {
     if (Object.values(spec.env).some((v) => /[\n\r]/.test(v))) throw new Error(t('multi-line variable not supported'));
     return this.newEngineJob(envSlug, null, spec);
   }
   async engineRollback(envSlug: string, image: string) {
-    if (!image.startsWith(`gsm-site/${envSlug}:`)) throw new Error(`image ${image} was not built by the native engine for ${envSlug}`);
+    if (!image.startsWith(`navirack-site/${envSlug}:`) && !image.startsWith(`gsm-site/${envSlug}:`)) throw new Error(`image ${image} was not built by the native engine for ${envSlug}`);
     return this.newEngineJob(envSlug, image, this.engine.get(envSlug)?.spec);
   }
   async engineJob(envSlug: string, jobId: string): Promise<EngineJob> {
@@ -524,11 +554,110 @@ export class FakeAgent implements Agent {
   }
   async engineCertInfo(envSlug: string) { return this.certs.get(envSlug) ?? null; }
   async engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', _password: string, memoryMb: number) {
-    const ref = `gsmdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
+    const ref = `navirackdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }
-  async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`gsmdb-${kind}-${envSlug}`); }
+  async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
+  // Panel self-update, simulated: each step takes updateStepMs; the version changes once the run succeeds.
+  updateStepMs = 1800;
+  /** tags: production (release tags); branch: dev-env, every commit. */
+  updateChannel: 'tags' | 'branch' = 'tags';
+  updateVersion = '1.0.0';
+  updateCommit = '5799361';
+  updateReleases: NonNullable<PanelUpdateCheck['releases']> = [
+    { tag: 'v1.1.0', version: '1.1.0', date: new Date(Date.now() - 3600_000).toISOString(), subject: 'Show the panel version and update it from the interface' },
+    { tag: 'v1.0.1', version: '1.0.1', date: new Date(Date.now() - 26 * 3600_000).toISOString(), subject: 'Fix OpenLiteSpeed sites failing to start' },
+  ];
+  updatePrevious = '';
+  updateBehind: PanelUpdateCheck['commits'] = [
+    { commit: 'a1b2c3d', subject: 'Show the panel version and update it from the interface', author: 'Henoc Djabia', date: new Date(Date.now() - 3600_000).toISOString() },
+    { commit: '9f8e7d6', subject: 'Check domains against public resolvers', author: 'Henoc Djabia', date: new Date(Date.now() - 7200_000).toISOString() },
+    { commit: '5c4b3a2', subject: 'Fix OpenLiteSpeed sites failing to start', author: 'Henoc Djabia', date: new Date(Date.now() - 26 * 3600_000).toISOString() },
+  ];
+  updateFailAt: string | null = null;
+  updateRuns: { run: PanelUpdateRun; t0: number; short: Record<string, string>; plan: { key: string; title: string; log: string[] }[] }[] = [];
+  private simRun(x: FakeAgent['updateRuns'][number]): PanelUpdateRunDetail {
+    const n = Math.floor((Date.now() - x.t0) / this.updateStepMs);
+    const failIdx = this.updateFailAt ? x.plan.findIndex((p) => p.key === this.updateFailAt) : -1;
+    const last = failIdx >= 0 ? failIdx : x.plan.length - 1;
+    const r = x.run; const lines: string[] = [];
+    r.steps = x.plan.map((p, i) => {
+      const startedAt = Math.floor((x.t0 + i * this.updateStepMs) / 1000);
+      if (i > last || i > n) return { key: p.key, title: x.short[p.key] ?? p.title, state: (n > last ? 'skipped' : 'pending') as PanelUpdateStep['state'] };
+      lines.push(`\n[${i + 1}] ${p.title}`, ...p.log.slice(0, i < n ? p.log.length : 1));
+      const ended = i < n;
+      return { key: p.key, title: x.short[p.key] ?? p.title, detail: p.title, startedAt, ...(ended ? { endedAt: startedAt + Math.round(this.updateStepMs / 1000) } : {}),
+        state: (ended ? (i === failIdx ? 'failed' : 'done') : 'running') as PanelUpdateStep['state'] };
+    });
+    if (n > last && r.state === 'running') {
+      r.finishedAt = Math.floor((x.t0 + (last + 1) * this.updateStepMs) / 1000);
+      if (failIdx >= 0) { r.state = 'failed'; r.exitCode = 1; r.message = 'construction impossible : ' + r.from + ' reste en place.'; }
+      else {
+        r.state = 'succeeded'; r.exitCode = 0;
+        r.message = r.action === 'update' ? `Mise à jour terminée : ${r.from} → ${r.to}.` : `Retour à ${r.to} terminé.`;
+        this.updatePrevious = r.action === 'update' ? r.from : '';
+        this.updateVersion = r.to;
+        if (r.action === 'update') { this.updateBehind = []; this.updateReleases = []; }
+        this.updateCommit = r.action === 'update' ? 'a1b2c3d' : '5799361';
+      }
+    }
+    if (r.state !== 'running') lines.push(r.state === 'succeeded' ? `✓ ${r.message}` : `Erreur : ${r.message}`);
+    const log = lines.join('\n') + '\n';
+    return { run: structuredClone(r), log, offset: Buffer.byteLength(log), size: Buffer.byteLength(log) };
+  }
+  async panelUpdateInfo(): Promise<PanelUpdateInfo> {
+    const runs = this.updateRuns.map((x) => this.simRun(x).run).reverse();
+    return { version: this.updateVersion, previousVersion: this.updatePrevious, rollbackAvailable: !!this.updatePrevious, mode: 'source', image: 'navirack-local',
+      source: { dir: '/opt/navirack/src', channel: this.updateChannel, tag: this.updateChannel === 'tags' ? `v${this.updateVersion}` : '', branch: this.updateChannel === 'branch' ? 'dev-env' : '',
+        remote: 'https://github.com/embros-inc/navirack-server.git', commit: this.updateCommit,
+        subject: 'Rename every remaining gsm name to Navirack', date: new Date(Date.now() - 30 * 3600_000).toISOString() },
+      running: runs.find((r) => r.state === 'running') ?? null, runs: runs.slice(0, 10) };
+  }
+  async panelUpdateCheck(): Promise<PanelUpdateCheck> {
+    const cur = this.updateCommit;
+    const tags = this.updateChannel === 'tags';
+    return { mode: 'source', channel: this.updateChannel, branch: tags ? '' : 'dev-env', releases: tags ? this.updateReleases : [], current: cur,
+      latest: tags ? this.updateReleases[0]?.version ?? this.updateVersion : this.updateBehind[0]?.commit ?? cur, behind: this.updateBehind.length, diverged: false,
+      commits: this.updateBehind, checkedAt: new Date().toISOString() };
+  }
+  async panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun> {
+    if ((await this.panelUpdateInfo()).running) throw new Error('an update is already running');
+    if (action === 'rollback' && !this.updatePrevious) throw new Error('no update to undo');
+    const to = action === 'rollback' ? this.updatePrevious : this.updateChannel === 'tags' ? this.updateReleases[0]?.version ?? this.updateVersion : `src-${this.updateBehind[0]?.commit ?? 'unchanged'}`;
+    const short: Record<string, string> = { fetch: 'Récupération des sources', build: 'Construction de la nouvelle image', wait: 'Attente des opérations en cours', backup: 'Sauvegarde de la base du panneau', install: 'Installation des fichiers de la nouvelle version', restart: 'Redémarrage du panneau', verify: 'Vérification que le panneau répond', agent: "Mise à jour de l'agent serveur", revert: 'Retour à la version précédente' };
+    const plan = action === 'update' ? [
+      this.updateChannel === 'tags'
+        ? { key: 'fetch', title: 'Récupération des versions publiées (tags) de /opt/navirack/src', log: ['From https://github.com/embros-inc/navirack-server', ` * [new tag] v${to} -> v${to}`, `    Version publiée la plus récente : v${to}`] }
+        : { key: 'fetch', title: 'Récupération des sources (/opt/navirack/src, branche dev-env)', log: ['From https://github.com/embros-inc/navirack-server', ` * branch dev-env -> FETCH_HEAD`, `Fast-forward`] },
+      { key: 'build', title: `Construction de l'image navirack-local:${to} (quelques minutes)`, log: ['#5 [deps 1/4] RUN npm ci', '#9 [build 3/4] RUN npm run build', '#14 exporting to image', '    Construction : fait en 2 min 41 s.'] },
+      { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] },
+      { key: 'backup', title: 'Sauvegarde de la base avant mise à jour', log: [`✓ Sauvegarde d'avant mise à jour : /var/lib/navirack/backups/pre-update/navirack-${this.updateVersion}.sql.gz`] },
+      { key: 'install', title: 'Installation des fichiers de la nouvelle version', log: [] },
+      { key: 'restart', title: `Redémarrage du panneau en ${to}`, log: [' Container navirack-panel-1  Recreate', ' Container navirack-panel-1  Started', '    Démarrage des conteneurs : fait en 6 s.'] },
+      { key: 'verify', title: "Vérification que le panneau répond (jusqu'à 2 min)", log: [`    Le panneau répond : {"ok":true,"version":"${to}"}`] },
+      { key: 'agent', title: "Mise à jour de l'agent serveur", log: ['✓ Agent serveur mis à jour (0.1.0).'] },
+    ] : [
+      { key: 'backup', title: 'Sauvegarde des données actuelles du panneau', log: ['✓ Sauvegarde : /var/lib/navirack/backups/navirack-now.sql.gz'] },
+      { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] },
+      { key: 'revert', title: `Retour à ${to} et restauration des données d'avant la mise à jour`, log: [' Container navirack-panel-1  Started'] },
+      { key: 'verify', title: 'Vérification que le panneau répond', log: [`    Le panneau répond : {"ok":true,"version":"${to}"}`] },
+      { key: 'agent', title: "Mise à jour de l'agent serveur", log: [] },
+    ];
+    const t0 = Date.now(); const id = new Date(t0).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15) + (this.updateRuns.length ? `-${this.updateRuns.length + 1}` : '');
+    const run: PanelUpdateRun = { id, action, by, startedAt: Math.floor(t0 / 1000), from: this.updateVersion, to, state: 'running', message: '', steps: [] };
+    this.updateRuns.push({ run, t0, plan, short });
+    return this.simRun(this.updateRuns[this.updateRuns.length - 1]).run;
+  }
+  async panelUpdateRun(id: string, offset: number): Promise<PanelUpdateRunDetail> {
+    const x = this.updateRuns.find((r) => r.run.id === id);
+    if (!x) throw new Error(`run ${id} not found`);
+    const d = this.simRun(x);
+    const buf = Buffer.from(d.log);
+    const from = offset >= 0 && offset <= buf.length ? offset : 0;
+    return { ...d, log: buf.subarray(from).toString() };
+  }
+
   async engineInfo(): Promise<EngineInfo> {
-    return { docker: 'simulation', proxyMode: 'gsm', proxyRunning: true, edgeNetwork: 'gsm-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
+    return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
   }
 
   volumes = new Map<string, MemoryVolume>();

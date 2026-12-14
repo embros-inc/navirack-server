@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -33,6 +33,7 @@ const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
 const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
+const SetPasswordPage = page(() => import('./pages/SetPassword'), 'SetPasswordPage');
 const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsentPage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
@@ -49,6 +50,29 @@ const AnnouncementsPage = page(() => import('./pages/Announcements'), 'Announcem
 const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
 const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
+const UpdatesPage = page(() => import('./pages/Updates'), 'UpdatesPage');
+const UpdateDialog = page(() => import('./pages/Updates'), 'UpdateDialog');
+const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
+
+/** Installed version at the top of the menu and, when a newer one exists, the button that opens the update dialog. */
+function VersionLine({ version, behind, latest, canUpdate }: { version: string; behind: number; latest: string | null; canUpdate: boolean }) {
+  const [open, setOpen] = useState(false);
+  const info = useQuery({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), enabled: open, retry: false });
+  const tagged = /^\d+\.\d+\.\d+$/.test(version);
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <NavLink to="/updates" className="rounded-sm font-mono text-[11.5px] text-shell-muted hover:text-shell-ink" title={t('Installed version')}>{releaseName(version)}</NavLink>
+      {behind > 0 && canUpdate && (
+        <button onClick={() => setOpen(true)} title={latest && tagged ? t('Update to {v}', { v: releaseName(latest) }) : t('{n} new change(s) available', { n: behind })}
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm bg-brand-600 px-1.5 py-px text-[11px] font-semibold text-brand-ink transition-transform duration-150 ease-out-quick hover:bg-brand-hover active:scale-[.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+          <Sparkles aria-hidden className="h-3 w-3" />{t('Update')}
+        </button>
+      )}
+      {behind > 0 && !canUpdate && <NavLink to="/updates" className="text-[11px] font-semibold text-brand-500">{t('Update available')}</NavLink>}
+      {open && info.data && <Suspense fallback={null}><UpdateDialog action="update" d={info.data} onClose={() => setOpen(false)} /></Suspense>}
+    </div>
+  );
+}
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -70,6 +94,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
+  const upd = useQuery<{ version: string; behind: number; latest: string | null }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');
   const lic = useExtensions().answer?.licence;
@@ -84,6 +109,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <div className="min-w-0 flex-1">
           <BrandLogo b={brand} onDark className="h-7" />
           <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          {isStaff(me) && upd.data && <VersionLine version={upd.data.version} behind={upd.data.behind} latest={upd.data.latest} canUpdate={me.role === 'superadmin'} />}
         </div>
         <div className="hidden lg:block"><NotificationBell /></div>
       </div>
@@ -114,6 +140,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             {me.compliance && <NavLink to="/compliance" className={link}><Scale className={ICON} />{t('Compliance')}</NavLink>}
             {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
+            <NavLink to="/updates" className={link}><Sparkles className={ICON} /><span className="flex-1">{t('Updates')}</span>{(upd.data?.behind ?? 0) > 0 && <span className="rounded-sm bg-brand-600 px-1.5 text-[11px] font-semibold text-brand-ink" title={t('{n} new change(s) available', { n: upd.data!.behind })}>{upd.data!.behind}</span>}</NavLink>
             <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
             {me.role === 'superadmin' && <NavLink to="/themes" className={link}><Palette className={ICON} />{t('Themes')}</NavLink>}
             {extAdmin.map(extLink)}
@@ -209,6 +236,7 @@ function App() {
     <Routes>
       <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
       <Route path="/signaler" element={<Suspense fallback={null}><PublicAbusePage /></Suspense>} />
+      <Route path="/set-password" element={<Suspense fallback={null}><SetPasswordPage /></Suspense>} />
       {/* An AI assistant connecting through OAuth: sign in first if needed, then the consent screen. */}
       <Route path="/oauth/authorize" element={meQ.data ? <Suspense fallback={<Loading />}><OAuthConsentPage /></Suspense> : <LoginPage />} />
       <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
@@ -236,6 +264,7 @@ function App() {
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
+              <Route path="/updates" element={<StaffOnly><UpdatesPage /></StaffOnly>} />
               <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />

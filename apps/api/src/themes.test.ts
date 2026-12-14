@@ -76,8 +76,8 @@ const BANCO = { navirack: 1, name: 'Forêt du Banco', author: 'Studio Test', ver
 describe('installed themes and each user\'s choice', () => {
   beforeAll(async () => {
     ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-    await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-    await admin.login('admin@gsm.test', 'admin-password-123');
+    await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+    await admin.login('admin@navirack.test', 'admin-password-123');
     const plan = (await admin.call('GET', '/api/plans')).body[0];
     const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
     await owner.login('ama@atelier.test', c.body.initialPassword);

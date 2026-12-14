@@ -1,16 +1,16 @@
 /**
  * Strict isolation from what already runs on the servers (Coolify's applications, the host's containers).
- * Every call that acts on an existing engine resource is refused unless GSM created that resource itself
- * (its reference is recorded in the panel's database). GSM never lists, changes, stops or deletes anything else.
- *  - Coolify connector: new projects carry the gsm- prefix and the "managed-by=gsm" description; combined with a
- *    Coolify token without the root and read:sensitive permissions (ideally in a team dedicated to GSM), the panel
+ * Every call that acts on an existing engine resource is refused unless Navirack created that resource itself
+ * (its reference is recorded in the panel's database). Navirack never lists, changes, stops or deletes anything else.
+ *  - Coolify connector: new projects carry the navirack- prefix and the "managed-by=navirack" description; combined with a
+ *    Coolify token without the root and read:sensitive permissions (ideally in a team dedicated to Navirack), the panel
  *    cannot reach the applications that were there before it.
- *  - Native engine: references must also have the native shapes (gsm-<slug>, <slug>@<job>, gsmdb-<kind>-<slug>)
+ *  - Native engine: references must also have the native shapes (navirack-<slug>, <slug>@<job>, navirackdb-<kind>-<slug>)
  *    and name an environment of the panel; on the server, the agent itself refuses any container that does not
- *    carry gsm.managed=true for that environment (second barrier, agent/engine.go).
- *  - Kubernetes engine: same rules with its shapes (<namespace>/<slug>, <namespace>/<slug>@<build>, <namespace>/gsmdb-…,
- *    namespaces gsm-<client>); a namespace is only used if recorded for a client of the panel, and the engine itself
- *    refuses any object without gsm.managed=true and the environment's gsm.env label (orchestrator-kubernetes.ts).
+ *    carry navirack.managed=true for that environment (second barrier, agent/engine.go).
+ *  - Kubernetes engine: same rules with its shapes (<namespace>/<slug>, <namespace>/<slug>@<build>, <namespace>/navirackdb-…,
+ *    namespaces navirack-<client>); a namespace is only used if recorded for a client of the panel, and the engine itself
+ *    refuses any object without navirack.managed=true and the environment's navirack.env label (orchestrator-kubernetes.ts).
  */
 import type { Queryable } from './db/index.js';
 import type { Orchestrator } from './orchestrator.js';
@@ -29,25 +29,25 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
   const shapes = native ? { resource: NATIVE_RESOURCE_RE, deployment: NATIVE_DEPLOYMENT_RE, database: NATIVE_DATABASE_RE }
     : k8s ? { resource: K8S_RESOURCE_RE, deployment: K8S_DEPLOYMENT_RE, database: K8S_DATABASE_RE } : null;
   const shape = (re: RegExp | undefined, ref: string, what: string) => {
-    if (re && !re.test(String(ref))) throw new IsolationError(t('Isolation: {what} {ref} is not a resource of the GSM {value} engine', { what, ref, value: native ? 'natif' : 'Kubernetes' }));
+    if (re && !re.test(String(ref))) throw new IsolationError(t('Isolation: {what} {ref} is not a resource of the Navirack {value} engine', { what, ref, value: native ? 'natif' : 'Kubernetes' }));
   };
   const environment = async (slug: unknown) => {
-    if (shapes && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(t('Isolation: the environment {slug} does not exist in GSM', { slug: String(slug) }));
+    if (shapes && !(await owned(`SELECT 1 FROM environments WHERE slug=$1 LIMIT 1`, String(slug)))) throw new IsolationError(t('Isolation: the environment {slug} does not exist in Navirack', { slug: String(slug) }));
   };
   // Kubernetes: the namespace of a call must be the recorded namespace of a client of the panel.
   const namespace = async (ns: unknown) => {
     if (!k8s) return;
-    if (!K8S_PROJECT_RE.test(String(ns)) || !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, String(ns)))) throw new IsolationError(t('Isolation: the namespace {ns} does not belong to GSM', { ns: String(ns) }));
+    if (!K8S_PROJECT_RE.test(String(ns)) || !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, String(ns)))) throw new IsolationError(t('Isolation: the namespace {ns} does not belong to Navirack', { ns: String(ns) }));
   };
   const resource = async (ref: string, db_ = false) => {
     shape(db_ ? shapes?.database : shapes?.resource, ref, t('the resource'));
     if (!(await owned(`SELECT 1 FROM environments WHERE orchestrator_ref=$1 UNION ALL SELECT 1 FROM coolify_services WHERE orchestrator_ref=$1 LIMIT 1`, ref))) {
-      throw new IsolationError(t('Isolation: the resource {ref} was not created by GSM, it is not touched', { ref }));
+      throw new IsolationError(t('Isolation: the resource {ref} was not created by Navirack, it is not touched', { ref }));
     }
   };
   const deployment = async (ref: string) => {
     shape(shapes?.deployment, ref, t('the deploy'));
-    if (!(await owned(`SELECT 1 FROM deployments WHERE orchestrator_ref=$1 LIMIT 1`, ref))) throw new IsolationError(t('Isolation: the deploy {ref} was not started by GSM', { ref }));
+    if (!(await owned(`SELECT 1 FROM deployments WHERE orchestrator_ref=$1 LIMIT 1`, ref))) throw new IsolationError(t('Isolation: the deploy {ref} was not started by Navirack', { ref }));
   };
   return new Proxy(orch, {
     get(target, prop, receiver) {
@@ -72,8 +72,8 @@ export function guardOrchestrator(orch: Orchestrator, db: () => Queryable): Orch
           };
         case 'ensureProject':
           return async (slug: string, existing: string | null) => {
-            if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(t('Isolation: the project {existing} does not belong to GSM', { existing }));
-            // Kubernetes: a namespace only ever comes from the client's own slug (gsm-<client>), never from elsewhere.
+            if (existing && !(await owned(`SELECT 1 FROM clients WHERE orchestrator_ref=$1 LIMIT 1`, existing))) throw new IsolationError(t('Isolation: the project {existing} does not belong to Navirack', { existing }));
+            // Kubernetes: a namespace only ever comes from the client's own slug (navirack-<client>), never from elsewhere.
             if (k8s && existing && K8S_PROJECT_RE.test(existing) && existing !== clientNamespace(slug)) throw new IsolationError(t('Isolation: the namespace {existing} is not the one of customer {slug}', { existing, slug }));
             return v.call(target, slug, existing);
           };

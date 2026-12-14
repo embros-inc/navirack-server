@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 const B = 'http://localhost:3001';
 const role = process.argv[2] ?? 'admin';
-const email = process.argv[3] ?? 'admin@gsm.local', pw = process.argv[4] ?? 'admin-password-123';
+const email = process.argv[3] ?? 'admin@navirack.local', pw = process.argv[4] ?? 'admin-password-123';
 const vw = process.argv[5] === 'mobile' ? { width: 390, height: 844 } : { width: 1400, height: 900 };
 const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const page = await browser.newPage({ viewport: vw });

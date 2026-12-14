@@ -1,32 +1,32 @@
-# GSM — Kubernetes engine: least-privilege rights of the panel's service account (gsm/gsm-panel).
+# Navirack — Kubernetes engine: least-privilege rights of the panel's service account (navirack/navirack-panel).
 #
-#  - gsm-controller (cluster-wide, ClusterRoleBinding): create and label the client namespaces gsm-<client>
-#    (never delete them), and bind the gsm-tenant ClusterRole inside them (bind restricted to that role).
-#  - gsm-tenant (ClusterRole used only through a RoleBinding that GSM creates in each client namespace): exactly
+#  - navirack-controller (cluster-wide, ClusterRoleBinding): create and label the client namespaces navirack-<client>
+#    (never delete them), and bind the navirack-tenant ClusterRole inside them (bind restricted to that role).
+#  - navirack-tenant (ClusterRole used only through a RoleBinding that Navirack creates in each client namespace): exactly
 #    the objects of an environment. No rights at all in the other namespaces.
-#  - gsm-builder (Role in gsm-build): build Jobs and their context; no read access to the registry secret.
+#  - navirack-builder (Role in navirack-build): build Jobs and their context; no read access to the registry secret.
 #  - admission.yaml adds a ValidatingAdmissionPolicy: whatever its RBAC, the service account can only write in
-#    namespaces labelled gsm.managed=true, and can only create or label namespaces named gsm-*.
+#    namespaces labelled navirack.managed=true, and can only create or label namespaces named navirack-*.
 # [P-1] To check on a real cluster: exec over WebSocket needs "create" on pods/exec (recent versions), "get" on older ones.
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: gsm
+  name: navirack
   labels:
-    gsm.panel: "true"
+    navirack.panel: "true"
     pod-security.kubernetes.io/enforce: restricted
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: gsm-panel
-  namespace: gsm
+  name: navirack-panel
+  namespace: navirack
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: gsm-controller
+  name: navirack-controller
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
@@ -37,25 +37,25 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     verbs: ["bind"]
-    resourceNames: ["gsm-tenant"]
+    resourceNames: ["navirack-tenant"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: gsm-controller
+  name: navirack-controller
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: gsm-controller
+  name: navirack-controller
 subjects:
   - kind: ServiceAccount
-    name: gsm-panel
-    namespace: gsm
+    name: navirack-panel
+    namespace: navirack
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: gsm-tenant
+  name: navirack-tenant
 rules:
   - apiGroups: [""]
     resources: ["secrets", "services", "configmaps", "persistentvolumeclaims"]
@@ -85,8 +85,8 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: gsm-builder
-  namespace: gsm-build
+  name: navirack-builder
+  namespace: navirack-build
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
@@ -108,13 +108,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: gsm-builder
-  namespace: gsm-build
+  name: navirack-builder
+  namespace: navirack-build
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: gsm-builder
+  name: navirack-builder
 subjects:
   - kind: ServiceAccount
-    name: gsm-panel
-    namespace: gsm
+    name: navirack-panel
+    namespace: navirack

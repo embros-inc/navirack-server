@@ -21,8 +21,8 @@ const call = async (method: string, url: string, payload?: unknown) => {
 const queue = (to: string) => ctx.db.query(`INSERT INTO mail_outbox (to_address, template, subject, body) VALUES ($1,'test','Hello','Body')`, [to]);
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 

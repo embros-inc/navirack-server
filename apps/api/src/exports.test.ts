@@ -20,8 +20,8 @@ function actor() {
 const admin = actor(), owner = actor(), other = actor();
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = JSON.parse((await admin.call('GET', '/api/plans')).body)[0];
   for (const [n, e, who] of [['Kouadio', 'awa@kouadio.ci', owner], ['Bamba', 'moussa@bamba.ci', other]] as const) {
     const c = JSON.parse((await admin.call('POST', '/api/clients', { name: n, plan_id: plan.id, owner: { name: n, email: e } })).body);
@@ -37,7 +37,7 @@ describe('history exports', () => {
     const r = await owner.call('GET', '/api/exports/audit');
     expect(r.status).toBe(200);
     expect(r.headers['content-type']).toContain('text/csv');
-    expect(r.headers['content-disposition']).toMatch(/gsm-audit-.*\.csv/);
+    expect(r.headers['content-disposition']).toMatch(/navirack-audit-.*\.csv/);
     expect(r.body).toContain('site.created');
     expect(r.body).toContain('Kouadio');
     expect(r.body).not.toContain('Bamba');

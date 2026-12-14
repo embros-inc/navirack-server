@@ -25,7 +25,7 @@ export function ModulesPage() {
       <PageHeader title="Modules" subtitle={t('Separate services that extend the panel: events, checks before an action, API access, screens.')} />
       {admin && (
         <form className="card mb-4 flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); install.mutate(); }}>
-          <div className="min-w-64 flex-1"><label className="label" htmlFor="mod-url">{t('Module address (it publishes gsm-module.json)')}</label>
+          <div className="min-w-64 flex-1"><label className="label" htmlFor="mod-url">{t('Module address (it publishes navirack-module.json)')}</label>
             <input id="mod-url" className="input font-mono" placeholder="http://upload-guard:8080" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
           <button className="btn-primary" disabled={install.isPending}>Installer</button>
           <div className="w-full"><ErrorBox error={install.error} /></div>
@@ -33,7 +33,7 @@ export function ModulesPage() {
       )}
       {installed && (
         <div className="card mb-4 space-y-2 p-4 text-sm">
-          <div>Module <b>{installed.module.name}</b> {installed.module.version} installé, <b>{t('off')}</b>{t('. Give it its secret (variable')}{' '}<span className="font-mono">GSM_MODULE_SECRET</span>{t('), then turn it on.')}</div>
+          <div>Module <b>{installed.module.name}</b> {installed.module.version} installé, <b>{t('off')}</b>{t('. Give it its secret (variable')}{' '}<span className="font-mono">NAVIRACK_MODULE_SECRET</span>{t('), then turn it on.')}</div>
           <SecretOnce label={t('Signing secret')} value={installed.secret} />
           {installed.token && <SecretOnce label={t('Module API token')} value={installed.token} />}
         </div>

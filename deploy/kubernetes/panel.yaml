@@ -1,53 +1,53 @@
-# GSM — panel inside the cluster (ORCHESTRATOR=kubernetes), without Helm.
+# Navirack — panel inside the cluster (ORCHESTRATOR=kubernetes), without Helm.
 # Order:  kubectl apply -f build.yaml -f rbac.yaml -f admission.yaml   then fill the Secret below and
 #         kubectl apply -f panel.yaml
-# The panel uses its own service account (gsm/gsm-panel, rights in rbac.yaml) through the mounted token: no
+# The panel uses its own service account (navirack/navirack-panel, rights in rbac.yaml) through the mounted token: no
 # kubeconfig, no token on a command line. Replace every CHANGE-ME, the image and the host names.
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: gsm-panel-env
-  namespace: gsm
+  name: navirack-panel-env
+  namespace: navirack
 type: Opaque
 stringData:
   APP_KEY: CHANGE-ME-at-least-32-characters-long
   HOOK_SECRET: CHANGE-ME
   POSTGRES_PASSWORD: CHANGE-ME
-  DATABASE_URL: postgres://gsm:CHANGE-ME@gsm-postgres:5432/gsm
+  DATABASE_URL: postgres://navirack:CHANGE-ME@navirack-postgres:5432/navirack
   ADMIN_EMAIL: admin@example.com
   ADMIN_PASSWORD: CHANGE-ME
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: gsm-panel-config
-  namespace: gsm
+  name: navirack-panel-config
+  namespace: navirack
 data:
   NODE_ENV: production
   PUBLIC_URL: https://panel.example.com
   ORCHESTRATOR: kubernetes
-  K8S_SERVICE_ACCOUNT: gsm:gsm-panel
-  K8S_REGISTRY: registry.example.com/gsm
+  K8S_SERVICE_ACCOUNT: navirack:navirack-panel
+  K8S_REGISTRY: registry.example.com/navirack
   K8S_INGRESS_CLASS: traefik
   K8S_INGRESS_NAMESPACE: traefik
   K8S_TLS_ISSUER: letsencrypt
   K8S_STORAGE_CLASS: ""
-  K8S_BUILD_NAMESPACE: gsm-build
+  K8S_BUILD_NAMESPACE: navirack-build
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: gsm-postgres
-  namespace: gsm
+  name: navirack-postgres
+  namespace: navirack
 spec:
-  serviceName: gsm-postgres
+  serviceName: navirack-postgres
   replicas: 1
   selector:
-    matchLabels: { app: gsm-postgres }
+    matchLabels: { app: navirack-postgres }
   template:
     metadata:
-      labels: { app: gsm-postgres }
+      labels: { app: navirack-postgres }
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -60,11 +60,11 @@ spec:
         - name: postgres
           image: postgres:17-alpine
           env:
-            - { name: POSTGRES_USER, value: gsm }
-            - { name: POSTGRES_DB, value: gsm }
+            - { name: POSTGRES_USER, value: navirack }
+            - { name: POSTGRES_DB, value: navirack }
             - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
             - name: POSTGRES_PASSWORD
-              valueFrom: { secretKeyRef: { name: gsm-panel-env, key: POSTGRES_PASSWORD } }
+              valueFrom: { secretKeyRef: { name: navirack-panel-env, key: POSTGRES_PASSWORD } }
           ports: [{ containerPort: 5432, name: pg }]
           securityContext:
             allowPrivilegeEscalation: false
@@ -86,26 +86,26 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: gsm-postgres
-  namespace: gsm
+  name: navirack-postgres
+  namespace: navirack
 spec:
-  selector: { app: gsm-postgres }
+  selector: { app: navirack-postgres }
   ports: [{ port: 5432, targetPort: pg }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: gsm-panel
-  namespace: gsm
+  name: navirack-panel
+  namespace: navirack
 spec:
   replicas: 1
   selector:
-    matchLabels: { app: gsm-panel }
+    matchLabels: { app: navirack-panel }
   template:
     metadata:
-      labels: { app: gsm-panel }
+      labels: { app: navirack-panel }
     spec:
-      serviceAccountName: gsm-panel
+      serviceAccountName: navirack-panel
       # The projected token is what the panel uses to talk to the API server (re-read every minute).
       automountServiceAccountToken: true
       securityContext:
@@ -115,10 +115,10 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: panel
-          image: registry.example.com/gsm/panel:CHANGE-ME
+          image: registry.example.com/navirack/panel:CHANGE-ME
           envFrom:
-            - configMapRef: { name: gsm-panel-config }
-            - secretRef: { name: gsm-panel-env }
+            - configMapRef: { name: navirack-panel-config }
+            - secretRef: { name: navirack-panel-env }
           ports: [{ containerPort: 3001, name: http }]
           readinessProbe:
             httpGet: { path: /healthz, port: http }
@@ -140,30 +140,30 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: gsm-panel
-  namespace: gsm
+  name: navirack-panel
+  namespace: navirack
 spec:
-  selector: { app: gsm-panel }
+  selector: { app: navirack-panel }
   ports: [{ name: http, port: 80, targetPort: http }]
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: gsm-panel
-  namespace: gsm
+  name: navirack-panel
+  namespace: navirack
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt
 spec:
   ingressClassName: traefik
-  tls: [{ hosts: [panel.example.com], secretName: gsm-panel-tls }]
+  tls: [{ hosts: [panel.example.com], secretName: navirack-panel-tls }]
   rules:
     - host: panel.example.com
       http:
         paths:
           - path: /
             pathType: Prefix
-            backend: { service: { name: gsm-panel, port: { name: http } } }
+            backend: { service: { name: navirack-panel, port: { name: http } } }
 ---
-# Panel outside the cluster instead: create a token for gsm/gsm-panel and give its file to the panel, e.g.
-#   kubectl -n gsm create token gsm-panel --duration=8760h > /etc/gsm/k8s-token   (or a long-lived token Secret)
-#   K8S_API_URL=https://<api-server>:6443  K8S_TOKEN_FILE=/etc/gsm/k8s-token  K8S_CA_FILE=/etc/gsm/k8s-ca.crt
+# Panel outside the cluster instead: create a token for navirack/navirack-panel and give its file to the panel, e.g.
+#   kubectl -n navirack create token navirack-panel --duration=8760h > /etc/navirack/k8s-token   (or a long-lived token Secret)
+#   K8S_API_URL=https://<api-server>:6443  K8S_TOKEN_FILE=/etc/navirack/k8s-token  K8S_CA_FILE=/etc/navirack/k8s-ca.crt

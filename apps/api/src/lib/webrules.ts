@@ -52,7 +52,7 @@ export const SENSITIVE_PATHS = '(?i)('
   + '/\\.(env|git|svn|hg|bzr|htaccess|htpasswd|user\\.ini|ds_store|idea|vscode|npmrc|yarnrc|composer|docker|aws|ssh)([./_-][^/]*)?(/.*)?$'
   + '|\\.(log|sql|bak|old|orig|save|swp|swo|sqlite|sqlite3|db|pem|key|p12|pfx|kdbx)$'
   + '|\\.sql\\.(gz|bz2|xz|zip)$|~$'
-  + '|/(error_log|php_errors?\\.log|composer\\.(json|lock)|package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|docker-compose\\.ya?ml|compose\\.ya?ml|dockerfile(\\.gsm)?|web\\.config|wp-config\\.php\\.[^/]+)$'
+  + '|/(error_log|php_errors?\\.log|composer\\.(json|lock)|package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|docker-compose\\.ya?ml|compose\\.ya?ml|dockerfile(\\.navirack)?|web\\.config|wp-config\\.php\\.[^/]+)$'
   + ')';
 
 /** Whether the proxy blocks the site's sensitive files: the site's choice, else the server's default (blocked). */
@@ -68,14 +68,14 @@ export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on
 /** Shared middleware of the application firewall, declared once in the proxy's file configuration by "navirack waf-setup".
  *  A single instance for every site: the CrowdSec plugin requires aligned parameters across middlewares, and one
  *  instance keeps one connection pool (no per-site process). */
-export const WAF_MIDDLEWARE = 'gsm-waf@file';
+export const WAF_MIDDLEWARE = 'navirack-waf@file';
 export const wafActive = (r: WebRules, wordpress: boolean) => r.waf === 'on' || (r.waf === 'auto' && wordpress);
 
 export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production', opts: { wordpress?: boolean; wafAvailable?: boolean; sensitiveDefault?: boolean } = {}): Middlewares {
   const labels: Record<string, string> = {};
   const chain: string[] = [];
   const mw = (name: string, kv: Record<string, string>) => {
-    const id = `gsm-${slug}-${name}`;
+    const id = `navirack-${slug}-${name}`;
     for (const [k, v] of Object.entries(kv)) labels[`traefik.http.middlewares.${id}.${k}`] = v;
     chain.push(id);
   };

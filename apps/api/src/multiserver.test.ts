@@ -51,8 +51,8 @@ function argsOf(m: string, a: any): any[] {
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: localAgent, mailer: new LogMailer(), pollMs: 0 }));
   ctx.hub = ctx.hub; // created by buildApp
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
   clientId = c.body.client.id;
@@ -72,10 +72,10 @@ describe('plusieurs serveurs', () => {
     const r = await admin.call('POST', '/api/servers', { name: 'VPS Abidjan 2', orchestrator_ref: 'fake-server-2', capacity_memory_mb: 65536 });
     expect(r.status).toBe(200);
     token = r.body.join.token; serverId = r.body.server.id;
-    expect(token.startsWith('gsmsrv_')).toBe(true);
+    expect(token.startsWith('nvk_srv_')).toBe(true);
     expect(r.body.join.command).toContain('--join');
     expect(JSON.stringify((await ctx.db.query(`SELECT * FROM servers`)).rows)).not.toContain(token);
-    expect((await app.inject({ method: 'POST', url: '/api/agent/poll', payload: {}, headers: { authorization: 'Bearer gsmsrv_faux_jeton_de_trente_caracteres' } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/agent/poll', payload: {}, headers: { authorization: 'Bearer nvk_srv_faux_jeton_de_trente_caracteres' } })).statusCode).toBe(401);
     expect((await admin.call('GET', '/api/servers/engine')).body.map((s: any) => s.linked)).toEqual([false, true]);
   });
 
@@ -147,7 +147,7 @@ describe('plusieurs serveurs', () => {
 });
 
 describe('isolation from Coolify', () => {
-  it('any action on a resource or project that GSM did not create is rejected', async () => {
+  it('any action on a resource or project that Navirack did not create is rejected', async () => {
     await expect(ctx.orch.stop('appli-existante-du-client')).rejects.toThrow('Isolement');
     await expect(ctx.orch.remove('appli-existante-du-client')).rejects.toThrow('Isolement');
     await expect(ctx.orch.getDeployment('deploiement-etranger')).rejects.toThrow('Isolement');

@@ -13,6 +13,9 @@ import { assertStrongPassword, hashPassword } from '../services/auth.js';
 import { mergeSpf } from './mail.js';
 import { t } from '../lib/i18n.js';
 
+/** DKIM selector of new mail domains (domains added earlier keep theirs, already published in their DNS). */
+const DKIM_SELECTOR = 'navirack';
+
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
@@ -105,9 +108,9 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
     const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    await ms().ensureDomain(domain, { selector: 'gsm', privateKeyPem: priv });
-    const d = (await db.query(`INSERT INTO mail_domains (client_id, domain, dkim_public, dkim_private_enc) VALUES ($1,$2,$3,$4) RETURNING id, domain, client_id`,
-      [clientId, domain, pub, encryptSecret(ctx.cfg.appKey, priv)])).rows[0];
+    await ms().ensureDomain(domain, { selector: DKIM_SELECTOR, privateKeyPem: priv });
+    const d = (await db.query(`INSERT INTO mail_domains (client_id, domain, dkim_selector, dkim_public, dkim_private_enc) VALUES ($1,$2,$3,$4,$5) RETURNING id, domain, client_id`,
+      [clientId, domain, DKIM_SELECTOR, pub, encryptSecret(ctx.cfg.appKey, priv)])).rows[0];
     await log(a, clientId, 'domain_added', { domain }, req.ip);
     return d;
   });

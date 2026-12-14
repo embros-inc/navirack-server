@@ -1,6 +1,6 @@
 /**
  * Outgoing webhooks: delivery of queued events (see audit()), signed with HMAC-SHA256.
- * Headers: X-GSM-Event, X-GSM-Delivery, X-GSM-Signature: sha256=<hex of HMAC(secret, raw body)>.
+ * Headers: X-Navirack-Event, X-Navirack-Delivery, X-Navirack-Signature: sha256=<hex of HMAC(secret, raw body)>.
  * Retries: 1 min, 5 min, 30 min, 2 h, 6 h, then failed. Client webhooks may not target private addresses (SSRF).
  */
 import { createHmac } from 'node:crypto';
@@ -46,7 +46,7 @@ export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch 
     try {
       if (d.client_id) await assertPublicHttps(d.url);
       const r = await fetcher(d.url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(10_000),
-        headers: { 'content-type': 'application/json', 'user-agent': 'GSM-webhook/1.0', 'x-gsm-event': d.event, 'x-gsm-delivery': String(d.id), 'x-gsm-signature': sign(decryptSecret(ctx.cfg.appKey, d.secret_enc), body) } });
+        headers: { 'content-type': 'application/json', 'user-agent': 'Navirack-webhook/1.0', 'x-navirack-event': d.event, 'x-navirack-delivery': String(d.id), 'x-navirack-signature': sign(decryptSecret(ctx.cfg.appKey, d.secret_enc), body) } });
       await r.body?.cancel();
       status = r.status;
       if (r.status < 200 || r.status >= 300) error = `HTTP ${r.status}`;

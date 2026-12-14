@@ -7,6 +7,7 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
+import { appBody, queueAppInstall } from './api.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -93,6 +94,36 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
       delete e.slug;
     }
     return envs;
+  });
+
+  /** Environments where WordPress can be installed in one click: PHP sites in files mode, with a database and no WordPress yet. */
+  app.get('/api/wordpress/candidates', async (req) => {
+    const a = me(req);
+    if (!isStaff(a) && a.clientRole !== 'owner') throw forbidden();
+    const rows = (await db.query(
+      `SELECT e.id, e.name AS environment, e.domains, e.status, s.name AS site, c.name AS client,
+              EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.kind='app-install' AND o.status IN ('queued','running')) AS installing
+         FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
+        WHERE ($1::boolean OR s.client_id=$2) AND s.runtime_pack='php' AND s.mode='files' AND c.status='active'
+          AND EXISTS (SELECT 1 FROM databases d WHERE d.environment_id=e.id)
+          AND NOT EXISTS (SELECT 1 FROM wp_components w WHERE w.environment_id=e.id)
+        ORDER BY s.name, (e.name <> 'production'), e.name`, [isStaff(a), a.clientId])).rows;
+    return rows.map((r: any) => ({ ...r, domain: (r.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? r.domains[0] ?? null, domains: undefined }));
+  });
+
+  /** Installs WordPress into an existing environment, after a safety backup of what is already there. */
+  app.post('/api/environments/:id/wordpress/install', async (req) => {
+    const a = me(req);
+    const env = await envOf(req, 'settings');
+    const b = appBody.parse({ ...(req.body as object ?? {}), kind: 'wordpress' });
+    if (env.runtime_pack !== 'php' || env.mode !== 'files') throw new HttpError(422, t('WordPress installs on a PHP site in files mode'));
+    if (env.client_status !== 'active') throw new HttpError(409, 'Client suspendu');
+    if ((await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 LIMIT 1`, [env.id])).rows.length) throw new HttpError(409, t('WordPress is already installed on this environment'));
+    if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND kind='app-install' AND status IN ('queued','running') LIMIT 1`, [env.id])).rows.length) throw new HttpError(409, t('An installation is already in progress on this environment'));
+    if (!(await db.query(`SELECT 1 FROM databases WHERE environment_id=$1`, [env.id])).rows.length) throw new HttpError(422, t('no database for this environment'));
+    const app = await queueAppInstall(ctx, a, env, b, { backup: true });
+    await log(a, env, 'install_requested', { admin_user: b.admin_user, locale: b.locale }, req.ip);
+    return app;
   });
 
   app.post('/api/wordpress/update-all', async (req) => {

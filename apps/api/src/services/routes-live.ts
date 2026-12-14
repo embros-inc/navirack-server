@@ -9,11 +9,11 @@ const META_SENSITIVE = 'sensitive_files_block';
 
 /** Server setting: sensitive files are blocked on every site that did not choose otherwise. On by default. */
 export async function sensitiveDefault(ctx: Pick<Ctx, 'db'>): Promise<boolean> {
-  const r = (await ctx.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [META_SENSITIVE])).rows[0];
+  const r = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [META_SENSITIVE])).rows[0];
   return r ? r.value !== '0' : true;
 }
 export async function setSensitiveDefault(ctx: Pick<Ctx, 'db'>, block: boolean): Promise<void> {
-  await ctx.db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [META_SENSITIVE, block ? '1' : '0']);
+  await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [META_SENSITIVE, block ? '1' : '0']);
 }
 
 export async function isWordPress(ctx: Pick<Ctx, 'db'>, envId: number): Promise<boolean> {
