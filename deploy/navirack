@@ -408,7 +408,11 @@ retag_images() { # retag_images <from repository> <to repository>: same images u
 # secrets and backups stay where they are). gsm-proxy is first detached from that network so that it can go.
 layout_down() {
   docker network disconnect gsm gsm-proxy >/dev/null 2>&1 || true
-  dc down >/dev/null || die "arrêt du panneau impossible : rien n'a été changé."
+  # The programs may already be the new ones (an update by a "navirack" command older than the rename stopped half
+  # way): their services do not match the running ones, so every container of the former project is removed too.
+  dc down --remove-orphans >/dev/null 2>&1 || true
+  ids=$(docker ps -aq --filter label=com.docker.compose.project=gsm)
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null || die "arrêt du panneau impossible : rien n'a été changé."
 }
 
 wait_postgres() {
@@ -611,7 +615,14 @@ cmd_update() {
       NAVIRACK_UPDATE_REEXEC=1 exec "$NAVIRACK_BIN" update "$@"
     fi
     target=$(src_version)
-    [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; }
+    # Up to date only when the panel really runs this version under the current names. An update stopped half way
+    # can leave the settings on the new version while the former one still runs: it is then finished now.
+    running=$(health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+    if [ -n "$running" ] && [ "$running" != "$prev" ]; then
+      warn "Le panneau tourne en $running alors que les réglages indiquent $prev : la mise à jour interrompue est reprise."
+      prev=$running
+    fi
+    if [ "$target" = "$prev" ] && [ "$LAYOUT" = current ]; then ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; fi
     stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
     long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
