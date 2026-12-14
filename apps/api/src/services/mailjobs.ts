@@ -27,7 +27,7 @@ export const MAIL_LIMITS = {
   downloadHours: 24,
   maxErrors: 100,
 };
-export const mailWorkDir = () => process.env.MAIL_WORK_DIR ?? join(tmpdir(), 'gsm-mail');
+export const mailWorkDir = () => process.env.MAIL_WORK_DIR ?? join(tmpdir(), 'navirack-mail');
 
 const sleep = (ms: number) => new Promise<void>((r) => (ms > 0 ? setTimeout(r, ms) : setImmediate(r)));
 const ZIP_OPTS = { compress: true, compressionLevel: 1 } as const;
@@ -168,7 +168,7 @@ async function runExport(jc: JobCtx, dir: string) {
 
   const session = await ctx.mailServer.openMailbox(mailbox.address);
   const manifest: { format: string; address: string; exported_at: string; folders: { folder: string; path: string; special_use: string | null; messages: number; bytes: number; mbox: string }[]; attachments?: { files: number; duplicates: number; bytes: number } } =
-    { format: 'gsm-mail-export/1', address: mailbox.address, exported_at: new Date().toISOString(), folders: [] };
+    { format: 'navirack-mail-export/1', address: mailbox.address, exported_at: new Date().toISOString(), folders: [] };
   const seenHashes = new Set<string>();
   const att = { files: 0, duplicates: 0, bytes: 0 };
   const usedNames = new Set<string>();

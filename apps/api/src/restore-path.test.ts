@@ -22,8 +22,8 @@ const admin = actor(), owner = actor(), other = actor();
 const drain = async () => { for (let i = 0; i < 40 && (await workOnce(ctx)) > 0; i++); };
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   for (const [n, e, who] of [['Kouadio', 'awa@kouadio.ci', owner], ['Bamba', 'moussa@bamba.ci', other]] as const) {
     const c = await admin.call('POST', '/api/clients', { name: n, plan_id: plan.id, owner: { name: n, email: e } });

@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HostAgent } from './agent-host.js';
 
-// End-to-end with the real Go agent binary (GSM_AGENT_BIN), a real Docker daemon and restic.
-const BIN = process.env.GSM_AGENT_BIN;
+// End-to-end with the real Go agent binary (NAVIRACK_AGENT_BIN), a real Docker daemon and restic.
+const BIN = process.env.NAVIRACK_AGENT_BIN;
 const run = BIN && existsSync(BIN) ? describe : describe.skip;
 const TOKEN = 'jeton-de-test-suffisamment-long-0123';
 
@@ -18,7 +18,7 @@ run('agent serveur réel (Go)', () => {
     try { execFileSync('docker', ['volume', 'rm', '-f', vol]); } catch { /* absent */ }
     execFileSync('docker', ['volume', 'create', vol]);
     const sock = join(dir, 'agent.sock');
-    proc = spawn(BIN!, [], { env: { ...process.env, AGENT_SOCKET: sock, AGENT_TOKEN: TOKEN, GSM_DATA: dir, AGENT_REPO_PASSWORD: 'depot-local-de-test' }, stdio: 'ignore' });
+    proc = spawn(BIN!, [], { env: { ...process.env, AGENT_SOCKET: sock, AGENT_TOKEN: TOKEN, NAVIRACK_DATA: dir, AGENT_REPO_PASSWORD: 'depot-local-de-test' }, stdio: 'ignore' });
     for (let i = 0; i < 50 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 100));
     agent = new HostAgent(sock, TOKEN);
   });

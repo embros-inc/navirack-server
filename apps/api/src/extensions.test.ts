@@ -30,10 +30,10 @@ function licenceText(over: Record<string, unknown> = {}, key = k1.privateKey, ki
 
 /** A minimal module written at test time: one route, one migration, a nav entry, a branding hook and a web bundle. */
 function fakeModule(edition = 'hosting') {
-  const dir = mkdtempSync(join(tmpdir(), 'gsm-ext-'));
+  const dir = mkdtempSync(join(tmpdir(), 'navirack-ext-'));
   mkdirSync(join(dir, 'dist/web'), { recursive: true });
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.2.3', type: 'module',
-    gsm: { apiVersion: 1, name: 'demo', title: 'Module démo', edition, entry: 'dist/index.js', web: 'dist/web/manifest.json' } }));
+    navirack: { apiVersion: 1, name: 'demo', title: 'Module démo', edition, entry: 'dist/index.js', web: 'dist/web/manifest.json' } }));
   writeFileSync(join(dir, 'dist/index.js'), `
 export default {
   meta: { name: 'demo', version: '1.2.3', apiVersion: 1 },
@@ -62,12 +62,12 @@ export default {
 
 const base = { orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 };
 async function start(ext: Parameters<typeof buildApp>[0] extends infer O ? O extends { extensions?: infer E } ? E : never : never, licence?: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'gsm-lic-'));
+  const dir = mkdtempSync(join(tmpdir(), 'navirack-lic-'));
   let licenceFile: string | null = null;
   if (licence) { licenceFile = join(dir, 'licence.json'); writeFileSync(licenceFile, licence); }
   const { app, ctx } = await buildApp({ ...base, cfg: { databaseUrl: 'pglite:memory' }, extensions: { licenceKeys: keys, licenceFile, ...ext } });
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  const r = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@gsm.test', password: 'admin-password-123' } });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  const r = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@navirack.test', password: 'admin-password-123' } });
   const cookie = String(r.headers['set-cookie']).split(';')[0];
   const call = async (method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) => {
     const x = await app.inject({ method, url, payload, headers: { cookie, ...headers } });
@@ -153,7 +153,7 @@ describe('chargeur de modules', () => {
     const t = await start({ dir: fakeModule() }, licenceText());
     expect(t.ctx.extensions!.module).toMatchObject({ present: true, loaded: true, name: 'demo', version: '1.2.3' });
     expect((await t.call('GET', '/api/demo/items')).body).toEqual([{ label: 'un' }]);
-    expect((await t.ctx.db.query(`SELECT value FROM gsm_meta WHERE key='ext:demo:schema_version'`)).rows[0].value).toBe('1');
+    expect((await t.ctx.db.query(`SELECT value FROM navirack_meta WHERE key='ext:demo:schema_version'`)).rows[0].value).toBe('1');
     expect((await t.call('POST', '/api/demo/items', { label: 'deux' })).body).toEqual({ ok: true, last: 'deux' });
     const ext = (await t.call('GET', '/api/extensions')).body;
     expect(ext.extensions).toHaveLength(1);
@@ -170,7 +170,7 @@ describe('chargeur de modules', () => {
     // Branding hook: interface, login page by host name, e-mail footer.
     expect((await t.call('GET', '/api/branding', undefined, { host: 'panel.demo.test' })).body.product_name).toBe('Demo Cloud');
     const { mailFooter } = await import('./services/branding.js');
-    expect(await mailFooter(t.ctx.db, 'admin@gsm.test')).toContain('Plateforme démo');
+    expect(await mailFooter(t.ctx.db, 'admin@navirack.test')).toContain('Plateforme démo');
     await t.close();
     // The hook is removed with the app that installed it.
     expect(await mailFooter({ query: async () => ({ rows: [] }) }, 'x@y.test')).toContain('Navirack');
@@ -211,16 +211,16 @@ describe('chargeur de modules', () => {
     t.ctx.extensions!.licence.invalidate();
     const st = (await t.call('GET', '/api/licence')).body;
     expect(st).toMatchObject({ state: 'grace', over_limit: true, servers_used: 2 });
-    expect((await t.ctx.db.query(`SELECT 1 FROM gsm_meta WHERE key='licence_over_limit_since'`)).rows).toHaveLength(1);
+    expect((await t.ctx.db.query(`SELECT 1 FROM navirack_meta WHERE key='licence_over_limit_since'`)).rows).toHaveLength(1);
     // Grace elapsed (first seen 15 days ago): restricted.
-    await t.ctx.db.query(`UPDATE gsm_meta SET value=$1 WHERE key='licence_over_limit_since'`, [new Date(Date.now() - 15 * DAY).toISOString()]);
+    await t.ctx.db.query(`UPDATE navirack_meta SET value=$1 WHERE key='licence_over_limit_since'`, [new Date(Date.now() - 15 * DAY).toISOString()]);
     t.ctx.extensions!.licence.invalidate();
     expect((await t.call('POST', '/api/demo/items', { label: 'quatre' })).status).toBe(403);
     // A disabled server is not billed: back within the limit, the counter is cleared.
     await t.ctx.db.query(`UPDATE servers SET status='disabled' WHERE name='Serveur 2'`);
     t.ctx.extensions!.licence.invalidate();
     expect((await t.call('GET', '/api/licence')).body.state).toBe('valid');
-    expect((await t.ctx.db.query(`SELECT 1 FROM gsm_meta WHERE key='licence_over_limit_since'`)).rows).toHaveLength(0);
+    expect((await t.ctx.db.query(`SELECT 1 FROM navirack_meta WHERE key='licence_over_limit_since'`)).rows).toHaveLength(0);
     await t.close();
   });
 });

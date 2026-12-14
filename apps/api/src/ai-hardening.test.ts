@@ -30,8 +30,8 @@ const newToken = async (write: boolean, name = `Jeton ${Math.random().toString(3
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', ...LIMITS }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body[0];
   const c = await call('POST', '/api/clients', { name: 'Kouassi', plan_id: plan.id, owner: { name: 'Yao', email: 'yao@kouassi.ci' } });
   cookie = '';

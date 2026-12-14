@@ -22,8 +22,8 @@ class RecordingAgent extends FakeAgent {
 }
 
 const spec = (over: Partial<DeploySpec> = {}): DeploySpec => ({
-  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'gsm/php:8.3.12-apache',
-  env: { DB_PASSWORD: 'secret-value', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-gsm.ini', content: 'memory_limit=256M\n' }],
+  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'navirack/php:8.3.12-apache',
+  env: { DB_PASSWORD: 'secret-value', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-navirack.ini', content: 'memory_limit=256M\n' }],
   domains: ['boutique.ci'], git: null, limits: { cpu: 1, memoryMb: 512 }, sleepAfterMin: null,
   middlewares: { labels: { 'traefik.http.middlewares.gsm-boutique-prod-https.redirectscheme.scheme': 'https' }, chain: ['gsm-boutique-prod-https'] },
   volumePath: '/var/www/html', ...over,
@@ -41,10 +41,10 @@ describe('native engine (unit, simulated agent)', () => {
     const h = await o.deploy(spec({ git: { repo: 'https://github.com/kone/boutique.git', ref: 'main' } }));
     expect(h.resourceRef).toBe('gsm-boutique-prod');
     expect(h.deploymentRef).toMatch(/^boutique-prod@j\d{10}-[0-9a-f]{6}$/);
-    expect(h.imageTag).toMatch(/^gsm-site\/boutique-prod:j/);
+    expect(h.imageTag).toMatch(/^navirack-site\/boutique-prod:j/);
     const [slug, sent] = agent.last('engineDeploy') as [string, EngineSpec];
     expect(slug).toBe('boutique-prod');
-    expect(sent).toMatchObject({ port: 8080, cpu: 1, memoryMb: 512, volumePath: '/var/www/html', healthPath: '/', runtimeTag: 'gsm/php:8.3.12-apache',
+    expect(sent).toMatchObject({ port: 8080, cpu: 1, memoryMb: 512, volumePath: '/var/www/html', healthPath: '/', runtimeTag: 'navirack/php:8.3.12-apache',
       domains: ['boutique.ci'], git: { repo: 'https://github.com/kone/boutique.git', ref: 'main' }, sleepAfterMin: 0 });
     expect(sent.middlewares.chain).toEqual(['gsm-boutique-prod-https']);
     expect(sent.env.DB_PASSWORD).toBe('secret-value'); // goes to the agent's 0600 env file, never a command line
@@ -81,7 +81,7 @@ describe('native engine (unit, simulated agent)', () => {
     expect(agent.last('engineRollback')).toEqual(['boutique-prod', h.imageTag]);
     expect(rb.imageTag).toBe(h.imageTag);
     expect((await untilDone(o, rb.deploymentRef)).status).toBe('succeeded');
-    await expect(o.rollback(h.resourceRef, 'gsm/php:8.3.12-apache')).rejects.toThrow('native engine');
+    await expect(o.rollback(h.resourceRef, 'navirack/php:8.3.12-apache')).rejects.toThrow('native engine');
     await o.remove(h.resourceRef);
     expect(await o.status(h.resourceRef)).toBe('unknown');
   });
@@ -133,8 +133,8 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
 
   beforeAll(async () => {
     ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', orchestrator: 'native' }, agent, mailer: new LogMailer(), pollMs: 0 }));
-    await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-    await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+    await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+    await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
     const plan = (await call('GET', '/api/plans')).body[0];
     const c = await call('POST', '/api/clients', { name: 'Imprimerie Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
     const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Catalogue', runtime_pack: 'php', mode: 'files' });
@@ -151,7 +151,7 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect(env).toEqual({ orchestrator_ref: `gsm-${envSlug}`, status: 'running' });
     const dep = (await ctx.db.query(`SELECT status, image_tag, orchestrator_ref FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [envId])).rows[0];
     expect(dep.status).toBe('succeeded');
-    expect(dep.image_tag).toMatch(new RegExp(`^gsm-site/${envSlug}:j`));
+    expect(dep.image_tag).toMatch(new RegExp(`^navirack-site/${envSlug}:j`));
     expect(dep.orchestrator_ref).toMatch(new RegExp(`^${envSlug}@j`));
     const sent = (agent.last('engineDeploy') as [string, EngineSpec])[1];
     expect(sent).toMatchObject({ port: 8080, volumePath: '/var/www/html' });
@@ -216,13 +216,13 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     // Without the disclaimer: refused.
     expect((await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow' })).status).toBe(422);
     const ok = await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow', accept_waiver: true });
-    expect(ok.body).toMatchObject({ mode: 'allow', blocked: false, live: true, deploymentId: null, waiver: { email: 'admin@gsm.test' } });
+    expect(ok.body).toMatchObject({ mode: 'allow', blocked: false, live: true, deploymentId: null, waiver: { email: 'admin@navirack.test' } });
     expect(last().blockSensitive).toBe(false);
     const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='environment.sensitive_files_allowed' ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(log.details.waiver_text).toMatch(/dégage/);
     // The general web-rules form cannot change it (nor the stored disclaimer).
     await call('PUT', `/api/environments/${envId}/web-rules`, { rules: { force_https: true, sensitive_files: 'block' } });
-    expect((await call('GET', `/api/environments/${envId}/sensitive-files`)).body).toMatchObject({ mode: 'allow', waiver: { email: 'admin@gsm.test' } });
+    expect((await call('GET', `/api/environments/${envId}/sensitive-files`)).body).toMatchObject({ mode: 'allow', waiver: { email: 'admin@navirack.test' } });
     // Back to the server setting; the server setting off: not blocked, re-applied live on every site.
     await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'inherit' });
     expect(last().blockSensitive).toBe(true);
@@ -238,7 +238,7 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect((await call('GET', '/api/settings/sensitive-files')).body).toEqual({ block: true, sites_allowing: 0 });
   });
 
-  it('isolation: only native resources recorded by GSM are touched', async () => {
+  it('isolation: only native resources recorded by Navirack are touched', async () => {
     await expect(ctx.orch.stop('coolify-proxy')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop('gsm-site-inconnu')).rejects.toThrow('Isolement');
     await expect(ctx.orch.remove('gsmdb-redis-autre')).rejects.toThrow('Isolement');

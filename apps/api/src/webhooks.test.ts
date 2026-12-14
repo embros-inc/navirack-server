@@ -32,8 +32,8 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   url = `http://127.0.0.1:${(server.address() as any).port}/hook`;
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
   clientId = c.body.client.id;
@@ -58,8 +58,8 @@ describe('webhooks sortants', () => {
     d = (await ctx.db.query(`SELECT status FROM webhook_deliveries`)).rows;
     expect(d[0].status).toBe('sent');
     const last = received.at(-1)!;
-    expect(last.headers['x-gsm-event']).toBe('site.created');
-    expect(last.headers['x-gsm-signature']).toBe('sha256=' + createHmac('sha256', w.body.secret).update(last.body).digest('hex'));
+    expect(last.headers['x-navirack-event']).toBe('site.created');
+    expect(last.headers['x-navirack-signature']).toBe('sha256=' + createHmac('sha256', w.body.secret).update(last.body).digest('hex'));
     expect(JSON.parse(last.body)).toMatchObject({ event: 'site.created', client_id: clientId, details: { name: 'Vitrine' } });
     expect(last.body).not.toContain('"ip"');
   });

@@ -135,7 +135,7 @@ export const envSelector = (slug: string) => `${L_MANAGED}=true,${L_ENV}=${envKe
 
 // ---------------------------------------------------------------------------------------------
 // Runtime user of the image: the kubelet can only enforce runAsNonRoot with a numeric user, so the
-// user names of the GSM packs are mapped to their uid. [P-1] uids of the base images to confirm.
+// user names of the Navirack packs are mapped to their uid. [P-1] uids of the base images to confirm.
 export const PACK_UIDS: Record<string, number> = { node: 1000, app: 10001, 'www-data': 33, nobody: 65534 };
 /** Root capabilities kept for images that start as root and drop to their own user (nginx, databases). */
 export const ROOT_CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'];
@@ -245,7 +245,7 @@ export function pvcManifest(slug: string, ns: string, c: K8sConfig) {
  * Seeds an empty volume with what the image holds at the persistent path (Docker named volumes do it by
  * themselves, Kubernetes volumes do not): PHP and static packs serve their files from the volume. [P-1]
  */
-const SEED_SCRIPT = 'if [ -z "$(ls -A /gsm-seed 2>/dev/null | grep -v \'^lost+found$\')" ] && [ -d "$GSM_VOLUME_PATH" ]; then cp -a "$GSM_VOLUME_PATH"/. /gsm-seed/ 2>/dev/null || cp -R "$GSM_VOLUME_PATH"/. /gsm-seed/; fi; exit 0';
+const SEED_SCRIPT = 'if [ -z "$(ls -A /gsm-seed 2>/dev/null | grep -v \'^lost+found$\')" ] && [ -d "$NAVIRACK_VOLUME_PATH" ]; then cp -a "$NAVIRACK_VOLUME_PATH"/. /gsm-seed/ 2>/dev/null || cp -R "$NAVIRACK_VOLUME_PATH"/. /gsm-seed/; fi; exit 0';
 
 export function deploymentManifest(s: SiteSpec, c: K8sConfig) {
   const name = siteName(s.slug);
@@ -285,7 +285,7 @@ export function deploymentManifest(s: SiteSpec, c: K8sConfig) {
           ...(c.volumeAccessMode === 'ReadWriteOnce' ? { affinity: { podAffinity: { requiredDuringSchedulingIgnoredDuringExecution: [{ labelSelector: { matchLabels: selector }, topologyKey: 'kubernetes.io/hostname' }] } } } : {}),
           terminationGracePeriodSeconds: 30,
           initContainers: [{
-            name: 'seed', image: s.image, command: ['sh', '-c', SEED_SCRIPT], env: [{ name: 'GSM_VOLUME_PATH', value: s.volumePath }],
+            name: 'seed', image: s.image, command: ['sh', '-c', SEED_SCRIPT], env: [{ name: 'NAVIRACK_VOLUME_PATH', value: s.volumePath }],
             securityContext: csc, resources: { limits: { cpu: '500m', memory: '128Mi' }, requests: { cpu: '10m', memory: '16Mi' } },
             volumeMounts: [{ name: 'data', mountPath: '/gsm-seed' }],
           }],
@@ -364,7 +364,7 @@ export function dbNetworkPolicy(slug: string, ns: string) {
 
 // Same start script as the native engine: the password goes to a private file, never on a command line.
 export const REDIS_SCRIPT = `umask 077; s=valkey-server; command -v valkey-server >/dev/null 2>&1 || s=redis-server; ` +
-  `u=valkey; id valkey >/dev/null 2>&1 || u=redis; printf 'requirepass "%s"\\nappendonly yes\\nmaxmemory %s\\nmaxmemory-policy allkeys-lru\\n' "$REDIS_PASSWORD" "$GSM_MAXMEMORY" > /tmp/gsm.conf; ` +
+  `u=valkey; id valkey >/dev/null 2>&1 || u=redis; printf 'requirepass "%s"\\nappendonly yes\\nmaxmemory %s\\nmaxmemory-policy allkeys-lru\\n' "$REDIS_PASSWORD" "$NAVIRACK_MAXMEMORY" > /tmp/gsm.conf; ` +
   `chown "$u" /tmp/gsm.conf; unset REDIS_PASSWORD; exec docker-entrypoint.sh "$s" /tmp/gsm.conf`;
 
 export function dbManifests(slug: string, ns: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number, c: K8sConfig) {
@@ -376,7 +376,7 @@ export function dbManifests(slug: string, ns: string, kind: 'redis' | 'postgresq
   const secret = { apiVersion: 'v1', kind: 'Secret', type: 'Opaque', metadata: { name: `${name}-auth`, namespace: ns, labels, annotations: { [A_SLUG]: slug } }, stringData: { password } };
   const pw = { valueFrom: { secretKeyRef: { name: `${name}-auth`, key: 'password' } } };
   const container = kind === 'redis'
-    ? { name: 'db', image: c.redisImage, command: ['sh', '-c', REDIS_SCRIPT], env: [{ name: 'REDIS_PASSWORD', ...pw }, { name: 'GSM_MAXMEMORY', value: `${Math.max(16, Math.floor(memoryMb * 0.8))}mb` }] }
+    ? { name: 'db', image: c.redisImage, command: ['sh', '-c', REDIS_SCRIPT], env: [{ name: 'REDIS_PASSWORD', ...pw }, { name: 'NAVIRACK_MAXMEMORY', value: `${Math.max(16, Math.floor(memoryMb * 0.8))}mb` }] }
     : { name: 'db', image: c.postgresImage, env: [{ name: 'POSTGRES_USER', value: 'app' }, { name: 'POSTGRES_DB', value: 'app' }, { name: 'POSTGRES_PASSWORD', ...pw }, { name: 'PGDATA', value: `${mount}/pgdata` }] };
   const statefulSet = {
     apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: { name, namespace: ns, labels, annotations: { [A_SLUG]: slug } },
@@ -413,25 +413,25 @@ export function dbManifests(slug: string, ns: string, kind: 'redis' | 'postgresq
 // Builds
 
 /** Same rule as the native engine (agent/engine.go contextPath): relative paths go into the context as they are,
- *  absolute paths under gsm/files/ and are copied to that path in the image. */
+ *  absolute paths under navirack/files/ and are copied to that path in the image. */
 export function contextPath(p: string): string {
   if (!p || p.length > 300 || /[\n\r\0 \t\\"'`$]/.test(p)) throw new Error(t('invalid file path: {p}', { p }));
   const clean = posix.normalize(p);
-  if (p.startsWith('/')) { if (clean === '/') throw new Error(t('invalid file path: {p}', { p })); return `gsm/files${clean}`; }
-  if (clean === '.' || clean.startsWith('..') || clean === 'Dockerfile.gsm') throw new Error(t('invalid file path: {p}', { p }));
+  if (p.startsWith('/')) { if (clean === '/') throw new Error(t('invalid file path: {p}', { p })); return `navirack/files${clean}`; }
+  if (clean === '.' || clean.startsWith('..') || clean === 'Dockerfile.navirack') throw new Error(t('invalid file path: {p}', { p }));
   return clean.replace(/\/+$/, '');
 }
 
 export function buildDockerfile(dockerfile: string, files: { path: string }[]): string {
   const copies = files.filter((f) => f.path.startsWith('/')).map((f) => `COPY ${contextPath(f.path)} ${posix.normalize(f.path)}`);
-  return copies.length ? `${dockerfile.replace(/\n+$/, '')}\n# Files generated by GSM (per-environment configuration)\n${copies.join('\n')}\n` : dockerfile;
+  return copies.length ? `${dockerfile.replace(/\n+$/, '')}\n# Files generated by Navirack (per-environment configuration)\n${copies.join('\n')}\n` : dockerfile;
 }
 
 const GIT_REPO_RE = /^https:\/\/[^\s'"`$\\]+$/;
 const GIT_REF_RE = /^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$/;
 
 const GIT_SCRIPT = 'set -eu; cd /workspace; git init -q; ' +
-  'git -c protocol.file.allow=never -c credential.helper= fetch -q --depth 1 -- "$GSM_GIT_URL" "$GSM_GIT_REF"; unset GSM_GIT_URL; ' +
+  'git -c protocol.file.allow=never -c credential.helper= fetch -q --depth 1 -- "$NAVIRACK_GIT_URL" "$NAVIRACK_GIT_REF"; unset NAVIRACK_GIT_URL; ' +
   'git checkout -q FETCH_HEAD; git log -1 --format=\'%H%n%s\' > /dev/termination-log; rm -rf .git';
 const CONTEXT_SCRIPT = 'set -eu; cp -RL /gsm-ctx/. /workspace/; rm -rf /workspace/..?*';
 
@@ -456,10 +456,10 @@ export function buildManifests(b: BuildSpec, c: K8sConfig) {
     if (!GIT_REPO_RE.test(b.git.repo)) throw new Error(t('invalid Git repository: only https:// addresses are supported by the Kubernetes engine'));
     if (!GIT_REF_RE.test(b.git.ref)) throw new Error(t('invalid Git reference: {ref}', { ref: b.git.ref }));
   }
-  const items = [{ key: 'Dockerfile.gsm', path: 'Dockerfile.gsm' }, ...b.files.map((f, i) => ({ key: `f${i}`, path: contextPath(f.path) }))];
+  const items = [{ key: 'Dockerfile.navirack', path: 'Dockerfile.navirack' }, ...b.files.map((f, i) => ({ key: `f${i}`, path: contextPath(f.path) }))];
   const configMap = {
     apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: `${name}-ctx`, namespace: ns, labels, annotations },
-    data: { 'Dockerfile.gsm': buildDockerfile(b.dockerfile, b.files), ...Object.fromEntries(b.files.map((f, i) => [`f${i}`, f.content])), 'gsm-plan.json': JSON.stringify(b.plan) },
+    data: { 'Dockerfile.navirack': buildDockerfile(b.dockerfile, b.files), ...Object.fromEntries(b.files.map((f, i) => [`f${i}`, f.content])), 'navirack-plan.json': JSON.stringify(b.plan) },
   };
   const gitSecret = b.git ? { apiVersion: 'v1', kind: 'Secret', type: 'Opaque', metadata: { name: `${name}-git`, namespace: ns, labels }, stringData: { url: b.git.repo } } : null;
   const small = { allowPrivilegeEscalation: false, privileged: false, capabilities: { drop: ['ALL'] }, runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } };
@@ -467,8 +467,8 @@ export function buildManifests(b: BuildSpec, c: K8sConfig) {
   const initContainers: any[] = [];
   if (b.git) initContainers.push({
     name: 'git', image: c.gitImage, command: ['sh', '-c', GIT_SCRIPT], securityContext: small, resources: initRes,
-    env: [{ name: 'HOME', value: '/tmp' }, { name: 'GIT_TERMINAL_PROMPT', value: '0' }, { name: 'GSM_GIT_REF', value: b.git.ref },
-      { name: 'GSM_GIT_URL', valueFrom: { secretKeyRef: { name: `${name}-git`, key: 'url' } } }],
+    env: [{ name: 'HOME', value: '/tmp' }, { name: 'GIT_TERMINAL_PROMPT', value: '0' }, { name: 'NAVIRACK_GIT_REF', value: b.git.ref },
+      { name: 'NAVIRACK_GIT_URL', valueFrom: { secretKeyRef: { name: `${name}-git`, key: 'url' } } }],
     volumeMounts: [{ name: 'workspace', mountPath: '/workspace' }, { name: 'tmp', mountPath: '/tmp' }],
   });
   initContainers.push({
@@ -495,7 +495,7 @@ export function buildManifests(b: BuildSpec, c: K8sConfig) {
           containers: [{
             name: 'buildkit', image: c.buildkitImage,
             command: ['buildctl-daemonless.sh'],
-            args: ['build', '--frontend', 'dockerfile.v0', '--local', 'context=/workspace', '--local', 'dockerfile=/workspace', '--opt', 'filename=Dockerfile.gsm',
+            args: ['build', '--frontend', 'dockerfile.v0', '--local', 'context=/workspace', '--local', 'dockerfile=/workspace', '--opt', 'filename=Dockerfile.navirack',
               '--progress', 'plain', '--output', `type=image,name=${b.image},push=true`],
             env: [{ name: 'BUILDKITD_FLAGS', value: '--oci-worker-no-process-sandbox' }, { name: 'DOCKER_CONFIG', value: '/home/user/.docker' }],
             // BuildKit rootless needs unconfined seccomp and AppArmor profiles (user namespaces); it still runs as uid 1000

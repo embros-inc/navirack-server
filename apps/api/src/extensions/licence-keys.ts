@@ -3,7 +3,7 @@
  *
  * Only PUBLIC keys belong here. The matching private keys are generated and kept offline by the publisher
  * (see the module's tools/navirack-licence.mjs and README: "Where to keep the private key"); they are never stored in a
- * repository, an image or a server running GSM. Rotating: add the new key id here, sign new licences with it,
+ * repository, an image or a server running Navirack. Rotating: add the new key id here, sign new licences with it,
  * remove the old id once every licence signed with it has expired.
  *
  * Tests never use these keys: they generate a throwaway key pair and pass it to buildApp({ licenceKeys }).

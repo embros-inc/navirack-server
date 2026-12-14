@@ -1,17 +1,17 @@
-# Added by install.sh / gsm only when Coolify's proxy serves this server and the webmail is installed: the webmail
+# Added by install.sh / navirack only when Coolify's proxy serves this server and the webmail is installed: the webmail
 # joins Coolify's proxy network and is published on webmail.<MAIL_HOSTNAME> by Coolify's Traefik.
 # [P-1] Entrypoint ("https") and certificate resolver ("letsencrypt") names to check against Coolify's proxy configuration.
 services:
   webmail:
-    networks: [gsm, coolify]
+    networks: [navirack, coolify]
     labels:
       - traefik.enable=true
       - traefik.docker.network=coolify
-      - traefik.http.routers.gsm-webmail.rule=Host(`webmail.${MAIL_HOSTNAME}`)
-      - traefik.http.routers.gsm-webmail.entrypoints=https
-      - traefik.http.routers.gsm-webmail.tls=true
-      - traefik.http.routers.gsm-webmail.tls.certresolver=letsencrypt
-      - traefik.http.services.gsm-webmail.loadbalancer.server.port=8888
+      - traefik.http.routers.navirack-webmail.rule=Host(`webmail.${MAIL_HOSTNAME}`)
+      - traefik.http.routers.navirack-webmail.entrypoints=https
+      - traefik.http.routers.navirack-webmail.tls=true
+      - traefik.http.routers.navirack-webmail.tls.certresolver=letsencrypt
+      - traefik.http.services.navirack-webmail.loadbalancer.server.port=8888
 
 networks:
   coolify:

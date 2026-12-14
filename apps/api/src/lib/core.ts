@@ -8,7 +8,7 @@ import { appendAiJournal, isAiAction } from './ai-journal.js';
 export interface Config {
   databaseUrl: string;
   appKey: Buffer;            // 32 bytes, encrypts secrets at rest
-  /** native: Docker driven by the GSM agent (install default); kubernetes: a cluster (K8S_* settings);
+  /** native: Docker driven by the Navirack agent (install default); kubernetes: a cluster (K8S_* settings);
    *  coolify: optional connector; fake: simulation. */
   orchestrator: 'fake' | 'coolify' | 'native' | 'kubernetes';
   coolifyUrl?: string;
@@ -25,9 +25,9 @@ export interface Config {
   authEmailCode: boolean;
   /** AUTH_PASSWORD=on|off: sign-in with a password (default on); off refuses password login. */
   authPassword: boolean;
-  /** cloud: GSM operates the hosting itself (compliance always on); self-hosted: the server owner decides. */
+  /** cloud: Navirack operates the hosting itself (compliance always on); self-hosted: the server owner decides. */
   edition: 'self-hosted' | 'cloud';
-  /** GSM_WAF=on once "navirack waf-setup" has installed the shared firewall middleware in the proxy. */
+  /** NAVIRACK_WAF=on once "navirack waf-setup" has installed the shared firewall middleware in the proxy. */
   wafAvailable: boolean;
   anthropicApiKey?: string;  // optional: enables the "Explain this error" assistant
   aiModel: string;
@@ -64,7 +64,7 @@ export function loadConfig(env = process.env): Config {
   if (env.NODE_ENV === 'production' && env.ORCHESTRATOR === 'kubernetes' && !env.K8S_REGISTRY) throw new Error('K8S_REGISTRY is required when ORCHESTRATOR=kubernetes');
   const key = env.APP_KEY ?? 'dev-only-insecure-key-change-me!!';
   return {
-    databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/gsm',
+    databaseUrl: env.DATABASE_URL ?? 'pglite:./.data/navirack',
     appKey: createHash('sha256').update(key).digest(),
     orchestrator: (env.ORCHESTRATOR as Config['orchestrator']) ?? 'fake',
     coolifyUrl: env.COOLIFY_URL,
@@ -76,15 +76,15 @@ export function loadConfig(env = process.env): Config {
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
     sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
-    edition: env.GSM_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
-    wafAvailable: env.GSM_WAF === 'on',
+    edition: env.NAVIRACK_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
+    wafAvailable: env.NAVIRACK_WAF === 'on',
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     authEmailCode: onOff(env.AUTH_EMAIL_CODE, true),
     authPassword: onOff(env.AUTH_PASSWORD, true),
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     aiModel: env.AI_MODEL ?? 'claude-sonnet-5-5',
     aiAccess: onOff(env.AI_ACCESS, true),
-    aiOAuth: onOff(env.AI_OAUTH, env.GSM_EDITION === 'cloud'),
+    aiOAuth: onOff(env.AI_OAUTH, env.NAVIRACK_EDITION === 'cloud'),
     tokenReadsPerMinute: Number(env.TOKEN_READS_PER_MINUTE ?? 120),
     tokenWritesPerHour: Number(env.TOKEN_WRITES_PER_HOUR ?? 60),
     tokenFailuresMax: Number(env.TOKEN_FAILURES_MAX ?? 20),

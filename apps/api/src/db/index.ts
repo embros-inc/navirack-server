@@ -46,7 +46,7 @@ export async function openDb(url: string): Promise<Db> {
     };
   }
   // Small pool, idle connections closed after 10 s: each PostgreSQL connection is a process with its own memory.
-  const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DB_POOL_MAX ?? 4), idleTimeoutMillis: 10_000, application_name: 'gsm' } as pg.PoolConfig);
+  const pool = new pg.Pool({ connectionString: url, max: Number(process.env.DB_POOL_MAX ?? 4), idleTimeoutMillis: 10_000, application_name: 'navirack' } as pg.PoolConfig);
   return {
     query: (sql, params) => pool.query(sql, params as any[]) as any,
     async tx(fn) {
@@ -71,18 +71,22 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 32;
-export const APP_VERSION = process.env.GSM_VERSION ?? '0.2.0';
+export const SCHEMA_VERSION = 33;
+export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '0.2.0';
 
 export class DowngradeError extends Error {}
 
 export async function migrate(db: Db): Promise<{ from: number | null; to: number }> {
-  await db.query(`CREATE TABLE IF NOT EXISTS gsm_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
-  const row = (await db.query(`SELECT value FROM gsm_meta WHERE key='schema_version'`)).rows[0];
+  // v33: the metadata table had the product's former name (gsm_meta) before the rename to Navirack.
+  if ((await db.query(`SELECT to_regclass('public.gsm_meta') IS NOT NULL AND to_regclass('public.navirack_meta') IS NULL AS t`)).rows[0].t) {
+    await db.query(`ALTER TABLE gsm_meta RENAME TO navirack_meta`);
+  }
+  await db.query(`CREATE TABLE IF NOT EXISTS navirack_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  const row = (await db.query(`SELECT value FROM navirack_meta WHERE key='schema_version'`)).rows[0];
   const hasData = (await db.query(`SELECT to_regclass('public.users') IS NOT NULL AS t`)).rows[0].t;
   // Databases created before versioning existed are schema 3.
   const from = row ? Number(row.value) : hasData ? 3 : null;
-  if (from !== null && from > SCHEMA_VERSION && process.env.GSM_ALLOW_DOWNGRADE !== '1') {
+  if (from !== null && from > SCHEMA_VERSION && process.env.NAVIRACK_ALLOW_DOWNGRADE !== '1') {
     throw new DowngradeError(t('The data was created by a newer version (schema {from}) than this one (schema {SCHEMA_VERSION}).', { from, SCHEMA_VERSION })
       + t('Install a version at least as recent, or restore a compatible backup.'));
   }
@@ -100,8 +104,8 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   }
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
-    await db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
   }
-  await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('installed_at', now()::text) ON CONFLICT DO NOTHING`);
+  await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('installed_at', now()::text) ON CONFLICT DO NOTHING`);
   return { from, to };
 }

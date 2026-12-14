@@ -42,7 +42,7 @@ export async function beforeHook(ctx: Ctx, hook: Hook, payload: Record<string, u
     let failure: string | null = null;
     try {
       const r = await fetcher(`${m.base_url.replace(/\/$/, '')}/hooks/before`, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(HOOK_TIMEOUT_MS),
-        headers: { 'content-type': 'application/json', 'x-gsm-hook': hook, 'x-gsm-signature': sign(decryptSecret(ctx.cfg.appKey, m.secret_enc), body) } });
+        headers: { 'content-type': 'application/json', 'x-navirack-hook': hook, 'x-navirack-signature': sign(decryptSecret(ctx.cfg.appKey, m.secret_enc), body) } });
       if (r.status !== 200) failure = `HTTP ${r.status}`;
       else verdict = await r.json() as typeof verdict;
       if (verdict && typeof verdict.allow !== 'boolean') { failure = t('answer without an “allow” field'); verdict = null; }

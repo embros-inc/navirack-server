@@ -64,7 +64,7 @@ func (a *Agent) dumpToFile(dbName, file string) error {
 
 // dumpDatabase returns a gzip SQL dump.
 func (a *Agent) dumpDatabase(dbName string) ([]byte, error) {
-	tmp, err := os.CreateTemp("", "gsm-dump-*.sql")
+	tmp, err := os.CreateTemp("", "navirack-dump-*.sql")
 	if err != nil {
 		return nil, err
 	}

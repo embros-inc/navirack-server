@@ -1,13 +1,14 @@
 /**
- * Stable interface between the GSM core and an in-process extension module (API version 1).
+ * Stable interface between the Navirack core and an in-process extension module (API version 1).
  *
- * A module is a directory (GSM_PRO_DIR, default /opt/gsm-pro) holding a package.json with a "gsm" field:
- *   { "name": "@gsm/pro", "version": "1.2.0", "type": "module",
- *     "gsm": { "apiVersion": 1, "name": "hosting", "title": "Hosting providers", "edition": "hosting",
+ * A module is a directory (NAVIRACK_PRO_DIR, default /opt/navirack-pro) holding a package.json with a "navirack" field
+ * ("gsm" in modules built before the rename to Navirack):
+ *   { "name": "@navirack/pro", "version": "1.2.0", "type": "module",
+ *     "navirack": { "apiVersion": 1, "name": "hosting", "title": "Hosting providers", "edition": "hosting",
  *              "entry": "dist/server/index.js", "web": "dist/web/manifest.json" } }
  * The core imports `entry` (ESM, self-contained: it must not import the core's files or packages) only when a
  * licence of the same edition, signed with a key embedded in the core, is installed. Its default export is a
- * GsmExtension. Everything the module needs from the core comes through ExtensionHost: the core's file layout
+ * NavirackExtension. Everything the module needs from the core comes through ExtensionHost: the core's file layout
  * may change, this interface only changes with a new apiVersion.
  *
  * Web bundle: `web` points to a manifest { "entry": "index-<hash>.js", "styles": ["index-<hash>.css"] } in the same
@@ -98,12 +99,12 @@ export interface ExtensionHost {
     branding(resolver: BrandingResolver): void;
     onClose(fn: () => void | Promise<void>): void;
   };
-  /** Settings of the module, namespaced in gsm_meta as ext:<name>:<key> (JSON values). */
+  /** Settings of the module, namespaced in navirack_meta as ext:<name>:<key> (JSON values). */
   settings: { get<T = unknown>(key: string): Promise<T | null>; set(key: string, value: unknown): Promise<void> };
   log: { info(msg: string): void; warn(msg: string): void };
 }
 
-export interface GsmExtension {
+export interface NavirackExtension {
   meta: { name: string; version: string; apiVersion: number };
   migrations?: ExtensionMigration[];
   register(host: ExtensionHost): void | Promise<void>;

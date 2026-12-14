@@ -31,8 +31,8 @@ let clientId: number, domainId: number, ama: any, compta: any;
 beforeAll(async () => {
   process.env.MAIL_HOSTNAME = 'mail.hebergeur.test';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0, mailServer: ms, mailResolver }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel');
   await admin.call('PUT', `/api/plans/${plan.id}`, { ...plan, cpu_limit: Number(plan.cpu_limit), mailboxes_max: 3, mailbox_quota_mb: 1024 });
   const c = await admin.call('POST', '/api/clients', { name: 'Cabinet Diallo', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@cabinet.test' } });
@@ -64,13 +64,13 @@ describe('domaines de messagerie', () => {
     let d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect(d.records.find((r: any) => r.type === 'MX').value).toBe('10 mail.hebergeur.test');
     expect(Object.values(d.dns).filter((x: any) => x?.ok === true)).toHaveLength(0);
-    const dkim = d.records.find((r: any) => r.name === 'gsm._domainkey').value;
+    const dkim = d.records.find((r: any) => r.name === 'navirack._domainkey').value;
     dns['cabinet-diallo.ci'] = [['v=spf1 include:_spf.google.com ~all']];
     d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect(d.records.find((r: any) => r.purpose.startsWith('SPF')).value).toBe('v=spf1 include:_spf.google.com mx ~all');
     mx['cabinet-diallo.ci'] = [{ exchange: 'mail.hebergeur.test.', priority: 10 }];
     dns['cabinet-diallo.ci'] = [['v=spf1 include:_spf.google.com mx ~all']];
-    dns['gsm._domainkey.cabinet-diallo.ci'] = [[dkim.slice(0, 200), dkim.slice(200)]];
+    dns['navirack._domainkey.cabinet-diallo.ci'] = [[dkim.slice(0, 200), dkim.slice(200)]];
     dns['_dmarc.cabinet-diallo.ci'] = [['v=DMARC1; p=quarantine']];
     d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect([d.dns.mx.ok, d.dns.spf.ok, d.dns.dkim.ok, d.dns.dmarc.ok]).toEqual([true, true, true, true]);
@@ -92,7 +92,7 @@ describe('mailboxes, aliases, lists', () => {
   });
 
   it('exposes exactly the expected schema to the mail server, verifiable password', async () => {
-    const acc = (await ctx.db.query(`SELECT * FROM gsm_mail_accounts WHERE name='ama@cabinet-diallo.ci'`)).rows[0];
+    const acc = (await ctx.db.query(`SELECT * FROM navirack_mail_accounts WHERE name='ama@cabinet-diallo.ci'`)).rows[0];
     expect(acc).toMatchObject({ name: 'ama@cabinet-diallo.ci', description: 'ama', type: 'individual', active: true });
     expect(acc.secret.startsWith('$argon2')).toBe(true);
     expect(await verify(acc.secret, 'mot-de-passe-ama-42')).toBe(true);
@@ -102,17 +102,17 @@ describe('mailboxes, aliases, lists', () => {
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'contact', mailbox_ids: [ama.id] })).status).toBe(200);
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'equipe', mailbox_ids: [ama.id, compta.id] })).status).toBe(200);
     expect((await owner.call('POST', `/api/mail/domains/${domainId}/aliases`, { local: 'ama', mailbox_ids: [compta.id] })).status).toBe(409);
-    expect((await ctx.db.query(`SELECT * FROM gsm_mail_emails`)).rows).toEqual([{ name: 'ama@cabinet-diallo.ci', address: 'contact@cabinet-diallo.ci' }]);
-    expect((await ctx.db.query(`SELECT name FROM gsm_mail_group_members WHERE member_of='equipe@cabinet-diallo.ci' ORDER BY name`)).rows.map((r: any) => r.name))
+    expect((await ctx.db.query(`SELECT * FROM navirack_mail_emails`)).rows).toEqual([{ name: 'ama@cabinet-diallo.ci', address: 'contact@cabinet-diallo.ci' }]);
+    expect((await ctx.db.query(`SELECT name FROM navirack_mail_group_members WHERE member_of='equipe@cabinet-diallo.ci' ORDER BY name`)).rows.map((r: any) => r.name))
       .toEqual(['ama@cabinet-diallo.ci', 'compta@cabinet-diallo.ci']);
-    expect((await ctx.db.query(`SELECT type FROM gsm_mail_accounts WHERE name='equipe@cabinet-diallo.ci'`)).rows[0].type).toBe('group');
+    expect((await ctx.db.query(`SELECT type FROM navirack_mail_accounts WHERE name='equipe@cabinet-diallo.ci'`)).rows[0].type).toBe('group');
   });
 
   it('disabling a mailbox disables it for the server; change password and quota', async () => {
     await owner.call('PATCH', `/api/mailboxes/${compta.id}`, { active: false });
-    expect((await ctx.db.query(`SELECT active FROM gsm_mail_accounts WHERE name='compta@cabinet-diallo.ci'`)).rows[0].active).toBe(false);
+    expect((await ctx.db.query(`SELECT active FROM navirack_mail_accounts WHERE name='compta@cabinet-diallo.ci'`)).rows[0].active).toBe(false);
     await owner.call('PATCH', `/api/mailboxes/${compta.id}`, { active: true, password: 'nouveau-secret-compta-1', quota_mb: 1024 });
-    const s = (await ctx.db.query(`SELECT secret FROM gsm_mail_accounts WHERE name='compta@cabinet-diallo.ci'`)).rows[0].secret;
+    const s = (await ctx.db.query(`SELECT secret FROM navirack_mail_accounts WHERE name='compta@cabinet-diallo.ci'`)).rows[0].secret;
     expect(await verify(s, 'nouveau-secret-compta-1')).toBe(true);
     expect(ms.quotas.get('compta@cabinet-diallo.ci')).toBe(1024);
   });
@@ -133,7 +133,7 @@ describe('mailboxes, aliases, lists', () => {
     const r = await owner.call('DELETE', `/api/mail/domains/${domainId}`, { confirm: 'cabinet-diallo.ci' });
     expect(r.body.deletedMailboxes).toBe(2);
     expect(ms.domains.has('cabinet-diallo.ci')).toBe(false);
-    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM gsm_mail_accounts`)).rows[0].n).toBe(0);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM navirack_mail_accounts`)).rows[0].n).toBe(0);
     const audit = (await admin.call('GET', '/api/audit')).body.map((e: any) => e.action);
     expect(audit).toEqual(expect.arrayContaining(['mail.domain_added', 'mail.mailbox_created', 'mail.alias_created', 'mail.mailbox_deleted', 'mail.domain_removed']));
   });

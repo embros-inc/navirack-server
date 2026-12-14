@@ -43,8 +43,8 @@ function streamingAgent(features: string[]) {
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@gsm.test', password: 'admin-password-123' } });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@navirack.test', password: 'admin-password-123' } });
   const cookie = String(login.headers['set-cookie']).split(';')[0];
   const r = await app.inject({ method: 'POST', url: '/api/servers', payload: { name: 'VPS 2', orchestrator_ref: 'fake-2' }, headers: { cookie } });
   token = r.json().join.token; serverId = r.json().server.id;
@@ -92,7 +92,7 @@ describe('streamed transfers', () => {
     await expect(ctx.hub.openStream(serverId, 'VPS 2', 'fsRead', { envSlug: 'x', path: '/missing' })).rejects.toThrow('no such file');
     const r = await app.inject({ method: 'POST', url: `/api/agent/stream/${'a'.repeat(43)}`, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' }, payload: 'x' });
     expect(r.statusCode).toBe(404);
-    const bad = await app.inject({ method: 'POST', url: `/api/agent/stream/${'a'.repeat(43)}`, headers: { authorization: 'Bearer gsmsrv_not_a_real_token_at_all', 'content-type': 'application/octet-stream' }, payload: 'x' });
+    const bad = await app.inject({ method: 'POST', url: `/api/agent/stream/${'a'.repeat(43)}`, headers: { authorization: 'Bearer nvk_srv_not_a_real_token_at_all', 'content-type': 'application/octet-stream' }, payload: 'x' });
     expect(bad.statusCode).toBe(401);
   });
 
@@ -109,7 +109,7 @@ describe('streamed transfers', () => {
   });
 
   it('local agent: streams from /v1/stream, falls back to the plain call when the agent predates it', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gsm-sock-'));
+    const dir = mkdtempSync(join(tmpdir(), 'navirack-sock-'));
     let streams = true;
     const srv = http.createServer((req, res) => {
       let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => {

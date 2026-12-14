@@ -22,9 +22,9 @@ const SAFE_URL = /^\/api\/extensions\/[a-z][a-z0-9-]{1,30}\/web\/[A-Za-z0-9._-]+
 const loaded = new Map<string, Promise<WebExtension | null>>();
 
 function addStyles(href: string) {
-  if (!SAFE_URL.test(href) || document.querySelector(`link[data-gsm-ext="${href}"]`)) return;
+  if (!SAFE_URL.test(href) || document.querySelector(`link[data-navirack-ext="${href}"]`)) return;
   const l = document.createElement('link');
-  l.rel = 'stylesheet'; l.href = href; l.dataset.gsmExt = href;
+  l.rel = 'stylesheet'; l.href = href; l.dataset.navirackExt = href;
   document.head.appendChild(l);
 }
 

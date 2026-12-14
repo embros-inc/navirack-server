@@ -121,7 +121,7 @@ func fsWrite(root, p string, data []byte, uid int) error {
 	if fi, err := os.Lstat(full); err == nil && !fi.Mode().IsRegular() {
 		return errors.New("not a regular file")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(full), ".gsm-write-*")
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".navirack-write-*")
 	if err != nil {
 		return err
 	}

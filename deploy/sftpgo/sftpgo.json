@@ -6,7 +6,7 @@
   },
   "http": {
     "headers": [
-      { "key": "x-gsm-hook-secret", "value": "REMPLACER_PAR_HOOK_SECRET", "url": "https://panel.exemple.ci/hooks/" }
+      { "key": "x-navirack-hook-secret", "value": "REMPLACER_PAR_HOOK_SECRET", "url": "https://panel.exemple.ci/hooks/" }
     ]
   },
   "sftpd": {
