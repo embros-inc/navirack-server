@@ -829,7 +829,10 @@ var fr = {
   "Missing argument: {k}": "Argument manquant : {k}",
   "Before WordPress install": "Avant installation de WordPress",
   "WordPress is already installed on this environment": "WordPress est d\xE9j\xE0 install\xE9 sur cet environnement",
-  "An installation is already in progress on this environment": "Une installation est d\xE9j\xE0 en cours sur cet environnement"
+  "An installation is already in progress on this environment": "Une installation est d\xE9j\xE0 en cours sur cet environnement",
+  "This link is no longer valid: it was already used or it expired. Ask for a new one.": "Ce lien n'est plus valable : il a d\xE9j\xE0 servi ou il a expir\xE9. Demandez-en un nouveau.",
+  "no active account with this address": "aucun compte actif avec cette adresse",
+  "(ask the team for your access)": "(demandez vos acc\xE8s \xE0 l'\xE9quipe)"
 };
 
 // apps/api/src/lib/i18n.ts

@@ -19,7 +19,17 @@ api() { curl -s -b "$J" -c "$J" -H 'content-type: application/json' "$@"; }
 login() { rm -f "$J"; api -X POST "$B/api/auth/login" -d "{\"email\":\"$1\",\"password\":\"$2\"}" | grep -q '"id"'; }
 export NAVIRACK_ALLOW_NO_DOMAIN=1  # test machines: no DNS
 install() { sh "$ROOT/deploy/install.sh" --port $PORT --yes "$@" > "$T/install.out" 2>&1; }
-pw_from_output() { sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\).*/\1/p' "$T/install.out"; }
+# Administrator password of the last install: shown as is (older versions), or chosen here through the one-time
+# link the installer prints (cached per install output, since the link works once).
+pw_from_output() {
+  p=$(sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\)   (affiché.*/\1/p' "$T/install.out")
+  [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  tok=$(sed -n 's/.*\/set-password#\([A-Za-z0-9_-]*\).*/\1/p' "$T/install.out" | head -n 1)
+  [ -n "$tok" ] || return 0
+  cache="$T/pw-$tok"; [ -f "$cache" ] && { cat "$cache"; return 0; }
+  p="Choisi-$(printf '%s' "$tok" | cut -c1-12)"
+  curl -s -H 'content-type: application/json' -X POST "$B/api/auth/password-link" -d "{\"token\":\"$tok\",\"password\":\"$p\"}" | grep -q '"ok":true' && printf '%s' "$p" > "$cache" && printf '%s' "$p"
+}
 cleanup() { [ -d "$T" ] && cp "$T"/*.out /tmp/keep/ 2>/dev/null; [ -f "$NAVIRACK_HOME/stack.env" ] && navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1; pkill -f "apps/api/dist/server.js" 2>/dev/null; su postgres -s /bin/sh -c "/usr/lib/postgresql/16/bin/pg_ctl -D $NAVIRACK_DATA/postgres -m fast stop" >/dev/null 2>&1; rm -rf "$T"; mkdir -p "$T/bin" "$T/final"; }
 cleanup; [ -n "${STOP_AFTER:-}" ] || true
 # Host agent: real Go binary (built here when Go is available), installed into the test tree.
@@ -34,7 +44,7 @@ check "install.sh se termine sans erreur" "[ $rc = 0 ]"
 check "agent serveur extrait de l'image : binaire, réglages privés (600) avec le jeton du panneau, service systemd" "[ -x $NAVIRACK_AGENT_BIN ] && $NAVIRACK_AGENT_BIN -version | grep -q '^[0-9]' && [ \"\$(stat -c %a $NAVIRACK_DATA/agent.env)\" = 600 ] && grep -q \"^AGENT_TOKEN=\$(sed -n 's/^AGENT_TOKEN=//p' $NAVIRACK_DATA/secrets.env)\$\" $NAVIRACK_DATA/agent.env && grep -q 'ExecStart=$NAVIRACK_AGENT_BIN' $NAVIRACK_SYSTEMD_DIR/navirack-agent.service"
 check "agent non démarré (pas de systemd ici) : le panneau reste en simulation" "! grep -q '^AGENT_SOCKET=' $NAVIRACK_HOME/navirack.env && grep -q '\"agent\": false' $NAVIRACK_DATA/install.json"
 check "base MariaDB partagée prévue pour les sites" "grep -q 'stack.mariadb.yml' $FAKE_STATE/calls && grep -q 'NAVIRACK_MARIADB=1' $NAVIRACK_HOME/stack.env && grep -q '^MARIADB_ROOT_PASSWORD=' $NAVIRACK_DATA/secrets.env"
-check "lancé depuis le dépôt : image construite sur le serveur, source retenue pour les mises à jour" "grep -q 'docker build -q -t navirack-local:0.1.0' $FAKE_STATE/calls && grep -q 'NAVIRACK_IMAGE=navirack-local' $NAVIRACK_HOME/stack.env && grep -q 'NAVIRACK_SOURCE_DIR=$ROOT' $NAVIRACK_HOME/stack.env"
+check "lancé depuis le dépôt : image construite sur le serveur, source retenue pour les mises à jour" "grep -q 'docker build.* -t navirack-local:0.1.0' $FAKE_STATE/calls && grep -q 'NAVIRACK_IMAGE=navirack-local' $NAVIRACK_HOME/stack.env && grep -q 'NAVIRACK_SOURCE_DIR=$ROOT' $NAVIRACK_HOME/stack.env"
 check "DNS du serveur : PowerDNS publié sur l'adresse publique seulement, clé d'API secrète, serveurs de noms transmis au panneau" "grep -q 'stack.dns.yml' $FAKE_STATE/calls && grep -q 'NAVIRACK_DNS_IP=203.0.113.10' $NAVIRACK_HOME/stack.env && grep -q '^PDNS_API_KEY=' $NAVIRACK_DATA/secrets.env && grep -q 'NAVIRACK_NAMESERVERS=ns1.exemple.ci,ns2.exemple.ci' $NAVIRACK_HOME/navirack.env && grep -q 'DNS_TARGET=203.0.113.10' $NAVIRACK_HOME/navirack.env && grep -q '\"dns\": true' $NAVIRACK_DATA/install.json"
 check "système Debian détecté" "grep -q 'famille Debian' $T/install.out"
 check "mises à jour de sécurité automatiques activées (option)" "grep -q 'install -y unattended-upgrades' $T/apt-calls && grep -q 'Unattended-Upgrade \"1\"' $T/etc/apt/apt.conf.d/20auto-upgrades"
@@ -43,7 +53,7 @@ check "moteur natif par défaut (sans Coolify), plus de mode simulation annoncé
 check "80/443 libres : proxy Navirack démarré (réseau des sites, configuration Traefik limitée aux sites gérés), choix noté" "grep -q 'docker network inspect navirack-edge' $FAKE_STATE/calls && grep -q 'docker run -d --name navirack-proxy' $FAKE_STATE/calls && grep -q 'navirack.managed' $NAVIRACK_DATA/proxy/traefik.yml && ! grep -qi gsm $NAVIRACK_DATA/proxy/traefik.yml $NAVIRACK_DATA/proxy/run.sh && grep -q 'AGENT_PROXY_MODE=navirack' $NAVIRACK_DATA/agent.env && grep -q '\"proxy\": \"navirack\"' $NAVIRACK_DATA/install.json"
 check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
 PW=$(pw_from_output)
-check "mot de passe administrateur affiché une fois" "[ -n \"$PW\" ]"
+check "mot de passe administrateur affiché une fois (ou lien pour le choisir)" "[ -n \"$PW\" ]"
 check "connexion de l'administrateur" "login ops@exemple.ci $PW"
 check "commande navirack installée, plus aucune commande gsm" "[ -x $NAVIRACK_BIN ] && [ ! -e $T/bin/gsm ]"
 check "plus aucun ancien nom : projet navirack, réglages navirack.env, image navirack-local" "grep -q 'docker compose -p navirack ' $FAKE_STATE/calls && ! grep -q 'compose -p gsm ' $FAKE_STATE/calls && [ -f $NAVIRACK_HOME/navirack.env ] && [ ! -e $NAVIRACK_HOME/gsm.env ] && ! grep -q '^GSM_' $NAVIRACK_HOME/stack.env $NAVIRACK_HOME/navirack.env $NAVIRACK_DATA/agent.env && grep -q 'AGENT_SOCKET=/run/navirack/\\|^NAVIRACK_DATA=' $NAVIRACK_DATA/agent.env"

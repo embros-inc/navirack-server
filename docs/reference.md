@@ -266,6 +266,8 @@ Le dossier de données `/var/lib/gsm` est déplacé vers `/var/lib/navirack` (un
 
 ### Commande `navirack`
 
+Premier administrateur : l'installation n'affiche plus de mot de passe, mais un lien à usage unique (24 h) pour le choisir ; la double authentification est demandée ensuite. Les invitations envoient le même genre de lien (48 h). L'installation et `navirack update` affichent des étapes numérotées avec le temps écoulé ; le détail des commandes longues (apt, construction de l'image) va dans `/var/log/navirack.log` (`tail -f` pour le suivre en direct).
+
 ```bash
 navirack status                     # services, version, espace utilisé
 navirack backup                     # export de la base (10 derniers gardés dans /var/lib/navirack/backups)
@@ -274,6 +276,7 @@ navirack restore-platform --kit <kit> # serveur perdu : reconstruit le panneau p
 navirack update [version]           # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
 navirack rollback                   # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
 navirack restore <fichier>          # confirmation demandée
+navirack password-link <e-mail>     # lien à usage unique (24 h) pour choisir le mot de passe de ce compte
 navirack uninstall                  # retire le panneau, CONSERVE les données (confirmation oui/non)
 navirack uninstall --purge          # supprime aussi toutes les données : il faut taper SUPPRIMER
                                     # (non interactif : --yes-delete-all-data). Un dernier export est gardé dans /root.
