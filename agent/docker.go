@@ -39,21 +39,27 @@ func (a *Agent) volumePath(slug string) (string, error) {
 }
 
 // container returns the id of the running site container of an environment: the native engine's
-// gsm-<slug>, or a container created by Coolify that carries the same label (see pickContainer).
+// navirack-<slug>, or a container created by Coolify that carries the same label (see pickContainer). A Coolify
+// container labelled before the rename is found under the former label (legacyLabels, rename.go).
 func (a *Agent) container(slug string) (string, error) {
 	if err := checkSlug(slug); err != nil {
 		return "", err
 	}
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "--filter", "label=" + a.cfg.ContainerLabel + "=" + slug,
-		"--format", "{{.ID}}\t{{.Names}}\t{{.Label \"gsm.role\"}}\t{{.Label \"gsm.session-user\"}}"}, Timeout: 20 * time.Second})
-	if err != nil {
-		return "", err
+	sets := []labelSet{{env: a.cfg.ContainerLabel, role: labelRole, session: labelSession}}
+	if a.cfg.ContainerLabel == labelEnv {
+		sets = append(sets, labelSet{env: legacyLabels.env, role: legacyLabels.role, session: legacyLabels.session})
 	}
-	id := pickContainer(string(out), slug)
-	if id == "" {
-		return "", fmt.Errorf("no running container for %s", slug)
+	for _, l := range sets {
+		out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "--filter", "label=" + l.env + "=" + slug,
+			"--format", "{{.ID}}\t{{.Names}}\t{{.Label \"" + l.role + "\"}}\t{{.Label \"" + l.session + "\"}}"}, Timeout: 20 * time.Second})
+		if err != nil {
+			return "", err
+		}
+		if id := pickContainer(string(out), slug); id != "" {
+			return id, nil
+		}
 	}
-	return id, nil
+	return "", fmt.Errorf("no running container for %s", slug)
 }
 
 // toolRun starts a short-lived container sharing the site container's volumes and network (so it

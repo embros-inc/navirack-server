@@ -68,14 +68,14 @@ export const noindexActive = (r: WebRules, envName: string) => r.noindex === 'on
 /** Shared middleware of the application firewall, declared once in the proxy's file configuration by "navirack waf-setup".
  *  A single instance for every site: the CrowdSec plugin requires aligned parameters across middlewares, and one
  *  instance keeps one connection pool (no per-site process). */
-export const WAF_MIDDLEWARE = 'gsm-waf@file';
+export const WAF_MIDDLEWARE = 'navirack-waf@file';
 export const wafActive = (r: WebRules, wordpress: boolean) => r.waf === 'on' || (r.waf === 'auto' && wordpress);
 
 export function traefikMiddlewares(slug: string, domains: string[], r: WebRules, envName = 'production', opts: { wordpress?: boolean; wafAvailable?: boolean; sensitiveDefault?: boolean } = {}): Middlewares {
   const labels: Record<string, string> = {};
   const chain: string[] = [];
   const mw = (name: string, kv: Record<string, string>) => {
-    const id = `gsm-${slug}-${name}`;
+    const id = `navirack-${slug}-${name}`;
     for (const [k, v] of Object.entries(kv)) labels[`traefik.http.middlewares.${id}.${k}`] = v;
     chain.push(id);
   };

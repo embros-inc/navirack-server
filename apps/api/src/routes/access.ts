@@ -181,7 +181,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     return {
       status: 1,
       username: acc.username,
-      home_dir: `/srv/gsm/volumes/${acc.env_slug}${acc.root_path === '/' ? '' : acc.root_path}`,
+      home_dir: `/srv/navirack/volumes/${acc.env_slug}${acc.root_path === '/' ? '' : acc.root_path}`,
       uid: 33, gid: 33,
       permissions: { '/': perms },
       quota_size: 0,
@@ -255,13 +255,13 @@ function toolContainer(acc: any, ctx: Ctx) {
             user: acc.runtime_pack === 'static' ? 'www-data' : ctx.packs.get(acc.runtime_pack)?.contract.user ?? 'www-data',
             workingdir: '/workspace',
             env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `NAVIRACK_MOTD=${motd}`, `NAVIRACK_ENV=${acc.env_slug}`],
-            labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },
+            labels: { 'managed-by': 'navirack', 'navirack.env': acc.env_slug, 'navirack.session-user': acc.username },
           },
           // zsh with completion (tools/Dockerfile); its history goes to a per-environment home volume, outside the web root. [P-1] shellCommand
           shellCommand: ['/bin/zsh', '-l'],
           host: {
-            binds: [`gsm_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`, `gsm_home_${acc.env_slug}:/home/gsm`],
-            network_mode: `gsm_net_${acc.env_slug}`,
+            binds: [`navirack_vol_${acc.env_slug}:/workspace${readOnly ? ':ro' : ''}`, `navirack_home_${acc.env_slug}:/home/navirack`],
+            network_mode: `navirack_net_${acc.env_slug}`,
             readonlyrootfs: false,
             nanocpus: Math.round(Math.min(1, Number(acc.cpu_limit)) * 1e9),
             memory: Math.min(512, acc.memory_mb) * 1024 * 1024,

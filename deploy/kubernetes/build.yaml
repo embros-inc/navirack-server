@@ -1,47 +1,47 @@
-# GSM — Kubernetes engine: priorities and the build namespace.
+# Navirack — Kubernetes engine: priorities and the build namespace.
 #
 # Rule P0, a build never slows a hosted site:
-#  - sites run with the gsm-site priority, builds with gsm-build-low (below every pod without a class, never preempts);
+#  - sites run with the navirack-site priority, builds with navirack-build-low (below every pod without a class, never preempts);
 #  - a build Job requests little CPU (low CPU weight under contention) and is capped by its limits and by the quota
-#    of gsm-build below; optionally K8S_BUILD_NODE_SELECTOR / K8S_BUILD_TOLERATIONS send builds to dedicated nodes.
+#    of navirack-build below; optionally K8S_BUILD_NODE_SELECTOR / K8S_BUILD_TOLERATIONS send builds to dedicated nodes.
 #
 # BuildKit rootless runs as uid 1000 without privilege but needs unconfined seccomp and AppArmor profiles (user
-# namespaces), which the "baseline" Pod Security level refuses: gsm-build is therefore "privileged" for Pod Security,
+# namespaces), which the "baseline" Pod Security level refuses: navirack-build is therefore "privileged" for Pod Security,
 # holds nothing but builds, and receives no traffic.
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
-  name: gsm-site
+  name: navirack-site
 value: 100000
 globalDefault: false
 preemptionPolicy: PreemptLowerPriority
-description: "Sites hébergés par GSM"
+description: "Sites hébergés par Navirack"
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
-  name: gsm-build-low
+  name: navirack-build-low
 value: -100
 globalDefault: false
 preemptionPolicy: Never
-description: "Constructions d'images GSM (jamais avant les sites)"
+description: "Constructions d'images Navirack (jamais avant les sites)"
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: gsm-build
+  name: navirack-build
   labels:
-    gsm.managed: "true"
-    gsm.component: build
+    navirack.managed: "true"
+    navirack.component: build
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/warn: baseline
 ---
 apiVersion: v1
 kind: ResourceQuota
 metadata:
-  name: gsm-build-quota
-  namespace: gsm-build
+  name: navirack-build-quota
+  namespace: navirack-build
 spec:
   hard:
     limits.cpu: "4"
@@ -52,14 +52,14 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: gsm-build-no-ingress
-  namespace: gsm-build
+  name: navirack-build-no-ingress
+  namespace: navirack-build
 spec:
   podSelector: {}
   policyTypes: ["Ingress"]
 ---
 # Registry credentials with push rights, used by BuildKit only (the panel never reads them back). Create it with:
-#   kubectl -n gsm-build create secret docker-registry gsm-registry-push \
+#   kubectl -n navirack-build create secret docker-registry navirack-registry-push \
 #     --docker-server=registry.example.com --docker-username=<user> --docker-password=<password>
 # Pull credentials for the sites (read-only account): put the dockerconfigjson in a file mounted in the panel and
-# set K8S_REGISTRY_PULL_CONFIG_FILE; GSM copies it into each client namespace as gsm-registry-pull.
+# set K8S_REGISTRY_PULL_CONFIG_FILE; Navirack copies it into each client namespace as navirack-registry-pull.

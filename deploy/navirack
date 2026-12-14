@@ -85,7 +85,22 @@ cmd_status() {
   say "Données : $NAVIRACK_DATA ($(du -sh "$NAVIRACK_DATA" 2>/dev/null | cut -f1))"
   say "Version : $NAVIRACK_VERSION   Adresse : ${NAVIRACK_DOMAIN:+https://$NAVIRACK_DOMAIN }http://${NAVIRACK_BIND}:${NAVIRACK_PORT}"
   say "Moteur : ${NAVIRACK_ENGINE:-coolify (installation antérieure)}   Proxy des sites : ${NAVIRACK_PROXY:-coolify}"
-  [ "${NAVIRACK_PROXY:-}" = navirack ] && { docker ps --filter name=^gsm-proxy$ --format 'gsm-proxy : {{.Status}}' | grep . || warn "gsm-proxy arrêté : navirack proxy start"; }
+  [ "${NAVIRACK_PROXY:-}" = navirack ] && { docker ps --filter "name=^$(proxy_ctr)\$" --format '{{.Names}} : {{.Status}}' | grep . || warn "$(proxy_ctr) arrêté : navirack proxy start"; }
+  rename_status
+  return 0
+}
+
+# Navirack's proxy container. A server set up before the rename keeps its former proxy (gsm-proxy) until the agent
+# has moved it, with the sites, to the current names.
+proxy_ctr() { if docker inspect navirack-proxy >/dev/null 2>&1 || ! docker inspect gsm-proxy >/dev/null 2>&1; then echo navirack-proxy; else echo gsm-proxy; fi; }
+proxy_is_ours() { [ "$(docker inspect -f '{{index .Config.Labels "navirack.role"}}{{index .Config.Labels "gsm.role"}}' "$(proxy_ctr)" 2>/dev/null)" = proxy ]; }
+
+# Sites still under the product's former names: the agent moves them one by one (engine/rename-status.json).
+rename_pending() { sed -n 's/.*"pending":\[\([^]]*\)\].*/\1/p' "$NAVIRACK_DATA/engine/rename-status.json" 2>/dev/null | tr -d '"' | tr ',' ' '; }
+rename_status() {
+  p=$(rename_pending); [ -n "$p" ] || return 0
+  warn "Sites en cours de passage aux noms Navirack (déplacés par l'agent, sans perte) : $p"
+  sed -n 's/.*"errors":{\([^}]*\)}.*/\1/p' "$NAVIRACK_DATA/engine/rename-status.json" 2>/dev/null | grep . && warn "Nouvelle tentative automatique ; détail : journalctl -u $AGENT_UNIT"
   return 0
 }
 
@@ -94,15 +109,15 @@ cmd_proxy() {
   run="$NAVIRACK_DATA/proxy/run.sh"
   case "${1:-status}" in
     start|restart)
-      [ "${NAVIRACK_PROXY:-}" = coolify ] && die "interconnexion : les sites passent par le proxy de Coolify, gsm-proxy n'est pas utilisé sur ce serveur."
+      [ "${NAVIRACK_PROXY:-}" = coolify ] && die "interconnexion : les sites passent par le proxy de Coolify, navirack-proxy n'est pas utilisé sur ce serveur."
       [ -f "$run" ] || die "proxy Navirack non configuré sur ce serveur ($run absent) : relancez install.sh une fois les ports 80/443 libres."
       sh "$run" && set_env NAVIRACK_PROXY navirack && ok "Proxy Navirack (re)démarré." ;;
     stop)
-      [ "$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy 2>/dev/null)" = proxy ] || die "aucun gsm-proxy créé par Navirack ici"
-      docker stop gsm-proxy >/dev/null && warn "Proxy Navirack arrêté : les sites ne sont plus publiés." ;;
+      proxy_is_ours || die "aucun navirack-proxy créé par Navirack ici"
+      docker stop "$(proxy_ctr)" >/dev/null && warn "Proxy Navirack arrêté : les sites ne sont plus publiés." ;;
     status)
       say "Mode : ${NAVIRACK_PROXY:-coolify}"
-      docker ps -a --filter label=gsm.role=proxy --format '{{.Names}} : {{.Status}} ({{.Image}})' ;;
+      docker ps -a --filter "name=^$(proxy_ctr)\$" --format '{{.Names}} : {{.Status}} ({{.Image}})' ;;
     *) die "usage : navirack proxy [status|start|restart|stop]" ;;
   esac
 }
@@ -112,10 +127,13 @@ cmd_proxy() {
 # Traefik picks the change up at once (watched folder), nothing restarts.
 cmd_panel_cert() {
   dyn="$NAVIRACK_DATA/proxy/dynamic"; yml="$dyn/navirack-panel-cert.yml"; route="$dyn/navirack-panel.yml"
-  [ "${NAVIRACK_PROXY:-}" = navirack ] || die "le certificat du panneau sert au proxy Navirack (gsm-proxy), absent ici."
+  [ "${NAVIRACK_PROXY:-}" = navirack ] || die "le certificat du panneau sert au proxy Navirack (navirack-proxy), absent ici."
   [ -f "$route" ] || die "le panneau n'a pas d'adresse publique ($route absent) : installez avec --domain."
   domain=$(sed -n 's/.*Host(`\([^`]*\)`).*/\1/p' "$route" | head -n1)
-  resolver=gsmle; [ -f "$NAVIRACK_DATA/proxy/cloudflare.env" ] && resolver=gsmcf
+  # The resolver the proxy declares (former names until the agent has moved a server set up before the rename).
+  resolver=$(sed -n 's/^  \([a-z]*le\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
+  [ -f "$NAVIRACK_DATA/proxy/cloudflare.env" ] && resolver=$(sed -n 's/^  \([a-z]*cf\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
+  resolver=${resolver:-navirackle}
   case "${1:-status}" in
     status)
       if [ -f "$yml" ]; then say "Certificat du panneau ($domain) : le vôtre, enregistré dans $yml"
@@ -217,12 +235,35 @@ migrate_agent() {
   fi
 }
 
-# The data folder never moves (database, backups and the sites' paths stay valid); on an installation made before
-# the rename, /var/lib/navirack points to it so that the documented paths work everywhere.
-link_data() {
-  link=${NAVIRACK_DATA_LINK:-/var/lib/navirack}
-  [ "$NAVIRACK_DATA" != "$link" ] && [ ! -e "$link" ] && [ ! -L "$link" ] || return 0
-  mkdir -p "$(dirname "$link")" && ln -s "$NAVIRACK_DATA" "$link" 2>/dev/null || true
+# Data folder of an installation made before the rename (/var/lib/gsm): moved to /var/lib/navirack by "navirack update"
+# (a rename on the same disk: instant, nothing copied). The panel, the agent and the proxy are stopped meanwhile, then
+# every file that names the folder is rewritten: settings of the stack, of the panel and of the agent, the agent's
+# service, the proxy's start script.
+LEGACY_DATA=${NAVIRACK_LEGACY_DATA:-/var/lib/gsm}
+move_data_dir() {
+  old=$NAVIRACK_DATA new=${NAVIRACK_DATA_LINK:-/var/lib/navirack}
+  [ "$old" = "$LEGACY_DATA" ] && [ -d "$old" ] && [ ! -L "$old" ] || return 0
+  if [ -L "$new" ]; then [ "$(readlink -f "$new")" = "$(readlink -f "$old")" ] || return 0; elif [ -e "$new" ]; then return 0; fi
+  [ "$(stat -c %d "$old")" = "$(stat -c %d "$(dirname "$new")")" ] || { warn "Données laissées dans $old : $(dirname "$new") est sur un autre disque."; return 0; }
+  say "Dossier des données : $old → $new (panneau, agent et proxy arrêtés quelques instants)…"
+  dc down >/dev/null 2>&1 || true
+  unit=$AGENT_UNIT; [ -f "$SYSTEMD_DIR/$AGENT_UNIT.service" ] || unit=$LEGACY_AGENT_UNIT
+  has_systemd && systemctl stop "$unit" >/dev/null 2>&1 || true
+  p=$(proxy_ctr); docker stop "$p" >/dev/null 2>&1 || true
+  rm -f "$new"
+  if ! mv "$old" "$new"; then
+    has_systemd && systemctl start "$unit" >/dev/null 2>&1 || true
+    docker start "$p" >/dev/null 2>&1 || true
+    die "déplacement de $old impossible : rien n'a changé."
+  fi
+  for f in "$NAVIRACK_HOME/stack.env" "$PANEL_ENV" "$new/agent.env" "$new/proxy/run.sh" "$new/install.json" "$SYSTEMD_DIR/$unit.service"; do
+    [ -f "$f" ] && sed -i "s|$old/|$new/|g; s|$old\$|$new|; s|=$old\$|=$new|" "$f"
+  done
+  NAVIRACK_DATA=$new PRE_DIR=$new/backups/pre-update LAST_BACKUP=$(printf '%s' "${LAST_BACKUP:-}" | sed "s|^$old/|$new/|")
+  load_settings
+  if has_systemd; then systemctl daemon-reload; systemctl start "$unit" >/dev/null 2>&1 || warn "l'agent ne redémarre pas (journalctl -u $unit)."; fi
+  if [ -f "$new/proxy/run.sh" ]; then sh "$new/proxy/run.sh" >/dev/null || warn "le proxy ne redémarre pas : navirack proxy start"; fi
+  ok "Données déplacées : $new."
 }
 
 # Former names left on the host by an installation made before the rename: the "gsm" command, the gsm-agent link and
@@ -237,7 +278,6 @@ remove_legacy_names() {
 migrate_names() {
   is_root || return 0
   migrate_agent
-  link_data
 }
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -249,14 +289,15 @@ migrate_names() {
 # convert_settings current|legacy: settings files of the panel, of the agent and of the proxy.
 convert_settings() {
   if [ "$1" = current ]; then
-    sed -i -e 's/^GSM_/NAVIRACK_/' -e 's/^NAVIRACK_IMAGE=gsm-local$/NAVIRACK_IMAGE=navirack-local/' -e 's/^NAVIRACK_PROXY=gsm$/NAVIRACK_PROXY=navirack/' "$NAVIRACK_HOME/stack.env"
+    sed -i -e 's/^GSM_/NAVIRACK_/' -e 's/^NAVIRACK_IMAGE=gsm-local$/NAVIRACK_IMAGE=navirack-local/' -e 's/^NAVIRACK_PROXY=gsm$/NAVIRACK_PROXY=navirack/' \
+      -e 's/^NAVIRACK_EDGE_NET=gsm-edge$/NAVIRACK_EDGE_NET=navirack-edge/' "$NAVIRACK_HOME/stack.env"
     if [ -f "$NAVIRACK_HOME/gsm.env" ]; then
       sed -e 's/^GSM_/NAVIRACK_/' -e 's|^AGENT_SOCKET=/run/gsm/|AGENT_SOCKET=/run/navirack/|' -e 's|^PDNS_URL=http://gsm-pdns:|PDNS_URL=http://pdns:|' \
         "$NAVIRACK_HOME/gsm.env" > "$NAVIRACK_HOME/navirack.env" && chmod 600 "$NAVIRACK_HOME/navirack.env" && rm -f "$NAVIRACK_HOME/gsm.env"
     fi
     [ -f "$NAVIRACK_DATA/agent.env" ] && sed -i -e 's/^GSM_DATA=/NAVIRACK_DATA=/' -e 's|^AGENT_SOCKET=/run/gsm/|AGENT_SOCKET=/run/navirack/|' \
       -e 's/^AGENT_PANEL_POSTGRES=gsm-postgres-1$/AGENT_PANEL_POSTGRES=navirack-postgres-1/' -e 's/^AGENT_MARIADB_CONTAINER=gsm-mariadb$/AGENT_MARIADB_CONTAINER=navirack-mariadb/' \
-      -e 's/^AGENT_PROXY_MODE=gsm$/AGENT_PROXY_MODE=navirack/' "$NAVIRACK_DATA/agent.env"
+      -e 's/^AGENT_PROXY_MODE=gsm$/AGENT_PROXY_MODE=navirack/' -e 's/^AGENT_EDGE_NETWORK=gsm-edge$/AGENT_EDGE_NETWORK=navirack-edge/' "$NAVIRACK_DATA/agent.env"
     [ -f "$NAVIRACK_DATA/install.json" ] && sed -i 's/"proxy": *"gsm"/"proxy": "navirack"/' "$NAVIRACK_DATA/install.json"
     dyn=$NAVIRACK_DATA/proxy/dynamic
     for f in panel panel-cert webmail; do
@@ -275,14 +316,15 @@ convert_settings() {
       mv /opt/gsm-pro /opt/navirack-pro && sed -i 's|^NAVIRACK_PRO_HOST_DIR=/opt/gsm-pro$|NAVIRACK_PRO_HOST_DIR=/opt/navirack-pro|' "$NAVIRACK_HOME/stack.env"
     fi
   else
-    sed -i -e 's/^NAVIRACK_/GSM_/' -e 's/^GSM_IMAGE=navirack-local$/GSM_IMAGE=gsm-local/' -e 's/^GSM_PROXY=navirack$/GSM_PROXY=gsm/' "$NAVIRACK_HOME/stack.env"
+    sed -i -e 's/^NAVIRACK_/GSM_/' -e 's/^GSM_IMAGE=navirack-local$/GSM_IMAGE=gsm-local/' -e 's/^GSM_PROXY=navirack$/GSM_PROXY=gsm/' \
+      -e 's/^GSM_EDGE_NET=navirack-edge$/GSM_EDGE_NET=gsm-edge/' "$NAVIRACK_HOME/stack.env"
     if [ -f "$NAVIRACK_HOME/navirack.env" ]; then
       sed -e 's/^NAVIRACK_\([A-Z0-9_]*\)=/GSM_\1=/' -e 's/^GSM_CLOUD_/NAVIRACK_CLOUD_/' -e 's|^AGENT_SOCKET=/run/navirack/|AGENT_SOCKET=/run/gsm/|' -e 's|^PDNS_URL=http://pdns:|PDNS_URL=http://gsm-pdns:|' \
         "$NAVIRACK_HOME/navirack.env" > "$NAVIRACK_HOME/gsm.env" && chmod 600 "$NAVIRACK_HOME/gsm.env" && rm -f "$NAVIRACK_HOME/navirack.env"
     fi
     [ -f "$NAVIRACK_DATA/agent.env" ] && sed -i -e 's/^NAVIRACK_DATA=/GSM_DATA=/' -e 's|^AGENT_SOCKET=/run/navirack/|AGENT_SOCKET=/run/gsm/|' \
       -e 's/^AGENT_PANEL_POSTGRES=navirack-postgres-1$/AGENT_PANEL_POSTGRES=gsm-postgres-1/' -e 's/^AGENT_MARIADB_CONTAINER=navirack-mariadb$/AGENT_MARIADB_CONTAINER=gsm-mariadb/' \
-      -e 's/^AGENT_PROXY_MODE=navirack$/AGENT_PROXY_MODE=gsm/' "$NAVIRACK_DATA/agent.env"
+      -e 's/^AGENT_PROXY_MODE=navirack$/AGENT_PROXY_MODE=gsm/' -e 's/^AGENT_EDGE_NETWORK=navirack-edge$/AGENT_EDGE_NETWORK=gsm-edge/' "$NAVIRACK_DATA/agent.env"
     [ -f "$NAVIRACK_DATA/install.json" ] && sed -i 's/"proxy": *"navirack"/"proxy": "gsm"/' "$NAVIRACK_DATA/install.json"
     dyn=$NAVIRACK_DATA/proxy/dynamic
     for f in panel panel-cert webmail; do
@@ -368,7 +410,7 @@ layout_to_current() {
 # layout_to_legacy: back to the names a version older than the rename expects (failed update or rollback).
 # The stack must already be down (dc down --remove-orphans under the current names) and the former programs back.
 layout_to_legacy() {
-  docker network disconnect navirack gsm-proxy >/dev/null 2>&1 || true
+  docker network disconnect navirack "$(proxy_ctr)" >/dev/null 2>&1 || true
   sed -i '/^NAVIRACK_PREVIOUS_LAYOUT=/d' "$NAVIRACK_HOME/stack.env"
   convert_settings legacy
   LAYOUT=legacy; load_settings
@@ -386,7 +428,7 @@ layout_to_legacy() {
 # Once the panel runs under the new names: the proxy reaches it on its new network, the mail server's role gets its
 # new name (Stalwart must then be pointed at it), and the former names are cleared from the host.
 layout_finish() {
-  [ "${NAVIRACK_PROXY:-}" = navirack ] && docker network connect navirack gsm-proxy >/dev/null 2>&1 || true
+  [ "${NAVIRACK_PROXY:-}" = navirack ] && docker network connect navirack "$(proxy_ctr)" >/dev/null 2>&1 || true
   if [ "${NAVIRACK_MAIL:-0}" = 1 ]; then
     mail_directory && warn "Messagerie : dans Stalwart, utilisez désormais l'utilisateur navirack_mail_ro, la base « navirack » et les vues navirack_mail_* (même mot de passe), puis « navirack mail-finish-rename »."
   fi
@@ -519,13 +561,20 @@ cmd_update() {
     install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
   fi
   if [ "$LAYOUT" = legacy ]; then layout_to_current; moved=1; fi
+  is_root && move_data_dir
+  # The sites' shared network (MariaDB joins it at start); the agent moves the sites still on the former one (gsm-edge).
+  if grep -q '^NAVIRACK_EDGE_NET=gsm-edge$' "$NAVIRACK_HOME/stack.env"; then set_env NAVIRACK_EDGE_NET navirack-edge; NAVIRACK_EDGE_NET=navirack-edge; fi
+  docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env NAVIRACK_VERSION "$target"; NAVIRACK_VERSION=$target
   [ -n "${NAVIRACK_SOURCE_DIR:-}" ] || dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
   dc up -d
+  # Until the agent has moved them, the sites on the former network keep reaching MariaDB there.
+  if docker network inspect gsm-edge >/dev/null 2>&1; then docker network connect --alias mariadb gsm-edge navirack-mariadb >/dev/null 2>&1 || true; fi
   if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then
     refresh_agent
     [ "$moved" = 1 ] && layout_finish
+    rebuild_legacy_tools
     ok "Mise à jour terminée ($(health))."
     say "En cas de problème dans les jours qui viennent : navirack rollback (retour à $prev)."
     return 0
@@ -543,6 +592,10 @@ cmd_rollback() {
   [ -n "$prev" ] || die "aucune mise à jour à annuler."
   [ -f "$b" ] || die "sauvegarde d'avant mise à jour introuvable ($b) : utilisez navirack restore <fichier>."
   [ "$prev" != "$NAVIRACK_VERSION" ] || die "déjà en version $prev."
+  # A version older than the rename does not know the sites and the proxy once the agent has moved them.
+  if [ "${NAVIRACK_PREVIOUS_LAYOUT:-}" = legacy ] && { [ -f "$NAVIRACK_DATA/engine/rename-status.json" ] || [ -n "$(docker ps -aq --filter label=navirack.managed=true --filter label=navirack.role=site 2>/dev/null)" ]; }; then
+    die "retour impossible à $prev : les sites et le proxy de ce serveur portent désormais les noms Navirack, que cette version ne connaît pas (navirack restore <export> pour revenir aux données du panneau)."
+  fi
   if ! docker image inspect "$NAVIRACK_IMAGE:$prev" >/dev/null 2>&1; then
     [ -z "${NAVIRACK_SOURCE_DIR:-}" ] || die "image $NAVIRACK_IMAGE:$prev absente de ce serveur (supprimée ?) : retour impossible."
     docker pull -q "$NAVIRACK_IMAGE:$prev" >/dev/null || die "image $NAVIRACK_IMAGE:$prev introuvable : retour impossible."
@@ -638,10 +691,10 @@ cmd_validate() {
   if docker info >/dev/null 2>&1; then res OK "Docker" "$(docker version -f '{{.Server.Version}}' 2>/dev/null)"; else res ÉCHEC "Docker" "ne répond pas"; fi
   docker compose version >/dev/null 2>&1 && res OK "Docker Compose" "$(docker compose version --short 2>/dev/null)" || res ÉCHEC "Docker Compose v2" "absent"
   res OK "Moteur" "${NAVIRACK_ENGINE:-coolify} · proxy des sites : ${NAVIRACK_PROXY:-coolify}"
-  docker network inspect "${NAVIRACK_EDGE_NET:-gsm-edge}" >/dev/null 2>&1 && res OK "Réseau des sites" "${NAVIRACK_EDGE_NET:-gsm-edge}" || res ÉCHEC "Réseau des sites" "${NAVIRACK_EDGE_NET:-gsm-edge} absent (relancez install.sh)"
+  docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 && res OK "Réseau des sites" "${NAVIRACK_EDGE_NET:-navirack-edge}" || res ÉCHEC "Réseau des sites" "${NAVIRACK_EDGE_NET:-navirack-edge} absent (relancez install.sh)"
   if [ "${NAVIRACK_PROXY:-}" = navirack ]; then
-    st=$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' gsm-proxy 2>/dev/null || echo "absent")
-    case "$st" in true*) res OK "Proxy Navirack (gsm-proxy)" "${st#true }" ;; *) res ÉCHEC "Proxy Navirack (gsm-proxy)" "$st — navirack proxy start" ;; esac
+    st=$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' "$(proxy_ctr)" 2>/dev/null || echo "absent")
+    case "$st" in true*) res OK "Proxy Navirack ($(proxy_ctr))" "${st#true }" ;; *) res ÉCHEC "Proxy Navirack ($(proxy_ctr))" "$st — navirack proxy start" ;; esac
     c=$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1/ || echo 000); res ATTENTION "Port 80 local" "HTTP $c (404 attendu sans domaine connu)"
   fi
   b=$(sed -n 's/^AGENT_BUILDER=//p' "$NAVIRACK_DATA/agent.env" 2>/dev/null); [ -n "$b" ] && docker buildx inspect "$b" >/dev/null 2>&1 && res OK "Constructeur à faible priorité" "$b" || res ATTENTION "Constructeur à faible priorité" "absent : les constructions passent par le constructeur de Docker"
@@ -688,9 +741,10 @@ cmd_validate() {
     docker exec -e MYSQL_PWD="$pw" navirack-mariadb mariadb -uroot -e 'SELECT VERSION()' >/dev/null 2>&1 && res OK "MariaDB partagée" "$(docker exec -e MYSQL_PWD="$pw" navirack-mariadb mariadb -uroot -N -e 'SELECT VERSION()' 2>/dev/null)" || res ÉCHEC "MariaDB partagée" "connexion root impossible"
     nets=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' navirack-mariadb); res ATTENTION "MariaDB : réseaux" "$nets — les conteneurs des sites doivent pouvoir la joindre"
   else res ATTENTION "MariaDB partagée" "absente (--no-mariadb ?)"; fi
-  n=$(docker ps --filter label=gsm.managed=true --filter label=gsm.role=site -q | wc -l); res OK "Sites du moteur natif en marche" "$n"
-  n=$(docker ps --filter label=gsm.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs étiquetés gsm.env" "$n" || res ATTENTION "Conteneurs étiquetés gsm.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
-  v=$(docker volume ls -q | grep -c '^gsm_vol_' || true); res ATTENTION "Volumes gsm_vol_<site>" "$v trouvé(s) — comparer avec les noms de volumes créés par Coolify (docker volume ls)"
+  n=$(docker ps --filter label=navirack.managed=true --filter label=navirack.role=site -q | wc -l); res OK "Sites du moteur natif en marche" "$n"
+  n=$(docker ps --filter label=navirack.env -q | wc -l); [ "$n" -gt 0 ] && res OK "Conteneurs étiquetés navirack.env" "$n" || res ATTENTION "Conteneurs étiquetés navirack.env" "aucun (aucun site déployé, ou étiquette non posée par Coolify)"
+  v=$(docker volume ls -q | grep -c '^navirack_vol_' || true); res ATTENTION "Volumes navirack_vol_<site>" "$v trouvé(s) — comparer avec les noms de volumes créés par Coolify (docker volume ls)"
+  p=$(rename_pending); [ -z "$p" ] && res OK "Noms Navirack" "aucun site sous les anciens noms" || res ATTENTION "Noms Navirack" "sites en cours de déplacement par l'agent : $p"
   docker image inspect wordpress:cli >/dev/null 2>&1 && res OK "Image WP-CLI" "wordpress:cli présente" || res ATTENTION "Image WP-CLI" "wordpress:cli non téléchargée (docker pull wordpress:cli)"
   if [ "${NAVIRACK_DNS:-0}" = 1 ]; then
     docker ps --format '{{.Names}}' | grep -qx navirack-pdns && res OK "DNS du serveur (PowerDNS)" "publié sur ${NAVIRACK_DNS_IP:-?}:53" || res ÉCHEC "DNS du serveur" "conteneur navirack-pdns arrêté"
@@ -730,8 +784,19 @@ cmd_tools_build() {
   ok "Image du terminal prête : navirack/tools-$pack:$ver (zsh, complétion, historique)"
 }
 
+# Terminal images built before the rename keep their home in /home/gsm: built again (same technology and version) so
+# that the shell history lands in the home volume the panel mounts (/home/navirack).
+rebuild_legacy_tools() {
+  for img in $(docker image ls --format '{{.Repository}}:{{.Tag}}' 'navirack/tools-*' 2>/dev/null); do
+    docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$img" 2>/dev/null | grep -qx 'HOME=/home/gsm' || continue
+    pack=${img#navirack/tools-}; ver=${pack#*:}; pack=${pack%%:*}
+    ( cmd_tools_build "$pack" "$ver" ) || warn "image du terminal $img à reconstruire : navirack tools-build $pack $ver"
+  done
+  return 0
+}
+
 # Application firewall: CrowdSec AppSec (virtual patching of known CVEs + generic attack rules) checked
-# by the CrowdSec plugin of the sites' proxy (gsm-proxy, or Coolify's in interconnection), through ONE shared middleware (gsm-waf@file) that sites opt into
+# by the CrowdSec plugin of the sites' proxy (navirack-proxy, or Coolify's in interconnection), through ONE shared middleware (navirack-waf@file) that sites opt into
 # (on by default for WordPress). Fails open: if AppSec is down, sites keep answering. [P-1] on a real server.
 cmd_waf_setup() {
   command -v cscli >/dev/null 2>&1 || die "CrowdSec n'est pas installé sur ce serveur (cscli introuvable). Installez-le d'abord (paquet crowdsec)."
@@ -739,14 +804,15 @@ cmd_waf_setup() {
   if [ "${NAVIRACK_PROXY:-}" = navirack ] && [ -z "${NAVIRACK_WAF_PLUGIN_VERSION:-}" ]; then
     die "précisez la version publiée du plugin CrowdSec pour Traefik : NAVIRACK_WAF_PLUGIN_VERSION=vX.Y.Z navirack waf-setup"
   fi
-  if [ "${NAVIRACK_PROXY:-}" = navirack ]; then dyn=${NAVIRACK_PROXY_DYNAMIC:-$NAVIRACK_DATA/proxy/dynamic}; net=${NAVIRACK_EDGE_NET:-gsm-edge}
+  if [ "${NAVIRACK_PROXY:-}" = navirack ]; then dyn=${NAVIRACK_PROXY_DYNAMIC:-$NAVIRACK_DATA/proxy/dynamic}; net=${NAVIRACK_EDGE_NET:-navirack-edge}
   else dyn=${NAVIRACK_PROXY_DYNAMIC:-/data/coolify/proxy/dynamic}; net=coolify; fi
   [ -d "$dyn" ] || die "dossier de configuration dynamique du proxy introuvable : $dyn (variable NAVIRACK_PROXY_DYNAMIC)"
   gw=$(docker network inspect "$net" -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)
   [ -n "$gw" ] || die "réseau Docker « $net » introuvable : le proxy doit pouvoir joindre CrowdSec sur l'hôte"
   cscli collections install crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules >/dev/null || die "installation des règles AppSec impossible"
   mkdir -p /etc/crowdsec/acquis.d
-  cat > /etc/crowdsec/acquis.d/gsm-appsec.yaml <<EOA
+  rm -f /etc/crowdsec/acquis.d/gsm-appsec.yaml   # its name before the rename to Navirack
+  cat > /etc/crowdsec/acquis.d/navirack-appsec.yaml <<EOA
 # Managed by Navirack (navirack waf-setup)
 appsec_config: crowdsecurity/appsec-default
 labels:
@@ -754,13 +820,13 @@ labels:
 listen_addr: $gw:7422
 source: appsec
 EOA
-  key=$(cscli bouncers add "gsm-traefik-$(date +%s)" -o raw) || die "création de la clé du proxy impossible"
+  key=$(cscli bouncers add "navirack-traefik-$(date +%s)" -o raw) || die "création de la clé du proxy impossible"
   umask 077
-  cat > "$dyn/gsm-waf.yaml" <<EOW
+  cat > "$dyn/navirack-waf.yaml" <<EOW
 # Managed by Navirack (navirack waf-setup). Shared firewall middleware: sites opt in from the panel (web rules).
 http:
   middlewares:
-    gsm-waf:
+    navirack-waf:
       plugin:
         bouncer:
           enabled: true
@@ -776,7 +842,7 @@ EOW
   systemctl reload crowdsec 2>/dev/null || systemctl restart crowdsec 2>/dev/null || warn "redémarrez CrowdSec pour activer AppSec"
   sed -i '/^NAVIRACK_WAF=/d' "$PANEL_ENV"; echo "NAVIRACK_WAF=on" >> "$PANEL_ENV"
   dc up -d "$PANEL_SVC" >/dev/null 2>&1 || warn "relancez le panneau : navirack restart"
-  ok "Pare-feu applicatif prêt : middleware gsm-waf, règles de patch virtuel et génériques, mode « laisser passer » si AppSec ne répond pas."
+  ok "Pare-feu applicatif prêt : middleware navirack-waf, règles de patch virtuel et génériques, mode « laisser passer » si AppSec ne répond pas."
   if [ "${NAVIRACK_PROXY:-}" = navirack ]; then
     # Navirack's proxy: declare the plugin in its static configuration, then restart it. [P-1] plugin version to pin.
     cat > "$NAVIRACK_DATA/proxy/plugins.yml" <<EOP
@@ -787,7 +853,7 @@ experimental:
       version: $NAVIRACK_WAF_PLUGIN_VERSION
 EOP
     grep -q '^experimental:' "$NAVIRACK_DATA/proxy/traefik.yml" || cat "$NAVIRACK_DATA/proxy/plugins.yml" >> "$NAVIRACK_DATA/proxy/traefik.yml"
-    sh "$NAVIRACK_DATA/proxy/run.sh" && ok "Plugin CrowdSec déclaré dans gsm-proxy (redémarré). Redéployez les sites concernés."
+    sh "$NAVIRACK_DATA/proxy/run.sh" && ok "Plugin CrowdSec déclaré dans $(proxy_ctr) (redémarré). Redéployez les sites concernés."
     return 0
   fi
   say "Étape restante dans Coolify (Navirack ne modifie pas le proxy de Coolify) : déclarer le plugin dans la configuration de son proxy :"
@@ -803,7 +869,7 @@ remove_programs() {
   if [ -L "$LEGACY_BIN" ] || grep -q 'gsm\|navirack' "$LEGACY_BIN" 2>/dev/null; then rm -f "$LEGACY_BIN"; fi
   return 0
 }
-remove_data_link() {
+remove_data_link() { # the link an earlier version left at /var/lib/navirack towards /var/lib/gsm
   link=${NAVIRACK_DATA_LINK:-/var/lib/navirack}
   [ -L "$link" ] && rm -f "$link"
   return 0
@@ -821,7 +887,7 @@ cmd_uninstall() {
       *) die "option inconnue : $a" ;;
     esac
   done
-  say "Les sites ne sont pas concernés : leurs conteneurs (gsm-<site>, ou applications Coolify) et leurs volumes restent en place ; seul le panneau est retiré."
+  say "Les sites ne sont pas concernés : leurs conteneurs (navirack-<site>, ou applications Coolify) et leurs volumes restent en place ; seul le panneau est retiré."
   if [ "$mode" = keep ]; then
     say "Désinstallation en conservant les données ($NAVIRACK_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
@@ -851,7 +917,7 @@ cmd_uninstall() {
   fi
   dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
   # Navirack's proxy reads its configuration from the data folder: it goes with it (the sites are no longer published).
-  [ "$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy 2>/dev/null)" = proxy ] && docker rm -f gsm-proxy >/dev/null 2>&1 && warn "Proxy Navirack retiré : les sites ne sont plus publiés."
+  proxy_is_ours && docker rm -f "$(proxy_ctr)" >/dev/null 2>&1 && warn "Proxy Navirack retiré : les sites ne sont plus publiés."
   stop_agent
   remove_programs; rm -rf "$NAVIRACK_DATA"; remove_data_link
   ok "Panneau et données supprimés."
@@ -861,7 +927,7 @@ cmd_doctor() {
   docker info >/dev/null 2>&1 && ok "Docker opérationnel" || warn "Docker ne répond pas"
   docker compose version >/dev/null 2>&1 && ok "Docker Compose v2" || warn "Docker Compose v2 absent"
   ok "Moteur : ${NAVIRACK_ENGINE:-coolify} · proxy des sites : ${NAVIRACK_PROXY:-coolify}"
-  [ "${NAVIRACK_PROXY:-}" = navirack ] && { docker ps --format '{{.Names}}' | grep -qx gsm-proxy && ok "Proxy Navirack en marche" || warn "Proxy Navirack arrêté : navirack proxy start"; }
+  [ "${NAVIRACK_PROXY:-}" = navirack ] && { docker ps --format '{{.Names}}' | grep -qx "$(proxy_ctr)" && ok "Proxy Navirack en marche" || warn "Proxy Navirack arrêté : navirack proxy start"; }
   [ "${NAVIRACK_COOLIFY:-0}" = 1 ] && ok "Coolify détecté : cohabitation (réseau et ports séparés)"
   health >/dev/null && ok "Panneau en ligne" || warn "Panneau injoignable sur $NAVIRACK_PORT"
   if [ -S /run/navirack/agent.sock ]; then ok "Agent serveur actif ($($AGENT_BIN -version 2>/dev/null || $LEGACY_AGENT_BIN -version 2>/dev/null))"; else warn "Agent serveur arrêté : systemctl status $AGENT_UNIT"; fi

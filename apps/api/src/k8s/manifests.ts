@@ -2,10 +2,10 @@
  * Pure builders of the Kubernetes objects of the Kubernetes engine (unit-tested without a cluster).
  *
  * Mapping (see README "Kubernetes (support no. 2)"):
- *  - one namespace per client, gsm-<client>, labelled gsm.managed=true, with a ResourceQuota, a LimitRange and a
+ *  - one namespace per client, navirack-<client>, labelled navirack.managed=true, with a ResourceQuota, a LimitRange and a
  *    default-deny NetworkPolicy;
  *  - per environment: Deployment, Service, Ingress, PersistentVolumeClaim, Secret (variables) and NetworkPolicies,
- *    every object labelled gsm.managed=true and gsm.env=<environment key>;
+ *    every object labelled navirack.managed=true and navirack.env=<environment key>;
  *  - per one-click database: StatefulSet + Service + Secret, reachable only from its environment;
  *  - builds: a Job in the build namespace (BuildKit rootless), low priority, pushing to the configured registry.
  */
@@ -13,16 +13,16 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { t } from '../lib/i18n.js';
 
-export const L_MANAGED = 'gsm.managed';
-export const L_ENV = 'gsm.env';
-export const L_COMPONENT = 'gsm.component';
-export const L_DB = 'gsm.db';
-export const A_SLUG = 'gsm.env-slug';
-export const A_DEPLOYMENT = 'gsm.deployment-ref';
-export const A_IMAGES = 'gsm.images';
-export const A_PREVIOUS = 'gsm.previous';
-export const A_VOLUME_PATH = 'gsm.volume-path';
-export const A_SLEEP = 'gsm.sleep-after-min';
+export const L_MANAGED = 'navirack.managed';
+export const L_ENV = 'navirack.env';
+export const L_COMPONENT = 'navirack.component';
+export const L_DB = 'navirack.db';
+export const A_SLUG = 'navirack.env-slug';
+export const A_DEPLOYMENT = 'navirack.deployment-ref';
+export const A_IMAGES = 'navirack.images';
+export const A_PREVIOUS = 'navirack.previous';
+export const A_VOLUME_PATH = 'navirack.volume-path';
+export const A_SLEEP = 'navirack.sleep-after-min';
 export const SITE_CONTAINER = 'site';
 
 export interface K8sConfig {
@@ -36,11 +36,11 @@ export interface K8sConfig {
   volumeAccessMode: 'ReadWriteOnce' | 'ReadWriteMany';
   volumeSizeGb: number;
   dbVolumeSizeGb: number;
-  /** Registry repository prefix the builds push to, e.g. registry.example.com/gsm. */
+  /** Registry repository prefix the builds push to, e.g. registry.example.com/navirack. */
   registry: string;
   /** dockerconfigjson Secret of the build namespace, with push rights. */
   registryPushSecret: string;
-  /** dockerconfigjson content (read from a file) copied into each client namespace as gsm-registry-pull; empty: public pulls. */
+  /** dockerconfigjson content (read from a file) copied into each client namespace as navirack-registry-pull; empty: public pulls. */
   registryPullConfig: string;
   buildNamespace: string;
   buildkitImage: string;
@@ -84,15 +84,15 @@ export function loadK8sConfig(env: NodeJS.ProcessEnv = process.env, readFile: (p
     volumeSizeGb: num(env.K8S_VOLUME_SIZE_GB, 5),
     dbVolumeSizeGb: num(env.K8S_DB_VOLUME_SIZE_GB, 2),
     registry: (env.K8S_REGISTRY ?? '').replace(/\/+$/, ''),
-    registryPushSecret: env.K8S_REGISTRY_PUSH_SECRET || 'gsm-registry-push',
+    registryPushSecret: env.K8S_REGISTRY_PUSH_SECRET || 'navirack-registry-push',
     registryPullConfig: env.K8S_REGISTRY_PULL_CONFIG_FILE ? readFile(env.K8S_REGISTRY_PULL_CONFIG_FILE) : '',
-    buildNamespace: env.K8S_BUILD_NAMESPACE || 'gsm-build',
+    buildNamespace: env.K8S_BUILD_NAMESPACE || 'navirack-build',
     buildkitImage: env.K8S_BUILDKIT_IMAGE || 'moby/buildkit:rootless',
     gitImage: env.K8S_GIT_IMAGE || 'alpine/git:latest',
     buildCpu: num(env.K8S_BUILD_CPU, 1),
     buildMemoryMb: num(env.K8S_BUILD_MEMORY_MB, 2048),
-    buildPriorityClass: env.K8S_BUILD_PRIORITY_CLASS || 'gsm-build-low',
-    sitePriorityClass: env.K8S_SITE_PRIORITY_CLASS ?? 'gsm-site',
+    buildPriorityClass: env.K8S_BUILD_PRIORITY_CLASS || 'navirack-build-low',
+    sitePriorityClass: env.K8S_SITE_PRIORITY_CLASS ?? 'navirack-site',
     buildNodeSelector: pairs(env.K8S_BUILD_NODE_SELECTOR),
     buildTolerations: tolerations,
     keepImages: Math.max(1, Math.floor(num(env.K8S_KEEP_IMAGES, 3))),
@@ -102,8 +102,8 @@ export function loadK8sConfig(env: NodeJS.ProcessEnv = process.env, readFile: (p
     egressExcept: (env.K8S_EGRESS_EXCEPT ?? '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10').split(',').map((s) => s.trim()).filter(Boolean),
     redisImage: env.K8S_REDIS_IMAGE || 'valkey/valkey:8-alpine',
     postgresImage: env.K8S_POSTGRES_IMAGE || 'postgres:17-alpine',
-    tenantRole: env.K8S_TENANT_ROLE ?? 'gsm-tenant',
-    serviceAccount: (() => { const [namespace, name] = (env.K8S_SERVICE_ACCOUNT || 'gsm:gsm-panel').split(':'); return { namespace, name: name || 'gsm-panel' }; })(),
+    tenantRole: env.K8S_TENANT_ROLE ?? 'navirack-tenant',
+    serviceAccount: (() => { const [namespace, name] = (env.K8S_SERVICE_ACCOUNT || 'navirack:navirack-panel').split(':'); return { namespace, name: name || 'navirack-panel' }; })(),
   };
 }
 
@@ -118,19 +118,19 @@ export function dnsName(base: string, max = 63): string {
 }
 /** Key of an environment in labels and names (label values are limited to 63 characters). */
 export const envKey = (slug: string) => dnsName(slug, 63);
-export const clientNamespace = (clientSlug: string) => dnsName(`gsm-${clientSlug}`, 63);
-export const siteName = (slug: string) => dnsName(`gsm-${slug}`, 63);
-export const dbName = (slug: string, kind: 'redis' | 'postgresql') => dnsName(`gsmdb-${kind === 'redis' ? 'redis' : 'pg'}-${slug}`, 52);
-export const buildName = (id: string) => `gsm-build-${id}`;
+export const clientNamespace = (clientSlug: string) => dnsName(`navirack-${clientSlug}`, 63);
+export const siteName = (slug: string) => dnsName(`navirack-${slug}`, 63);
+export const dbName = (slug: string, kind: 'redis' | 'postgresql') => dnsName(`navirackdb-${kind === 'redis' ? 'redis' : 'pg'}-${slug}`, 52);
+export const buildName = (id: string) => `navirack-build-${id}`;
 export const envSecretName = (slug: string, id: string) => `${siteName(slug)}-env-${id}`;
-export const PULL_SECRET = 'gsm-registry-pull';
+export const PULL_SECRET = 'navirack-registry-pull';
 
 export const SLUG_RE = /^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$/;
 const HOST_RE = /^(?=.{1,253}$)(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,254}$/;
 
 export const managedLabels = (slug: string, component: string, extra: Record<string, string> = {}) =>
-  ({ [L_MANAGED]: 'true', [L_ENV]: envKey(slug), [L_COMPONENT]: component, 'app.kubernetes.io/managed-by': 'gsm', ...extra });
+  ({ [L_MANAGED]: 'true', [L_ENV]: envKey(slug), [L_COMPONENT]: component, 'app.kubernetes.io/managed-by': 'navirack', ...extra });
 export const envSelector = (slug: string) => `${L_MANAGED}=true,${L_ENV}=${envKey(slug)}`;
 
 // ---------------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ export function namespaceManifest(ns: string, clientSlug: string) {
     metadata: {
       name: ns,
       labels: {
-        [L_MANAGED]: 'true', 'gsm.client': dnsName(clientSlug, 63), 'app.kubernetes.io/managed-by': 'gsm',
+        [L_MANAGED]: 'true', 'navirack.client': dnsName(clientSlug, 63), 'app.kubernetes.io/managed-by': 'navirack',
         // Images that start as root (nginx, databases) need "baseline"; "restricted" is reported as a warning.
         'pod-security.kubernetes.io/enforce': 'baseline', 'pod-security.kubernetes.io/warn': 'restricted', 'pod-security.kubernetes.io/audit': 'restricted',
       },
@@ -167,12 +167,12 @@ export function namespaceManifest(ns: string, clientSlug: string) {
   };
 }
 
-const nsLabels = { [L_MANAGED]: 'true', [L_COMPONENT]: 'namespace', 'app.kubernetes.io/managed-by': 'gsm' };
+const nsLabels = { [L_MANAGED]: 'true', [L_COMPONENT]: 'namespace', 'app.kubernetes.io/managed-by': 'navirack' };
 
 /** Gives the panel's service account the rights of the tenant ClusterRole in this namespace only. */
 export function tenantRoleBindingManifest(ns: string, c: K8sConfig) {
   return {
-    apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'gsm-panel', namespace: ns, labels: nsLabels },
+    apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: { name: 'navirack-panel', namespace: ns, labels: nsLabels },
     roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: c.tenantRole },
     subjects: [{ kind: 'ServiceAccount', name: c.serviceAccount.name, namespace: c.serviceAccount.namespace }],
   };
@@ -180,21 +180,21 @@ export function tenantRoleBindingManifest(ns: string, c: K8sConfig) {
 
 export function quotaManifest(ns: string, c: K8sConfig) {
   return {
-    apiVersion: 'v1', kind: 'ResourceQuota', metadata: { name: 'gsm-quota', namespace: ns, labels: nsLabels },
+    apiVersion: 'v1', kind: 'ResourceQuota', metadata: { name: 'navirack-quota', namespace: ns, labels: nsLabels },
     spec: { hard: { 'limits.cpu': String(c.quota.cpu), 'limits.memory': memQty(c.quota.memoryMb), 'requests.storage': `${c.quota.storageGb}Gi`, pods: String(c.quota.pods), 'services.loadbalancers': '0', 'services.nodeports': '0' } },
   };
 }
 
 export function limitRangeManifest(ns: string) {
   return {
-    apiVersion: 'v1', kind: 'LimitRange', metadata: { name: 'gsm-limits', namespace: ns, labels: nsLabels },
+    apiVersion: 'v1', kind: 'LimitRange', metadata: { name: 'navirack-limits', namespace: ns, labels: nsLabels },
     spec: { limits: [{ type: 'Container', default: { cpu: '500m', memory: '256Mi' }, defaultRequest: { cpu: '50m', memory: '64Mi' }, max: { cpu: '8', memory: '32Gi' } }] },
   };
 }
 
 /** Nothing reaches a pod of the namespace unless a policy of its environment allows it. */
 export function defaultDenyManifest(ns: string) {
-  return { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name: 'gsm-default-deny', namespace: ns, labels: nsLabels }, spec: { podSelector: {}, policyTypes: ['Ingress'] } };
+  return { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name: 'navirack-default-deny', namespace: ns, labels: nsLabels }, spec: { podSelector: {}, policyTypes: ['Ingress'] } };
 }
 
 export function pullSecretManifest(ns: string, dockerConfig: string) {
@@ -245,7 +245,7 @@ export function pvcManifest(slug: string, ns: string, c: K8sConfig) {
  * Seeds an empty volume with what the image holds at the persistent path (Docker named volumes do it by
  * themselves, Kubernetes volumes do not): PHP and static packs serve their files from the volume. [P-1]
  */
-const SEED_SCRIPT = 'if [ -z "$(ls -A /gsm-seed 2>/dev/null | grep -v \'^lost+found$\')" ] && [ -d "$NAVIRACK_VOLUME_PATH" ]; then cp -a "$NAVIRACK_VOLUME_PATH"/. /gsm-seed/ 2>/dev/null || cp -R "$NAVIRACK_VOLUME_PATH"/. /gsm-seed/; fi; exit 0';
+const SEED_SCRIPT = 'if [ -z "$(ls -A /navirack-seed 2>/dev/null | grep -v \'^lost+found$\')" ] && [ -d "$NAVIRACK_VOLUME_PATH" ]; then cp -a "$NAVIRACK_VOLUME_PATH"/. /navirack-seed/ 2>/dev/null || cp -R "$NAVIRACK_VOLUME_PATH"/. /navirack-seed/; fi; exit 0';
 
 export function deploymentManifest(s: SiteSpec, c: K8sConfig) {
   const name = siteName(s.slug);
@@ -287,7 +287,7 @@ export function deploymentManifest(s: SiteSpec, c: K8sConfig) {
           initContainers: [{
             name: 'seed', image: s.image, command: ['sh', '-c', SEED_SCRIPT], env: [{ name: 'NAVIRACK_VOLUME_PATH', value: s.volumePath }],
             securityContext: csc, resources: { limits: { cpu: '500m', memory: '128Mi' }, requests: { cpu: '10m', memory: '16Mi' } },
-            volumeMounts: [{ name: 'data', mountPath: '/gsm-seed' }],
+            volumeMounts: [{ name: 'data', mountPath: '/navirack-seed' }],
           }],
           containers: [{
             name: SITE_CONTAINER, image: s.image, imagePullPolicy: 'IfNotPresent',
@@ -364,8 +364,8 @@ export function dbNetworkPolicy(slug: string, ns: string) {
 
 // Same start script as the native engine: the password goes to a private file, never on a command line.
 export const REDIS_SCRIPT = `umask 077; s=valkey-server; command -v valkey-server >/dev/null 2>&1 || s=redis-server; ` +
-  `u=valkey; id valkey >/dev/null 2>&1 || u=redis; printf 'requirepass "%s"\\nappendonly yes\\nmaxmemory %s\\nmaxmemory-policy allkeys-lru\\n' "$REDIS_PASSWORD" "$NAVIRACK_MAXMEMORY" > /tmp/gsm.conf; ` +
-  `chown "$u" /tmp/gsm.conf; unset REDIS_PASSWORD; exec docker-entrypoint.sh "$s" /tmp/gsm.conf`;
+  `u=valkey; id valkey >/dev/null 2>&1 || u=redis; printf 'requirepass "%s"\\nappendonly yes\\nmaxmemory %s\\nmaxmemory-policy allkeys-lru\\n' "$REDIS_PASSWORD" "$NAVIRACK_MAXMEMORY" > /tmp/navirack.conf; ` +
+  `chown "$u" /tmp/navirack.conf; unset REDIS_PASSWORD; exec docker-entrypoint.sh "$s" /tmp/navirack.conf`;
 
 export function dbManifests(slug: string, ns: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number, c: K8sConfig) {
   const name = dbName(slug, kind);
@@ -433,7 +433,7 @@ const GIT_REF_RE = /^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$/;
 const GIT_SCRIPT = 'set -eu; cd /workspace; git init -q; ' +
   'git -c protocol.file.allow=never -c credential.helper= fetch -q --depth 1 -- "$NAVIRACK_GIT_URL" "$NAVIRACK_GIT_REF"; unset NAVIRACK_GIT_URL; ' +
   'git checkout -q FETCH_HEAD; git log -1 --format=\'%H%n%s\' > /dev/termination-log; rm -rf .git';
-const CONTEXT_SCRIPT = 'set -eu; cp -RL /gsm-ctx/. /workspace/; rm -rf /workspace/..?*';
+const CONTEXT_SCRIPT = 'set -eu; cp -RL /navirack-ctx/. /workspace/; rm -rf /workspace/..?*';
 
 export interface BuildSpec {
   id: string;
@@ -450,8 +450,8 @@ export interface BuildSpec {
 export function buildManifests(b: BuildSpec, c: K8sConfig) {
   const name = buildName(b.id);
   const ns = c.buildNamespace;
-  const labels = managedLabels(b.slug, 'build', { 'gsm.build': b.id });
-  const annotations = { [A_SLUG]: b.slug, 'gsm.target-namespace': b.targetNs, 'gsm.image': b.image };
+  const labels = managedLabels(b.slug, 'build', { 'navirack.build': b.id });
+  const annotations = { [A_SLUG]: b.slug, 'navirack.target-namespace': b.targetNs, 'navirack.image': b.image };
   if (b.git) {
     if (!GIT_REPO_RE.test(b.git.repo)) throw new Error(t('invalid Git repository: only https:// addresses are supported by the Kubernetes engine'));
     if (!GIT_REF_RE.test(b.git.ref)) throw new Error(t('invalid Git reference: {ref}', { ref: b.git.ref }));
@@ -473,7 +473,7 @@ export function buildManifests(b: BuildSpec, c: K8sConfig) {
   });
   initContainers.push({
     name: 'context', image: c.gitImage, command: ['sh', '-c', CONTEXT_SCRIPT], securityContext: small, resources: initRes,
-    volumeMounts: [{ name: 'workspace', mountPath: '/workspace' }, { name: 'ctx', mountPath: '/gsm-ctx', readOnly: true }],
+    volumeMounts: [{ name: 'workspace', mountPath: '/workspace' }, { name: 'ctx', mountPath: '/navirack-ctx', readOnly: true }],
   });
   const job = {
     apiVersion: 'batch/v1', kind: 'Job', metadata: { name, namespace: ns, labels, annotations },

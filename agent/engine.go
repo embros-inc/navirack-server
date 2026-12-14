@@ -5,7 +5,7 @@ package main
 // secondary server, through the remote-agent hub).
 //
 // Isolation: the engine only ever acts on containers, volumes and networks it created itself, which
-// carry the label gsm.managed=true (and gsm.env=<slug>). Any other container, Coolify's or the
+// carry the label navirack.managed=true (and navirack.env=<slug>). Any other container, Coolify's or the
 // host's, is refused even when its name matches. Secrets never reach a command line: the variables
 // go through an env file (0600) and the Traefik labels through a label file (0600).
 //
@@ -35,9 +35,9 @@ import (
 
 // Labels carried by everything the native engine creates.
 const (
-	labelManaged = "gsm.managed"
-	labelEnv     = "gsm.env"
-	labelRole    = "gsm.role"
+	labelManaged = "navirack.managed"
+	labelEnv     = "navirack.env"
+	labelRole    = "navirack.role"
 	imageRepo    = "navirack-site/" // navirack-site/<slug>:<job id>
 	maxJobLines  = 3000
 	maxTailLines = 300 // last lines kept once the log is truncated: the error of a failed build is at the end
@@ -46,7 +46,7 @@ const (
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
 type EngineConfig struct {
 	EdgeNetwork    string // network shared by the proxy and the site containers
-	ProxyMode      string // navirack: Navirack's own proxy (gsm-proxy); coolify: Coolify's proxy routes the sites; none
+	ProxyMode      string // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
 	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
 	EntryHTTP      string // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
@@ -92,7 +92,7 @@ func (c EngineConfig) withDefaults() EngineConfig {
 	if c.ProxyMode == legacyProxyMode {
 		c.ProxyMode = "navirack"
 	}
-	def(&c.EdgeNetwork, "gsm-edge")
+	def(&c.EdgeNetwork, "navirack-edge")
 	def(&c.CoolifyNetwork, "coolify")
 	if c.ProxyMode == "coolify" {
 		def(&c.EntryHTTP, "http")
@@ -101,7 +101,7 @@ func (c EngineConfig) withDefaults() EngineConfig {
 	} else {
 		def(&c.EntryHTTP, "web")
 		def(&c.EntryHTTPS, "websecure")
-		def(&c.CertResolver, "gsmle")
+		def(&c.CertResolver, "navirackle")
 	}
 	def(&c.RedisImage, "valkey/valkey:8-alpine")
 	def(&c.PostgresImage, "postgres:17-alpine")
@@ -119,7 +119,7 @@ func (c EngineConfig) proxyContainer() string {
 	if c.ProxyMode == "coolify" {
 		return "coolify-proxy"
 	}
-	return "gsm-proxy"
+	return "navirack-proxy"
 }
 
 // routerNetwork is the network Traefik uses to reach the site containers.
@@ -287,12 +287,12 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 	return r, nil
 }
 
-// checkMiddlewares only lets through the environment's own middlewares (traefik.http.middlewares.gsm-<slug>-*)
+// checkMiddlewares only lets through the environment's own middlewares (traefik.http.middlewares.navirack-<slug>-*)
 // and the shared firewall: a label can never declare a router or a service, so a site cannot capture
 // another site's domain through its web rules.
 func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 	out := middlewares{Labels: map[string]string{}, Chain: []string{}, BlockSensitive: m.BlockSensitive}
-	prefix := "traefik.http.middlewares.gsm-" + slug + "-"
+	prefix := "traefik.http.middlewares.navirack-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
 			return out, fmt.Errorf("label %q refused: only the environment's own middlewares are allowed", k)
@@ -303,11 +303,11 @@ func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 		out.Labels[k] = v
 	}
 	for _, c := range m.Chain {
-		if c == "gsm-waf@file" {
+		if c == wafMiddleware {
 			out.Chain = append(out.Chain, c)
 			continue
 		}
-		if !strings.HasPrefix(c, "gsm-"+slug+"-") || !mwNameTail.MatchString(strings.TrimPrefix(c, "gsm-"+slug+"-")) {
+		if !strings.HasPrefix(c, "navirack-"+slug+"-") || !mwNameTail.MatchString(strings.TrimPrefix(c, "navirack-"+slug+"-")) {
 			return out, fmt.Errorf("middleware %q refused", c)
 		}
 		out.Chain = append(out.Chain, c)
@@ -338,10 +338,10 @@ func contextPath(p string) (string, error) {
 // ---------------------------------------------------------------------------------------------
 // Pure builders (unit-tested without a Docker daemon).
 
-func containerName(slug string) string     { return "gsm-" + slug }
-func privateNetwork(slug string) string    { return "gsm_net_" + slug }
-func dbContainer(slug, kind string) string { return "gsmdb-" + kind + "-" + slug }
-func dbVolume(slug, kind string) string    { return "gsmdb_" + kind + "_" + slug }
+func containerName(slug string) string     { return "navirack-" + slug }
+func privateNetwork(slug string) string    { return "navirack_net_" + slug }
+func dbContainer(slug, kind string) string { return "navirackdb-" + kind + "-" + slug }
+func dbVolume(slug, kind string) string    { return "navirackdb_" + kind + "_" + slug }
 
 func hostRule(domains []string) string {
 	parts := make([]string, 0, len(domains))
@@ -355,13 +355,13 @@ func hostRule(domains []string) string {
 // one HTTPS router per environment, the web-rule middlewares in order, the shared firewall first).
 func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
-		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "gsm",
+		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
 	if r.RuntimeTag != "" {
-		l["gsm.runtime"] = r.RuntimeTag
+		l["navirack.runtime"] = r.RuntimeTag
 	}
 	if r.SleepAfterMin > 0 {
-		l["gsm.sleep-after-min"] = strconv.Itoa(r.SleepAfterMin) // recorded only: no automatic sleep yet
+		l["navirack.sleep-after-min"] = strconv.Itoa(r.SleepAfterMin) // recorded only: no automatic sleep yet
 	}
 	var public []string // .localhost names (development) get no certificate
 	for _, d := range r.Domains {
@@ -373,7 +373,7 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 		l["traefik.enable"] = "false"
 		return l
 	}
-	svc := "gsm-" + slug
+	svc := "navirack-" + slug
 	l["traefik.enable"] = "true"
 	l["traefik.docker.network"] = c.routerNetwork()
 	l["traefik.http.services."+svc+".loadbalancer.server.port"] = strconv.Itoa(r.Port)
@@ -391,7 +391,7 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	chain := func(withRedirect bool) string {
 		var out []string
 		for _, m := range r.Middlewares.Chain {
-			if !withRedirect && m == "gsm-"+slug+"-https" {
+			if !withRedirect && m == "navirack-"+slug+"-https" {
 				continue
 			}
 			out = append(out, m)
@@ -526,7 +526,7 @@ const redisScript = `umask 077; s=valkey-server; command -v valkey-server >/dev/
 func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []string {
 	name := dbContainer(slug, kind)
 	args := []string{"run", "-d", "--name", name,
-		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, "--label", labelRole + "=db", "--label", "gsm.db=" + kind, "--label", "managed-by=gsm",
+		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, "--label", labelRole + "=db", "--label", "navirack.db=" + kind, "--label", "managed-by=navirack",
 		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
 		"--network", privateNetwork(slug), "--network-alias", name}
@@ -664,8 +664,9 @@ func (a *Agent) engine() *engineState {
 func (a *Agent) ecfg() EngineConfig {
 	c := a.cfg.Engine.withDefaults()
 	if c.RoutesDir == "" {
-		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in gsm-proxy by install.sh
+		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in navirack-proxy by install.sh
 	}
+	a.adoptLegacyEngine(&c)
 	return c
 }
 
@@ -874,7 +875,7 @@ func writePrivate(file string, data []byte) error {
 	return os.Rename(tmp, file)
 }
 
-// containerState: exists, carries gsm.managed=true for this environment, and its state.
+// containerState: exists, carries navirack.managed=true for this environment, and its state.
 type ctrState struct {
 	Exists, Managed bool
 	Env, Status     string
@@ -882,8 +883,14 @@ type ctrState struct {
 }
 
 func (a *Agent) inspectContainer(name string) (ctrState, error) {
+	return a.inspectLabelled(name, labelManaged, labelEnv)
+}
+
+// inspectLabelled reads the ownership of a container under the given label names (the current ones, or the
+// former ones of a site created before the rename, see rename.go).
+func (a *Agent) inspectLabelled(name, managedKey, envKey string) (ctrState, error) {
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
-		`{{index .Config.Labels "gsm.managed"}}|{{index .Config.Labels "gsm.env"}}|{{.State.Status}}|{{.RestartCount}}`, name}, Timeout: 20 * time.Second})
+		`{{index .Config.Labels "` + managedKey + `"}}|{{index .Config.Labels "` + envKey + `"}}|{{.State.Status}}|{{.RestartCount}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
 		return ctrState{}, err
 	}
@@ -899,7 +906,7 @@ func (a *Agent) inspectContainer(name string) (ctrState, error) {
 }
 
 // refuseForeign is the agent-side isolation guard: a container with this name that Navirack did not
-// create (no gsm.managed=true, or another environment) is never touched.
+// create (no navirack.managed=true, or another environment) is never touched.
 func (a *Agent) refuseForeign(slug, name string) error {
 	st, err := a.inspectContainer(name)
 	if err != nil {
@@ -1292,9 +1299,14 @@ func (a *Agent) engineAction(slug, action string) error {
 	return fmt.Errorf("unknown action %q", action)
 }
 
-// labelOf returns the gsm.managed label of a volume or network ("" when absent or missing).
+// labelOf returns the navirack.managed label of a volume or network ("" when absent or missing).
 func (a *Agent) labelOf(kind, name string) string {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{kind, "inspect", "-f", `{{index .Labels "gsm.managed"}}`, name}, Timeout: 20 * time.Second})
+	return a.labelValue(kind, name, labelManaged)
+}
+
+// labelValue returns one label of a volume or network ("" when absent or missing).
+func (a *Agent) labelValue(kind, name, key string) string {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{kind, "inspect", "-f", `{{index .Labels "` + key + `"}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
 		return ""
 	}
@@ -1435,8 +1447,8 @@ func (a *Agent) engineInfo() (engineInfoResult, error) {
 	return res, nil
 }
 
-// pickContainer chooses the site container among those labelled gsm.env=<slug>: the native one
-// (gsm-<slug>) first, then any other site container (created by Coolify with the gsm.env label),
+// pickContainer chooses the site container among those labelled navirack.env=<slug>: the native one
+// (navirack-<slug>) first, then any other site container (created by Coolify with the navirack.env label),
 // never a database, a terminal/SFTP session or a tool container; the -next container of a deployment
 // in progress only when nothing else runs.
 func pickContainer(out, slug string) string {
