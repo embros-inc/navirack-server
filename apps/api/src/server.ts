@@ -28,7 +28,8 @@ import { registerImports } from './routes/imports.js';
 import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
 import { registerCerts } from './routes/certs.js';
-import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
+import { CloudflareDns, detectPublicIp, FakeDns, PowerDns } from './lib/dns.js';
+import { publicResolver } from './routes/domains.js';
 import { fakeAcme } from './lib/acme-fake.js';
 
 const demoCf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
@@ -149,10 +150,15 @@ export async function buildApp(opts: BuildOptions = {}) {
       cloudflare: (token: string) => new CloudflareDns(token),
       local: process.env.PDNS_URL && process.env.PDNS_API_KEY
         ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.NAVIRACK_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
-      target: process.env.DNS_TARGET ?? null,
+      target: process.env.DNS_TARGET?.trim() || null,  // the installer writes an empty DNS_TARGET= when it has no address
     }),
   };
   ctx.bus.setMaxListeners(1000);
+  // No DNS_TARGET (the installer leaves it empty): detect the server's public address, so the Domains tab can say
+  // where to point a domain instead of "not configured". In the background: start-up never waits for it.
+  if (!opts.dns && !ctx.dns.target && process.env.NAVIRACK_DNS_DEMO !== '1' && !process.env.VITEST && process.env.NAVIRACK_DETECT_IP !== '0') {
+    void detectPublicIp(cfg.publicUrl, publicResolver()).then((ip) => { if (ip && !ctx.dns.target) ctx.dns.target = ip; }).catch(() => {});
+  }
 
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
