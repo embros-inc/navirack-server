@@ -5,9 +5,10 @@
  * run up where it was.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowRight, Check, CircleAlert, Copy, Download, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
+import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
 import { ApiError, get, post, queryClient } from '../api';
 import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
@@ -17,14 +18,17 @@ type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 interface Step { key: string; title: string; detail?: string; state: StepState; startedAt?: number; endedAt?: number }
 interface Run { id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
 interface Commit { commit: string; subject: string; author: string; date: string }
-interface Check { mode: 'source' | 'image'; branch: string; current: string; latest: string; behind: number; diverged: boolean; commits: Commit[]; checkedAt: string }
+interface Release { tag: string; version: string; date: string; subject: string }
+interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; commits: Commit[]; checkedAt: string }
 interface Info {
   panel: { version: string; schema: number };
   version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
-  source: { dir: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
+  source: { dir: string; channel?: 'tags' | 'branch'; tag?: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
   running: Run | null; runs: Run[]; check: Check | null;
 }
 
+/** 1.2.0 → v1.2.0 (release); src-<commit> as it is. */
+export const fmtVersion = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 const fmtDur = (s: number) => (s < 60 ? t('{s} s', { s }) : t('{m} min {s} s', { m: Math.floor(s / 60), s: String(s % 60).padStart(2, '0') }));
 const fmtWhen = (unix: number) => new Date(unix * 1000).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 const rtf = new Intl.RelativeTimeFormat('fr', { numeric: 'auto' });
@@ -42,6 +46,8 @@ function useNow(active: boolean) {
   return Math.floor(now / 1000);
 }
 
+export type { Info as PanelUpdateInfo };
+
 export function UpdatesPage() {
   const me = useMe();
   const admin = me.role === 'superadmin';
@@ -53,10 +59,6 @@ export function UpdatesPage() {
     mutationFn: () => post('/server/update/check'),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); },
     onError: (e: Error) => toast(e.message, 'error'),
-  });
-  const start = useMutation<Run, Error, 'update' | 'rollback'>({
-    mutationFn: (action) => post('/server/update', { action }),
-    onSuccess: (r) => { setConfirm(null); setParams({ run: r.id }); queryClient.invalidateQueries({ queryKey: ['panel-update'] }); },
   });
   // A first visit checks the branch if the last check is older than an hour.
   const autoChecked = useRef(false);
@@ -85,12 +87,19 @@ export function UpdatesPage() {
         <div className="grid gap-0 md:grid-cols-[minmax(0,1fr)_auto]">
           <div className="p-5">
             <div className="text-[13px] font-semibold text-stone-500">{t('Installed version')}</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tracking-tight md:text-[28px]">{d.version || d.panel.version}</div>
+            <div className="mt-1 font-mono text-2xl font-semibold tracking-tight md:text-[28px]">{fmtVersion(d.version || d.panel.version)}</div>
             <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-              {d.source && <>
+              {d.source && d.source.channel === 'tags' && <>
+                <dt className="text-stone-500">{t('Channel')}</dt>
+                <dd><span className="inline-flex items-center gap-1 rounded-sm bg-stone-100 px-1.5 py-px font-mono text-[13px] text-stone-800"><Tag aria-hidden className="h-3.5 w-3.5" />{d.source.tag || t('no tag')}</span>
+                  <span className="ml-2 text-stone-500">{t('published versions (production)')}</span></dd>
+              </>}
+              {d.source && d.source.channel !== 'tags' && <>
                 <dt className="text-stone-500">{t('Branch')}</dt>
                 <dd><span className="inline-flex items-center gap-1 rounded-sm bg-stone-100 px-1.5 py-px font-mono text-[13px] text-stone-800"><GitBranch aria-hidden className="h-3.5 w-3.5" />{d.source.branch}</span>
                   <span className="ml-2 text-stone-500">{d.source.branch === 'main' ? t('stable versions') : t('development versions (test server)')}</span></dd>
+              </>}
+              {d.source && <>
                 <dt className="text-stone-500">{t('Commit')}</dt>
                 <dd><span className="font-mono text-[13px]">{d.source.commit}</span> · {d.source.subject} <span className="text-stone-500">· {d.source.date ? ago(d.source.date) : ''}</span></dd>
                 <dt className="text-stone-500">{t('Repository')}</dt><dd className="font-mono text-[13px] text-stone-700">{d.source.remote || d.source.dir}</dd>
@@ -103,10 +112,10 @@ export function UpdatesPage() {
             <UpdateState d={d} checking={check.isPending} />
             {admin && (
               <div className="flex flex-wrap gap-2">
-                <button className="btn-primary" disabled={busy || start.isPending || (d.mode === 'source' && (behind === 0 || !!c?.diverged))} onClick={() => setConfirm('update')}>
-                  <Sparkles aria-hidden className="h-4 w-4" />{d.mode === 'source' ? t('Update now') : t('Update to the latest image')}
+                <button className="btn-primary" disabled={busy || (d.mode === 'source' && (behind === 0 || !!c?.diverged))} onClick={() => setConfirm('update')}>
+                  <Sparkles aria-hidden className="h-4 w-4" />{d.mode !== 'source' ? t('Update to the latest image') : c?.channel === 'tags' && behind > 0 ? t('Update to {v}', { v: fmtVersion(c.latest) }) : t('Update now')}
                 </button>
-                {d.rollbackAvailable && <button className="btn-ghost" disabled={busy || start.isPending} onClick={() => setConfirm('rollback')}><RotateCcw aria-hidden className="h-4 w-4" />{t('Go back to {v}', { v: d.previousVersion })}</button>}
+                {d.rollbackAvailable && <button className="btn-ghost" disabled={busy} onClick={() => setConfirm('rollback')}><RotateCcw aria-hidden className="h-4 w-4" />{t('Go back to {v}', { v: d.previousVersion })}</button>}
               </div>
             )}
             {!admin && <p className="text-xs text-stone-500">{t('Only a super administrator can start an update.')}</p>}
@@ -119,7 +128,8 @@ export function UpdatesPage() {
       {d.mode === 'source' && behind > 0 && c && !runId && (
         <section className="card mb-6 p-5" aria-label={t('What the update brings')}>
           <h2 className="text-base font-semibold">{t('What the update brings')}</h2>
-          <p className="mt-0.5 text-sm text-stone-500">{t('{n} change(s) on {branch} since the installed version, newest first.', { n: behind, branch: c.branch })}{behind > c.commits.length && ' ' + t('The {n} most recent are listed.', { n: c.commits.length })}</p>
+          {!!c.releases?.length && <Releases releases={c.releases} />}
+          <p className="mt-4 text-sm text-stone-500">{c.channel === 'tags' ? t('{n} change(s) since the installed version, newest first.', { n: c.commits.length }) : t('{n} change(s) on {branch} since the installed version, newest first.', { n: behind, branch: c.branch })}{behind > c.commits.length && ' ' + t('The {n} most recent are listed.', { n: c.commits.length })}</p>
           <ol className="mt-4 divide-y divide-stone-100">
             {c.commits.map((x) => (
               <li key={x.commit} className="flex items-baseline gap-3 py-2 text-sm">
@@ -134,7 +144,7 @@ export function UpdatesPage() {
 
       <History runs={d.runs} current={runId} onOpen={(id) => setParams({ run: id })} />
 
-      <ConfirmUpdate action={confirm} d={d} behind={behind} pending={start.isPending} error={start.error} onClose={() => { setConfirm(null); start.reset(); }} onConfirm={() => confirm && start.mutate(confirm)} />
+      <UpdateDialog action={confirm} d={d} onClose={() => setConfirm(null)} onStarted={(r) => { setConfirm(null); setParams({ run: r.id }); }} />
     </>
   );
 }
@@ -147,45 +157,100 @@ function UpdateState({ d, checking }: { d: Info; checking: boolean }) {
   const when = <span className="block text-xs font-normal text-stone-500">{t('Checked {when}', { when: ago(c.checkedAt) })}</span>;
   if (c.diverged) return <div className="text-sm font-semibold text-red-700"><CircleAlert aria-hidden className="mr-1 inline h-4 w-4" />{t('The sources on the server were changed by hand: the update cannot apply them.')}{when}</div>;
   if (c.behind === 0) return <div className="text-sm font-semibold text-emerald-700"><Check aria-hidden className="mr-1 inline h-4 w-4" />{t('Up to date')}{when}</div>;
+  if (c.channel === 'tags') return <div className="text-sm font-semibold text-stone-900"><Sparkles aria-hidden className="mr-1.5 inline h-4 w-4 text-brand-700" />{t('Version {v} available', { v: fmtVersion(c.latest) })}{when}</div>;
   return <div className="text-sm font-semibold text-stone-900"><span className="mr-1.5 inline-grid h-5 min-w-5 place-items-center rounded-full bg-brand-600 px-1.5 text-xs text-brand-ink">{c.behind}</span>{c.behind > 1 ? t('new changes available') : t('new change available')}{when}</div>;
 }
 
-function ConfirmUpdate({ action, d, behind, pending, error, onClose, onConfirm }: { action: null | 'update' | 'rollback'; d: Info; behind: number; pending: boolean; error: Error | null; onClose: () => void; onConfirm: () => void }) {
-  const rollback = action === 'rollback';
+function Releases({ releases }: { releases: Release[] }) {
   return (
-    <Modal open={!!action} onClose={onClose} title={rollback ? t('Go back to {v}?', { v: d.previousVersion }) : t('Update Navirack?')}>
-      <div className="space-y-3 text-sm text-stone-700">
-        {rollback ? (
-          <>
-            <p>{t('The panel goes back to {v} with its data as it was just before the last update.', { v: d.previousVersion })}</p>
-            <p className="rounded-md bg-amber-50 p-3 text-amber-900">{t('What was changed in the panel since that update is lost (a copy of today\'s data is kept). The sites themselves are not touched.')}</p>
-          </>
-        ) : (
-          <>
-            <p>{d.mode === 'source' ? t('{n} change(s) of the {branch} branch will be installed.', { n: behind, branch: d.check?.branch ?? d.source?.branch ?? '' }) : t('The latest image will be downloaded and installed.')}</p>
-            <ul className="space-y-1.5">
-              {[t('The panel database is saved first.'), t('Running deploys and backups are allowed to finish.'), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
-                <li key={x} className="flex gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />{x}</li>
-              ))}
-            </ul>
-          </>
-        )}
-        <p className="text-stone-500">{t('You can follow every step and the full log on this page, even while the panel restarts.')}</p>
-        {error && <ErrorBox error={error} />}
-      </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <button className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
-        <button className={rollback ? 'btn-danger' : 'btn-primary'} disabled={pending} onClick={onConfirm} autoFocus>
-          {pending ? <Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : rollback ? <RotateCcw aria-hidden className="h-4 w-4" /> : <Sparkles aria-hidden className="h-4 w-4" />}
-          {rollback ? t('Go back') : t('Start the update')}
-        </button>
-      </div>
-    </Modal>
+    <ol className="mt-3 space-y-1.5">
+      {releases.map((r, i) => (
+        <li key={r.tag} className="flex items-baseline gap-3 text-sm">
+          <span className={`inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-px font-mono text-[12.5px] ${i === 0 ? 'bg-brand-100 font-semibold text-brand-800' : 'bg-stone-100 text-stone-700'}`}><Tag aria-hidden className="h-3 w-3" />{fmtVersion(r.version)}</span>
+          <span className="min-w-0 flex-1 truncate">{r.subject}</span>
+          <span className="shrink-0 text-xs text-stone-500">{r.date ? ago(r.date) : ''}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
+/**
+ * Update (or rollback) dialog: says what will happen, starts the run, then follows it in place (onStarted absent)
+ * or hands it to the page. Used by the Updates page and by the version button at the top of the menu.
+ */
+export function UpdateDialog({ action, d, onClose, onStarted }: { action: null | 'update' | 'rollback'; d: Info; onClose: () => void; onStarted?: (r: Run) => void }) {
+  const me = useMe();
+  const [runId, setRunId] = useState<string | null>(null);
+  const start = useMutation<Run, Error, 'update' | 'rollback'>({
+    mutationFn: (a) => post('/server/update', { action: a }),
+    onSuccess: (r) => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); if (onStarted) onStarted(r); else setRunId(r.id); },
+  });
+  useEffect(() => { if (!action) { setRunId(null); start.reset(); } }, [action]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!action) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [action, onClose]);
+  if (!action) return null;
+  const rollback = action === 'rollback';
+  const c = d.check;
+  const tags = c?.channel === 'tags';
+  const behind = c?.behind ?? 0;
+  const title = runId ? (rollback ? t('Rollback') : t('Version update')) : rollback ? t('Go back to {v}?', { v: fmtVersion(d.previousVersion) }) : tags && c ? t('Update to {v}?', { v: fmtVersion(c.latest) }) : t('Update Navirack?');
+  // In a portal: opened from the menu, it must not inherit the menu's colours or stacking.
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-scrim backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-16" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
+        className={`card relative max-h-[92vh] w-full overflow-y-auto rounded-b-none text-stone-900 shadow-pop transition-[max-width] duration-300 ease-out-quick motion-safe:animate-[nv-pop_180ms_var(--ease-out-quick)] sm:rounded-xl ${runId ? 'max-w-5xl' : 'max-w-xl'}`}>
+        <div className={`flex items-start justify-between gap-3 p-5 pb-0 ${runId ? 'absolute right-0 top-0 z-10' : ''}`}>
+          <div>
+            <h2 className={runId ? 'sr-only' : 'text-lg font-semibold'}>{title}</h2>
+            {!runId && <p className="mt-0.5 font-mono text-[13px] text-stone-500">{fmtVersion(d.version)} → {rollback ? fmtVersion(d.previousVersion) : tags && c ? fmtVersion(c.latest) : d.mode === 'source' ? t('{n} change(s)', { n: behind }) : t('latest image')}</p>}
+          </div>
+          <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label={t('Close')}><X className="h-4 w-4" /></button>
+        </div>
+        {runId ? (
+          <div className="pt-2"><RunPanel id={runId} admin={me.role === 'superadmin'} bare onDone={(ok) => { if (ok && d.mode === 'source') post('/server/update/check').finally(() => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); }); }} /></div>
+        ) : (
+          <div className="p-5">
+            <div className="space-y-3 text-sm text-stone-700">
+              {rollback ? (
+                <>
+                  <p>{t('The panel goes back to {v} with its data as it was just before the last update.', { v: fmtVersion(d.previousVersion) })}</p>
+                  <p className="rounded-md bg-amber-50 p-3 text-amber-900">{t('What was changed in the panel since that update is lost (a copy of today\'s data is kept). The sites themselves are not touched.')}</p>
+                </>
+              ) : (
+                <>
+                  {tags && c?.releases?.length ? <><p>{t('New versions since {v}:', { v: fmtVersion(d.version) })}</p><Releases releases={c.releases} /></>
+                    : <p>{d.mode === 'source' ? t('{n} change(s) of the {branch} branch will be installed.', { n: behind, branch: c?.branch ?? d.source?.branch ?? '' }) : t('The latest image will be downloaded and installed.')}</p>}
+                  <ul className="space-y-1.5 pt-1">
+                    {[t('The panel database is saved first.'), t('Running deploys and backups are allowed to finish.'), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
+                      <li key={x} className="flex gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />{x}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <p className="text-stone-500">{t('You can follow every step and the full log here, even while the panel restarts.')}</p>
+              {start.error && <ErrorBox error={start.error} />}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+              <button className={rollback ? 'btn-danger' : 'btn-primary'} disabled={start.isPending} onClick={() => start.mutate(action)} autoFocus>
+                {start.isPending ? <Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : rollback ? <RotateCcw aria-hidden className="h-4 w-4" /> : <Sparkles aria-hidden className="h-4 w-4" />}
+                {rollback ? t('Go back') : t('Start the update')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  , document.body);
+}
+
 /** One run, followed live: steps, log, result. Keeps polling through the panel's own restart. */
-function RunPanel({ id, admin, onClose, onDone }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void }) {
+function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void; bare?: boolean }) {
   const [run, setRun] = useState<Run | null>(null);
   const [log, setLog] = useState('');
   const [lost, setLost] = useState<number | null>(null); // since when the panel does not answer
@@ -235,15 +300,15 @@ function RunPanel({ id, admin, onClose, onDone }: { id: string; admin: boolean; 
   const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([log], { type: 'text/plain' })); a.download = `navirack-${run.action}-${run.id}.log`; a.click(); URL.revokeObjectURL(a.href); };
 
   return (
-    <section className="card mb-6 overflow-hidden" aria-label={title} aria-busy={run.state === 'running'}>
-      <div className="flex flex-wrap items-start justify-between gap-3 p-5 pb-4">
+    <section className={bare ? '' : 'card mb-6 overflow-hidden'} aria-label={title} aria-busy={run.state === 'running'}>
+      <div className={`flex flex-wrap items-start justify-between gap-3 p-5 pb-4 ${bare ? 'pr-14' : ''}`}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{title}</h2>
             <Status task value={run.state === 'interrupted' ? 'failed' : run.state} />
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-sm text-stone-600">
-            <span className="font-mono text-[13px]">{run.from || '—'}</span><ArrowRight aria-label={t('to')} className="h-3.5 w-3.5 text-stone-400" /><span className="font-mono text-[13px]">{run.to || t('(being determined)')}</span>
+            <span className="font-mono text-[13px]">{run.from ? fmtVersion(run.from) : '—'}</span><ArrowRight aria-label={t('to')} className="h-3.5 w-3.5 text-stone-400" /><span className="font-mono text-[13px]">{run.to ? fmtVersion(run.to) : t('(being determined)')}</span>
             <span className="text-stone-400">·</span>{t('started by {who} on {when}', { who: run.by || t('the system'), when: fmtWhen(run.startedAt) })}
           </p>
         </div>
@@ -353,7 +418,7 @@ function History({ runs, current, onOpen }: { runs: Run[]; current: string | nul
                 <tr key={r.id} className={current === r.id ? 'bg-brand-50/60' : ''}>
                   <td className="td whitespace-nowrap">{fmtWhen(r.startedAt)}</td>
                   <td className="td">{r.action === 'rollback' ? t('Rollback') : t('Version update')}</td>
-                  <td className="td whitespace-nowrap font-mono text-[12.5px]">{r.from} → {r.to || '—'}</td>
+                  <td className="td whitespace-nowrap font-mono text-[12.5px]">{fmtVersion(r.from)} → {r.to ? fmtVersion(r.to) : '—'}</td>
                   <td className="td">{r.by || '—'}</td>
                   <td className="td tabular-nums">{r.finishedAt ? fmtDur(r.finishedAt - r.startedAt) : '—'}</td>
                   <td className="td"><Status task value={r.state === 'interrupted' ? 'failed' : r.state} /></td>

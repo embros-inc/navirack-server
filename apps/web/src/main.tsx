@@ -51,6 +51,28 @@ const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
 const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
 const UpdatesPage = page(() => import('./pages/Updates'), 'UpdatesPage');
+const UpdateDialog = page(() => import('./pages/Updates'), 'UpdateDialog');
+const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
+
+/** Installed version at the top of the menu and, when a newer one exists, the button that opens the update dialog. */
+function VersionLine({ version, behind, latest, canUpdate }: { version: string; behind: number; latest: string | null; canUpdate: boolean }) {
+  const [open, setOpen] = useState(false);
+  const info = useQuery({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), enabled: open, retry: false });
+  const tagged = /^\d+\.\d+\.\d+$/.test(version);
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <NavLink to="/updates" className="rounded-sm font-mono text-[11.5px] text-shell-muted hover:text-shell-ink" title={t('Installed version')}>{releaseName(version)}</NavLink>
+      {behind > 0 && canUpdate && (
+        <button onClick={() => setOpen(true)} title={latest && tagged ? t('Update to {v}', { v: releaseName(latest) }) : t('{n} new change(s) available', { n: behind })}
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm bg-brand-600 px-1.5 py-px text-[11px] font-semibold text-brand-ink transition-transform duration-150 ease-out-quick hover:bg-brand-hover active:scale-[.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+          <Sparkles aria-hidden className="h-3 w-3" />{t('Update')}
+        </button>
+      )}
+      {behind > 0 && !canUpdate && <NavLink to="/updates" className="text-[11px] font-semibold text-brand-500">{t('Update available')}</NavLink>}
+      {open && info.data && <Suspense fallback={null}><UpdateDialog action="update" d={info.data} onClose={() => setOpen(false)} /></Suspense>}
+    </div>
+  );
+}
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -72,7 +94,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
-  const upd = useQuery<{ version: string; behind: number }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
+  const upd = useQuery<{ version: string; behind: number; latest: string | null }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');
   const lic = useExtensions().answer?.licence;
@@ -87,6 +109,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         <div className="min-w-0 flex-1">
           <BrandLogo b={brand} onDark className="h-7" />
           <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          {isStaff(me) && upd.data && <VersionLine version={upd.data.version} behind={upd.data.behind} latest={upd.data.latest} canUpdate={me.role === 'superadmin'} />}
         </div>
         <div className="hidden lg:block"><NotificationBell /></div>
       </div>
@@ -139,7 +162,6 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />{t('Sign out')}</button>
           <ModeButton />
         </div>
-        {isStaff(me) && upd.data && <NavLink to="/updates" className="mt-2 block truncate border-t border-shell-line pt-2 text-center font-mono text-[11px] text-shell-muted hover:text-shell-ink" title={t('Installed version')}>Navirack {upd.data.version}</NavLink>}
       </div>
     </div>
   );
