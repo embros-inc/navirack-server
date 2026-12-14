@@ -1,29 +1,27 @@
-# Stack installed by deploy/install.sh into /opt/navirack (programs) with data in GSM_DATA (default /var/lib/navirack,
-# /var/lib/gsm on installations made before the rename). The project keeps its former name "gsm": containers,
-# network and volumes of existing installations stay as they are.
+# Stack installed by deploy/install.sh into /opt/navirack (programs) with data in NAVIRACK_DATA (default /var/lib/navirack).
 # Separate project name, network and ports: it does not touch Coolify (ports 80/443/8000, network "coolify").
-name: gsm
+name: navirack
 services:
-  gsm:
-    image: ${GSM_IMAGE}:${GSM_VERSION}
+  panel:
+    image: ${NAVIRACK_IMAGE}:${NAVIRACK_VERSION}
     restart: unless-stopped
     env_file:
-      - ${GSM_DATA}/secrets.env
-      - ${GSM_HOME}/gsm.env
+      - ${NAVIRACK_DATA}/secrets.env
+      - ${NAVIRACK_HOME}/navirack.env
     environment:
-      DATABASE_URL: postgres://gsm:${POSTGRES_PASSWORD}@postgres:5432/gsm
-      GSM_VERSION: ${GSM_VERSION}
-      GSM_DATA: ${GSM_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
+      DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@postgres:5432/navirack
+      NAVIRACK_VERSION: ${NAVIRACK_VERSION}
+      NAVIRACK_DATA: ${NAVIRACK_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
     volumes:
-      - /run/gsm:/run/gsm          # socket of the host agent (navirack-agent), nothing else from the host
+      - /run/navirack:/run/navirack          # socket of the host agent (navirack-agent), nothing else from the host
     ports:
-      - "${GSM_BIND}:${GSM_PORT}:3001"
+      - "${NAVIRACK_BIND}:${NAVIRACK_PORT}:3001"
     depends_on:
       postgres:
         condition: service_healthy
     mem_limit: 256m
-    networks: [gsm]
-    # On stop (update, restart) the operation in progress gets up to 50 s to finish (GSM_STOP_DRAIN_MS).
+    networks: [navirack]
+    # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s
 
   postgres:
@@ -34,19 +32,19 @@ services:
       postgres -c shared_buffers=16MB -c effective_cache_size=64MB -c max_connections=20
                -c work_mem=2MB -c maintenance_work_mem=16MB -c wal_buffers=1MB -c max_wal_size=256MB -c jit=off
     environment:
-      POSTGRES_USER: gsm
-      POSTGRES_DB: gsm
+      POSTGRES_USER: navirack
+      POSTGRES_DB: navirack
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - ${GSM_DATA}/postgres:/var/lib/postgresql/data
+      - ${NAVIRACK_DATA}/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gsm -d gsm"]
+      test: ["CMD-SHELL", "pg_isready -U navirack -d navirack"]
       interval: 5s
       timeout: 5s
       retries: 20
     mem_limit: 192m
-    networks: [gsm]
+    networks: [navirack]
 
 networks:
-  gsm:
-    name: gsm
+  navirack:
+    name: navirack

@@ -25,14 +25,14 @@ export function WebhooksPage() {
     <>
       <PageHeader title={t('Integrations')} subtitle={isStaff(me) ? t('Platform webhooks: every event of every customer.') : t('Receive the events of your sites in your own tool (Slack, n8n, Zapier, script…).')} />
       <form className="card mb-4 max-w-3xl space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
-        <div><label className="label" htmlFor="wh-url">{t('Receiving address')}</label><input id="wh-url" className="input" type="url" placeholder="https://exemple.ci/webhooks/gsm" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
+        <div><label className="label" htmlFor="wh-url">{t('Receiving address')}</label><input id="wh-url" className="input" type="url" placeholder="https://exemple.ci/webhooks/navirack" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
         <div><div className="label">{t('Events')}</div><div className="flex flex-wrap gap-2">{PRESETS.map(([k, label]) => (
           <button type="button" key={k} onClick={() => pick(k)} className={`rounded-full border px-3 py-1 text-xs ${events.includes(k) ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{label}</button>
         ))}</div></div>
         <ErrorBox error={create.error} />
         <button className="btn-primary" disabled={create.isPending}>{t('Add')}</button>
       </form>
-      {created && <div className="mb-4 max-w-3xl"><SecretOnce label={t('Signing secret (header X-GSM-Signature: sha256=HMAC of the body)')} value={created.secret} /></div>}
+      {created && <div className="mb-4 max-w-3xl"><SecretOnce label={t('Signing secret (header X-Navirack-Signature: sha256=HMAC of the body)')} value={created.secret} /></div>}
       <ErrorBox error={test.error ?? toggle.error ?? del.error} />
       {q.data.length === 0 ? <p className="text-sm text-stone-500">Aucun webhook.</p> : (
         <div className="card max-w-3xl divide-y divide-stone-100">{q.data.map((w: any) => (

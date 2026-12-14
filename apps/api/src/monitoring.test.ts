@@ -20,8 +20,8 @@ const mails = async (t: string) => (await ctx.db.query(`SELECT count(*)::int AS 
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  const r = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@gsm.test', password: 'admin-password-123' } });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  const r = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@navirack.test', password: 'admin-password-123' } });
   const set = r.headers['set-cookie'] as any;
   cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
 });

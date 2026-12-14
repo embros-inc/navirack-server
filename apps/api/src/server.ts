@@ -1,3 +1,4 @@
+import './lib/legacy-env.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import fstatic from '@fastify/static';
@@ -27,7 +28,8 @@ import { registerImports } from './routes/imports.js';
 import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
 import { registerCerts } from './routes/certs.js';
-import { CloudflareDns, FakeDns, PowerDns } from './lib/dns.js';
+import { CloudflareDns, detectPublicIp, FakeDns, PowerDns } from './lib/dns.js';
+import { publicResolver } from './routes/domains.js';
 import { fakeAcme } from './lib/acme-fake.js';
 
 const demoCf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
@@ -56,6 +58,7 @@ import { registerMailboxData } from './routes/mailbox-data.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
+import { registerUpdates } from './routes/updates.js';
 import { registerTokens } from './routes/tokens.js';
 import { registerAiAccess } from './routes/ai-access.js';
 import { TokenGuard } from './services/token-guard.js';
@@ -141,17 +144,22 @@ export async function buildApp(opts: BuildOptions = {}) {
     probe: opts.probe,
     httpChecker: opts.httpChecker,
     originProbe: opts.originProbe,
-    acme: opts.acme ?? (process.env.GSM_DNS_DEMO === '1' ? demoAcme() : undefined),
+    acme: opts.acme ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
-    // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
-    dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
+    // NAVIRACK_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
+    dns: opts.dns ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoDns() : {
       cloudflare: (token: string) => new CloudflareDns(token),
       local: process.env.PDNS_URL && process.env.PDNS_API_KEY
-        ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.GSM_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
-      target: process.env.DNS_TARGET ?? null,
+        ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.NAVIRACK_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
+      target: process.env.DNS_TARGET?.trim() || null,  // the installer writes an empty DNS_TARGET= when it has no address
     }),
   };
   ctx.bus.setMaxListeners(1000);
+  // No DNS_TARGET (the installer leaves it empty): detect the server's public address, so the Domains tab can say
+  // where to point a domain instead of "not configured". In the background: start-up never waits for it.
+  if (!opts.dns && !ctx.dns.target && process.env.NAVIRACK_DNS_DEMO !== '1' && !process.env.VITEST && process.env.NAVIRACK_DETECT_IP !== '0') {
+    void detectPublicIp(cfg.publicUrl, publicResolver()).then((ip) => { if (ip && !ctx.dns.target) ctx.dns.target = ip; }).catch(() => {});
+  }
 
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
@@ -208,6 +216,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);
+  registerUpdates(app, ctx);
   registerTokens(app, ctx);
   registerAiAccess(app, ctx);
   registerAnnouncements(app, ctx);
@@ -261,7 +270,7 @@ if (isMain) {
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
   // On stop (update, restart), let the operation in progress finish within the stop grace period (stack.yml);
   // whatever is still cut short is closed as interrupted at the next start (recoverInterrupted).
-  const drainMs = Number(process.env.GSM_STOP_DRAIN_MS ?? 50_000);
+  const drainMs = Number(process.env.NAVIRACK_STOP_DRAIN_MS ?? 50_000);
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return; stopping = true;

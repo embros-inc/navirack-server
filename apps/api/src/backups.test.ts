@@ -27,8 +27,8 @@ let envId: number, env2: number;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
   await owner.login('awa@kone.ci', c.body.initialPassword);
@@ -40,16 +40,16 @@ afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('destinations de sauvegarde', () => {
   it('restic repository address for S3, R2 and local disk', () => {
-    expect(repositoryOf({ provider: 'r2', endpoint: 'abc123.r2.cloudflarestorage.com', bucket: 'sauvegardes', prefix: 'gsm' })).toBe('s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/gsm');
+    expect(repositoryOf({ provider: 'r2', endpoint: 'abc123.r2.cloudflarestorage.com', bucket: 'sauvegardes', prefix: 'navirack' })).toBe('s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/navirack');
     expect(repositoryOf({ provider: 'minio', endpoint: 'http://minio.local:9000', bucket: 'b1', prefix: 'prod' })).toBe('s3:http://minio.local:9000/b1/prod');
-    expect(repositoryOf({ provider: 'local', prefix: 'gsm' })).toBe('/var/lib/gsm/backups/restic/gsm');
+    expect(repositoryOf({ provider: 'local', prefix: 'navirack' })).toBe('/var/lib/navirack/backups/restic/navirack');
   });
   it('creation (encrypted secrets, never returned), connection test, recovery kit, default target', async () => {
     const r = await admin.call('POST', '/api/backup-targets', { provider: 'r2', name: 'R2 principal', endpoint: 'abc123.r2.cloudflarestorage.com', bucket: 'sauvegardes', access_key: 'AKIA-R2-KEY', secret_key: 'tres-secret-123' });
     expect(r.status).toBe(200);
     expect(r.body.check.ok).toBe(true);
     expect(r.body.is_default).toBe(true);
-    expect(r.body.recovery_kit).toContain('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/gsm');
+    expect(r.body.recovery_kit).toContain('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/navirack');
     expect(agent.targetsChecked[0]).toMatchObject({ accessKey: 'AKIA-R2-KEY', secretKey: 'tres-secret-123' });
     const list = await admin.call('GET', '/api/backup-targets');
     expect(JSON.stringify(list.body)).not.toContain('tres-secret-123');
@@ -155,7 +155,7 @@ describe('sauvegarde globale', () => {
   });
 });
 
-describe('gsm commands (in the container)', () => {
+describe('navirack commands (in the container)', () => {
   it('backup --all queues a global backup; restore-platform-sites restores the latest', async () => {
     const { platformBackup, restorePlatformSites } = await import('./cli.js');
     const id = await platformBackup(ctx.db);

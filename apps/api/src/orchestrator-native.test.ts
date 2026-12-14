@@ -22,10 +22,10 @@ class RecordingAgent extends FakeAgent {
 }
 
 const spec = (over: Partial<DeploySpec> = {}): DeploySpec => ({
-  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'gsm/php:8.3.12-apache',
-  env: { DB_PASSWORD: 'secret-value', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-gsm.ini', content: 'memory_limit=256M\n' }],
+  environmentSlug: 'boutique-prod', projectRef: 'navirack-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'navirack/php:8.3.12-apache',
+  env: { DB_PASSWORD: 'secret-value', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-navirack.ini', content: 'memory_limit=256M\n' }],
   domains: ['boutique.ci'], git: null, limits: { cpu: 1, memoryMb: 512 }, sleepAfterMin: null,
-  middlewares: { labels: { 'traefik.http.middlewares.gsm-boutique-prod-https.redirectscheme.scheme': 'https' }, chain: ['gsm-boutique-prod-https'] },
+  middlewares: { labels: { 'traefik.http.middlewares.navirack-boutique-prod-https.redirectscheme.scheme': 'https' }, chain: ['navirack-boutique-prod-https'] },
   volumePath: '/var/www/html', ...over,
 });
 
@@ -39,14 +39,14 @@ describe('native engine (unit, simulated agent)', () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     const h = await o.deploy(spec({ git: { repo: 'https://github.com/kone/boutique.git', ref: 'main' } }));
-    expect(h.resourceRef).toBe('gsm-boutique-prod');
+    expect(h.resourceRef).toBe('navirack-boutique-prod');
     expect(h.deploymentRef).toMatch(/^boutique-prod@j\d{10}-[0-9a-f]{6}$/);
-    expect(h.imageTag).toMatch(/^gsm-site\/boutique-prod:j/);
+    expect(h.imageTag).toMatch(/^navirack-site\/boutique-prod:j/);
     const [slug, sent] = agent.last('engineDeploy') as [string, EngineSpec];
     expect(slug).toBe('boutique-prod');
-    expect(sent).toMatchObject({ port: 8080, cpu: 1, memoryMb: 512, volumePath: '/var/www/html', healthPath: '/', runtimeTag: 'gsm/php:8.3.12-apache',
+    expect(sent).toMatchObject({ port: 8080, cpu: 1, memoryMb: 512, volumePath: '/var/www/html', healthPath: '/', runtimeTag: 'navirack/php:8.3.12-apache',
       domains: ['boutique.ci'], git: { repo: 'https://github.com/kone/boutique.git', ref: 'main' }, sleepAfterMin: 0 });
-    expect(sent.middlewares.chain).toEqual(['gsm-boutique-prod-https']);
+    expect(sent.middlewares.chain).toEqual(['navirack-boutique-prod-https']);
     expect(sent.env.DB_PASSWORD).toBe('secret-value'); // goes to the agent's 0600 env file, never a command line
     const d = await untilDone(o, h.deploymentRef);
     expect(d.status).toBe('succeeded');
@@ -81,7 +81,7 @@ describe('native engine (unit, simulated agent)', () => {
     expect(agent.last('engineRollback')).toEqual(['boutique-prod', h.imageTag]);
     expect(rb.imageTag).toBe(h.imageTag);
     expect((await untilDone(o, rb.deploymentRef)).status).toBe('succeeded');
-    await expect(o.rollback(h.resourceRef, 'gsm/php:8.3.12-apache')).rejects.toThrow('native engine');
+    await expect(o.rollback(h.resourceRef, 'navirack/php:8.3.12-apache')).rejects.toThrow('native engine');
     await o.remove(h.resourceRef);
     expect(await o.status(h.resourceRef)).toBe('unknown');
   });
@@ -101,8 +101,8 @@ describe('native engine (unit, simulated agent)', () => {
     const agent = new RecordingAgent();
     const o = new NativeOrchestrator(() => agent);
     await expect(o.createDatabase({ kind: 'redis', name: 'x', password: 'p', memoryMb: 128 })).rejects.toThrow('environnement');
-    const db = await o.createDatabase({ kind: 'redis', name: 'gsm-boutique-prod-redis', password: 'AbcdefGhijklmnop1234', memoryMb: 128, environmentSlug: 'boutique-prod' });
-    expect(db).toEqual({ ref: 'gsmdb-redis-boutique-prod', host: 'gsmdb-redis-boutique-prod' });
+    const db = await o.createDatabase({ kind: 'redis', name: 'navirack-boutique-prod-redis', password: 'AbcdefGhijklmnop1234', memoryMb: 128, environmentSlug: 'boutique-prod' });
+    expect(db).toEqual({ ref: 'navirackdb-redis-boutique-prod', host: 'navirackdb-redis-boutique-prod' });
     await o.removeDatabase(db.ref);
     expect(agent.last('engineDbRemove')).toEqual(['boutique-prod', 'redis']);
     await expect(o.removeDatabase('coolify-uuid-1234')).rejects.toThrow('invalide');
@@ -112,10 +112,10 @@ describe('native engine (unit, simulated agent)', () => {
     const o = new NativeOrchestrator(() => new FakeAgent());
     await expect(o.stop('a1b2c3-coolify-uuid')).rejects.toThrow('invalide');
     await expect(o.getDeployment('deployment-uuid')).rejects.toThrow('invalide');
-    expect(await o.ensureProject('kone', null)).toBe('gsm-kone');
+    expect(await o.ensureProject('kone', null)).toBe('navirack-kone');
     const p = await o.ping();
     expect(p.ok).toBe(true);
-    expect(p.detail).toMatch(/simulation.*gsm-proxy/);
+    expect(p.detail).toMatch(/simulation.*navirack-proxy/);
   });
 });
 
@@ -133,8 +133,8 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
 
   beforeAll(async () => {
     ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', orchestrator: 'native' }, agent, mailer: new LogMailer(), pollMs: 0 }));
-    await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-    await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+    await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+    await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
     const plan = (await call('GET', '/api/plans')).body[0];
     const c = await call('POST', '/api/clients', { name: 'Imprimerie Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
     const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Catalogue', runtime_pack: 'php', mode: 'files' });
@@ -143,15 +143,15 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
   });
   afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-  it('the panel picks the native engine: deployment, gsm-<slug> reference, engine image on the deployment', async () => {
+  it('the panel picks the native engine: deployment, navirack-<slug> reference, engine image on the deployment', async () => {
     expect(ctx.orch.name).toBe('native');
     expect((await call('GET', '/healthz')).body.orchestrator).toBe('native');
     await drain();
     const env = (await ctx.db.query(`SELECT orchestrator_ref, status FROM environments WHERE id=$1`, [envId])).rows[0];
-    expect(env).toEqual({ orchestrator_ref: `gsm-${envSlug}`, status: 'running' });
+    expect(env).toEqual({ orchestrator_ref: `navirack-${envSlug}`, status: 'running' });
     const dep = (await ctx.db.query(`SELECT status, image_tag, orchestrator_ref FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [envId])).rows[0];
     expect(dep.status).toBe('succeeded');
-    expect(dep.image_tag).toMatch(new RegExp(`^gsm-site/${envSlug}:j`));
+    expect(dep.image_tag).toMatch(new RegExp(`^navirack-site/${envSlug}:j`));
     expect(dep.orchestrator_ref).toMatch(new RegExp(`^${envSlug}@j`));
     const sent = (agent.last('engineDeploy') as [string, EngineSpec])[1];
     expect(sent).toMatchObject({ port: 8080, volumePath: '/var/www/html' });
@@ -177,9 +177,9 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
   it('one-click Redis: container on the environment\'s private network, REDIS_URL points at it', async () => {
     const r = await call('POST', `/api/environments/${envId}/services`, { kind: 'redis' });
     expect(r.status).toBe(200);
-    expect(agent.engineDbs.has(`gsmdb-redis-${envSlug}`)).toBe(true);
+    expect(agent.engineDbs.has(`navirackdb-redis-${envSlug}`)).toBe(true);
     const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
-    expect(vars.REDIS_URL).toMatch(new RegExp(`@gsmdb-redis-${envSlug}:6379/0$`));
+    expect(vars.REDIS_URL).toMatch(new RegExp(`@navirackdb-redis-${envSlug}:6379/0$`));
   });
 
   it('hot domains and web rules: the proxy receives them, with no restart or rebuild', async () => {
@@ -192,7 +192,7 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect(agent.routeChanges.at(-1)).toMatchObject({ envSlug, domains: ['catalogue.ci', 'client1.catalogue.ci'] });
     const w = await call('PUT', `/api/environments/${envId}/web-rules`, { rules: { force_https: true, hsts: true } });
     expect(w.body).toMatchObject({ live: true, deploymentId: null });
-    expect(agent.routeChanges.at(-1)?.middlewares.chain).toEqual(expect.arrayContaining([`gsm-${envSlug}-https`, `gsm-${envSlug}-hsts`]));
+    expect(agent.routeChanges.at(-1)?.middlewares.chain).toEqual(expect.arrayContaining([`navirack-${envSlug}-https`, `navirack-${envSlug}-hsts`]));
     await drain();
     expect(agent.calls.filter((c) => c.method === 'engineDeploy').length).toBe(deploys);
     expect(agent.calls.filter((c) => c.method === 'engineAction').length).toBe(actions);
@@ -205,7 +205,7 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect(legacy.body.deploymentId).toBeTruthy();
     await drain();
     expect((agent.last('engineDeploy') as [string, EngineSpec])[1].domains).toEqual(['catalogue.ci']);
-    await expect(ctx.orch.updateRoutes('gsm-site-inconnu', 'site-inconnu', ['x.ci'], { labels: {}, chain: [] })).rejects.toThrow('Isolement');
+    await expect(ctx.orch.updateRoutes('navirack-site-inconnu', 'site-inconnu', ['x.ci'], { labels: {}, chain: [] })).rejects.toThrow('Isolement');
   });
 
   it('sensitive files: blocked by default; the site can serve them with a waiver; server setting', async () => {
@@ -216,13 +216,13 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     // Without the disclaimer: refused.
     expect((await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow' })).status).toBe(422);
     const ok = await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'allow', accept_waiver: true });
-    expect(ok.body).toMatchObject({ mode: 'allow', blocked: false, live: true, deploymentId: null, waiver: { email: 'admin@gsm.test' } });
+    expect(ok.body).toMatchObject({ mode: 'allow', blocked: false, live: true, deploymentId: null, waiver: { email: 'admin@navirack.test' } });
     expect(last().blockSensitive).toBe(false);
     const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='environment.sensitive_files_allowed' ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(log.details.waiver_text).toMatch(/dégage/);
     // The general web-rules form cannot change it (nor the stored disclaimer).
     await call('PUT', `/api/environments/${envId}/web-rules`, { rules: { force_https: true, sensitive_files: 'block' } });
-    expect((await call('GET', `/api/environments/${envId}/sensitive-files`)).body).toMatchObject({ mode: 'allow', waiver: { email: 'admin@gsm.test' } });
+    expect((await call('GET', `/api/environments/${envId}/sensitive-files`)).body).toMatchObject({ mode: 'allow', waiver: { email: 'admin@navirack.test' } });
     // Back to the server setting; the server setting off: not blocked, re-applied live on every site.
     await call('PUT', `/api/environments/${envId}/sensitive-files`, { mode: 'inherit' });
     expect(last().blockSensitive).toBe(true);
@@ -238,15 +238,15 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect((await call('GET', '/api/settings/sensitive-files')).body).toEqual({ block: true, sites_allowing: 0 });
   });
 
-  it('isolation: only native resources recorded by GSM are touched', async () => {
+  it('isolation: only native resources recorded by Navirack are touched', async () => {
     await expect(ctx.orch.stop('coolify-proxy')).rejects.toThrow('Isolement');
-    await expect(ctx.orch.stop('gsm-site-inconnu')).rejects.toThrow('Isolement');
-    await expect(ctx.orch.remove('gsmdb-redis-autre')).rejects.toThrow('Isolement');
-    await expect(ctx.orch.removeDatabase('gsm-' + envSlug)).rejects.toThrow('Isolement');
+    await expect(ctx.orch.stop('navirack-site-inconnu')).rejects.toThrow('Isolement');
+    await expect(ctx.orch.remove('navirackdb-redis-autre')).rejects.toThrow('Isolement');
+    await expect(ctx.orch.removeDatabase('navirack-' + envSlug)).rejects.toThrow('Isolement');
     await expect(ctx.orch.getDeployment(`${envSlug}@j1764400000-abcdef`)).rejects.toThrow('Isolement');
-    await expect(ctx.orch.deploy({ ...spec(), environmentSlug: 'pas-dans-gsm' })).rejects.toThrow('Isolement');
-    await expect(ctx.orch.createDatabase({ kind: 'redis', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: 'pas-dans-gsm' })).rejects.toThrow('Isolement');
-    await expect(ctx.orch.status(`gsm-${envSlug}`)).resolves.toBe('running');
+    await expect(ctx.orch.deploy({ ...spec(), environmentSlug: 'pas-dans-navirack' })).rejects.toThrow('Isolement');
+    await expect(ctx.orch.createDatabase({ kind: 'redis', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: 'pas-dans-navirack' })).rejects.toThrow('Isolement');
+    await expect(ctx.orch.status(`navirack-${envSlug}`)).resolves.toBe('running');
     const guarded = guardOrchestrator(new NativeOrchestrator(() => agent), () => ctx.db);
     await expect(guarded.start('traefik')).rejects.toThrow('moteur natif');
   });
@@ -258,8 +258,8 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     const seen: { server: number; method: string; args: any }[] = [];
     ctx.hub.call = async (server: number, _name: string, method: string, args: any) => { seen.push({ server, method, args }); return method === 'engineStatus' ? 'running' : null; };
     const before = agent.calls.length;
-    expect(await ctx.orch.status(`gsm-${envSlug}`)).toBe('running');
-    await ctx.orch.stop(`gsm-${envSlug}`);
+    expect(await ctx.orch.status(`navirack-${envSlug}`)).toBe('running');
+    await ctx.orch.stop(`navirack-${envSlug}`);
     expect(seen.map((s) => [s.server, s.method])).toEqual([[srv.id, 'engineStatus'], [srv.id, 'engineAction']]);
     expect(seen[1].args).toEqual({ envSlug, action: 'stop' });
     expect(agent.calls.slice(before).filter((c) => c.method !== 'engineInfo')).toEqual([]);

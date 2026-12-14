@@ -14,7 +14,7 @@ import { queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
 /** Marks the MCP server's own calls back into the API: they are counted once, by the MCP server. */
-export const MCP_INTERNAL_HEADER = 'x-gsm-mcp-internal';
+export const MCP_INTERNAL_HEADER = 'x-navirack-mcp-internal';
 export const MCP_INTERNAL_SECRET = randomBytes(24).toString('base64url');
 
 export const FAILURE_WINDOW_MS = 5 * 60_000;

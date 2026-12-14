@@ -32,7 +32,7 @@ export const FS_SCRIPT = [
   'stat) [ -e "$3" ] || [ -L "$3" ] || exit 2; p=$(real "$3") || out outside; stat -c "%F|%s|%Y" -- "$p";;',
   'list) p=$(real "$3") || out outside; [ -d "$p" ] || { echo notdir >&2; exit 4; }; cd -- "$p" || exit 1; for f in * .[!.]* ..?*; do if [ -e "$f" ] || [ -L "$f" ]; then stat -c "%F|%s|%Y|%n" -- "$f"; fi; done;;',
   'read) p=$(real "$3") || out outside; [ -f "$p" ] || { echo notfile >&2; exit 4; }; cat -- "$p";;',
-  'write) t=$(dest "$3") || out outside; [ ! -d "$t" ] || { echo isdir >&2; exit 4; }; tmp="${t%/*}/.gsm-upload.$$"; if head -c "$4" > "$tmp" && mv -f -- "$tmp" "$t"; then :; else rm -f -- "$tmp"; exit 1; fi;;',
+  'write) t=$(dest "$3") || out outside; [ ! -d "$t" ] || { echo isdir >&2; exit 4; }; tmp="${t%/*}/.navirack-upload.$$"; if head -c "$4" > "$tmp" && mv -f -- "$tmp" "$t"; then :; else rm -f -- "$tmp"; exit 1; fi;;',
   'mkdir) t=$(dest "$3") || out outside; mkdir -p -- "$t";;',
   'rename) s=$(dest "$3") || out outside; [ "$s" != "$R" ] || out root; t=$(dest "$4") || out outside; [ ! -e "$t" ] || { echo exists >&2; exit 5; }; mv -- "$s" "$t";;',
   'delete) [ -e "$3" ] || [ -L "$3" ] || exit 2; t=$(dest "$3") || out outside; [ "$t" != "$R" ] || out root; rm -rf -- "$t";;',
@@ -55,13 +55,13 @@ export function kubernetesAgent(base: Agent, orch: KubernetesOrchestrator, db: (
   const nsOf = async (slug: string) => {
     const r = (await db().query(`SELECT c.slug, c.orchestrator_ref FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.slug=$1`, [slug])).rows[0];
     if (!r) throw new Error(`environnement ${slug} inconnu`);
-    return /^gsm-[a-z0-9-]+$/.test(r.orchestrator_ref ?? '') ? r.orchestrator_ref as string : clientNamespace(r.slug);
+    return /^navirack-[a-z0-9-]+$/.test(r.orchestrator_ref ?? '') ? r.orchestrator_ref as string : clientNamespace(r.slug);
   };
   /** op, then paths inside the volume (prefixed with its mount point), then plain arguments (a size). */
   const fs = async (slug: string, op: string, paths: string[], extra: string[] = [], stdin?: Buffer) => {
     const ns = await nsOf(slug);
     const { pod, volumePath } = await orch.sitePod(ns, slug);
-    return k.exec(ns, pod, SITE_CONTAINER, ['sh', '-c', FS_SCRIPT, 'gsm-fs', op, volumePath, ...paths.map((p) => `${volumePath}${p}`), ...extra],
+    return k.exec(ns, pod, SITE_CONTAINER, ['sh', '-c', FS_SCRIPT, 'navirack-fs', op, volumePath, ...paths.map((p) => `${volumePath}${p}`), ...extra],
       { stdin, timeoutMs: stdin ? 300_000 : 120_000 });
   };
   const check = (r: { exitCode: number; stderr: Buffer }, p: string) => {

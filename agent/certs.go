@@ -111,7 +111,7 @@ func (a *Agent) engineCert(slug string, certs []certInput) ([]siteCert, error) {
 	}
 	c := a.ecfg()
 	if !c.fileRoutes() {
-		return nil, errors.New("own certificates need GSM's proxy with file routes")
+		return nil, errors.New("own certificates need Navirack's proxy with file routes")
 	}
 	if len(certs) > 20 {
 		return nil, errors.New("20 certificates at most")
@@ -148,7 +148,7 @@ func (a *Agent) engineCert(slug string, certs []certInput) ([]siteCert, error) {
 			return nil, err
 		}
 		var b strings.Builder
-		b.WriteString("# Managed by the GSM agent: own certificates of gsm-" + slug + ".\n")
+		b.WriteString("# Managed by the Navirack agent: own certificates of " + containerName(slug) + ".\n")
 		yamlNode{"tls": yamlNode{"certificates": pairs}}.render(&b, "")
 		tmp := filepath.Join(c.RoutesDir, ".cert-"+slug+".yml.tmp")
 		if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {

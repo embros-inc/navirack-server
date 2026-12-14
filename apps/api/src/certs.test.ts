@@ -10,7 +10,7 @@ import { X509Certificate } from 'node:crypto';
 import { fakeAcme } from './lib/acme-fake.js';
 import { renewLetsEncrypt } from './routes/certs.js';
 
-/** Native engine with GSM's proxy: live routes, hence own certificates. */
+/** Native engine with Navirack's proxy: live routes, hence own certificates. */
 class RoutingOrchestrator extends FakeOrchestrator { async updateRoutes() { return true; } }
 
 let app: any, ctx: any, envId = 0, clientId = 0, zoneId = 0, otherZoneId = 0;
@@ -34,8 +34,8 @@ beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new RoutingOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0,
     acme: { directory: acme.directory, fetch: acme.fetch, waitMs: 0, pollMs: 0 },
     dns: { cloudflare: (t: string) => (t === GOOD ? cf : new FakeDns('cloudflare', [], false)), local: null, target: '203.0.113.10' } }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
   clientId = c.body.client.id;

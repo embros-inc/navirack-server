@@ -78,7 +78,7 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
   const { db } = ctx;
 
   const checkHookSecret = (req: FastifyRequest) => {
-    const got = Buffer.from(String(req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
+    const got = Buffer.from(String(req.headers['x-navirack-hook-secret'] ?? req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
     const want = Buffer.from(ctx.cfg.hookSecret);
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, 'hook secret invalide');
   };

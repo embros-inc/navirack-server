@@ -17,7 +17,7 @@ const totp = (secret, t = Date.now()) => { const c = Buffer.alloc(8); c.writeBig
 
 async function login(email, pw) { await page.goto(B + '/login'); await page.fill('#email', email); await page.fill('#pw', pw); await page.click('button:has-text("Se connecter")'); await page.waitForSelector('main'); }
 try {
-  step = 'admin login'; await login('admin@gsm.local', 'admin-password-123');
+  step = 'admin login'; await login('admin@navirack.local', 'admin-password-123');
   // env 1 = Site vitrine production (from ui.mjs)
   step = 'usage';
   await page.goto(B + '/environments/1'); await page.waitForSelector('[role=progressbar][aria-label="Mémoire (Mo)"]', { timeout: 20000 });
@@ -144,7 +144,7 @@ try {
   const secret = (await page.locator('code.font-mono').first().innerText()).trim();
   await page.fill('#totp', totp(secret)); await page.click('button:has-text("Activer")'); await toast('Double authentification activée');
   await page.click('button:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
-  await page.fill('#email', 'admin@gsm.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
+  await page.fill('#email', 'admin@navirack.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('#code'); await page.fill('#code', totp(secret, Date.now() + 30000)); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('text=Bonjour'); ok('2FA : activation puis connexion avec code');
   step = 'password change';
@@ -254,7 +254,7 @@ try {
   await page.click('button:has-text("Alias et listes")'); await page.click('button:has-text("Nouvel alias ou liste")');
   await page.fill('#al-local', 'equipe'); await page.check('.fixed label:has-text("contact@") input'); await page.check('.fixed label:has-text("commandes@") input');
   await page.click('.fixed button:has-text("Créer")'); await toast('Alias créé'); await page.waitForSelector('text=→ commandes@boulangerie-kouadio.ci, contact@boulangerie-kouadio.ci');
-  await page.click('button:has-text("DNS")'); await page.waitForSelector('td:has-text("gsm._domainkey")'); await shot('mail-dns');
+  await page.click('button:has-text("DNS")'); await page.waitForSelector('td:has-text("navirack._domainkey")'); await shot('mail-dns');
   await page.click('button:has-text("Boîtes (")'); await page.click('[aria-label="Supprimer commandes@boulangerie-kouadio.ci"]');
   await page.fill('#confirm-name', 'commandes@boulangerie-kouadio.ci'); await page.click('button:has-text("Supprimer la boîte et ses messages")'); await toast('Boîte supprimée');
   ok('messagerie : domaine, boîtes (mot de passe contrôlé), liste de diffusion, DNS, suppression confirmée');
@@ -270,9 +270,9 @@ try {
   if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
   ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
   step = 'webhooks';
-  await page.goto(B + '/integrations'); await page.fill('#wh-url', 'https://hooks.exemple.ci/gsm'); await page.click('button:has-text("Déploiements")');
+  await page.goto(B + '/integrations'); await page.fill('#wh-url', 'https://hooks.exemple.ci/navirack'); await page.click('button:has-text("Déploiements")');
   await page.click('button:has-text("Ajouter")'); await page.waitForSelector('text=Secret de signature');
-  await page.waitForSelector('text=hooks.exemple.ci/gsm'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
+  await page.waitForSelector('text=hooks.exemple.ci/navirack'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'intrusions';
@@ -287,7 +287,7 @@ try {
   await page.fill('#t-ak', 'cle-acces-test'); await page.fill('#t-sk', 'cle-secrete-test');
   await page.click('button:has-text("Ajouter et tester")'); await page.waitForSelector('text=Connexion réussie');
   { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Télécharger le kit de reprise")')]);
-    const kit = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!kit.includes('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/gsm')) throw new Error('kit'); }
+    const kit = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!kit.includes('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/navirack')) throw new Error('kit'); }
   await page.click('.fixed button:has-text("Fermer")'); await page.waitForSelector('text=par défaut');
   await page.click('button:has-text("Sauvegarder toute la plateforme")'); await toast('Sauvegarde globale lancée');
   await page.waitForSelector('tbody >> text=Réussi', { timeout: 60000 }); await shot('backups-admin');
@@ -354,10 +354,10 @@ try {
   await page.click('button:has-text("Importer")'); await toast('Import lancé');
   await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
-  // Private hosting providers module (resellers, white label): its flow lives in the module (gsm-pro/e2e), run only when
+  // Private hosting providers module (resellers, white label): its flow lives in the module (navirack-pro/e2e), run only when
   // the panel under test has the module and a test licence.
-  if (process.env.GSM_PRO_E2E) {
-    const { resellerFlow } = await import(process.env.GSM_PRO_E2E);
+  if (process.env.NAVIRACK_PRO_E2E) {
+    const { resellerFlow } = await import(process.env.NAVIRACK_PRO_E2E);
     await resellerFlow({ page, browser, B, toast, shot, issues, ok, setStep: (s) => { step = s; } });
   }
   step = 'modules';

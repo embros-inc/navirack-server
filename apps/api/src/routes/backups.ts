@@ -17,7 +17,7 @@ const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, acces
 
 export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
-  /** S3 storages already declared in Coolify: endpoint, bucket and region prefilled for a GSM destination (keys are never returned by Coolify). */
+  /** S3 storages already declared in Coolify: endpoint, bucket and region prefilled for a Navirack destination (keys are never returned by Coolify). */
   app.get('/api/backup-targets/engine-storages', async (req) => {
     const a = req.actor; if (!a) throw new HttpError(401, t('Not signed in')); requireStaff(a);
     if (!ctx.orch.listS3Storages) return [];
@@ -73,7 +73,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (!t) throw notFound('Destination');
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.recovery_kit_downloaded', details: { id: t.id, name: t.name } });
     const { decryptSecret } = await import('../lib/core.js');
-    reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="gsm-kit-de-reprise-${t.id}.txt"`).header('cache-control', 'no-store');
+    reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="navirack-kit-de-reprise-${t.id}.txt"`).header('cache-control', 'no-store');
     return recoveryKit(t, decryptSecret(ctx.cfg.appKey, t.repo_password_enc));
   });
   app.delete('/api/backup-targets/:id', async (req) => {
@@ -215,8 +215,8 @@ function recoveryKit(target: any, repoPassword: string) {
     t('On a new server: install Navirack, then'),
     t('  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)'),
     t('or, by hand with restic:'),
-    t('  restic snapshots --tag gsm-panel                 (panel database backups)'),
-    t('  restic snapshots --tag gsm                       (site backups)'),
+    t('  restic snapshots --tag navirack-panel   (panel database backups)'),
+    t('  restic snapshots --tag navirack         (site backups)'),
     '',
   ].join('\n');
 }

@@ -18,16 +18,16 @@ variants:
   ols:
     label: OpenLiteSpeed + LSPHP
     dockerfile: images/Dockerfile.ols.tpl
-    ini_path: /usr/local/lsws/lsphp{{branch_nodot}}/etc/php/{{branch}}/mods-available/99-gsm.ini
+    ini_path: /usr/local/lsws/lsphp{{branch_nodot}}/etc/php/{{branch}}/mods-available/99-navirack.ini
   fpm:
     label: Nginx + PHP-FPM
     dockerfile: images/Dockerfile.fpm.tpl
-    ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
+    ini_path: /usr/local/etc/php/conf.d/99-navirack.ini
   apache:
     label: Apache + mod_php
     dockerfile: images/Dockerfile.apache.tpl
-    default: true   # the only PHP variant that starts as is (tested 2026-12-02); OpenLiteSpeed and Nginx + PHP-FPM: README, P-1 #11
-    ini_path: /usr/local/etc/php/conf.d/99-gsm.ini
+    default: true   # OpenLiteSpeed: own configuration, runs as root then www-data (tested 2026-12-14); Nginx + PHP-FPM: P-1 #11
+    ini_path: /usr/local/etc/php/conf.d/99-navirack.ini
 modes: [files, git]
 contract:
   port_env: PORT

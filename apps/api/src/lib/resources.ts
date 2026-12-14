@@ -1,6 +1,6 @@
 /**
  * Resource settings: how hard the panel works in the background, tunable by the server's owner to fit
- * the machine (a small VPS or a large dedicated server). Stored as JSON in gsm_meta; every value has
+ * the machine (a small VPS or a large dedicated server). Stored as JSON in navirack_meta; every value has
  * bounds, and a missing or invalid value falls back to its default. Read through a short cache: the
  * worker and the scheduler ask for it on every turn.
  */
@@ -61,7 +61,7 @@ export async function getResources(db: Queryable): Promise<Resources> {
   if (c && Date.now() - c.at < CACHE_MS) return c.value;
   let raw: unknown = {};
   try {
-    const v = (await db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [RESOURCE_KEY])).rows[0]?.value;
+    const v = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RESOURCE_KEY])).rows[0]?.value;
     if (v) raw = JSON.parse(v);
   } catch { /* unreadable: defaults */ }
   const value = sanitizeResources(raw);
@@ -84,7 +84,7 @@ export async function saveResources(db: Queryable, change: unknown): Promise<Res
   }
   if (details.length) throw new HttpError(422, t('Invalid data'), details);
   const next = sanitizeResources({ ...(await getResources(db)), ...patch });
-  await db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
+  await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
     [RESOURCE_KEY, JSON.stringify(next)]);
   cache.set(db, { at: Date.now(), value: next });
   return next;

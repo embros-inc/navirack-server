@@ -13,22 +13,22 @@ import (
 func TestSiteLabelsNativeProxy(t *testing.T) {
 	c := EngineConfig{}.withDefaults()
 	r := runSpec{Domains: []string{"boutique.ci", "www.boutique.ci", "boutique.localhost"}, Port: 8080,
-		Middlewares: middlewares{Labels: map[string]string{"traefik.http.middlewares.gsm-boutique-https.redirectscheme.scheme": "https"},
-			Chain: []string{"gsm-waf@file", "gsm-boutique-https", "gsm-boutique-hsts"}}}
+		Middlewares: middlewares{Labels: map[string]string{"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https"},
+			Chain: []string{"navirack-waf@file", "navirack-boutique-https", "navirack-boutique-hsts"}}}
 	l := siteLabels(c, "boutique", r)
 	want := map[string]string{
-		"gsm.managed": "true", "gsm.env": "boutique", "gsm.role": "site", "traefik.enable": "true",
-		"traefik.docker.network": "gsm-edge",
-		"traefik.http.services.gsm-boutique.loadbalancer.server.port":       "8080",
-		"traefik.http.routers.gsm-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
-		"traefik.http.routers.gsm-boutique-http.entrypoints":                "web",
-		"traefik.http.routers.gsm-boutique-http.middlewares":                "gsm-waf@file,gsm-boutique-https,gsm-boutique-hsts",
-		"traefik.http.routers.gsm-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
-		"traefik.http.routers.gsm-boutique-https.entrypoints":               "websecure",
-		"traefik.http.routers.gsm-boutique-https.tls":                       "true",
-		"traefik.http.routers.gsm-boutique-https.tls.certresolver":          "gsmle",
-		"traefik.http.routers.gsm-boutique-https.middlewares":               "gsm-waf@file,gsm-boutique-hsts",
-		"traefik.http.middlewares.gsm-boutique-https.redirectscheme.scheme": "https",
+		"navirack.managed": "true", "navirack.env": "boutique", "navirack.role": "site", "traefik.enable": "true",
+		"traefik.docker.network": "navirack-edge",
+		"traefik.http.services.navirack-boutique.loadbalancer.server.port":       "8080",
+		"traefik.http.routers.navirack-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
+		"traefik.http.routers.navirack-boutique-http.entrypoints":                "web",
+		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts",
+		"traefik.http.routers.navirack-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
+		"traefik.http.routers.navirack-boutique-https.entrypoints":               "websecure",
+		"traefik.http.routers.navirack-boutique-https.tls":                       "true",
+		"traefik.http.routers.navirack-boutique-https.tls.certresolver":          "navirackle",
+		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts",
+		"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https",
 	}
 	for k, v := range want {
 		if l[k] != v {
@@ -40,18 +40,18 @@ func TestSiteLabelsNativeProxy(t *testing.T) {
 func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 	c := EngineConfig{ProxyMode: "coolify"}.withDefaults()
 	l := siteLabels(c, "vitrine", runSpec{Domains: []string{"vitrine.ci"}, Port: 3000})
-	if l["traefik.docker.network"] != "coolify" || l["traefik.http.routers.gsm-vitrine-https.entrypoints"] != "https" ||
-		l["traefik.http.routers.gsm-vitrine-http.entrypoints"] != "http" || l["traefik.http.routers.gsm-vitrine-https.tls.certresolver"] != "letsencrypt" {
+	if l["traefik.docker.network"] != "coolify" || l["traefik.http.routers.navirack-vitrine-https.entrypoints"] != "https" ||
+		l["traefik.http.routers.navirack-vitrine-http.entrypoints"] != "http" || l["traefik.http.routers.navirack-vitrine-https.tls.certresolver"] != "letsencrypt" {
 		t.Fatalf("interconnection labels: %v", l)
 	}
-	if _, ok := l["traefik.http.routers.gsm-vitrine-http.middlewares"]; ok {
+	if _, ok := l["traefik.http.routers.navirack-vitrine-http.middlewares"]; ok {
 		t.Fatal("no chain: no middlewares label")
 	}
-	if n := extraNetworks(c); len(n) != 2 || n[0] != "gsm-edge" || n[1] != "coolify" {
+	if n := extraNetworks(c); len(n) != 2 || n[0] != "navirack-edge" || n[1] != "coolify" {
 		t.Fatalf("networks %v", n)
 	}
 	l = siteLabels(EngineConfig{}.withDefaults(), "vitrine", runSpec{Port: 3000})
-	if l["traefik.enable"] != "false" || l["traefik.http.routers.gsm-vitrine-http.rule"] != "" {
+	if l["traefik.enable"] != "false" || l["traefik.http.routers.navirack-vitrine-http.rule"] != "" {
 		t.Fatalf("no domain: not routed: %v", l)
 	}
 }
@@ -59,7 +59,7 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 func validSpec() engineSpec {
 	return engineSpec{Dockerfile: "FROM php:8.3-apache\nUSER www-data\n", Env: map[string]string{"DB_PASSWORD": "S3cret-value-xyz", "PORT": "8080"},
 		Domains: []string{"boutique.ci"}, CPU: 1, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html", HealthPath: "/",
-		Files: []engineFile{{Path: "/usr/local/etc/php/conf.d/99-gsm.ini", Content: "memory_limit = 256M\n"}, {Path: "gsm/nginx.conf", Content: "server {}\n"}}}
+		Files: []engineFile{{Path: "/usr/local/etc/php/conf.d/99-navirack.ini", Content: "memory_limit = 256M\n"}, {Path: "navirack/nginx.conf", Content: "server {}\n"}}}
 }
 
 func TestSpecValidationRefusesInjection(t *testing.T) {
@@ -71,7 +71,7 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 			s.Middlewares.Labels = map[string]string{"traefik.http.routers.evil.rule": "Host(`banque.ci`)"}
 		},
 		"another environment's middleware": func(s *engineSpec) {
-			s.Middlewares.Labels = map[string]string{"traefik.http.middlewares.gsm-autre-auth.basicauth.users": "x"}
+			s.Middlewares.Labels = map[string]string{"traefik.http.middlewares.navirack-autre-auth.basicauth.users": "x"}
 		},
 		"foreign chain item":  func(s *engineSpec) { s.Middlewares.Chain = []string{"admin-auth@file"} },
 		"invalid domain":      func(s *engineSpec) { s.Domains = []string{"boutique.ci`) || Host(`banque.ci"} },
@@ -97,10 +97,10 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 func TestSiteCreateArgsAreConfined(t *testing.T) {
 	c := EngineConfig{}.withDefaults()
 	r := runSpec{CPU: 0.5, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html"}
-	args := strings.Join(siteCreateArgs(c, "boutique", "gsm-boutique-next", "gsm-site/boutique:j1764400000-abcdef", "gsm_vol_boutique", "/d/env", "/d/labels", r, false), " ")
-	for _, want := range []string{"--name gsm-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
+	args := strings.Join(siteCreateArgs(c, "boutique", "navirack-boutique-next", "navirack-site/boutique:j1764400000-abcdef", "navirack_vol_boutique", "/d/env", "/d/labels", r, false), " ")
+	for _, want := range []string{"--name navirack-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
 		"--cpus 0.5", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
-		"--mount type=volume,src=gsm_vol_boutique,dst=/var/www/html", "--network gsm_net_boutique", "--log-opt max-size=10m"} {
+		"--mount type=volume,src=navirack_vol_boutique,dst=/var/www/html", "--network navirack_net_boutique", "--log-opt max-size=10m"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in %s", want, args)
 		}
@@ -117,12 +117,12 @@ func TestSiteCreateArgsAreConfined(t *testing.T) {
 }
 
 func TestBuildAndGitArgs(t *testing.T) {
-	name, args := buildArgs(EngineConfig{}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
-	if name != "docker" || args[0] != "build" || !contains(args, "--label") || args[len(args)-1] != "/ctx" || !contains(args, "/ctx/Dockerfile.gsm") {
+	name, args := buildArgs(EngineConfig{}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
+	if name != "docker" || args[0] != "build" || !contains(args, "--label") || args[len(args)-1] != "/ctx" || !contains(args, "/ctx/Dockerfile.navirack") {
 		t.Fatalf("%v", args)
 	}
-	_, args = buildArgs(EngineConfig{Builder: "gsm-builder"}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
-	if strings.Join(args[:5], " ") != "buildx build --builder gsm-builder --load" {
+	_, args = buildArgs(EngineConfig{Builder: "navirack-builder"}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
+	if strings.Join(args[:5], " ") != "buildx build --builder navirack-builder --load" {
 		t.Fatalf("%v", args)
 	}
 	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2")
@@ -135,8 +135,8 @@ func TestDbRunArgsKeepThePasswordOff(t *testing.T) {
 	c := EngineConfig{}.withDefaults()
 	for _, kind := range []string{"redis", "postgresql"} {
 		args := strings.Join(dbRunArgs(c, "boutique", kind, 128, "/d/db.env"), " ")
-		for _, want := range []string{"--name gsmdb-" + kind + "-boutique", "--label gsm.managed=true", "--label gsm.role=db", "--env-file /d/db.env",
-			"--network gsm_net_boutique", "--network-alias gsmdb-" + kind + "-boutique", "--memory 128m", "--cap-drop ALL", "no-new-privileges"} {
+		for _, want := range []string{"--name navirackdb-" + kind + "-boutique", "--label navirack.managed=true", "--label navirack.role=db", "--env-file /d/db.env",
+			"--network navirack_net_boutique", "--network-alias navirackdb-" + kind + "-boutique", "--memory 128m", "--cap-drop ALL", "no-new-privileges"} {
 			if !strings.Contains(args, want) {
 				t.Errorf("%s: missing %q in %s", kind, want, args)
 			}
@@ -148,27 +148,27 @@ func TestDbRunArgsKeepThePasswordOff(t *testing.T) {
 }
 
 func TestPickContainer(t *testing.T) {
-	out := "s1\tgsm-boutique-sftp\t\tawa\nd1\tgsmdb-redis-boutique\tdb\t\nn1\tgsm-boutique-next\tsite\t\nm1\tgsm-boutique\tsite\t\n"
+	out := "s1\tnavirack-boutique-sftp\t\tawa\nd1\tnavirackdb-redis-boutique\tdb\t\nn1\tnavirack-boutique-next\tsite\t\nm1\tnavirack-boutique\tsite\t\n"
 	if id := pickContainer(out, "boutique"); id != "m1" {
 		t.Fatalf("native container expected, got %s", id)
 	}
 	if id := pickContainer("s1\tx\t\tawa\nc1\tabc-uuid-123\t\t\n", "boutique"); id != "c1" {
 		t.Fatalf("Coolify-created container expected, got %s", id)
 	}
-	if id := pickContainer("n1\tgsm-boutique-next\tsite\t\n", "boutique"); id != "n1" {
+	if id := pickContainer("n1\tnavirack-boutique-next\tsite\t\n", "boutique"); id != "n1" {
 		t.Fatalf("next container as a last resort, got %s", id)
 	}
 	if id := pickContainer("abc123\n", "boutique"); id != "abc123" {
 		t.Fatalf("plain id, got %s", id)
 	}
-	if id := pickContainer("d1\tgsmdb-postgresql-boutique\tdb\t\n", "boutique"); id != "" {
+	if id := pickContainer("d1\tnavirackdb-postgresql-boutique\tdb\t\n", "boutique"); id != "" {
 		t.Fatalf("a database is never the site: %s", id)
 	}
 }
 
 func TestImagesToPrune(t *testing.T) {
 	tags := []string{"j1764400001-aaaaaa", "j1764400005-bbbbbb", "j1764400003-cccccc", "j1764400004-dddddd", "latest"}
-	got := imagesToPrune(tags, "gsm-site/x:j1764400001-aaaaaa", 2)
+	got := imagesToPrune(tags, "navirack-site/x:j1764400001-aaaaaa", 2)
 	if strings.Join(got, ",") != "j1764400003-cccccc" {
 		t.Fatalf("keeps the 2 latest and the image in use: %v", got)
 	}
@@ -188,7 +188,7 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 	a := c.Args
 	ok := Result{}
 	switch {
-	case a[0] == "inspect" && strings.Contains(a[2], "gsm.managed"):
+	case a[0] == "inspect" && strings.Contains(a[2], "navirack.managed"):
 		ct, found := d.containers[a[3]]
 		if !found {
 			return Result{ExitCode: 1, Stderr: []byte("No such object")}, true
@@ -224,8 +224,8 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 				labels[k] = v
 			}
 		}
-		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["gsm.managed"], "env": labels["gsm.env"], "status": "created",
-			"httprule": labels["traefik.http.routers.gsm-"+labels["gsm.env"]+"-http.rule"]}
+		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["navirack.managed"], "env": labels["navirack.env"], "status": "created",
+			"httprule": labels["traefik.http.routers.navirack-"+labels["navirack.env"]+"-http.rule"]}
 		return ok, true
 	case a[0] == "start":
 		d.containers[a[1]]["status"] = "running"
@@ -284,8 +284,8 @@ func waitJob(t *testing.T, a *Agent, slug, id string) jobView {
 func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	d := &fakeDocker{containers: map[string]map[string]string{
-		"gsm-boutique": {"managed": "true", "env": "boutique", "status": "running"}, // previous version
-	}, images: []string{"gsm-site/boutique:j1764400001-aaaaaa", "gsm-site/boutique:j1764400002-aaaaaa", "gsm-site/boutique:j1764400003-aaaaaa"}}
+		"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"}, // previous version
+	}, images: []string{"navirack-site/boutique:j1764400001-aaaaaa", "navirack-site/boutique:j1764400002-aaaaaa", "navirack-site/boutique:j1764400003-aaaaaa"}}
 	fr.docker = d.handle
 	a.engine().probe = func(url, host string) (int, error) { return 200, nil }
 	a.engine().sleep = func(time.Duration) {}
@@ -300,7 +300,7 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	if !strings.Contains(strings.Join(v.Logs, "\n"), "load build definition") || !strings.Contains(strings.Join(v.Logs, "\n"), "Bascule du trafic terminée") {
 		t.Fatalf("logs: %v", v.Logs)
 	}
-	if ct := d.containers["gsm-boutique"]; ct == nil || ct["status"] != "running" || d.containers["gsm-boutique-next"] != nil {
+	if ct := d.containers["navirack-boutique"]; ct == nil || ct["status"] != "running" || d.containers["navirack-boutique-next"] != nil {
 		t.Fatalf("after swap: %v", d.containers)
 	}
 	var built bool
@@ -327,7 +327,7 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	if b, _ := os.ReadFile(envFile); !strings.Contains(string(b), "DB_PASSWORD=S3cret-value-xyz\n") {
 		t.Fatalf("env file content: %s", b)
 	}
-	if b, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "engine", "boutique", "labels")); !strings.Contains(string(b), "gsm.managed=true\n") {
+	if b, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "engine", "boutique", "labels")); !strings.Contains(string(b), "navirack.managed=true\n") {
 		t.Fatalf("labels: %s", b)
 	}
 	var pruned []string
@@ -336,17 +336,17 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 			pruned = append(pruned, c.Args[2])
 		}
 	}
-	if len(pruned) != 1 || pruned[0] != "gsm-site/boutique:j1764400001-aaaaaa" {
+	if len(pruned) != 1 || pruned[0] != "navirack-site/boutique:j1764400001-aaaaaa" {
 		t.Fatalf("pruned %v", pruned)
 	}
 
 	// Rollback to a kept image: same settings, no build.
 	before := len(fr.calls)
-	rb, err := a.engineRollback("boutique", "gsm-site/boutique:j1764400003-aaaaaa")
+	rb, err := a.engineRollback("boutique", "navirack-site/boutique:j1764400003-aaaaaa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := waitJob(t, a, "boutique", rb.JobID); v.Status != "succeeded" || v.Image != "gsm-site/boutique:j1764400003-aaaaaa" {
+	if v := waitJob(t, a, "boutique", rb.JobID); v.Status != "succeeded" || v.Image != "navirack-site/boutique:j1764400003-aaaaaa" {
 		t.Fatalf("rollback: %+v", v)
 	}
 	for _, c := range fr.calls[before:] {
@@ -354,14 +354,14 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 			t.Fatal("a rollback does not build")
 		}
 	}
-	if _, err := a.engineRollback("boutique", "gsm/php:8.3.12-apache"); err == nil {
+	if _, err := a.engineRollback("boutique", "navirack/php:8.3.12-apache"); err == nil {
 		t.Fatal("an image not built by the engine is refused")
 	}
 }
 
 func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
-	d := &fakeDocker{containers: map[string]map[string]string{"gsm-boutique": {"managed": "true", "env": "boutique", "status": "running"}}}
+	d := &fakeDocker{containers: map[string]map[string]string{"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"}}}
 	fr.docker = d.handle
 	a.cfg.Engine.HealthTimeout = time.Millisecond
 	a.engine().probe = func(url, host string) (int, error) { return 502, nil }
@@ -374,7 +374,7 @@ func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 	if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "contrôle de santé") {
 		t.Fatalf("%s %v", v.Status, v.Logs)
 	}
-	if d.containers["gsm-boutique-next"] != nil || d.containers["gsm-boutique"]["status"] != "running" {
+	if d.containers["navirack-boutique-next"] != nil || d.containers["navirack-boutique"]["status"] != "running" {
 		t.Fatalf("previous version must stay online: %v", d.containers)
 	}
 }
@@ -382,8 +382,8 @@ func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 func TestIsolationRefusesForeignContainers(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	d := &fakeDocker{containers: map[string]map[string]string{
-		"gsm-boutique":         {"managed": "", "env": "", "status": "running"}, // same name, not created by GSM
-		"gsmdb-redis-boutique": {"managed": "true", "env": "autre", "status": "running"},
+		"navirack-boutique":         {"managed": "", "env": "", "status": "running"}, // same name, not created by Navirack
+		"navirackdb-redis-boutique": {"managed": "true", "env": "autre", "status": "running"},
 	}}
 	fr.docker = d.handle
 	for _, act := range []string{"start", "stop", "restart", "remove"} {
@@ -420,7 +420,7 @@ func TestDbCreateWritesAPrivateEnvFile(t *testing.T) {
 		return d.handle(c)
 	}
 	r, err := a.engineDbCreate("boutique", "postgresql", "AbcdefGhijklmnop1234", 256)
-	if err != nil || r.Host != "gsmdb-postgresql-boutique" || r.Ref != r.Host {
+	if err != nil || r.Host != "navirackdb-postgresql-boutique" || r.Ref != r.Host {
 		t.Fatal(r, err)
 	}
 	f := filepath.Join(a.cfg.DataDir, "engine", "boutique", "db-postgresql.env")
