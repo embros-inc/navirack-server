@@ -828,4 +828,7 @@ export const fr: Record<string, string> = {
   "Before WordPress install": "Avant installation de WordPress",
   "WordPress is already installed on this environment": "WordPress est déjà installé sur cet environnement",
   "An installation is already in progress on this environment": "Une installation est déjà en cours sur cet environnement",
+  "This link is no longer valid: it was already used or it expired. Ask for a new one.": "Ce lien n'est plus valable : il a déjà servi ou il a expiré. Demandez-en un nouveau.",
+  "no active account with this address": "aucun compte actif avec cette adresse",
+  "(ask the team for your access)": "(demandez vos accès à l'équipe)",
 };

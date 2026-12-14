@@ -4,6 +4,7 @@
  *   node dist/cli.js restore-platform-sites       restore every site of the latest complete platform backup
  *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
  *   node dist/cli.js licence-status               state of the installed licence
+ *   node dist/cli.js password-link <e-mail> [--hours N]  one-time link for this user to choose a password (default 24 h)
  * Output: one JSON line, exit code 0 on success.
  */
 import './lib/legacy-env.js';
@@ -75,10 +76,21 @@ if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) 
       } else {
         console.log(JSON.stringify({ ok: true, ...licenceSummary(await m.status()) }));
       }
+    } else if (cmd === 'password-link') {
+      const email = args.find((a) => !a.startsWith('--') && a.includes('@'));
+      const h = Number(args[args.indexOf('--hours') + 1]);
+      const hours = args.includes('--hours') && Number.isInteger(h) && h > 0 && h <= 168 ? h : 24;
+      const u = email && (await db.query(`SELECT id, role FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email])).rows[0];
+      if (!u) throw new Error(t('no active account with this address'));
+      const { createPasswordLink } = await import('./services/password-links.js');
+      const { audit } = await import('./lib/core.js');
+      const link = await createPasswordLink(db, loadConfig().publicUrl, u.id, 'setup', hours);
+      await audit(db, { action: 'auth.password_link_created', details: { email, hours, via: 'cli' } });
+      console.log(JSON.stringify({ ok: true, url: link.url, hours }));
     } else if (cmd === 'restore-platform-sites') {
       console.log(JSON.stringify({ ok: true, ...(await restorePlatformSites(db)) }));
     } else {
-      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status');
+      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status | password-link <e-mail> [--hours N]');
       process.exitCode = 2;
     }
   } catch (e) {
