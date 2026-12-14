@@ -23,7 +23,9 @@ export interface MailServer {
 }
 
 /** Name of the Sieve script managed by the panel (autoresponder, filters, antispam). */
-export const SIEVE_NAME = 'gsm-panel';
+export const SIEVE_NAME = 'navirack-panel';
+/** Its name before the rename to Navirack: replaced by the current one at the account's next change. */
+const LEGACY_SIEVE_NAME = 'gsm-panel';
 
 export class FakeMailServer implements MailServer {
   readonly name = 'fake';
@@ -102,10 +104,12 @@ export class StalwartMailServer implements MailServer {
       if (!r.ok) throw new Error(`Stalwart JMAP: HTTP ${r.status}`);
       return (await r.json() as { methodResponses: [string, any, string][] }).methodResponses;
     };
-    const found = await call([['SieveScript/query', { accountId, filter: { name: SIEVE_NAME } }, 'q']]);
+    const found = await call([['SieveScript/query', { accountId, filter: { name: SIEVE_NAME } }, 'q'], ['SieveScript/query', { accountId, filter: { name: LEGACY_SIEVE_NAME } }, 'l']]);
     const existing: string | undefined = found[0]?.[1]?.ids?.[0];
+    const legacy: string[] = found[1]?.[1]?.ids ?? [];
     if (!script) {
-      if (existing) await call([['SieveScript/set', { accountId, onSuccessDeactivateScript: true }, 'd'], ['SieveScript/set', { accountId, destroy: [existing] }, 'x']]);
+      const ids = [...(existing ? [existing] : []), ...legacy];
+      if (ids.length) await call([['SieveScript/set', { accountId, onSuccessDeactivateScript: true }, 'd'], ['SieveScript/set', { accountId, destroy: ids }, 'x']]);
       return;
     }
     const up = await fetch(session.uploadUrl.replace('{accountId}', encodeURIComponent(accountId)), { method: 'POST', headers: { authorization: auth, 'content-type': 'application/sieve' }, body: script });
@@ -118,6 +122,7 @@ export class StalwartMailServer implements MailServer {
     const r = res[0]?.[1] ?? {};
     const err = r.notCreated?.s ?? (existing ? r.notUpdated?.[existing] : undefined) ?? (res[0]?.[0] === 'error' ? r : undefined);
     if (err) throw new Error(t('Sieve script refused: {value}', { value: err.description ?? err.type ?? 'erreur' }));
+    if (legacy.length) await call([['SieveScript/set', { accountId, destroy: legacy }, 'x']]);
   }
   private async call(method: string, path: string, body?: unknown) {
     const r = await fetch(`${this.url.replace(/\/$/, '')}${path}`, {

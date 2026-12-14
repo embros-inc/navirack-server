@@ -1,7 +1,7 @@
 /**
  * The orchestrator is the only place that talks to the execution engine.
  * The core never imports Coolify directly, so the engine can be replaced. Engines: native (Docker driven by
- * the GSM agent, see orchestrator-native.ts — the default), kubernetes (second supported engine, see
+ * the Navirack agent, see orchestrator-native.ts — the default), kubernetes (second supported engine, see
  * orchestrator-kubernetes.ts), coolify (optional connector), fake (simulation).
  */
 import { SENSITIVE_PATHS } from './lib/webrules.js';
@@ -33,7 +33,7 @@ export interface DeploySpec {
   runAsUser?: string;
 }
 
-/** imageTag: image the engine actually built, when it differs from the spec's (native: gsm-site/<slug>:<job>);
+/** imageTag: image the engine actually built, when it differs from the spec's (native: navirack-site/<slug>:<job>);
  *  recorded on the deployment so that a rollback can bring it back. */
 export interface DeployHandle { resourceRef: string; deploymentRef: string; imageTag?: string }
 export type EngineDeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -60,9 +60,9 @@ export interface Orchestrator {
   /** Domains and web rules applied live by the proxy (no restart, no rebuild). false: the engine needs a
    *  redeployment for them (labels routing, never deployed, or a container from before live routes). */
   updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean }): Promise<boolean>;
-  /** S3 storages already declared in the engine (credentials are not returned), to reuse them for GSM backups. */
+  /** S3 storages already declared in the engine (credentials are not returned), to reuse them for Navirack backups. */
   listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;
-  /** Servers known to the engine, to link them to GSM servers. */
+  /** Servers known to the engine, to link them to Navirack servers. */
   listServers?(): Promise<{ ref: string; name: string; ip: string | null; reachable: boolean | null }[]>;
 }
 
@@ -133,7 +133,7 @@ export class FakeOrchestrator implements Orchestrator {
 export function sensitiveDenyLabels(slug: string, domains: string[]): Record<string, string> {
   const hosts = domains.filter((d) => /^[a-z0-9.-]+$/.test(d));
   if (!hosts.length) return {};
-  const id = `gsm-${slug}-sensitive-deny`;
+  const id = `navirack-${slug}-sensitive-deny`;
   const rule = `(${hosts.map((h) => `Host(\`${h}\`)`).join(' || ')}) && PathRegexp(\`${SENSITIVE_PATHS}\`)`;
   const l: Record<string, string> = { [`traefik.http.middlewares.${id}.ipallowlist.sourcerange`]: '255.255.255.255/32' };
   for (const [suffix, ep] of [['http', 'http'], ['https', 'https']] as const) {
@@ -165,7 +165,7 @@ export class CoolifyOrchestrator implements Orchestrator {
     const server = spec.serverRef ?? this.opts.serverUuid;
     if (!server) throw new Error(t('unknown Coolify server (COOLIFY_SERVER_UUID or site server)'));
     const common = { server_uuid: server, project_uuid: spec.projectRef, environment_name: 'production', destination_uuid: spec.destinationRef ?? this.opts.destinationUuid,
-      name: spec.name, description: 'managed-by=gsm', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
+      name: spec.name, description: 'managed-by=navirack', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
     const r = await this.call<{ uuid: string }>('POST', `/databases/${spec.kind}`, spec.kind === 'redis'
       ? { ...common, redis_password: spec.password }
       : { ...common, postgres_user: 'app', postgres_password: spec.password, postgres_db: 'app' });
@@ -188,7 +188,7 @@ export class CoolifyOrchestrator implements Orchestrator {
 
   async ensureProject(clientSlug: string, existing: string | null) {
     if (existing) return existing;
-    const r = await this.call<{ uuid: string }>('POST', '/projects', { name: `gsm-${clientSlug}`, description: 'managed-by=gsm' });
+    const r = await this.call<{ uuid: string }>('POST', '/projects', { name: `navirack-${clientSlug}`, description: 'managed-by=navirack' });
     return r.uuid;
   }
 

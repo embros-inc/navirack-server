@@ -2,9 +2,10 @@
  * Licences of the private extension modules (e.g. the hosting providers module).
  *
  * File format (JSON, at most 16 KB):
- *   { "format": "gsm-licence-1", "kid": "<key id>", "payload": "<base64url(JSON)>", "signature": "<base64url(Ed25519)>" }
- * The signature covers the ASCII bytes of `gsm-licence-1.` followed by the payload string exactly as written, so no JSON
- * canonicalisation is involved. The payload JSON is described by LicencePayload. Verification is offline, with the
+ *   { "format": "navirack-licence-1", "kid": "<key id>", "payload": "<base64url(JSON)>", "signature": "<base64url(Ed25519)>" }
+ * The signature covers the ASCII bytes of the format followed by a dot (`navirack-licence-1.`), then the payload string exactly as written, so no JSON
+ * canonicalisation is involved. Licences issued before the rename to Navirack carry the former format name
+ * (LEGACY_LICENCE_FORMAT) and stay valid until they expire. The payload JSON is described by LicencePayload. Verification is offline, with the
  * public keys embedded in this build (licence-keys.ts); the matching private keys are never in any repository.
  *
  * An expired or over-limit licence never stops, slows or changes a hosted site: after a grace period it only
@@ -15,7 +16,8 @@ import { z } from 'zod';
 import type { Db } from '../db/index.js';
 import { t } from '../lib/i18n.js';
 
-export const LICENCE_FORMAT = 'gsm-licence-1';
+export const LICENCE_FORMAT = 'navirack-licence-1';
+export const LEGACY_LICENCE_FORMAT = 'gsm-licence-1';
 export const GRACE_DAYS = 14;
 const DAY = 86_400_000;
 const MAX_SIZE = 16 * 1024;
@@ -35,7 +37,7 @@ const payloadSchema = z.object({
 export type LicencePayload = z.infer<typeof payloadSchema>;
 
 const fileSchema = z.object({
-  format: z.literal(LICENCE_FORMAT),
+  format: z.enum([LICENCE_FORMAT, LEGACY_LICENCE_FORMAT]),
   kid: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
   payload: z.string().regex(/^[A-Za-z0-9_-]+$/).max(MAX_SIZE),
   signature: z.string().regex(/^[A-Za-z0-9_-]+$/).max(200),
@@ -65,10 +67,10 @@ export function verifyLicence(text: string, keys: LicenceKeys, now = new Date())
     file = f.data;
   } catch { return { ok: false, error: t('Unreadable licence file (invalid JSON)') }; }
   const pem = Object.prototype.hasOwnProperty.call(keys, file.kid) ? keys[file.kid] : undefined;
-  if (!pem) return { ok: false, error: t('Licence signed by a key unknown to this GSM version') };
+  if (!pem) return { ok: false, error: t('Licence signed by a key unknown to this Navirack version') };
   let good = false;
   try {
-    good = verify(null, Buffer.from(`${LICENCE_FORMAT}.${file.payload}`, 'ascii'), toKey(pem), Buffer.from(file.signature, 'base64url'));
+    good = verify(null, Buffer.from(`${file.format}.${file.payload}`, 'ascii'), toKey(pem), Buffer.from(file.signature, 'base64url'));
   } catch { good = false; }
   if (!good) return { ok: false, error: t('Invalid licence signature') };
   let payload: LicencePayload;
@@ -127,7 +129,7 @@ export function computeState(lic: LicencePayload, now: Date, serversUsed: number
   return { state, adminAllowed: state !== 'restricted', servers_used: serversUsed, expired, over_limit: overLimit, grace_until: end?.toISOString() ?? null, message };
 }
 
-/** The installed licence of a panel (stored in gsm_meta), with a short cache: checked on every module write. */
+/** The installed licence of a panel (stored in navirack_meta), with a short cache: checked on every module write. */
 export class LicenceManager {
   private cache: { at: number; status: LicenceStatus } | null = null;
   constructor(private db: Db, private keys: LicenceKeys, private now: () => Date = () => new Date(), private ttlMs = 60_000) {}
@@ -138,21 +140,21 @@ export class LicenceManager {
   }
 
   async raw(): Promise<string | null> {
-    return (await this.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [META_KEY])).rows[0]?.value ?? null;
+    return (await this.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [META_KEY])).rows[0]?.value ?? null;
   }
 
   /** Verifies then stores a licence. Returns the error (French) when it is refused; nothing is stored then. */
   async install(text: string): Promise<{ ok: true; status: LicenceStatus } | { ok: false; error: string }> {
     const v = verifyLicence(text, this.keys, this.now());
     if (!v.ok) return v;
-    await this.db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [META_KEY, text.trim()]);
-    await this.db.query(`DELETE FROM gsm_meta WHERE key=$1`, [OVER_SINCE_KEY]);
+    await this.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [META_KEY, text.trim()]);
+    await this.db.query(`DELETE FROM navirack_meta WHERE key=$1`, [OVER_SINCE_KEY]);
     this.cache = null;
     return { ok: true, status: await this.status() };
   }
 
   async remove() {
-    await this.db.query(`DELETE FROM gsm_meta WHERE key IN ($1,$2)`, [META_KEY, OVER_SINCE_KEY]);
+    await this.db.query(`DELETE FROM navirack_meta WHERE key IN ($1,$2)`, [META_KEY, OVER_SINCE_KEY]);
     this.cache = null;
   }
 
@@ -177,14 +179,14 @@ export class LicenceManager {
     // Remember when the server limit was first exceeded: the grace period starts there, restarts after a fix.
     let since: Date | null = null;
     if (servers > v.licence.max_servers) {
-      const row = (await this.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [OVER_SINCE_KEY])).rows[0];
+      const row = (await this.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [OVER_SINCE_KEY])).rows[0];
       if (row) since = new Date(row.value);
       else {
         since = now;
-        await this.db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO NOTHING`, [OVER_SINCE_KEY, now.toISOString()]);
+        await this.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO NOTHING`, [OVER_SINCE_KEY, now.toISOString()]);
       }
     } else {
-      await this.db.query(`DELETE FROM gsm_meta WHERE key=$1`, [OVER_SINCE_KEY]);
+      await this.db.query(`DELETE FROM navirack_meta WHERE key=$1`, [OVER_SINCE_KEY]);
     }
     return { ...computeState(v.licence, now, servers, since), licence: { ...v.licence, kid: v.kid } };
   }

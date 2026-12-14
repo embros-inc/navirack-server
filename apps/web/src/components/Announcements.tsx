@@ -4,8 +4,10 @@ import { AlertTriangle, Info, Wrench, X } from 'lucide-react';
 import { get } from '../api';
 import { t } from '../i18n';
 
-const KEY = 'gsm.dismissed-announcements';
-const readDismissed = (): number[] => { try { return JSON.parse(localStorage.getItem(KEY) ?? '[]'); } catch { return []; } };
+const KEY = 'navirack.dismissed-announcements';
+/** Key used before the rename to Navirack: still read, so that dismissed announcements stay dismissed. */
+const LEGACY_KEY = 'gsm.dismissed-announcements';
+const readDismissed = (): number[] => { try { return JSON.parse(localStorage.getItem(KEY) ?? localStorage.getItem(LEGACY_KEY) ?? '[]'); } catch { return []; } };
 const fmt = (d: string) => new Date(d).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 export const when = (a: { starts_at: string; ends_at?: string | null }) => {
   const started = new Date(a.starts_at) <= new Date();

@@ -153,11 +153,12 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 		defer os.Remove(dump)
 		paths = append(paths, dump)
 	}
-	args := append([]string{"backup", "--json", "--host", "gsm", "--tag", "gsm", "--tag", "env=" + slug}, paths...)
+	args := append([]string{"backup", "--json", "--host", "navirack", "--tag", "navirack", "--tag", "env=" + slug}, paths...)
 	out, err := a.restic(tg, 6*time.Hour, args...)
 	if err != nil {
 		return snapshotResult{}, err
 	}
+	a.retagLegacySnapshots(tg)
 	return parseSummary(out)
 }
 
@@ -252,15 +253,15 @@ func (a *Agent) forget(refs []string, t *Target) error {
 	return err
 }
 
-// backupPanel saves the panel database and its secrets as two snapshots tagged gsm-panel
-// (+ db / secrets): `restic dump --tag gsm-panel,secrets latest /secrets.env` reads them back.
+// backupPanel saves the panel database and its secrets as two snapshots tagged navirack-panel
+// (+ db / secrets): `restic dump --tag navirack-panel,secrets latest /secrets.env` reads them back.
 func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	tg, err := a.target(t)
 	if err != nil {
 		return snapshotResult{}, err
 	}
 	var dump bytes.Buffer
-	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", "gsm", "gsm"}, Stdout: &dump, Timeout: time.Hour}); err != nil {
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", a.cfg.PanelDB, a.cfg.PanelDB}, Stdout: &dump, Timeout: time.Hour}); err != nil {
 		return snapshotResult{}, err
 	}
 	if dump.Len() == 0 {
@@ -270,7 +271,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "db", "--stdin", "--stdin-filename", "gsm.dump"}, Background: true,
+	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "db", "--stdin", "--stdin-filename", "navirack.dump"}, Background: true,
 		Env: a.resticEnv(tg), Stdin: bytes.NewReader(dump.Bytes()), Timeout: time.Hour})
 	if err != nil {
 		return snapshotResult{}, err
@@ -279,7 +280,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "gsm", "--tag", "gsm-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"}, Background: true,
+	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"}, Background: true,
 		Env: a.resticEnv(tg), Stdin: bytes.NewReader(secrets), Timeout: 10 * time.Minute})
 	if err != nil {
 		return snapshotResult{}, err

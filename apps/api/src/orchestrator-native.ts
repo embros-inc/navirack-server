@@ -1,28 +1,28 @@
 /**
- * Native engine: GSM drives Docker itself on each server through its agent, with no dependency on Coolify.
+ * Native engine: Navirack drives Docker itself on each server through its agent, with no dependency on Coolify.
  * The agent router sends every environment-scoped call to the agent of the server hosting that environment
  * (local socket or remote-agent hub), so this class only names things:
- *   - resource of an environment: its site container `gsm-<slug>`;
+ *   - resource of an environment: its site container `navirack-<slug>`;
  *   - deployment: `<slug>@<job id>` (build + swap job on the agent);
- *   - one-click database: `gsmdb-<kind>-<slug>` (also its host name on the environment's private network).
- * Isolation is enforced twice: the panel guard (orchestrator-guard.ts) only lets through references GSM recorded
- * and that have these shapes, and the agent refuses any container without gsm.managed=true for that environment.
+ *   - one-click database: `navirackdb-<kind>-<slug>` (also its host name on the environment's private network).
+ * Isolation is enforced twice: the panel guard (orchestrator-guard.ts) only lets through references Navirack recorded
+ * and that have these shapes, and the agent refuses any container without navirack.managed=true for that environment.
  */
 import type { Agent } from './agent.js';
 import type { DeployHandle, DeploySpec, EngineDeployment, Orchestrator } from './orchestrator.js';
 import { t } from './lib/i18n.js';
 
 const SLUG = '[a-z0-9][a-z0-9-]{0,99}';
-export const NATIVE_RESOURCE_RE = new RegExp(`^gsm-(${SLUG})$`);
+export const NATIVE_RESOURCE_RE = new RegExp(`^navirack-(${SLUG})$`);
 export const NATIVE_DEPLOYMENT_RE = new RegExp(`^(${SLUG})@(j[0-9]{10}-[0-9a-f]{6})$`);
-export const NATIVE_DATABASE_RE = new RegExp(`^gsmdb-(redis|postgresql)-(${SLUG})$`);
+export const NATIVE_DATABASE_RE = new RegExp(`^navirackdb-(redis|postgresql)-(${SLUG})$`);
 
 export class NativeOrchestrator implements Orchestrator {
   readonly name = 'native';
   /** The agent is passed lazily: the panel builds it (with its router) after the orchestrator. */
   constructor(private agent: () => Agent) {}
 
-  static resourceRef(slug: string) { return `gsm-${slug}`; }
+  static resourceRef(slug: string) { return `navirack-${slug}`; }
 
   private slugOf(ref: string): string {
     const m = NATIVE_RESOURCE_RE.exec(ref);
@@ -37,11 +37,11 @@ export class NativeOrchestrator implements Orchestrator {
   }
 
   /** No project concept in Docker: the client's reference is only a name. */
-  async ensureProject(clientSlug: string, existing: string | null) { return existing ?? `gsm-${clientSlug}`; }
+  async ensureProject(clientSlug: string, existing: string | null) { return existing ?? `navirack-${clientSlug}`; }
 
   async deploy(spec: DeploySpec): Promise<DeployHandle> {
-    // An environment previously deployed by another engine (Coolify uuid) starts afresh as gsm-<slug>; the old
-    // application is left where it is (GSM never removes what another engine runs).
+    // An environment previously deployed by another engine (Coolify uuid) starts afresh as navirack-<slug>; the old
+    // application is left where it is (Navirack never removes what another engine runs).
     const resourceRef = NativeOrchestrator.resourceRef(spec.environmentSlug);
     const port = spec.port ?? spec.healthcheck?.port ?? (Number(spec.env.PORT) || 8080);
     const r = await this.agent().engineDeploy(spec.environmentSlug, {
@@ -60,7 +60,7 @@ export class NativeOrchestrator implements Orchestrator {
 
   async cancelDeployment(ref: string) { const [slug, id] = this.job(ref); await this.agent().engineCancel(slug, id); }
 
-  /** imageTag is the engine image recorded on the deployment (gsm-site/<slug>:<job>); the last ones are kept. */
+  /** imageTag is the engine image recorded on the deployment (navirack-site/<slug>:<job>); the last ones are kept. */
   async rollback(resourceRef: string, imageTag: string): Promise<DeployHandle> {
     const slug = this.slugOf(resourceRef);
     const r = await this.agent().engineRollback(slug, imageTag);
@@ -83,7 +83,8 @@ export class NativeOrchestrator implements Orchestrator {
     const agent = this.agent();
     try {
       const i = await agent.engineInfo();
-      const proxy = i.proxyMode === 'gsm' ? t('GSM proxy (gsm-proxy) {value}', { value: i.proxyRunning ? 'actif' : 'arrêté' })
+      // "gsm": Navirack's own proxy as reported by an agent older than the rename.
+      const proxy = i.proxyMode === 'navirack' || i.proxyMode === 'gsm' ? t('Navirack proxy (navirack-proxy) {value}', { value: i.proxyRunning ? 'actif' : 'arrêté' })
         : i.proxyMode === 'coolify' ? t('Coolify proxy (interconnection) {value}', { value: i.proxyRunning ? 'actif' : 'arrêté' }) : t('no proxy');
       const sim = agent.name === 'fake' ? t('simulation (agent not installed) ·') : '';
       return { ok: i.proxyMode === 'none' || i.proxyRunning, detail: `${sim}Docker ${i.docker} · ${proxy} · ${i.sites} site(s) en marche` };

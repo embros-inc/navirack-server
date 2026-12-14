@@ -1,5 +1,5 @@
 /**
- * In-process extension loader. At start-up, when a module directory is present (GSM_PRO_DIR, default /opt/gsm-pro)
+ * In-process extension loader. At start-up, when a module directory is present (NAVIRACK_PRO_DIR, default /opt/navirack-pro)
  * AND a valid licence of the module's edition is installed, the module is imported and registered in its own
  * Fastify scope (see types.ts for the interface). Without module or licence the core runs normally: the related
  * routes and pages simply do not exist.
@@ -23,17 +23,17 @@ import { setBrandingResolver } from '../services/branding.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
-import { EXTENSION_API_VERSION, type CoreApi, type ExtensionHost, type ExtensionMigration, type ExtensionNavEntry, type GsmExtension } from './types.js';
+import { EXTENSION_API_VERSION, type CoreApi, type ExtensionHost, type ExtensionMigration, type ExtensionNavEntry, type NavirackExtension } from './types.js';
 import { t } from '../lib/i18n.js';
 
 export interface ExtensionOptions {
-  /** Module directory; null disables discovery (default: GSM_PRO_DIR, else /opt/gsm-pro). */
+  /** Module directory; null disables discovery (default: NAVIRACK_PRO_DIR, else /opt/navirack-pro). */
   dir?: string | null;
   /** Licence verification keys (tests pass a throwaway key; production uses the embedded keys). */
   licenceKeys?: LicenceKeys;
   now?: () => Date;
   /**
-   * Licence file installed at start-up when it differs from the stored one (default: GSM_LICENCE_FILE). For
+   * Licence file installed at start-up when it differs from the stored one (default: NAVIRACK_LICENCE_FILE). For
    * deployments that mount the licence (e.g. as a Coolify resource) and for tests; `navirack licence install` stores
    * it in the database instead.
    */
@@ -66,9 +66,10 @@ function inside(dir: string, rel: string): string {
 export function readModulePackage(dir: string): ModulePackage {
   const root = realpathSync(dir);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  const g = pkg?.gsm;
-  if (!g || typeof g !== 'object') throw new Error(t('package.json without a “gsm” field'));
-  if (g.apiVersion !== EXTENSION_API_VERSION) throw new Error(t('module written for interface {apiVersion}, this GSM provides interface {EXTENSION_API_VERSION}', { apiVersion: g.apiVersion, EXTENSION_API_VERSION }));
+  // "gsm": the field's name in modules built before the rename to Navirack.
+  const g = pkg?.navirack ?? pkg?.gsm;
+  if (!g || typeof g !== 'object') throw new Error(t('package.json without a “navirack” field'));
+  if (g.apiVersion !== EXTENSION_API_VERSION) throw new Error(t('module written for interface {apiVersion}, this Navirack provides interface {EXTENSION_API_VERSION}', { apiVersion: g.apiVersion, EXTENSION_API_VERSION }));
   if (!NAME.test(g.name ?? '') || !NAME.test(g.edition ?? '')) throw new Error(t('invalid module name or edition'));
   const entry = inside(root, g.entry);
   // Code loaded into the panel must not be writable by anyone but its owner (read-only mount in production).
@@ -87,7 +88,7 @@ function readManifest(path: string): { dir: string; manifest: WebManifest } {
   return { dir, manifest: { entry: m.entry, styles } };
 }
 
-/** Applies the module's migrations above its recorded version (gsm_meta "ext:<name>:schema_version"). */
+/** Applies the module's migrations above its recorded version (navirack_meta "ext:<name>:schema_version"). */
 export async function runExtensionMigrations(ctx: Ctx, name: string, migrations: ExtensionMigration[] = []) {
   const key = `ext:${name}:schema_version`;
   const seen = new Set<number>();
@@ -95,13 +96,13 @@ export async function runExtensionMigrations(ctx: Ctx, name: string, migrations:
     if (!Number.isInteger(m.version) || m.version < 1 || seen.has(m.version) || typeof m.sql !== 'string') throw new Error(t('invalid module migrations'));
     seen.add(m.version);
   }
-  const current = Number((await ctx.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [key])).rows[0]?.value ?? 0);
+  const current = Number((await ctx.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [key])).rows[0]?.value ?? 0);
   const todo = [...migrations].filter((m) => m.version > current).sort((a, b) => a.version - b.version);
   for (const m of todo) {
     await ctx.db.tx(async (q) => {
       const sql = m.sql.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
       for (const stmt of sql.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean)) await q.query(stmt);
-      await q.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [key, String(m.version)]);
+      await q.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [key, String(m.version)]);
     });
   }
   return { from: current, to: todo.length ? todo[todo.length - 1].version : current };
@@ -133,7 +134,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
   let pkg: ModulePackage | null = null;
   let loadedFeatures: string[] = [];
 
-  const file = opts.licenceFile === undefined ? (process.env.GSM_LICENCE_FILE || null) : opts.licenceFile;
+  const file = opts.licenceFile === undefined ? (process.env.NAVIRACK_LICENCE_FILE || null) : opts.licenceFile;
   if (file) {
     try {
       const text = readFileSync(file, 'utf8').trim();
@@ -146,7 +147,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
   }
 
   // ---------------------------------------------------------------- discovery and loading
-  const dir = opts.dir === undefined ? (process.env.GSM_PRO_DIR || '/opt/gsm-pro') : opts.dir;
+  const dir = opts.dir === undefined ? (process.env.NAVIRACK_PRO_DIR || '/opt/navirack-pro') : opts.dir;
   let present = false;
   try { present = !!dir && statSync(join(dir, 'package.json')).isFile(); } catch { present = false; }
   if (present) {
@@ -159,7 +160,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
       if (st.state === 'invalid') throw new Error(st.error ?? 'licence invalide');
       if (st.licence!.edition !== pkg.edition) throw new Error(t('licence for the “{value}” edition, module for the “{edition}” edition', { value: st.licence!.edition, edition: pkg.edition }));
       const mod = await import(pathToFileURL(pkg.entry).href);
-      const ext: GsmExtension = mod.default ?? mod;
+      const ext: NavirackExtension = mod.default ?? mod;
       if (!ext?.meta || ext.meta.apiVersion !== EXTENSION_API_VERSION || typeof ext.register !== 'function') throw new Error(t('invalid module entry point'));
       if (ext.meta.name !== pkg.name) throw new Error(t('module name does not match package.json'));
       await runExtensionMigrations(ctx, pkg.name, ext.migrations);
@@ -187,8 +188,8 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
             onClose: (fn) => { app.addHook('onClose', async () => { await fn(); }); },
           },
           settings: {
-            get: async (k) => { const v = (await ctx.db.query(`SELECT value FROM gsm_meta WHERE key=$1`, [`ext:${name}:${k}`])).rows[0]?.value; return v == null ? null : JSON.parse(v); },
-            set: async (k, v) => { await ctx.db.query(`INSERT INTO gsm_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [`ext:${name}:${k}`, JSON.stringify(v)]); },
+            get: async (k) => { const v = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [`ext:${name}:${k}`])).rows[0]?.value; return v == null ? null : JSON.parse(v); },
+            set: async (k, v) => { await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [`ext:${name}:${k}`, JSON.stringify(v)]); },
           },
           log: { info: (m) => app.log.info(`[${name}] ${m}`), warn: (m) => app.log.warn(`[${name}] ${m}`) },
         };

@@ -8,7 +8,7 @@ import { workOnce } from './services/operations.js';
 import WebSocket from 'ws';
 
 let app: any, ctx: any, base = '', envId: number, clientId: number;
-const HOOK = { 'x-gsm-hook-secret': 'dev-hook-secret' };
+const HOOK = { 'x-navirack-hook-secret': 'dev-hook-secret' };
 async function login(email: string, password: string) {
   const r = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
   return (r.headers.getSetCookie?.() ?? [r.headers.get('set-cookie')!]).map((c) => c.split(';')[0]).join('; ');
@@ -41,8 +41,8 @@ beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0, terminalDemo: true }));
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${app.server.address().port}`;
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  admin = await login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  admin = await login('admin@navirack.test', 'admin-password-123');
   const plan = (await api(admin, 'GET', '/api/plans')).body[0];
   const c = await api(admin, 'POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
   clientId = c.body.client.id;

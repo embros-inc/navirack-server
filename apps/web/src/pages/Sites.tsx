@@ -7,7 +7,7 @@ import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
-const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
 
 export function SitesPage() {
   const me = useMe();
@@ -50,7 +50,39 @@ export function SitesPage() {
   );
 }
 
-function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export type WpForm = { on: boolean; title: string; admin_user: string; admin_email: string; locale: string };
+export const LOCALES: [string, string][] = [['fr_FR', 'Français'], ['en_US', 'English'], ['es_ES', 'Español'], ['de_DE', 'Deutsch'], ['pt_PT', 'Português'], ['it_IT', 'Italiano']];
+
+/** WordPress install fields (title, administrator, language), shared by the new site form and the install on an existing site. */
+export function WordPressFields({ wp, setWp, titlePlaceholder }: { wp: WpForm; setWp: (f: (w: WpForm) => WpForm) => void; titlePlaceholder?: string }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">{t('Site title')}</label><input id="wp-title" className="input" placeholder={titlePlaceholder || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
+      <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{4,40}" title={t('4 to 40 letters, digits, . _ - (not admin, root, test…)')} /></div>
+      <div><label className="label" htmlFor="wp-email">E-mail administrateur</label><input id="wp-email" className="input" type="email" value={wp.admin_email} onChange={(e) => setWp((w) => ({ ...w, admin_email: e.target.value }))} required /></div>
+      <div><label className="label" htmlFor="wp-locale">Langue</label>
+        <select id="wp-locale" className="input" value={wp.locale} onChange={(e) => setWp((w) => ({ ...w, locale: e.target.value }))}>
+          {LOCALES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select></div>
+      <p className="text-xs text-stone-500 sm:col-span-2 sm:self-end">{t('A strong password is generated and shown only once.')}</p>
+    </div>
+  );
+}
+
+/** Shown once after a WordPress install was queued: administrator login, password (once), table prefix. */
+export function WordPressCreated({ app, after, onDone, done }: { app: any; after: string; onDone: () => void; done: string }) {
+  return (
+    <>
+      <p className="mb-3 text-sm text-stone-600">{after} {t('Then sign in at')} <span className="font-mono text-xs">{app.admin_url}</span> {t('with the login')} <strong>{app.admin_user}</strong>.</p>
+      <SecretOnce label={t('Password of {admin_user}', { admin_user: app.admin_user })} value={app.admin_password} />
+      <p className="mt-2 text-xs text-stone-500">{t('Database tables prefixed')}{' '}<span className="font-mono">{app.table_prefix}</span>{' '}{t('(not the default wp_ prefix). SFTP access: the site\'s Files tab.')}</p>
+      <div className="flex justify-end pt-4"><button className="btn-primary" onClick={onDone}>{done}</button></div>
+    </>
+  );
+}
+
+/** New site form. With `wordpress`, the form is narrowed to a WordPress site (PHP, files mode, install ticked). */
+export function NewSiteModal({ open, onClose, wordpress = false }: { open: boolean; onClose: () => void; wordpress?: boolean }) {
   const me = useMe();
   const nav = useNavigate();
   const toast = useToast();
@@ -60,7 +92,7 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
   const pack = catalog.data?.find((p: any) => p.id === f.runtime_pack);
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
-  const [wp, setWp] = useState({ on: false, title: '', admin_user: '', admin_email: '', locale: 'fr_FR' });
+  const [wp, setWp] = useState<WpForm>(() => ({ on: wordpress, title: '', admin_user: wordpress ? suggestLogin() : '', admin_email: wordpress ? (me.email ?? '') : '', locale: 'fr_FR' }));
   const canWp = f.runtime_pack === 'php' && f.mode === 'files' && hasFeature(me, 'wordpress');
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
@@ -79,16 +111,14 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
       if (r.app) setCreated(r); else goToDeployment(r);
     },
   });
+  const domainField = <div><label className="label" htmlFor="site-domain">Domaine (facultatif)</label><input id="site-domain" className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>;
   if (created) return (
     <Modal open={open} onClose={() => goToDeployment(created)} title="WordPress en cours d'installation">
-      <p className="mb-3 text-sm text-stone-600">L'installation démarre juste après le premier déploiement. Connectez-vous ensuite sur <span className="font-mono text-xs">{created.app.admin_url}</span> avec l'identifiant <strong>{created.app.admin_user}</strong>.</p>
-      <SecretOnce label={t('Password of {admin_user}', { admin_user: created.app.admin_user })} value={created.app.admin_password} />
-      <p className="mt-2 text-xs text-stone-500">{t('Database tables prefixed')}{' '}<span className="font-mono">{created.app.table_prefix}</span>{' '}{t('(not the default wp_ prefix). SFTP access: the site\'s Files tab.')}</p>
-      <div className="flex justify-end pt-4"><button className="btn-primary" onClick={() => goToDeployment(created)}>J'ai noté le mot de passe — suivre le déploiement</button></div>
+      <WordPressCreated app={created.app} after={t('The install starts right after the first deployment.')} onDone={() => goToDeployment(created)} done={t('I saved the password — follow the deployment')} />
     </Modal>
   );
   return (
-    <Modal open={open} onClose={onClose} title="Nouveau site">
+    <Modal open={open} onClose={onClose} title={wordpress ? t('New WordPress site') : 'Nouveau site'}>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
         {isStaff(me) && (
           <div><label className="label">{t('Customer')}</label>
@@ -99,6 +129,15 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
           </div>
         )}
         <div><label className="label">{t('Site name')}</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} required minLength={2} /></div>
+        {wordpress && domainField}
+        {wordpress ? (
+          <div><label className="label" htmlFor="wp-php">{t('PHP version')}</label>
+            <select id="wp-php" className="input" value={f.runtime_branch ?? ''} onChange={(e) => set('runtime_branch', e.target.value)}>
+              <option value="">Recommandée{branches.find((b: any) => b.isDefault) ? ` (${branches.find((b: any) => b.isDefault).branch})` : ''}</option>
+              {branches.map((b: any) => <option key={b.branch} value={b.branch}>{b.branch}{b.isNew ? ' — nouvelle' : ''}</option>)}
+            </select>
+          </div>
+        ) : <>
         <div className="grid grid-cols-2 gap-3">
           <div><label className="label">Technologie</label>
             <select className="input" value={f.runtime_pack} onChange={(e) => { const p = catalog.data?.find((x: any) => x.id === e.target.value); setF((x: any) => ({ ...x, runtime_pack: e.target.value, runtime_branch: '', runtime_variant: '', preset: '', mode: p?.modes.includes(x.mode) ? x.mode : p?.modes[0] })); }}>
@@ -148,24 +187,15 @@ function NewSiteModal({ open, onClose }: { open: boolean; onClose: () => void })
             <div><label className="label">Branche</label><input className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
           </div>
         )}
-        {canWp && (
+        </>}
+        {canWp && wordpress && <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} />}
+        {canWp && !wordpress && (
           <div className="rounded-md border border-stone-200 p-3">
             <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => { const on = e.target.checked; setWp((w) => ({ ...w, on, admin_user: on && !w.admin_user ? suggestLogin() : w.admin_user })); }} />{' '}{t('Install WordPress (latest version)')}</label>
-            {wp.on && (
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <div className="sm:col-span-2"><label className="label" htmlFor="wp-title">{t('Site title')}</label><input id="wp-title" className="input" placeholder={f.name || 'Mon site'} value={wp.title} onChange={(e) => setWp((w) => ({ ...w, title: e.target.value }))} maxLength={100} /></div>
-                <div><label className="label" htmlFor="wp-user">Identifiant administrateur</label><input id="wp-user" className="input" value={wp.admin_user} onChange={(e) => setWp((w) => ({ ...w, admin_user: e.target.value }))} required pattern="[A-Za-z0-9._\-]{4,40}" title={t('4 to 40 letters, digits, . _ - (not admin, root, test…)')} /></div>
-                <div><label className="label" htmlFor="wp-email">E-mail administrateur</label><input id="wp-email" className="input" type="email" value={wp.admin_email} onChange={(e) => setWp((w) => ({ ...w, admin_email: e.target.value }))} required /></div>
-                <div><label className="label" htmlFor="wp-locale">Langue</label>
-                  <select id="wp-locale" className="input" value={wp.locale} onChange={(e) => setWp((w) => ({ ...w, locale: e.target.value }))}>
-                    <option value="fr_FR">Français</option><option value="en_US">English</option><option value="es_ES">Español</option><option value="de_DE">Deutsch</option><option value="pt_PT">Português</option><option value="it_IT">Italiano</option>
-                  </select></div>
-                <p className="text-xs text-stone-500 sm:col-span-2 sm:self-end">{t('A strong password is generated and shown only once.')}</p>
-              </div>
-            )}
+            {wp.on && <div className="mt-3"><WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} /></div>}
           </div>
         )}
-        <div><label className="label">Domaine (facultatif)</label><input className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>
+        {!wordpress && domainField}
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>

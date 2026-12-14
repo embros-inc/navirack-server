@@ -145,7 +145,7 @@ func (a *Agent) wpRaw(slug, stdin string, args ...string) (Result, error) {
 	}
 	base := []string{"run", "--rm", "-i", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--pids-limit", "256", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--label", "managed-by=gsm-agent", a.cfg.WPCLIImage, "wp", "--path=" + a.cfg.WebRoot}
+		"--label", "managed-by=navirack-agent", a.cfg.WPCLIImage, "wp", "--path=" + a.cfg.WebRoot}
 	c := Cmd{Name: "docker", Args: append(base, args...), Timeout: 15 * time.Minute}
 	if stdin != "" {
 		c.Stdin = strings.NewReader(stdin)
@@ -298,7 +298,7 @@ func (a *Agent) syncEnvironment(from, to envRef, files, database bool) error {
 		}
 	}
 	if database && from.DB != "" && to.DB != "" {
-		tmp, err := os.CreateTemp("", "gsm-sync-*.sql")
+		tmp, err := os.CreateTemp("", "navirack-sync-*.sql")
 		if err != nil {
 			return err
 		}

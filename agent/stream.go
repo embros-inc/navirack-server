@@ -66,7 +66,7 @@ func (a *Agent) openStream(method string, raw json.RawMessage) (io.ReadCloser, i
 		}
 		return f, fi.Size(), nil
 	case "dumpDatabase":
-		tmp, err := os.CreateTemp("", "gsm-dump-*.sql")
+		tmp, err := os.CreateTemp("", "navirack-dump-*.sql")
 		if err != nil {
 			return nil, 0, err
 		}

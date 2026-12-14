@@ -10,7 +10,10 @@ import { queueMail } from './mail.js';
 import { secondFactorOptions, verifyPasskey, type RelyingParty } from './passkeys.js';
 import { t } from '../lib/i18n.js';
 
-export const SESSION_COOKIE = 'gsm_session';
+export const SESSION_COOKIE = 'navirack_session';
+/** Session cookie set before the rename to Navirack: still read, so that nobody is signed out by the update. */
+export const LEGACY_SESSION_COOKIE = 'gsm_session';
+export const sessionCookie = (cookies: Record<string, string | undefined>) => cookies[SESSION_COOKIE] ?? cookies[LEGACY_SESSION_COOKIE];
 
 export const hashPassword = (p: string) => hash(p, { memoryCost: 19456, timeCost: 2, parallelism: 1 });
 export const verifyPassword = async (h: string | null | undefined, p: string) => {
@@ -177,14 +180,16 @@ export async function destroySession(q: Queryable, token: string) {
   await q.query(`DELETE FROM sessions WHERE token_hash=$1`, [sha256(token)]);
 }
 
-export const API_TOKEN_PREFIX = 'gsm_';
+export const API_TOKEN_PREFIX = 'nvk_pat_';
+/** Personal tokens made before the rename to Navirack keep working until they are revoked. */
+export const LEGACY_API_TOKEN_PREFIX = 'gsm_';
 /** AI accesses: a distinct prefix, so that secret scanners recognise one that leaks into a repository. */
 export const AI_TOKEN_PREFIX = 'nvk_ai_';
 
 /** Resolves a personal API token or an AI access. Last use is recorded at most once a minute to keep writes rare. */
 export async function actorFromApiToken(q: Queryable, token: string, ip: string | null): Promise<Actor | null> {
   const ai = token.startsWith(AI_TOKEN_PREFIX);
-  if (!ai && !token.startsWith(API_TOKEN_PREFIX)) return null;
+  if (!ai && !token.startsWith(API_TOKEN_PREFIX) && !token.startsWith(LEGACY_API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
     `SELECT u.*, t.id AS token_id, t.name AS token_name, t.kind, t.read_only, t.last_used_at, t.suspended_at, t.max_level, t.permissions, t.client_ids, t.site_ids,
             t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips, t.oauth_client_id,

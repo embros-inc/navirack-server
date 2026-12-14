@@ -9,7 +9,7 @@ import { checkMailDns, mergeSpf } from './routes/mail.js';
 
 const txt: Record<string, string[][]> = {
   'boutique.exemple.ci': [['v=spf1 include:spf.relais.test ~all']],
-  'gsm._domainkey.boutique.exemple.ci': [['v=DKIM1; k=rsa; p=MIIB']],
+  'navirack._domainkey.boutique.exemple.ci': [['v=DKIM1; k=rsa; p=MIIB']],
 };
 const txtResolver = { resolveTxt: async (h: string) => { if (!txt[h]) throw new Error('ENODATA'); return txt[h]; } };
 const mailer = new LogMailer();
@@ -25,14 +25,14 @@ function actor() {
   return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
 }
 const admin = actor(), owner = actor();
-const hook = (url: string, payload: unknown) => app.inject({ method: 'POST', url, payload, headers: { 'x-gsm-hook-secret': 'test-secret' } }).then((r: any) => ({ status: r.statusCode, body: r.json() }));
+const hook = (url: string, payload: unknown) => app.inject({ method: 'POST', url, payload, headers: { 'x-navirack-hook-secret': 'test-secret' } }).then((r: any) => ({ status: r.statusCode, body: r.json() }));
 let prod: any, staging: any, smtp: { user: string; password: string };
 
 beforeAll(async () => {
-  process.env.MAIL_SPF_INCLUDE = 'include:spf.relais.test'; process.env.MAIL_DKIM_SELECTOR = 'gsm';
+  process.env.MAIL_SPF_INCLUDE = 'include:spf.relais.test'; process.env.MAIL_DKIM_SELECTOR = 'navirack';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer, pollMs: 0, txtResolver }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel'); // 50/h, 300/day
   const c = await admin.call('POST', '/api/clients', { name: 'Boutique', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@boutique.test' } });
   await owner.login('ama@boutique.test', c.body.initialPassword);

@@ -62,7 +62,7 @@ export function LicencePage() {
           <h2 id="lic-i" className="text-sm font-semibold">{t('Install a licence')}</h2>
           <p className="text-sm text-stone-600">{t('Paste the content of the licence file you received, or choose the file. On the command line:')}{' '}<code className="rounded bg-stone-100 px-1">navirack licence install &lt;fichier&gt;</code>.</p>
           <input type="file" accept=".json,.lic,application/json" aria-label={t('Licence file')} className="text-sm" onChange={(e) => onFile(e.target.files?.[0])} />
-          <textarea className="input h-28 font-mono text-xs" aria-label={t('Licence content')} value={text} onChange={(e) => setText(e.target.value)} placeholder='{"format":"gsm-licence-1", …}' />
+          <textarea className="input h-28 font-mono text-xs" aria-label={t('Licence content')} value={text} onChange={(e) => setText(e.target.value)} placeholder='{"format":"navirack-licence-1", …}' />
           <ErrorBox error={install.error ?? remove.error} />
           <div className="flex gap-2">
             <button className="btn-primary" disabled={!text.trim() || install.isPending} onClick={() => install.mutate()}>Installer</button>

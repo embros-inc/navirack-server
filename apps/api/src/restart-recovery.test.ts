@@ -17,8 +17,8 @@ async function call(method: string, url: string, payload?: unknown, cookie = '')
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  const admin = (await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' })).cookie;
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  const admin = (await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' })).cookie;
   const plan = (await call('GET', '/api/plans', undefined, admin)).body[0];
   const c = await call('POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } }, admin);
   envId = (await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Vitrine', runtime_pack: 'php', mode: 'files' }, admin)).body.environment.id;

@@ -1,3 +1,4 @@
+import { createPasswordLink } from '../services/password-links.js';
 import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/features.js';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -6,7 +7,7 @@ import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
-import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
+import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
@@ -71,16 +72,33 @@ export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: '
   return client;
 }
 
+/** One-click application (WordPress) to install, for a new site or an existing environment. */
+export const appBody = z.object({
+  kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
+  admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, t('Id: 4 to 40 letters, digits, . _ -')).refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), t('Id too common (admin, administrator, root, test…): it is the first one bots try')),
+  locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
+});
+
+/**
+ * Queues the install of an application into an environment (after any queued deployment: one operation at a time).
+ * The password is shown once and never stored in clear. `backup` takes a safety backup first (existing environments).
+ */
+export async function queueAppInstall(ctx: Ctx, a: Actor, env: { id: number; domains: string[] }, app: z.infer<typeof appBody>, opts: { backup?: boolean } = {}) {
+  const password = randomPassword(20);
+  // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
+  const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
+  const op = await enqueue(ctx.db, env.id, 'app-install', { app: app.kind, title: app.title, locale: app.locale, admin_user: app.admin_user, table_prefix: tablePrefix,
+    admin_email: app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password), backup: !!opts.backup }, a.id);
+  const host = env.domains.find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+  return { operationId: op.id, kind: app.kind, admin_user: app.admin_user, admin_password: password, admin_url: `https://${host}/wp-admin/`, table_prefix: tablePrefix };
+}
+
 export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
   domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
   git_repo: z.string().url().optional(), git_branch: z.string().optional(),
-  app: z.object({
-    kind: z.literal('wordpress'), title: z.string().trim().min(2).max(100), admin_email: z.string().email(),
-    admin_user: z.string().regex(/^[a-z0-9._-]{4,40}$/i, t('Id: 4 to 40 letters, digits, . _ -')).refine((u) => !WEAK_LOGINS.has(u.toLowerCase()), t('Id too common (admin, administrator, root, test…): it is the first one bots try')),
-    locale: z.enum(['fr_FR', 'en_US', 'es_ES', 'de_DE', 'pt_PT', 'it_IT']).default('fr_FR'),
-  }).optional(),
+  app: appBody.optional(),
 });
 
 /** Creates a site and its production environment with every panel check (also offered to extension modules, see extensions/types.ts). */
@@ -113,13 +131,8 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
   });
   if (b.app) {
-    // Queued after the first deployment (one operation at a time per environment). Shown once, never stored in clear.
-    const password = randomPassword(20);
-    // Random table prefix instead of the default wp_ (makes blind SQL injection payloads less portable).
-    const tablePrefix = `wp${randomBytes(3).toString('hex')}_`;
-    await enqueue(db, env.id, 'app-install', { app: b.app.kind, title: b.app.title, locale: b.app.locale, admin_user: b.app.admin_user, table_prefix: tablePrefix,
-      admin_email: b.app.admin_email, password_enc: encryptSecret(ctx.cfg.appKey, password) }, a.id);
-    return { site, environment: env, app: { kind: b.app.kind, admin_user: b.app.admin_user, admin_password: password, admin_url: `https://${env.domains[0]}/wp-admin/`, table_prefix: tablePrefix } };
+    const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
+    return { site, environment: env, app };
   }
   return { site, environment: env };
 }
@@ -161,7 +174,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       await gateFeature(req);
       return;
     }
-    req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
+    req.actor = await actorFromToken(db, sessionCookie(req.cookies), req.ip);
     await gateFeature(req);
     // Staff without a second factor (TOTP or passkey) may only enroll one (compliance control B1).
     const a = req.actor;
@@ -226,9 +239,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    const t = req.cookies[SESSION_COOKIE];
+    const t = sessionCookie(req.cookies);
     if (t) await destroySession(db, t);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    if (req.cookies[LEGACY_SESSION_COOKIE]) reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
 
@@ -256,7 +270,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/auth/stop-impersonation', async (req, reply) => {
     const a = me(req);
     if (!a.impersonatorId) throw new HttpError(400, 'Aucune impersonation en cours');
-    await destroySession(db, req.cookies[SESSION_COOKIE]!);
+    await destroySession(db, sessionCookie(req.cookies)!);
     await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
     setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
     const back = (await db.query(`SELECT role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
@@ -354,7 +368,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
       const client = (await q.query(`INSERT INTO clients (name, slug, plan_id) VALUES ($1,$2,$3) RETURNING *`, [b.name, slug, b.plan_id])).rows[0];
-      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' });
+      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl);
       await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name } });
       return { client, owner: { id: user.id, email: user.email }, initialPassword: user.initialPassword };
     });
@@ -383,7 +397,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const cid = parse(id, (req.params as any).id);
     if (!isStaff(a) && !(a.clientId === cid && a.clientRole === 'owner')) throw forbidden();
     const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']) }), req.body);
-    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role });
+    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role }, ctx.cfg.publicUrl);
     await audit(db, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role } });
     return { id: u.id, email: u.email, initialPassword: u.initialPassword };
   });
@@ -734,6 +748,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 // ---------------------------------------------------------------------------
 export function setCookie(reply: FastifyReply, token: string, hours: number) {
   reply.setCookie(SESSION_COOKIE, token, { path: '/', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', maxAge: hours * 3600 });
+  reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
 }
 
 function publicEnv(e: any) {
@@ -747,12 +762,14 @@ export function accountUsername(envSlug: string, envId: number, suffix = '') {
   return `${envSlug.slice(0, 32 - tail.length).replace(/-+$/, '')}${tail}`;
 }
 
-export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }) {
+export async function createUser(q: any, u: { name: string; email: string; role: string; clientId: number | null; clientRole: string | null }, publicUrl?: string) {
   if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) throw new HttpError(409, t('Address already in use'));
   const initialPassword = randomPassword(16);
   const row = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
     [u.email, u.name, await hashPassword(initialPassword), u.role, u.clientId, u.clientRole])).rows[0];
-  await queueMail(q, u.email, 'account.invitation', { name: u.name, link: t('(password setup link: to be wired)') });
+  // The invited person chooses a password with a 48 h link; the initial password stays available to the team.
+  const link = publicUrl ? (await createPasswordLink(q, publicUrl, row.id, 'invitation', 48)).url : t('(ask the team for your access)');
+  await queueMail(q, u.email, 'account.invitation', { name: u.name, link });
   return { ...row, initialPassword };
 }
 
@@ -809,7 +826,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     return e;
   });
   if (pack.id === 'php') {
-    const dbName = `gsm_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
+    const dbName = `navirack_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
     const user = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
     const pw = randomPassword(24);
     await ctx.agent.createDatabase(dbName, user, pw);

@@ -39,21 +39,27 @@ func (a *Agent) volumePath(slug string) (string, error) {
 }
 
 // container returns the id of the running site container of an environment: the native engine's
-// gsm-<slug>, or a container created by Coolify that carries the same label (see pickContainer).
+// navirack-<slug>, or a container created by Coolify that carries the same label (see pickContainer). A Coolify
+// container labelled before the rename is found under the former label (legacyLabels, rename.go).
 func (a *Agent) container(slug string) (string, error) {
 	if err := checkSlug(slug); err != nil {
 		return "", err
 	}
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "--filter", "label=" + a.cfg.ContainerLabel + "=" + slug,
-		"--format", "{{.ID}}\t{{.Names}}\t{{.Label \"gsm.role\"}}\t{{.Label \"gsm.session-user\"}}"}, Timeout: 20 * time.Second})
-	if err != nil {
-		return "", err
+	sets := []labelSet{{env: a.cfg.ContainerLabel, role: labelRole, session: labelSession}}
+	if a.cfg.ContainerLabel == labelEnv {
+		sets = append(sets, labelSet{env: legacyLabels.env, role: legacyLabels.role, session: legacyLabels.session})
 	}
-	id := pickContainer(string(out), slug)
-	if id == "" {
-		return "", fmt.Errorf("no running container for %s", slug)
+	for _, l := range sets {
+		out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "--filter", "label=" + l.env + "=" + slug,
+			"--format", "{{.ID}}\t{{.Names}}\t{{.Label \"" + l.role + "\"}}\t{{.Label \"" + l.session + "\"}}"}, Timeout: 20 * time.Second})
+		if err != nil {
+			return "", err
+		}
+		if id := pickContainer(string(out), slug); id != "" {
+			return id, nil
+		}
 	}
-	return id, nil
+	return "", fmt.Errorf("no running container for %s", slug)
 }
 
 // toolRun starts a short-lived container sharing the site container's volumes and network (so it
@@ -74,7 +80,7 @@ func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...strin
 		"--user", strconv.Itoa(a.cfg.SiteUID), "-w", a.cfg.WebRoot,
 		"--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--label", "managed-by=gsm-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
+		"--label", "managed-by=navirack-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
 	return a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
 }
 
@@ -218,7 +224,7 @@ func (a *Agent) execIn(slug, command string, timeoutS int) (execResult, error) {
 	image := strings.TrimSpace(string(out))
 	args := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--label", "managed-by=gsm-agent", image, "sh", "-c", command}
+		"--security-opt", "no-new-privileges", "--label", "managed-by=navirack-agent", image, "sh", "-c", command}
 	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second})
 	output := string(r.Stdout) + string(r.Stderr)
 	if len(output) > 256<<10 {

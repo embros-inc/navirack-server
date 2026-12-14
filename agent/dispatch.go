@@ -57,11 +57,18 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)
+	case "panelUpdateInfo", "panelUpdateCheck", "panelUpdateStart", "panelUpdateRun":
+		return a.panelUpdate(method, raw)
 	}
 	var x Args
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &x); err != nil {
 			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+	}
+	for _, s := range []string{x.EnvSlug, x.SyncFrom.Slug, x.SyncTo.Slug} {
+		if err := a.ensureMigrated(s); err != nil {
+			return nil, err
 		}
 	}
 	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }

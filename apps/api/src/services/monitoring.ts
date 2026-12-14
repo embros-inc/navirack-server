@@ -28,7 +28,7 @@ export async function readHost(): Promise<HostSample> {
   if (!prevCpu) { cpuPercent(); await new Promise((r) => setTimeout(r, 500)); } // first reading: short reference window
   let disk_used_gb: number | null = null, disk_total_gb: number | null = null;
   try {
-    const s = await statfs(process.env.GSM_DATA_PATH ?? '/');
+    const s = await statfs(process.env.NAVIRACK_DATA_PATH ?? '/');
     disk_total_gb = Math.round((s.blocks * s.bsize) / 1e8) / 10;
     disk_used_gb = Math.round(((s.blocks - s.bavail) * s.bsize) / 1e8) / 10;
   } catch { /* unavailable */ }

@@ -68,7 +68,7 @@ export function registerExports(app: FastifyInstance, ctx: Ctx) {
     const rows = (await db.query(sql, [isStaff(a) ? null : a.clientId, from, to, q.environment_id ?? null])).rows;
     if (rows.length > MAX_ROWS) throw new HttpError(413, t('Over {MAX_ROWS} lines: shorten the period', { MAX_ROWS }));
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: isStaff(a) ? null : a.clientId, action: 'export.downloaded', details: { kind, format: q.format, rows: rows.length } });
-    const name = `gsm-${kind}-${from.toISOString().slice(0, 10)}_${to.toISOString().slice(0, 10)}.${q.format}`;
+    const name = `navirack-${kind}-${from.toISOString().slice(0, 10)}_${to.toISOString().slice(0, 10)}.${q.format}`;
     reply.header('content-disposition', `attachment; filename="${name}"`).header('cache-control', 'no-store');
     if (q.format === 'json') return reply.header('content-type', 'application/json; charset=utf-8').send(JSON.stringify(rows, null, 1));
     return reply.header('content-type', 'text/csv; charset=utf-8').send(csv(rows));

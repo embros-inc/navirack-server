@@ -18,11 +18,17 @@ import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeade
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 
+/** Statuses during which the page polls the server (see the environment query). */
+const BUSY = ['deploying', 'provisioning'];
+
 const invalidateEnv = (id: number) => queryClient.invalidateQueries({ queryKey: ['env', id] });
 
 export function EnvironmentPage() {
   const id = Number(useParams().id);
-  const q = useQuery({ queryKey: ['env', id, 'detail'], queryFn: () => get(`/environments/${id}`) });
+  // Live events refresh this page, but they can be lost (proxy buffering, sleeping tab): while an operation is
+  // under way, also poll, so that the status badge never stays on “Deploying…” after the deploy has ended.
+  const q = useQuery({ queryKey: ['env', id, 'detail'], queryFn: () => get(`/environments/${id}`),
+    refetchInterval: (query: any) => (BUSY.includes(query.state.data?.status) ? 3000 : false) });
   const toast = useToast();
   const action = useMutation({
     mutationFn: (a: string) => post(`/environments/${id}/actions/${a}`),
@@ -181,7 +187,8 @@ function Overview({ env }: { env: any }) {
 
 function Deployments({ envId }: { envId: number }) {
   const can = useCan();
-  const q = useQuery({ queryKey: ['env', envId, 'deployments'], queryFn: () => get(`/environments/${envId}/deployments`) });
+  const q = useQuery({ queryKey: ['env', envId, 'deployments'], queryFn: () => get(`/environments/${envId}/deployments`),
+    refetchInterval: (query: any) => ((query.state.data ?? []).some((d: any) => d.status === 'queued' || d.status === 'running') ? 3000 : false) });
   const toast = useToast();
   const nav = useNavigate();
   const rollback = useMutation({
