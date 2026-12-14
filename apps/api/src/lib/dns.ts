@@ -33,6 +33,37 @@ export function isCloudflareIp(ip: string): boolean {
   return CF_V4.some((c) => { const [base, bitsS] = c.split('/'); const size = 2 ** (32 - Number(bitsS)); return Math.floor(v4(ip) / size) === Math.floor(v4(base) / size); });
 }
 
+/** Private, loopback, link-local or shared (CGNAT) IPv4 address: never what a public DNS record should point to. */
+export function isPrivateIpv4(ip: string): boolean {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;
+  const [a, b] = ip.split('.').map(Number);
+  return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+}
+
+/**
+ * The server's public IPv4 address, for "point your domain to …" when DNS_TARGET is not set: first the address
+ * the panel's own host name resolves to (unless it is behind Cloudflare's proxy), then the address Cloudflare's
+ * trace page sees this server connect from. null when neither gives a public address.
+ */
+export async function detectPublicIp(publicUrl: string, deps: { resolve4(h: string): Promise<string[]>; fetch?: typeof fetch; timeoutMs?: number } ): Promise<string | null> {
+  const timeoutMs = deps.timeoutMs ?? 5000;
+  const usable = (ip: string | undefined) => !!ip && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && !isPrivateIpv4(ip) && !isCloudflareIp(ip);
+  try {
+    const host = new URL(publicUrl).hostname;
+    if (host && !/^[\d.]+$/.test(host) && host !== 'localhost') {
+      const ips = await Promise.race([deps.resolve4(host), new Promise<string[]>((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
+      const ip = ips.find(usable);
+      if (ip) return ip;
+    } else if (usable(host)) return host;
+  } catch { /* no usable host name: ask Cloudflare's trace page */ }
+  try {
+    const r = await (deps.fetch ?? fetch)('https://1.1.1.1/cdn-cgi/trace', { signal: AbortSignal.timeout(timeoutMs) });
+    const ip = /^ip=(.+)$/m.exec(await r.text())?.[1]?.trim();
+    if (usable(ip)) return ip!;
+  } catch { /* offline */ }
+  return null;
+}
+
 export interface DnsProvider {
   readonly kind: 'cloudflare' | 'local';
   /** Credentials valid; a short description of the account. */
