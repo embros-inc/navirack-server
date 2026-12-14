@@ -10,6 +10,8 @@ import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
+import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail } from '../services/mail-relay.js';
+import { z } from 'zod';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -37,6 +39,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
                                      (SELECT count(*)::int FROM mailboxes) AS mailboxes, pg_database_size(current_database())::bigint AS db_bytes`);
     const [orch, mail] = await Promise.all([ctx.orch.ping().catch((e) => ({ ok: false, detail: (e as Error).message })), ctx.mailServer.ping().catch((e) => ({ ok: false, detail: (e as Error).message }))]);
     const system = await ctx.agent.systemStatus().catch(() => null);
+    const relay = await resolveRelay(db, ctx.cfg);
     const agentState = ctx.agent instanceof HostAgent
       ? await ctx.agent.health().then((h) => ({ ok: true, detail: `navirack-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
       : { ok: true, detail: t('simulation (agent not installed)') };
@@ -51,7 +54,9 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
         { name: t('Deploy engine'), driver: ctx.orch.name, ...orch },
         { name: 'Agent serveur', driver: ctx.agent.name, ...agentState },
         { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
-        { name: t('Panel e-mail sending'), driver: ctx.cfg.smtpUrl ? 'smtp' : 'journal', ok: Number(outbox.failed) === 0, detail: ctx.cfg.smtpUrl ? t('{failed} failure(s)', { failed: outbox.failed }) : t('SMTP_URL not configured: e-mails written to the log') },
+        relay.relay
+          ? { name: t('Panel e-mail sending'), driver: 'smtp', ok: Number(outbox.failed) === 0, detail: t('{host} · {failed} failure(s)', { host: relay.relay.host, failed: outbox.failed }) }
+          : { name: t('Panel e-mail sending'), driver: 'journal', ok: false, detail: t('No SMTP relay: e-mails are only written to the log (E-mail sending section below)') },
       ],
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
     };
@@ -69,6 +74,30 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
     if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
     return { settings, defaults: RESOURCE_DEFAULTS };
+  });
+  // Outgoing SMTP relay (panel mail and sites' mail), with a test e-mail.
+  app.get('/api/server/mail-relay', async (req) => {
+    requireStaff(me(req));
+    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
+  });
+  app.put('/api/server/mail-relay', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const r = await saveRelay(db, ctx.cfg, req.body);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
+    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
+  });
+  app.delete('/api/server/mail-relay', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    await clearRelay(db);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_removed', details: {} });
+    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
+  });
+  app.post('/api/server/mail-relay/test', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { to } = z.object({ to: z.string().trim().email().max(320) }).parse(req.body ?? {});
+    const r = await sendTestMail(db, ctx.cfg, to);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_tested', details: { to, ok: r.ok } });
+    return r;
   });
   // Link to Navirack Cloud (heartbeat state and the last orders received), for the administrators.
   app.get('/api/server/cloud-link', async (req) => {

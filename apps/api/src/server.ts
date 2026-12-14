@@ -13,7 +13,8 @@ import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orch
 import { NativeOrchestrator } from './orchestrator-native.js';
 import { kubernetesEngine } from './k8s/setup.js';
 import { FakeAgent, type Agent } from './agent.js';
-import { LogMailer, smtpMailer, type Mailer } from './services/mail.js';
+import type { Mailer } from './services/mail.js';
+import { RelayMailer } from './services/mail-relay.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
@@ -135,7 +136,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   const ctx: Ctx = {
     db, cfg, bus: new EventBus(), packs: loadPacks(), orch: guarded,
     tokenGuard: new TokenGuard({ readsPerMinute: cfg.tokenReadsPerMinute, writesPerHour: cfg.tokenWritesPerHour, failuresMax: cfg.tokenFailuresMax }),
-    mailer: opts.mailer ?? (cfg.smtpUrl ? smtpMailer(cfg.smtpUrl, cfg.mailFrom) : new LogMailer()),
+    mailer: opts.mailer ?? new RelayMailer(db, cfg),
     agent,
     hub,
     mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
