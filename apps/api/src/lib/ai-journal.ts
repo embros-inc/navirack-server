@@ -13,7 +13,7 @@ export function configureAiJournal(appKey: Buffer) { key = appKey; }
 export interface JournalEntry { at: string; action: string; environment_id: number | null; details: unknown; ip: string | null }
 
 /** Canonical text of an entry: keys sorted at every level, so the hash does not depend on how JSONB reorders them. */
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as any)[k])}`).join(',')}}`;
   return JSON.stringify(v ?? null);

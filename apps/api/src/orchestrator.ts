@@ -11,6 +11,9 @@ export interface DeploySpec {
   projectRef: string | null;          // engine-side project (one per client)
   resourceRef: string | null;         // engine-side resource (one per environment)
   dockerfile: string;
+  /** Path, in the repository, of the project's own Dockerfile (build mode « dockerfile »): the engine builds it
+   *  instead of `dockerfile`. Native engine only; the others refuse it. */
+  projectDockerfile?: string | null;
   imageTag: string;
   env: Record<string, string>;
   files: { path: string; content: string }[];
