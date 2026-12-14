@@ -1,7 +1,8 @@
 /**
- * Outgoing mail from sites. The SMTP gateway (Postfix/Stalwart, P-1) asks the panel:
+ * Outgoing mail from sites. The SMTP gateway (mail-gateway.ts, service "mail-gateway" on the sites' network) asks the panel:
  *  - /hooks/mail/auth   → are these SMTP credentials valid?
  *  - /hooks/mail/policy → for each message: accept, capture (non-production), defer (hourly quota) or reject.
+ *  - /hooks/mail/relay  → the server's SMTP relay, to which accepted mail is handed (services/mail-relay.ts).
  * The panel keeps quotas per plan, blocks an account on an abnormal spike (likely compromised site),
  * logs sender / recipient count / first recipient / status — never the content.
  */
@@ -15,6 +16,7 @@ import type { Queryable } from '../db/index.js';
 import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
 import { hashPassword, verifyPassword } from '../services/auth.js';
 import { envRecipients, queueMail } from '../services/mail.js';
+import { resolveRelay } from '../services/mail-relay.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -39,7 +41,7 @@ async function setMailVars(q: Queryable, env: { id: number; domains: string[] },
   const g = gateway();
   const domain = env.domains.find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
   await q.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify({
-    SMTP_HOST: g.host, SMTP_PORT: String(g.port), SMTP_USER: username, SMTP_PASSWORD: password, SMTP_SECURE: 'tls', MAIL_FROM: `no-reply@${domain}`,
+    SMTP_HOST: g.host, SMTP_PORT: String(g.port), SMTP_USER: username, SMTP_PASSWORD: password, SMTP_SECURE: 'none', MAIL_FROM: `no-reply@${domain}`,
   })]);
 }
 
@@ -135,6 +137,12 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     }
     if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', t('Hourly quota reached ({mail_per_hour}/h): try again later', { mail_per_hour: acc.mail_per_hour }));
     return log(acc.mode === 'capture' ? 'capture' : 'accept', acc.mode === 'capture' ? t('Captured (non-production environment, not delivered)') : null);
+  });
+
+  // The relay the gateway hands accepted mail to (null: none configured, the gateway defers the mail).
+  hook('/mail/relay', async (req) => {
+    checkHookSecret(req);
+    return { relay: (await resolveRelay(db, ctx.cfg)).relay };
   });
 
   // ---------------------------------------------------------------- panel

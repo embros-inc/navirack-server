@@ -839,7 +839,15 @@ var fr = {
   "No Navirack installation found on this server (development or simulation).": "Aucune installation Navirack trouv\xE9e sur ce serveur (d\xE9veloppement ou simulation).",
   "Repository unreachable from the server: {detail}": "D\xE9p\xF4t injoignable depuis le serveur : {detail}",
   "Unknown action.": "Action inconnue.",
-  "Invalid run.": "Ex\xE9cution invalide."
+  "Invalid run.": "Ex\xE9cution invalide.",
+  "Invalid relay settings": "R\xE9glages du relais invalides",
+  "The sender address must be an e-mail address, e.g. Navirack <no-reply@example.com>": "L'exp\xE9diteur doit \xEAtre une adresse e-mail, par ex. Navirack <no-reply@exemple.com>",
+  "Give the password (or API key) of the relay": "Indiquez le mot de passe (ou la cl\xE9 d'API) du relais",
+  "No relay configured": "Aucun relais configur\xE9",
+  "Navirack test e-mail": "E-mail de test Navirack",
+  "Hello,\n\nThis e-mail confirms that the server sends mail through {host}. The panel's alerts and the sites' e-mails (WordPress forms\u2026) go through this relay.\n": "Bonjour,\n\nCet e-mail confirme que le serveur envoie ses messages par {host}. Les alertes du panneau et les e-mails des sites (formulaires WordPress\u2026) passent par ce relais.\n",
+  "{host} \xB7 {failed} failure(s)": "{host} \xB7 {failed} \xE9chec(s)",
+  "No SMTP relay: e-mails are only written to the log (E-mail sending section below)": "Aucun relais SMTP : les e-mails sont seulement \xE9crits au journal (section Envoi des e-mails ci-dessous)"
 };
 
 // apps/api/src/lib/i18n.ts
