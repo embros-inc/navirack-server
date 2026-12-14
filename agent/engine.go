@@ -1055,7 +1055,11 @@ func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
 		if err != nil {
 			return err
 		}
-		if !st.Exists || st.Status == "exited" || st.Status == "dead" || st.Restarts > 0 {
+		if st.Exists && st.Restarts > 0 {
+			// Docker restarts it at once (restart policy): its state reads "running" again, so say what happened.
+			return fmt.Errorf("le conteneur s'est arrêté au démarrage et Docker l'a relancé %d fois", st.Restarts)
+		}
+		if !st.Exists || st.Status == "exited" || st.Status == "dead" {
 			return fmt.Errorf("le conteneur s'est arrêté au démarrage (état %s)", st.Status)
 		}
 		if st.Status == "running" {

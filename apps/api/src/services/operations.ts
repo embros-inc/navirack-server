@@ -6,7 +6,7 @@ import { planOf } from '../app-context.js';
 import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
-import { envRecipients, queueMail } from './mail.js';
+import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
@@ -204,7 +204,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     // The previous container keeps serving traffic: restore the previous visible status.
     await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
-    for (const to of await envRecipients(ctx.db, env.client_id)) {
+    for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
     }
   };
@@ -294,7 +294,7 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   } catch (e) {
     await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$2 WHERE id=$1`, [backupId, (e as Error).message]);
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'failed' } });
-    for (const to of await envRecipients(ctx.db, env.client_id)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: (e as Error).message });
+    for (const to of await operationRecipients(ctx.db, env.client_id, null)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: (e as Error).message });
     throw e;
   }
 }
