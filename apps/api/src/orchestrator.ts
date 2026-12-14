@@ -133,7 +133,7 @@ export class FakeOrchestrator implements Orchestrator {
 export function sensitiveDenyLabels(slug: string, domains: string[]): Record<string, string> {
   const hosts = domains.filter((d) => /^[a-z0-9.-]+$/.test(d));
   if (!hosts.length) return {};
-  const id = `gsm-${slug}-sensitive-deny`;
+  const id = `navirack-${slug}-sensitive-deny`;
   const rule = `(${hosts.map((h) => `Host(\`${h}\`)`).join(' || ')}) && PathRegexp(\`${SENSITIVE_PATHS}\`)`;
   const l: Record<string, string> = { [`traefik.http.middlewares.${id}.ipallowlist.sourcerange`]: '255.255.255.255/32' };
   for (const [suffix, ep] of [['http', 'http'], ['https', 'https']] as const) {
@@ -165,7 +165,7 @@ export class CoolifyOrchestrator implements Orchestrator {
     const server = spec.serverRef ?? this.opts.serverUuid;
     if (!server) throw new Error(t('unknown Coolify server (COOLIFY_SERVER_UUID or site server)'));
     const common = { server_uuid: server, project_uuid: spec.projectRef, environment_name: 'production', destination_uuid: spec.destinationRef ?? this.opts.destinationUuid,
-      name: spec.name, description: 'managed-by=gsm', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
+      name: spec.name, description: 'managed-by=navirack', limits_memory: `${spec.memoryMb}m`, instant_deploy: true, is_public: false };
     const r = await this.call<{ uuid: string }>('POST', `/databases/${spec.kind}`, spec.kind === 'redis'
       ? { ...common, redis_password: spec.password }
       : { ...common, postgres_user: 'app', postgres_password: spec.password, postgres_db: 'app' });
@@ -188,7 +188,7 @@ export class CoolifyOrchestrator implements Orchestrator {
 
   async ensureProject(clientSlug: string, existing: string | null) {
     if (existing) return existing;
-    const r = await this.call<{ uuid: string }>('POST', '/projects', { name: `gsm-${clientSlug}`, description: 'managed-by=gsm' });
+    const r = await this.call<{ uuid: string }>('POST', '/projects', { name: `navirack-${clientSlug}`, description: 'managed-by=navirack' });
     return r.uuid;
   }
 

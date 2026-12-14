@@ -12,9 +12,9 @@ const TOKEN = 'jeton-de-test-suffisamment-long-0123';
 
 run('agent serveur réel (Go)', () => {
   let proc: ChildProcess, agent: HostAgent, dir: string;
-  const vol = 'gsm_vol_it-node';
+  const vol = 'navirack_vol_it-node';
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'gsm-agent-'));
+    dir = mkdtempSync(join(tmpdir(), 'navirack-agent-'));
     try { execFileSync('docker', ['volume', 'rm', '-f', vol]); } catch { /* absent */ }
     execFileSync('docker', ['volume', 'create', vol]);
     const sock = join(dir, 'agent.sock');

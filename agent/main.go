@@ -62,8 +62,8 @@ func loadConfig() (*Config, error) {
 		Socket:         env("AGENT_SOCKET", "/run/navirack/agent.sock"),
 		Token:          os.Getenv("AGENT_TOKEN"),
 		DataDir:        env("NAVIRACK_DATA", "/var/lib/navirack"),
-		VolumePattern:  env("AGENT_VOLUME_PATTERN", "gsm_vol_{slug}"),
-		ContainerLabel: env("AGENT_CONTAINER_LABEL", "gsm.env"),
+		VolumePattern:  env("AGENT_VOLUME_PATTERN", "navirack_vol_{slug}"),
+		ContainerLabel: env("AGENT_CONTAINER_LABEL", labelEnv),
 		WebRoot:        env("AGENT_WEBROOT", "/var/www/html"),
 		WPCLIImage:     env("AGENT_WPCLI_IMAGE", "wordpress:cli"),
 		MariaDB:        env("AGENT_MARIADB_CONTAINER", "navirack-mariadb"),
@@ -102,6 +102,9 @@ type Agent struct {
 
 	engOnce sync.Once
 	eng     *engineState
+
+	renameOnce sync.Once
+	ren        *renameState // moving a server installed before the rename (rename.go)
 }
 
 type call struct {
@@ -178,6 +181,7 @@ func main() {
 		log.Fatal(err)
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
+	a.startRename()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {

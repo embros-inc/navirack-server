@@ -46,7 +46,7 @@ func TestLocalStreamServesFilesAndDumps(t *testing.T) {
 	if r := post(a.cfg.Token, `{"method":"exec","args":{}}`); r.StatusCode != 422 {
 		t.Fatalf("non-streamable method: %d", r.StatusCode)
 	}
-	r = post(a.cfg.Token, `{"method":"dumpDatabase","args":{"dbName":"gsm_boutique"}}`)
+	r = post(a.cfg.Token, `{"method":"dumpDatabase","args":{"dbName":"navirack_boutique"}}`)
 	zr, err := gzip.NewReader(r.Body)
 	if err != nil {
 		t.Fatal(err)

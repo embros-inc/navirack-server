@@ -1,11 +1,11 @@
-# Navirack terminal: completion, history search, suggestions, highlighting. The history lives in /home/gsm
+# Navirack terminal: completion, history search, suggestions, highlighting. The history lives in /home/navirack
 # (a per-environment volume, never inside the web root) so it survives sessions without being public.
-HISTFILE=/home/gsm/.zsh_history
+HISTFILE=/home/navirack/.zsh_history
 HISTSIZE=10000
 SAVEHIST=10000
 setopt APPEND_HISTORY INC_APPEND_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE HIST_REDUCE_BLANKS EXTENDED_HISTORY
 setopt AUTO_CD INTERACTIVE_COMMENTS
-autoload -Uz compinit && compinit -d /home/gsm/.zcompdump 2>/dev/null
+autoload -Uz compinit && compinit -d /home/navirack/.zcompdump 2>/dev/null
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 bindkey '^[[A' history-beginning-search-backward

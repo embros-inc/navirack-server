@@ -19,7 +19,7 @@ import { mapFolder } from './services/mailjobs.js';
 import { decryptSecret } from './lib/core.js';
 import { Readable } from 'node:stream';
 
-const work = mkdtempSync(join(tmpdir(), 'gsm-mail-test-'));
+const work = mkdtempSync(join(tmpdir(), 'navirack-mail-test-'));
 process.env.MAIL_WORK_DIR = work;
 process.env.MAIL_JOB_PAUSE_MS = '0';
 

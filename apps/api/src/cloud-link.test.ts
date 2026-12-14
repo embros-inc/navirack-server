@@ -39,10 +39,10 @@ describe('Navirack Cloud link', () => {
       seen.push({ url, init });
       return { ok: true, status: 200, json: async () => ({ read_only: true, commands: [{ id: 7, kind: 'read_only', payload: { enabled: true }, created_at: 'x' }], server_time: 'x' }) };
     };
-    const r = await sendHeartbeat(ctx, { NAVIRACK_CLOUD_URL: 'https://console.cloud.test/', NAVIRACK_CLOUD_TOKEN: 'gsmp_1_secret' }, fetchFn);
+    const r = await sendHeartbeat(ctx, { NAVIRACK_CLOUD_URL: 'https://console.cloud.test/', NAVIRACK_CLOUD_TOKEN: 'nvk_panel_1_secret' }, fetchFn);
     expect(r.read_only).toBe(true);
     expect(seen[0].url).toBe('https://console.cloud.test/api/ingest/heartbeat');
-    expect(seen[0].init.headers).toMatchObject({ authorization: 'Bearer gsmp_1_secret', 'content-type': 'application/json' });
+    expect(seen[0].init.headers).toMatchObject({ authorization: 'Bearer nvk_panel_1_secret', 'content-type': 'application/json' });
     expect(seen[0].init.headers['user-agent']).toMatch(/^Navirack-Server\//);
     expect(JSON.parse(seen[0].init.body).servers.length).toBeGreaterThan(0);
     expect(cloudLinkState).toMatchObject({ enabled: true, readOnly: true, lastError: null });
@@ -50,7 +50,7 @@ describe('Navirack Cloud link', () => {
   });
 
   it('keeps the error when the Cloud refuses the key', async () => {
-    await sendHeartbeat(ctx, { NAVIRACK_CLOUD_URL: 'https://console.cloud.test', NAVIRACK_CLOUD_TOKEN: 'gsmp_1_bad' }, async () => ({ ok: false, status: 401, json: async () => ({ code: 'invalid_panel_token' }) }));
+    await sendHeartbeat(ctx, { NAVIRACK_CLOUD_URL: 'https://console.cloud.test', NAVIRACK_CLOUD_TOKEN: 'nvk_panel_1_bad' }, async () => ({ ok: false, status: 401, json: async () => ({ code: 'invalid_panel_token' }) }));
     expect(cloudLinkState.lastError).toMatch(/401/);
   });
 });

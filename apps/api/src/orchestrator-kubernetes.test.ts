@@ -197,26 +197,26 @@ class FakeKube {
 // ---------------------------------------------------------------------------------------------
 
 const cfg = (over: Partial<K8sConfig> = {}): K8sConfig => ({
-  ...loadK8sConfig({ K8S_REGISTRY: 'registry.example.ci/gsm', K8S_TLS_ISSUER: 'letsencrypt', K8S_STORAGE_CLASS: 'longhorn' }), ...over,
+  ...loadK8sConfig({ K8S_REGISTRY: 'registry.example.ci/navirack', K8S_TLS_ISSUER: 'letsencrypt', K8S_STORAGE_CLASS: 'longhorn' }), ...over,
 });
 
 const spec = (over: Partial<DeploySpec> = {}): DeploySpec => ({
-  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'navirack/php:8.3.12-apache',
+  environmentSlug: 'boutique-prod', projectRef: 'navirack-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'navirack/php:8.3.12-apache',
   env: { DB_PASSWORD: 'secret-value-42', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-navirack.ini', content: 'memory_limit=256M\n' }],
   domains: ['boutique.ci', 'www.boutique.ci'], git: { repo: 'https://kone:ghp_tokenvalue123@github.com/kone/boutique.git', ref: 'main' }, limits: { cpu: 1, memoryMb: 512 }, sleepAfterMin: null,
   middlewares: { labels: {}, chain: [] }, volumePath: '/var/www/html', port: 8080, runAsUser: 'www-data', ...over,
 });
 
-const NS = '/api/v1/namespaces/gsm-kone';
-const DEP = '/apis/apps/v1/namespaces/gsm-kone/deployments/gsm-boutique-prod';
-const jobKey = (ref: string) => `/apis/batch/v1/namespaces/gsm-build/jobs/gsm-build-${ref.split('@')[1]}`;
+const NS = '/api/v1/namespaces/navirack-kone';
+const DEP = '/apis/apps/v1/namespaces/navirack-kone/deployments/navirack-boutique-prod';
+const jobKey = (ref: string) => `/apis/batch/v1/namespaces/navirack-build/jobs/navirack-build-${ref.split('@')[1]}`;
 
 describe('Kubernetes engine (simulated API)', () => {
   let kube: FakeKube;
   let o: KubernetesOrchestrator;
   beforeEach(async () => {
     kube = new FakeKube(); await kube.start();
-    kube.put('/api/v1/namespaces/gsm-build', { metadata: { name: 'gsm-build', labels: { 'gsm.managed': 'true' } } });
+    kube.put('/api/v1/namespaces/navirack-build', { metadata: { name: 'navirack-build', labels: { 'navirack.managed': 'true' } } });
     o = new KubernetesOrchestrator(kube.client(), cfg());
   });
   afterEach(async () => { await kube.stop(); });
@@ -230,31 +230,31 @@ describe('Kubernetes engine (simulated API)', () => {
     return { h, d: await o.getDeployment(h.deploymentRef) };
   }
 
-  it('project: labelled gsm-<client> namespace, quota, limits and default network isolation', async () => {
-    expect(await o.ensureProject('kone', null)).toBe('gsm-kone');
+  it('project: labelled navirack-<client> namespace, quota, limits and default network isolation', async () => {
+    expect(await o.ensureProject('kone', null)).toBe('navirack-kone');
     const ns = kube.get(NS);
-    expect(ns.metadata.labels).toMatchObject({ 'gsm.managed': 'true', 'gsm.client': 'kone', 'pod-security.kubernetes.io/enforce': 'baseline' });
-    expect(kube.get(`${NS}/resourcequotas/gsm-quota`).spec.hard).toMatchObject({ 'limits.cpu': '4', 'limits.memory': '8192Mi', 'requests.storage': '50Gi', pods: '30', 'services.loadbalancers': '0' });
-    expect(kube.get(`${NS}/limitranges/gsm-limits`).spec.limits[0].type).toBe('Container');
-    expect(kube.get('/apis/networking.k8s.io/v1/namespaces/gsm-kone/networkpolicies/gsm-default-deny').spec).toEqual({ podSelector: {}, policyTypes: ['Ingress'] });
-    const rb = kube.get('/apis/rbac.authorization.k8s.io/v1/namespaces/gsm-kone/rolebindings/gsm-panel');
-    expect(rb.roleRef).toEqual({ apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'gsm-tenant' });
-    expect(rb.subjects).toEqual([{ kind: 'ServiceAccount', name: 'gsm-panel', namespace: 'gsm' }]);
-    expect(await o.ensureProject('kone', 'gsm-kone')).toBe('gsm-kone'); // idempotent
-    expect(await o.ensureProject('kone', 'coolify-project-uuid')).toBe('gsm-kone'); // another engine's reference is not reused
+    expect(ns.metadata.labels).toMatchObject({ 'navirack.managed': 'true', 'navirack.client': 'kone', 'pod-security.kubernetes.io/enforce': 'baseline' });
+    expect(kube.get(`${NS}/resourcequotas/navirack-quota`).spec.hard).toMatchObject({ 'limits.cpu': '4', 'limits.memory': '8192Mi', 'requests.storage': '50Gi', pods: '30', 'services.loadbalancers': '0' });
+    expect(kube.get(`${NS}/limitranges/navirack-limits`).spec.limits[0].type).toBe('Container');
+    expect(kube.get('/apis/networking.k8s.io/v1/namespaces/navirack-kone/networkpolicies/navirack-default-deny').spec).toEqual({ podSelector: {}, policyTypes: ['Ingress'] });
+    const rb = kube.get('/apis/rbac.authorization.k8s.io/v1/namespaces/navirack-kone/rolebindings/navirack-panel');
+    expect(rb.roleRef).toEqual({ apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: 'navirack-tenant' });
+    expect(rb.subjects).toEqual([{ kind: 'ServiceAccount', name: 'navirack-panel', namespace: 'navirack' }]);
+    expect(await o.ensureProject('kone', 'navirack-kone')).toBe('navirack-kone'); // idempotent
+    expect(await o.ensureProject('kone', 'coolify-project-uuid')).toBe('navirack-kone'); // another engine's reference is not reused
   });
 
   it('deployment: build in a low-priority Job pushed to the registry, then hardened Deployment, Service, Ingress, volume, network policies', async () => {
     await o.ensureProject('kone', null);
     const h = await o.deploy(spec());
-    expect(h.resourceRef).toBe('gsm-kone/boutique-prod');
-    expect(h.deploymentRef).toMatch(/^gsm-kone\/boutique-prod@b\d{10}-[0-9a-f]{6}$/);
-    expect(h.imageTag).toBe(`registry.example.ci/gsm/boutique-prod:${h.deploymentRef.split('@')[1]}`);
+    expect(h.resourceRef).toBe('navirack-kone/boutique-prod');
+    expect(h.deploymentRef).toMatch(/^navirack-kone\/boutique-prod@b\d{10}-[0-9a-f]{6}$/);
+    expect(h.imageTag).toBe(`registry.example.ci/navirack/boutique-prod:${h.deploymentRef.split('@')[1]}`);
 
     const job = kube.get(jobKey(h.deploymentRef));
     const pod = job.spec.template.spec;
-    expect(job.metadata.labels).toMatchObject({ 'gsm.managed': 'true', 'gsm.env': 'boutique-prod', 'gsm.component': 'build' });
-    expect(pod.priorityClassName).toBe('gsm-build-low');
+    expect(job.metadata.labels).toMatchObject({ 'navirack.managed': 'true', 'navirack.env': 'boutique-prod', 'navirack.component': 'build' });
+    expect(pod.priorityClassName).toBe('navirack-build-low');
     expect(pod.automountServiceAccountToken).toBe(false);
     const bk = pod.containers[0];
     expect(bk.image).toBe('moby/buildkit:rootless');
@@ -264,7 +264,7 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(bk.resources.requests.cpu).toBe('50m');
     expect(job.spec).toMatchObject({ backoffLimit: 0, activeDeadlineSeconds: 2700, ttlSecondsAfterFinished: 3600 });
     // Build context: Dockerfile with the COPY of the generated file, files mapped like the native engine.
-    const cm = kube.get(`/api/v1/namespaces/gsm-build/configmaps/gsm-build-${h.deploymentRef.split('@')[1]}-ctx`);
+    const cm = kube.get(`/api/v1/namespaces/navirack-build/configmaps/navirack-build-${h.deploymentRef.split('@')[1]}-ctx`);
     expect(cm.data['Dockerfile.navirack']).toContain('COPY navirack/files/usr/local/etc/php/conf.d/99-navirack.ini /usr/local/etc/php/conf.d/99-navirack.ini');
     expect(pod.volumes.find((v: any) => v.name === 'ctx').configMap.items).toContainEqual({ key: 'f0', path: 'navirack/files/usr/local/etc/php/conf.d/99-navirack.ini' });
     expect(cm.metadata.ownerReferences[0]).toMatchObject({ kind: 'Job', uid: job.metadata.uid });
@@ -272,21 +272,21 @@ describe('Kubernetes engine (simulated API)', () => {
     const everything = JSON.stringify([...kube.store.entries()].filter(([k]) => !k.includes('/secrets/')));
     expect(everything).not.toContain('secret-value-42');
     expect(everything).not.toContain('ghp_tokenvalue123');
-    const envSecret = kube.all(`${NS}/secrets`).find((s) => s.metadata.labels['gsm.component'] === 'site-env');
+    const envSecret = kube.all(`${NS}/secrets`).find((s) => s.metadata.labels['navirack.component'] === 'site-env');
     expect(envSecret.stringData.DB_PASSWORD).toBe('secret-value-42');
-    expect(pod.initContainers[0].env).toContainEqual({ name: 'NAVIRACK_GIT_URL', valueFrom: { secretKeyRef: { name: `gsm-build-${h.deploymentRef.split('@')[1]}-git`, key: 'url' } } });
+    expect(pod.initContainers[0].env).toContainEqual({ name: 'NAVIRACK_GIT_URL', valueFrom: { secretKeyRef: { name: `navirack-build-${h.deploymentRef.split('@')[1]}-git`, key: 'url' } } });
 
     // Objects applied before the build ends (the running version keeps serving).
-    expect(kube.get(`${NS}/persistentvolumeclaims/gsm-boutique-prod-data`).spec).toMatchObject({ accessModes: ['ReadWriteOnce'], storageClassName: 'longhorn' });
-    const ing = kube.get('/apis/networking.k8s.io/v1/namespaces/gsm-kone/ingresses/gsm-boutique-prod');
+    expect(kube.get(`${NS}/persistentvolumeclaims/navirack-boutique-prod-data`).spec).toMatchObject({ accessModes: ['ReadWriteOnce'], storageClassName: 'longhorn' });
+    const ing = kube.get('/apis/networking.k8s.io/v1/namespaces/navirack-kone/ingresses/navirack-boutique-prod');
     expect(ing.spec.ingressClassName).toBe('traefik');
     expect(ing.metadata.annotations['cert-manager.io/cluster-issuer']).toBe('letsencrypt');
-    expect(ing.spec.tls).toEqual([{ hosts: ['boutique.ci', 'www.boutique.ci'], secretName: 'gsm-boutique-prod-tls' }]);
+    expect(ing.spec.tls).toEqual([{ hosts: ['boutique.ci', 'www.boutique.ci'], secretName: 'navirack-boutique-prod-tls' }]);
     expect(ing.spec.rules.map((r: any) => r.host)).toEqual(['boutique.ci', 'www.boutique.ci']);
-    const np = kube.get('/apis/networking.k8s.io/v1/namespaces/gsm-kone/networkpolicies/gsm-boutique-prod-site').spec;
+    const np = kube.get('/apis/networking.k8s.io/v1/namespaces/navirack-kone/networkpolicies/navirack-boutique-prod-site').spec;
     expect(np.ingress).toEqual([{ from: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }], ports: [{ protocol: 'TCP', port: 8080 }] }]);
     expect(np.egress[2].to[0].ipBlock.except).toContain('169.254.0.0/16');
-    expect(kube.get('/apis/networking.k8s.io/v1/namespaces/gsm-kone/networkpolicies/gsm-boutique-prod-db').spec.ingress[0].from[0].podSelector.matchLabels).toEqual({ 'gsm.env': 'boutique-prod', 'gsm.component': 'site' });
+    expect(kube.get('/apis/networking.k8s.io/v1/namespaces/navirack-kone/networkpolicies/navirack-boutique-prod-db').spec.ingress[0].from[0].podSelector.matchLabels).toEqual({ 'navirack.env': 'boutique-prod', 'navirack.component': 'site' });
     expect(kube.get(DEP)).toBeUndefined();
 
     // Build in progress, then done: the Deployment is applied with the pushed image, then rolls out.
@@ -308,7 +308,7 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(site.securityContext).toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] }, runAsNonRoot: true, runAsUser: 33 });
     expect(tpl.securityContext).toMatchObject({ seccompProfile: { type: 'RuntimeDefault' }, runAsNonRoot: true, fsGroup: 33 });
     expect(tpl.automountServiceAccountToken).toBe(false);
-    expect(tpl.priorityClassName).toBe('gsm-site');
+    expect(tpl.priorityClassName).toBe('navirack-site');
     expect(d.spec.replicas).toBe(1);
     expect(d.spec.strategy.rollingUpdate).toEqual({ maxSurge: 1, maxUnavailable: 0 });
     expect(JSON.stringify(d)).not.toContain('secret-value-42');
@@ -359,22 +359,22 @@ describe('Kubernetes engine (simulated API)', () => {
     const { h: a } = await deployed();
     const { h: b } = await deployed();
     const { h: c } = await deployed();
-    expect(JSON.parse(kube.get(DEP).metadata.annotations['gsm.images'])).toEqual([c.imageTag, b.imageTag]);
+    expect(JSON.parse(kube.get(DEP).metadata.annotations['navirack.images'])).toEqual([c.imageTag, b.imageTag]);
     await expect(o.rollback(a.resourceRef, a.imageTag!)).rejects.toThrow('non conservée');
     const rb = await o.rollback(a.resourceRef, b.imageTag!);
-    expect(rb.deploymentRef).toMatch(/^gsm-kone\/boutique-prod@r\d{10}-[0-9a-f]{6}$/);
+    expect(rb.deploymentRef).toMatch(/^navirack-kone\/boutique-prod@r\d{10}-[0-9a-f]{6}$/);
     expect(kube.get(DEP).spec.template.spec.containers[0].image).toBe(b.imageTag);
     expect((await o.getDeployment(rb.deploymentRef)).status).toBe('running');
     kube.rollout(DEP);
     expect((await o.getDeployment(rb.deploymentRef)).status).toBe('succeeded');
     // Only the variables of the current and previous versions are kept.
-    expect(kube.all(`${NS}/secrets`).filter((s) => s.metadata.labels['gsm.component'] === 'site-env')).toHaveLength(2);
+    expect(kube.all(`${NS}/secrets`).filter((s) => s.metadata.labels['navirack.component'] === 'site-env')).toHaveLength(2);
   });
 
   it('stop, start (scale 0/1, databases included), rolling restart, state', async () => {
     const { h } = await deployed();
-    await o.createDatabase({ kind: 'redis', projectRef: 'gsm-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 128, environmentSlug: 'boutique-prod' });
-    const sts = `/apis/apps/v1/namespaces/gsm-kone/statefulsets/${dnsName('gsmdb-redis-boutique-prod', 52)}`;
+    await o.createDatabase({ kind: 'redis', projectRef: 'navirack-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 128, environmentSlug: 'boutique-prod' });
+    const sts = `/apis/apps/v1/namespaces/navirack-kone/statefulsets/${dnsName('navirackdb-redis-boutique-prod', 52)}`;
     await o.stop(h.resourceRef);
     expect(kube.get(DEP).spec.replicas).toBe(0);
     expect(kube.get(sts).spec.replicas).toBe(0);
@@ -389,71 +389,71 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(kube.get(DEP).spec.template.metadata.annotations['kubectl.kubernetes.io/restartedAt']).toMatch(/^\d{4}-/);
     kube.get(DEP).status = { availableReplicas: 0, conditions: [{ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' }] };
     expect(await o.status(h.resourceRef)).toBe('error');
-    expect(await o.status('gsm-kone/jamais-deploye')).toBe('unknown');
+    expect(await o.status('navirack-kone/jamais-deploye')).toBe('unknown');
   });
 
-  it('deletion: only the gsm.managed=true objects of this environment disappear', async () => {
+  it('deletion: only the navirack.managed=true objects of this environment disappear', async () => {
     const { h } = await deployed();
-    await o.createDatabase({ kind: 'postgresql', projectRef: 'gsm-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
-    kube.put(`${NS}/persistentvolumeclaims/data-gsmdb-pg-boutique-prod-0`, { kind: 'PersistentVolumeClaim', metadata: { name: 'data-gsmdb-pg-boutique-prod-0', labels: { 'gsm.managed': 'true', 'gsm.env': 'boutique-prod', 'gsm.component': 'db', 'gsm.db': 'gsmdb-pg-boutique-prod' } } });
-    // Another environment of the client, and an object someone else labelled gsm.env without gsm.managed.
-    kube.put(`${NS}/configmaps/autre`, { kind: 'ConfigMap', metadata: { name: 'autre', labels: { 'gsm.managed': 'true', 'gsm.env': 'blog-prod' } } });
-    kube.put(`${NS}/configmaps/intrus`, { kind: 'ConfigMap', metadata: { name: 'intrus', labels: { 'gsm.env': 'boutique-prod' } } });
+    await o.createDatabase({ kind: 'postgresql', projectRef: 'navirack-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
+    kube.put(`${NS}/persistentvolumeclaims/data-navirackdb-pg-boutique-prod-0`, { kind: 'PersistentVolumeClaim', metadata: { name: 'data-navirackdb-pg-boutique-prod-0', labels: { 'navirack.managed': 'true', 'navirack.env': 'boutique-prod', 'navirack.component': 'db', 'navirack.db': 'navirackdb-pg-boutique-prod' } } });
+    // Another environment of the client, and an object someone else labelled navirack.env without navirack.managed.
+    kube.put(`${NS}/configmaps/autre`, { kind: 'ConfigMap', metadata: { name: 'autre', labels: { 'navirack.managed': 'true', 'navirack.env': 'blog-prod' } } });
+    kube.put(`${NS}/configmaps/intrus`, { kind: 'ConfigMap', metadata: { name: 'intrus', labels: { 'navirack.env': 'boutique-prod' } } });
     await o.remove(h.resourceRef);
     // Pods are left to the cluster's garbage collector (they belong to the deleted ReplicaSets).
-    const left = [...kube.store.keys()].filter((k) => (k.startsWith(NS + '/') || k.startsWith('/apis/') && k.includes('/namespaces/gsm-kone/')) && !k.includes('/pods/'));
-    expect(left.sort()).toEqual([`${NS}/configmaps/autre`, `${NS}/configmaps/intrus`, `${NS}/limitranges/gsm-limits`, `${NS}/resourcequotas/gsm-quota`,
-      '/apis/networking.k8s.io/v1/namespaces/gsm-kone/networkpolicies/gsm-default-deny', '/apis/rbac.authorization.k8s.io/v1/namespaces/gsm-kone/rolebindings/gsm-panel'].sort());
-    expect(kube.all('/apis/batch/v1/namespaces/gsm-build/jobs')).toEqual([]);
+    const left = [...kube.store.keys()].filter((k) => (k.startsWith(NS + '/') || k.startsWith('/apis/') && k.includes('/namespaces/navirack-kone/')) && !k.includes('/pods/'));
+    expect(left.sort()).toEqual([`${NS}/configmaps/autre`, `${NS}/configmaps/intrus`, `${NS}/limitranges/navirack-limits`, `${NS}/resourcequotas/navirack-quota`,
+      '/apis/networking.k8s.io/v1/namespaces/navirack-kone/networkpolicies/navirack-default-deny', '/apis/rbac.authorization.k8s.io/v1/namespaces/navirack-kone/rolebindings/navirack-panel'].sort());
+    expect(kube.all('/apis/batch/v1/namespaces/navirack-build/jobs')).toEqual([]);
     expect(kube.get(NS)).toBeTruthy(); // the client's namespace is never deleted with an environment
   });
 
   it('isolation: namespace or same-name object without Navirack labels rejected, foreign references rejected', async () => {
-    kube.put('/api/v1/namespaces/gsm-autre', { metadata: { name: 'gsm-autre', labels: {} } });
+    kube.put('/api/v1/namespaces/navirack-autre', { metadata: { name: 'navirack-autre', labels: {} } });
     await expect(o.ensureProject('autre', null)).rejects.toThrow('Isolement');
     await o.ensureProject('kone', null);
-    kube.put(`${NS}/services/gsm-boutique-prod`, { kind: 'Service', metadata: { name: 'gsm-boutique-prod', labels: { app: 'legacy' } }, spec: { selector: { app: 'legacy' } } });
+    kube.put(`${NS}/services/navirack-boutique-prod`, { kind: 'Service', metadata: { name: 'navirack-boutique-prod', labels: { app: 'legacy' } }, spec: { selector: { app: 'legacy' } } });
     const before = kube.requests.length;
     await expect(o.deploy(spec())).rejects.toThrow(/Isolement.*Service/);
-    expect(kube.requests.slice(before).filter((r) => r.path.startsWith(`${NS}/services/gsm-boutique-prod`) && r.method !== 'GET')).toEqual([]);
-    expect(kube.get(`${NS}/services/gsm-boutique-prod`).spec.selector).toEqual({ app: 'legacy' });
-    kube.put(DEP, { kind: 'Deployment', metadata: { name: 'gsm-boutique-prod', labels: { 'gsm.managed': 'true', 'gsm.env': 'blog-prod' } }, spec: { replicas: 1 } });
-    await expect(o.stop('gsm-kone/boutique-prod')).rejects.toThrow('Isolement');
+    expect(kube.requests.slice(before).filter((r) => r.path.startsWith(`${NS}/services/navirack-boutique-prod`) && r.method !== 'GET')).toEqual([]);
+    expect(kube.get(`${NS}/services/navirack-boutique-prod`).spec.selector).toEqual({ app: 'legacy' });
+    kube.put(DEP, { kind: 'Deployment', metadata: { name: 'navirack-boutique-prod', labels: { 'navirack.managed': 'true', 'navirack.env': 'blog-prod' } }, spec: { replicas: 1 } });
+    await expect(o.stop('navirack-kone/boutique-prod')).rejects.toThrow('Isolement');
     expect(kube.get(DEP).spec.replicas).toBe(1);
-    await expect(o.stop('gsm-boutique-prod')).rejects.toThrow('invalide');
+    await expect(o.stop('navirack-boutique-prod')).rejects.toThrow('invalide');
     await expect(o.stop('kube-system/coredns')).rejects.toThrow('invalide');
     await expect(o.getDeployment('boutique-prod@j1764400000-abcdef')).rejects.toThrow('invalide');
-    await expect(o.removeDatabase('gsm-kone/postgres')).rejects.toThrow('invalide');
-    kube.put('/apis/apps/v1/namespaces/gsm-kone/statefulsets/gsmdb-pg-x', { metadata: { name: 'gsmdb-pg-x', labels: { app: 'pg' } } });
-    await expect(o.removeDatabase('gsm-kone/gsmdb-pg-x')).rejects.toThrow('Isolement');
-    expect(kube.get('/apis/apps/v1/namespaces/gsm-kone/statefulsets/gsmdb-pg-x')).toBeTruthy();
+    await expect(o.removeDatabase('navirack-kone/postgres')).rejects.toThrow('invalide');
+    kube.put('/apis/apps/v1/namespaces/navirack-kone/statefulsets/navirackdb-pg-x', { metadata: { name: 'navirackdb-pg-x', labels: { app: 'pg' } } });
+    await expect(o.removeDatabase('navirack-kone/navirackdb-pg-x')).rejects.toThrow('Isolement');
+    expect(kube.get('/apis/apps/v1/namespaces/navirack-kone/statefulsets/navirackdb-pg-x')).toBeTruthy();
     await expect(o.deploy(spec({ projectRef: 'kube-system' }))).rejects.toThrow('espace de noms');
   });
 
   it('one-click databases: StatefulSet + volume in the client\'s namespace, reachable only from the environment, password in a Secret', async () => {
     await o.ensureProject('kone', null);
-    const db = await o.createDatabase({ kind: 'postgresql', projectRef: 'gsm-kone', name: 'gsm-boutique-prod-postgresql', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
-    expect(db).toEqual({ ref: 'gsm-kone/gsmdb-pg-boutique-prod', host: 'gsmdb-pg-boutique-prod' });
-    const sts = kube.get('/apis/apps/v1/namespaces/gsm-kone/statefulsets/gsmdb-pg-boutique-prod');
-    expect(sts.metadata.labels).toMatchObject({ 'gsm.managed': 'true', 'gsm.env': 'boutique-prod', 'gsm.component': 'db' });
+    const db = await o.createDatabase({ kind: 'postgresql', projectRef: 'navirack-kone', name: 'navirack-boutique-prod-postgresql', password: 'AbcdefGhijklmnop1234', memoryMb: 256, environmentSlug: 'boutique-prod' });
+    expect(db).toEqual({ ref: 'navirack-kone/navirackdb-pg-boutique-prod', host: 'navirackdb-pg-boutique-prod' });
+    const sts = kube.get('/apis/apps/v1/namespaces/navirack-kone/statefulsets/navirackdb-pg-boutique-prod');
+    expect(sts.metadata.labels).toMatchObject({ 'navirack.managed': 'true', 'navirack.env': 'boutique-prod', 'navirack.component': 'db' });
     expect(sts.spec.volumeClaimTemplates[0].spec).toMatchObject({ accessModes: ['ReadWriteOnce'], storageClassName: 'longhorn', resources: { requests: { storage: '2Gi' } } });
     const c = sts.spec.template.spec.containers[0];
-    expect(c.env).toContainEqual({ name: 'POSTGRES_PASSWORD', valueFrom: { secretKeyRef: { name: 'gsmdb-pg-boutique-prod-auth', key: 'password' } } });
+    expect(c.env).toContainEqual({ name: 'POSTGRES_PASSWORD', valueFrom: { secretKeyRef: { name: 'navirackdb-pg-boutique-prod-auth', key: 'password' } } });
     expect(c.env).toContainEqual({ name: 'PGDATA', value: '/var/lib/postgresql/data/pgdata' });
     expect(c.securityContext).toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     expect(JSON.stringify(sts)).not.toContain('AbcdefGhijklmnop1234');
-    expect(kube.get(`${NS}/secrets/gsmdb-pg-boutique-prod-auth`).stringData.password).toBe('AbcdefGhijklmnop1234');
-    expect(kube.get(`${NS}/services/gsmdb-pg-boutique-prod`).spec).toMatchObject({ type: 'ClusterIP', ports: [{ port: 5432 }] });
-    const np = kube.get('/apis/networking.k8s.io/v1/namespaces/gsm-kone/networkpolicies/gsm-boutique-prod-db').spec;
+    expect(kube.get(`${NS}/secrets/navirackdb-pg-boutique-prod-auth`).stringData.password).toBe('AbcdefGhijklmnop1234');
+    expect(kube.get(`${NS}/services/navirackdb-pg-boutique-prod`).spec).toMatchObject({ type: 'ClusterIP', ports: [{ port: 5432 }] });
+    const np = kube.get('/apis/networking.k8s.io/v1/namespaces/navirack-kone/networkpolicies/navirack-boutique-prod-db').spec;
     expect(np).toMatchObject({ policyTypes: ['Ingress', 'Egress'], egress: [] });
-    const redis = await o.createDatabase({ kind: 'redis', projectRef: 'gsm-kone', name: 'r', password: 'Zyxwvutsrqponm98765', memoryMb: 128, environmentSlug: 'boutique-prod' });
-    const rc = kube.get(`/apis/apps/v1/namespaces/gsm-kone/statefulsets/${redis.host}`).spec.template.spec.containers[0];
+    const redis = await o.createDatabase({ kind: 'redis', projectRef: 'navirack-kone', name: 'r', password: 'Zyxwvutsrqponm98765', memoryMb: 128, environmentSlug: 'boutique-prod' });
+    const rc = kube.get(`/apis/apps/v1/namespaces/navirack-kone/statefulsets/${redis.host}`).spec.template.spec.containers[0];
     expect(rc.command[2]).toContain('requirepass');
     expect(JSON.stringify(rc)).not.toContain('Zyxwvutsrqponm98765');
     await o.removeDatabase(db.ref);
-    expect(kube.get('/apis/apps/v1/namespaces/gsm-kone/statefulsets/gsmdb-pg-boutique-prod')).toBeUndefined();
-    expect(kube.get(`${NS}/secrets/gsmdb-pg-boutique-prod-auth`)).toBeUndefined();
-    expect(kube.get(`/apis/apps/v1/namespaces/gsm-kone/statefulsets/${redis.host}`)).toBeTruthy();
+    expect(kube.get('/apis/apps/v1/namespaces/navirack-kone/statefulsets/navirackdb-pg-boutique-prod')).toBeUndefined();
+    expect(kube.get(`${NS}/secrets/navirackdb-pg-boutique-prod-auth`)).toBeUndefined();
+    expect(kube.get(`/apis/apps/v1/namespaces/navirack-kone/statefulsets/${redis.host}`)).toBeTruthy();
   });
 
   it('secrets: never in errors (token, variable values, Git address), token only in the header', async () => {
@@ -469,8 +469,8 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(err.message).toContain('422');
     expect(err.message).not.toContain('secret-value-42');
     kube.echoSecrets = false;
-    const err2 = await o.createDatabase({ kind: 'redis', projectRef: 'gsm-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: 'boutique-prod' })
-      .then(() => { kube.echoSecrets = true; return o.createDatabase({ kind: 'redis', projectRef: 'gsm-kone', name: 'x', password: 'QwertyuiopAsdfgh5678', memoryMb: 64, environmentSlug: 'boutique-prod' }); })
+    const err2 = await o.createDatabase({ kind: 'redis', projectRef: 'navirack-kone', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: 'boutique-prod' })
+      .then(() => { kube.echoSecrets = true; return o.createDatabase({ kind: 'redis', projectRef: 'navirack-kone', name: 'x', password: 'QwertyuiopAsdfgh5678', memoryMb: 64, environmentSlug: 'boutique-prod' }); })
       .catch((e) => e as Error);
     expect(String((err2 as Error).message)).not.toContain('QwertyuiopAsdfgh5678');
     kube.echoSecrets = false;
@@ -480,20 +480,20 @@ describe('Kubernetes engine (simulated API)', () => {
 
   it('ping: version, registry and build namespace', async () => {
     const p = await o.ping();
-    expect(p).toEqual({ ok: true, detail: 'Kubernetes v1.31.2 (hors du cluster) · registre registry.example.ci/gsm · constructions dans gsm-build' });
-    kube.store.delete('/api/v1/namespaces/gsm-build');
-    expect((await o.ping()).detail).toContain('gsm-build absent');
+    expect(p).toEqual({ ok: true, detail: 'Kubernetes v1.31.2 (hors du cluster) · registre registry.example.ci/navirack · constructions dans navirack-build' });
+    kube.store.delete('/api/v1/namespaces/navirack-build');
+    expect((await o.ping()).detail).toContain('navirack-build absent');
   });
 
   it('long names: cut with a hash (labels ≤ 63, StatefulSet ≤ 52)', () => {
     const long = 'a'.repeat(70) + '-prod';
     expect(envKey(long)).toHaveLength(63);
     expect(envKey(long)).not.toBe(envKey('a'.repeat(70) + '-dev'));
-    expect(dnsName(`gsmdb-redis-${long}`, 52)).toHaveLength(52);
+    expect(dnsName(`navirackdb-redis-${long}`, 52)).toHaveLength(52);
   });
 
   it('connection: in-cluster or token and authority in files; never the token in a message', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gsm-k8s-'));
+    const dir = mkdtempSync(join(tmpdir(), 'navirack-k8s-'));
     writeFileSync(join(dir, 'token'), `${TOKEN}\n`);
     writeFileSync(join(dir, 'ca.crt'), '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
     const c = loadKubeConnection({ K8S_API_URL: 'https://k8s.example.ci:6443/', K8S_TOKEN_FILE: join(dir, 'token'), K8S_CA_FILE: join(dir, 'ca.crt') });
@@ -503,18 +503,18 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(() => loadKubeConnection({ K8S_API_URL: 'https://k8s.example.ci:6443' })).toThrow('K8S_TOKEN_FILE');
     expect(() => loadKubeConnection({ K8S_API_URL: 'http://k8s.example.ci', K8S_TOKEN: 'x', NODE_ENV: 'production' })).toThrow('https');
     expect(() => loadKubeConnection({})).toThrow('KUBERNETES_SERVICE_HOST');
-    const k = loadK8sConfig({ K8S_BUILD_NODE_SELECTOR: 'gsm/role=build', K8S_BUILD_TOLERATIONS: 'gsm/build=yes:NoSchedule,dedicated' });
-    expect(k.buildNodeSelector).toEqual({ 'gsm/role': 'build' });
-    expect(k.buildTolerations).toEqual([{ key: 'gsm/build', operator: 'Equal', value: 'yes', effect: 'NoSchedule' }, { key: 'dedicated', operator: 'Exists' }]);
+    const k = loadK8sConfig({ K8S_BUILD_NODE_SELECTOR: 'navirack/role=build', K8S_BUILD_TOLERATIONS: 'navirack/build=yes:NoSchedule,dedicated' });
+    expect(k.buildNodeSelector).toEqual({ 'navirack/role': 'build' });
+    expect(k.buildTolerations).toEqual([{ key: 'navirack/build', operator: 'Equal', value: 'yes', effect: 'NoSchedule' }, { key: 'dedicated', operator: 'Exists' }]);
   });
 });
 
 describe('agent features on Kubernetes (pods/exec)', () => {
   let kube: FakeKube, o: KubernetesOrchestrator;
-  const db = () => ({ query: async () => ({ rows: [{ slug: 'kone', orchestrator_ref: 'gsm-kone' }] }) }) as any;
+  const db = () => ({ query: async () => ({ rows: [{ slug: 'kone', orchestrator_ref: 'navirack-kone' }] }) }) as any;
   beforeAll(async () => {
     kube = new FakeKube(); await kube.start();
-    kube.put('/api/v1/namespaces/gsm-build', { metadata: { name: 'gsm-build', labels: { 'gsm.managed': 'true' } } });
+    kube.put('/api/v1/namespaces/navirack-build', { metadata: { name: 'navirack-build', labels: { 'navirack.managed': 'true' } } });
     o = new KubernetesOrchestrator(kube.client(), cfg());
     await o.ensureProject('kone', null);
     const h = await o.deploy(spec());
@@ -543,7 +543,7 @@ describe('agent features on Kubernetes (pods/exec)', () => {
     const call = kube.execCalls.at(-1)!;
     expect(call.container).toBe('site');
     expect(call.command.slice(0, 2)).toEqual(['sh', '-c']);
-    expect(call.command.slice(3)).toEqual(['gsm-fs', 'list', '/var/www/html', '/var/www/html/']);
+    expect(call.command.slice(3)).toEqual(['navirack-fs', 'list', '/var/www/html', '/var/www/html/']);
     expect(call.url).not.toContain('super-secret');
     expect(call.auth).toBe(`Bearer ${TOKEN}`);
     expect(await agent.fsStat('boutique-prod', '/absent')).toBeNull();
@@ -551,10 +551,10 @@ describe('agent features on Kubernetes (pods/exec)', () => {
     expect([...(await agent.fsRead('boutique-prod', '/index.php'))]).toEqual([0, 1, 2, 255]);
     const evil = '/x"; rm -rf / #$(id)';
     await agent.fsMkdir('boutique-prod', evil);
-    expect(kube.execCalls.at(-1)!.command.slice(3)).toEqual(['gsm-fs', 'mkdir', '/var/www/html', `/var/www/html${evil}`]);
+    expect(kube.execCalls.at(-1)!.command.slice(3)).toEqual(['navirack-fs', 'mkdir', '/var/www/html', `/var/www/html${evil}`]);
     await agent.fsWrite('boutique-prod', '/wp-config.php', Buffer.from('<?php // contenu'));
     const w = kube.execCalls.at(-1)!;
-    expect(w.command.slice(3)).toEqual(['gsm-fs', 'write', '/var/www/html', '/var/www/html/wp-config.php', '16']);
+    expect(w.command.slice(3)).toEqual(['navirack-fs', 'write', '/var/www/html', '/var/www/html/wp-config.php', '16']);
     expect(w.stdin.toString()).toBe('<?php // contenu');
     await expect(agent.fsRename('boutique-prod', '/a', '/../../etc/passwd')).rejects.toThrow('hors du site');
   });
@@ -566,7 +566,7 @@ describe('agent features on Kubernetes (pods/exec)', () => {
     expect(kube.execCalls.at(-1)!.command).toEqual(['timeout', '60', 'sh', '-c', 'php -v']);
     expect((await agent.exec('boutique-prod', 'exit 3', 10)).exitCode).toBe(3);
     const pod = kube.all(`${NS}/pods`)[0].metadata.name;
-    kube.logs.set(`gsm-kone/${pod}/site`, '2026-11-29T10:00:00Z GET / 200\n');
+    kube.logs.set(`navirack-kone/${pod}/site`, '2026-11-29T10:00:00Z GET / 200\n');
     expect(await agent.logs('boutique-prod', 'app', 50)).toEqual(['2026-11-29T10:00:00Z GET / 200']);
     expect(await agent.healthCheck('boutique-prod')).toBe(true);
     await expect(agent.backup('boutique-prod', null)).rejects.toThrow('moteur Kubernetes');
@@ -588,13 +588,13 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
 
   beforeAll(async () => {
     kube = new FakeKube(); kube.auto = true; await kube.start();
-    kube.put('/api/v1/namespaces/gsm-build', { metadata: { name: 'gsm-build', labels: { 'gsm.managed': 'true' } } });
+    kube.put('/api/v1/namespaces/navirack-build', { metadata: { name: 'navirack-build', labels: { 'navirack.managed': 'true' } } });
     ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', orchestrator: 'kubernetes' }, orch: new KubernetesOrchestrator(kube.client(), cfg()), mailer: new LogMailer(), pollMs: 0 }));
     await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
     await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
     const plan = (await call('GET', '/api/plans')).body[0];
     const c = await call('POST', '/api/clients', { name: 'Imprimerie Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
-    ns = `gsm-${c.body.client.slug}`;
+    ns = `navirack-${c.body.client.slug}`;
     const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Catalogue', runtime_pack: 'php', mode: 'files' });
     envId = s.body.environment.id;
     envSlug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
@@ -606,16 +606,16 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
     await drain();
     const env = (await ctx.db.query(`SELECT orchestrator_ref, status FROM environments WHERE id=$1`, [envId])).rows[0];
     expect(env).toEqual({ orchestrator_ref: `${ns}/${envSlug}`, status: 'running' });
-    expect((await ctx.db.query(`SELECT orchestrator_ref FROM clients WHERE slug=$1`, [ns.slice(4)])).rows[0].orchestrator_ref).toBe(ns);
+    expect((await ctx.db.query(`SELECT orchestrator_ref FROM clients WHERE slug=$1`, [ns.slice('navirack-'.length)])).rows[0].orchestrator_ref).toBe(ns);
     const dep = (await ctx.db.query(`SELECT status, image_tag FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [envId])).rows[0];
     expect(dep.status).toBe('succeeded');
-    expect(dep.image_tag).toMatch(new RegExp(`^registry\\.example\\.ci/gsm/${envSlug}:b`));
-    const d = kube.get(`/apis/apps/v1/namespaces/${ns}/deployments/gsm-${envSlug}`);
+    expect(dep.image_tag).toMatch(new RegExp(`^registry\\.example\\.ci/navirack/${envSlug}:b`));
+    const d = kube.get(`/apis/apps/v1/namespaces/${ns}/deployments/navirack-${envSlug}`);
     expect(d.spec.template.spec.containers[0].securityContext.runAsUser).toBe(33); // php pack: www-data
   });
 
   it('stop, start, rollback and Redis from the panel', async () => {
-    const dpath = `/apis/apps/v1/namespaces/${ns}/deployments/gsm-${envSlug}`;
+    const dpath = `/apis/apps/v1/namespaces/${ns}/deployments/navirack-${envSlug}`;
     expect((await call('POST', `/api/environments/${envId}/actions/stop`)).status).toBeLessThan(300);
     await drain();
     expect(kube.get(dpath).spec.replicas).toBe(0);
@@ -634,18 +634,18 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
     const r = await call('POST', `/api/environments/${envId}/services`, { kind: 'redis' });
     expect(r.status).toBe(200);
     const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
-    expect(vars.REDIS_URL).toMatch(/@gsmdb-redis-[a-z0-9-]+:6379\/0$/);
+    expect(vars.REDIS_URL).toMatch(/@navirackdb-redis-[a-z0-9-]+:6379\/0$/);
   });
 
   it('guard: only Kubernetes references recorded by Navirack pass', async () => {
     await expect(ctx.orch.stop('kube-system/coredns')).rejects.toThrow('Isolement');
-    await expect(ctx.orch.stop(`gsm-${envSlug}`)).rejects.toThrow('moteur Kubernetes');
+    await expect(ctx.orch.stop(`navirack-${envSlug}`)).rejects.toThrow('moteur Kubernetes');
     await expect(ctx.orch.stop(`${ns}/inconnu`)).rejects.toThrow('Isolement');
     await expect(ctx.orch.getDeployment(`${ns}/${envSlug}@b1764400000-abcdef`)).rejects.toThrow('Isolement');
-    await expect(ctx.orch.removeDatabase(`${ns}/gsmdb-pg-autre`)).rejects.toThrow('Isolement');
+    await expect(ctx.orch.removeDatabase(`${ns}/navirackdb-pg-autre`)).rejects.toThrow('Isolement');
     await expect(ctx.orch.deploy({ ...spec(), environmentSlug: envSlug, projectRef: 'kube-system' })).rejects.toThrow('Isolement');
-    await expect(ctx.orch.deploy({ ...spec(), environmentSlug: 'pas-dans-gsm', projectRef: ns })).rejects.toThrow('Isolement');
-    await expect(ctx.orch.createDatabase({ kind: 'redis', projectRef: 'gsm-autre', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: envSlug })).rejects.toThrow('Isolement');
+    await expect(ctx.orch.deploy({ ...spec(), environmentSlug: 'pas-dans-navirack', projectRef: ns })).rejects.toThrow('Isolement');
+    await expect(ctx.orch.createDatabase({ kind: 'redis', projectRef: 'navirack-autre', name: 'x', password: 'AbcdefGhijklmnop1234', memoryMb: 64, environmentSlug: envSlug })).rejects.toThrow('Isolement');
     await expect(ctx.orch.ensureProject('autre-client', ns)).rejects.toThrow('Isolement');
     await expect(ctx.orch.status(`${ns}/${envSlug}`)).resolves.toBe('running');
     const guarded = guardOrchestrator(new KubernetesOrchestrator(kube.client(), cfg()), () => ctx.db);
@@ -654,8 +654,8 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
 
   it('environment deletion from the panel: environment objects removed, client namespace kept', async () => {
     await ctx.orch.remove(`${ns}/${envSlug}`);
-    expect(kube.get(`/apis/apps/v1/namespaces/${ns}/deployments/gsm-${envSlug}`)).toBeUndefined();
-    expect(kube.all(`/api/v1/namespaces/${ns}/secrets`).filter((s: any) => s.metadata.labels?.['gsm.env'] === envKey(envSlug))).toEqual([]);
+    expect(kube.get(`/apis/apps/v1/namespaces/${ns}/deployments/navirack-${envSlug}`)).toBeUndefined();
+    expect(kube.all(`/api/v1/namespaces/${ns}/secrets`).filter((s: any) => s.metadata.labels?.['navirack.env'] === envKey(envSlug))).toEqual([]);
     expect(kube.get(`/api/v1/namespaces/${ns}`)).toBeTruthy();
   });
 });

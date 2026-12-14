@@ -1,8 +1,8 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
   "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, dernière sauvegarde globale)",
-  "  restic snapshots --tag navirack --tag gsm               (site backups)": "  restic snapshots --tag navirack --tag gsm               (sauvegardes des sites)",
-  "  restic snapshots --tag navirack-panel --tag gsm-panel   (panel database backups)": "  restic snapshots --tag navirack-panel --tag gsm-panel   (sauvegardes de la base du panneau)",
+  "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
+  "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de définition du mot de passe — à brancher)",
   "0 privileged account without 2FA": "0 compte privilégié sans 2FA",
   "100 % of sites with CPU/RAM limits": "100 % des sites avec limites CPU/RAM",
@@ -210,7 +210,7 @@ export const fr: Record<string, string> = {
   "From {value}.": "À partir du {value}.",
   "Git repository required in Git mode": "Dépôt Git requis en mode Git",
   "Navirack hosting panel. Start with list_sites.": "Panneau d'hébergement Navirack. Commencez par list_sites. ",
-  "Navirack proxy (gsm-proxy) {value}": "proxy Navirack (gsm-proxy) {value}",
+  "Navirack proxy (navirack-proxy) {value}": "proxy Navirack (navirack-proxy) {value}",
   "Navirack: backup recovery kit": "Navirack — kit de reprise des sauvegardes",
   "Hashed passwords": "Mots de passe hachés",
   "Health check": "Contrôle de santé",

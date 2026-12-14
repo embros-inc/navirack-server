@@ -66,9 +66,9 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 
 func TestRewriteWpConfigKeepsTheRest(t *testing.T) {
 	src := "<?php\ndefine('DB_NAME', 'old_db');\ndefine( \"DB_USER\", \"old\" );\ndefine('DB_PASSWORD', 'p\\'w');\ndefine('DB_HOST', 'localhost');\ndefine('AUTH_KEY', 'salt');\n$table_prefix = 'xy_';\n"
-	out, missing := rewriteWpConfig([]byte(src), map[string]string{"DB_NAME": "gsm_shop", "DB_USER": "gsm_shop", "DB_PASSWORD": "a'b\\c", "DB_HOST": "mariadb"})
+	out, missing := rewriteWpConfig([]byte(src), map[string]string{"DB_NAME": "navirack_shop", "DB_USER": "navirack_shop", "DB_PASSWORD": "a'b\\c", "DB_HOST": "mariadb"})
 	s := string(out)
-	if len(missing) != 0 || !strings.Contains(s, "define( 'DB_NAME', 'gsm_shop' )") || !strings.Contains(s, `define( 'DB_PASSWORD', 'a\'b\\c' )`) ||
+	if len(missing) != 0 || !strings.Contains(s, "define( 'DB_NAME', 'navirack_shop' )") || !strings.Contains(s, `define( 'DB_PASSWORD', 'a\'b\\c' )`) ||
 		!strings.Contains(s, "define( 'DB_HOST', 'mariadb' )") || !strings.Contains(s, "define('AUTH_KEY', 'salt');") || strings.Contains(s, "old_db") || strings.Contains(s, `p\'w`) {
 		t.Fatalf("rewrite:\n%s", s)
 	}
@@ -108,7 +108,7 @@ func TestImportCpanelBackup(t *testing.T) {
 	}
 	var spec importSpec
 	spec.Source, spec.URL = "/import/cpmove-boulangerie.tar.gz", "https://boulangerie.example.ci"
-	spec.DB.Host, spec.DB.Name, spec.DB.User, spec.DB.Password = "mariadb", "gsm_boutique", "gsm_boutique", "n3w"
+	spec.DB.Host, spec.DB.Name, spec.DB.User, spec.DB.Password = "mariadb", "navirack_boutique", "navirack_boutique", "n3w"
 	rep, err := a.importSite("boutique", spec)
 	if err != nil {
 		t.Fatal(err)
@@ -116,14 +116,14 @@ func TestImportCpanelBackup(t *testing.T) {
 	if rep.Kind != "cpanel" || rep.SQLFile != "cpmove-boulangerie/mysql/boul_wp.sql" || rep.TablePrefix != "bk_" || rep.OldURL != "http://boulangerie-kouadio.ci" || rep.Replacements != 24 {
 		t.Fatalf("report %+v", rep)
 	}
-	if fr.imported["gsm_boutique"] != "CREATE TABLE bk_options (x int);\n" {
-		t.Fatalf("imported %q", fr.imported["gsm_boutique"])
+	if fr.imported["navirack_boutique"] != "CREATE TABLE bk_options (x int);\n" {
+		t.Fatalf("imported %q", fr.imported["navirack_boutique"])
 	}
 	if len(replaced) != 2 || replaced[0][0] != "http://boulangerie-kouadio.ci" || replaced[0][1] != "https://boulangerie.example.ci" || replaced[1][0] != "//boulangerie-kouadio.ci" {
 		t.Fatalf("replacements %v", replaced)
 	}
 	b, _ := os.ReadFile(filepath.Join(vol, "wp-config.php"))
-	if !strings.Contains(string(b), "'gsm_boutique'") || strings.Contains(string(b), "secret") {
+	if !strings.Contains(string(b), "'navirack_boutique'") || strings.Contains(string(b), "secret") {
 		t.Fatalf("wp-config %s", b)
 	}
 	// Old site content and the uploaded archive are gone; mail and dumps never reach the web root.

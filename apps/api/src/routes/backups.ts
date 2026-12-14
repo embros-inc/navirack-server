@@ -215,8 +215,8 @@ function recoveryKit(target: any, repoPassword: string) {
     t('On a new server: install Navirack, then'),
     t('  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)'),
     t('or, by hand with restic:'),
-    t('  restic snapshots --tag navirack-panel --tag gsm-panel   (panel database backups)'),
-    t('  restic snapshots --tag navirack --tag gsm               (site backups)'),
+    t('  restic snapshots --tag navirack-panel   (panel database backups)'),
+    t('  restic snapshots --tag navirack         (site backups)'),
     '',
   ].join('\n');
 }

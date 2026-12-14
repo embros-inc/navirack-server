@@ -12,7 +12,7 @@ export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
-  /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: gsm, env=<slug>). Target null: server default. */
+  /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
@@ -104,8 +104,8 @@ export interface Agent {
   unblock(decisionId: string): Promise<void>;
 
   // Native engine (NativeOrchestrator): Docker on this server, without Coolify. Every container it creates carries
-  // gsm.managed=true and gsm.env=<slug>; the agent refuses any other container.
-  /** Builds the image (low priority) and swaps the site container gsm-<slug> in the background; returns the job. */
+  // navirack.managed=true and navirack.env=<slug>; the agent refuses any other container.
+  /** Builds the image (low priority) and swaps the site container navirack-<slug> in the background; returns the job. */
   engineDeploy(envSlug: string, spec: EngineSpec): Promise<{ jobId: string; container: string; image: string }>;
   /** Recreates the site container from a kept image (navirack-site/<slug>:<job>) with the stored settings. */
   engineRollback(envSlug: string, image: string): Promise<{ jobId: string; container: string; image: string }>;
@@ -122,10 +122,10 @@ export interface Agent {
   engineCert(envSlug: string, certs: SiteCertInput[]): Promise<SiteCert[]>;
   /** Own certificates installed on the site's server (fingerprints: to compare with the panel's). */
   engineCertInfo(envSlug: string): Promise<SiteCert[] | null>;
-  /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
+  /** One-click database on the environment's private network navirack_net_<slug> (no published port). */
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
-  /** Docker version, proxy mode (navirack: gsm-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
+  /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
 }
 
@@ -469,7 +469,7 @@ export class FakeAgent implements Agent {
     const img = image ?? `navirack-site/${slug}:${jobId}`;
     const fail = this.failNextEngineDeploy; this.failNextEngineDeploy = false;
     this.engineJobs.set(jobId, { slug, polls: 0, fail, cancelled: false, image: img, git: !!spec?.git, spec });
-    return { jobId, container: `gsm-${slug}`, image: img };
+    return { jobId, container: `navirack-${slug}`, image: img };
   }
   async engineDeploy(envSlug: string, spec: EngineSpec) {
     if (Object.values(spec.env).some((v) => /[\n\r]/.test(v))) throw new Error(t('multi-line variable not supported'));
@@ -524,11 +524,11 @@ export class FakeAgent implements Agent {
   }
   async engineCertInfo(envSlug: string) { return this.certs.get(envSlug) ?? null; }
   async engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', _password: string, memoryMb: number) {
-    const ref = `gsmdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
+    const ref = `navirackdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }
-  async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`gsmdb-${kind}-${envSlug}`); }
+  async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
   async engineInfo(): Promise<EngineInfo> {
-    return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'gsm-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
+    return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
   }
 
   volumes = new Map<string, MemoryVolume>();
