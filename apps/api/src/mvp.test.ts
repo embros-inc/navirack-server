@@ -62,8 +62,17 @@ describe('runtime catalog', () => {
     expect(() => validateSettings(php, plan, 'client', { 'php.upload_max_filesize': '128M', 'php.post_max_size': '64M' })).toThrow();
     const art = buildArtifacts(php, plan, { runtime_branch: '8.5', runtime_variant: 'ols', version_policy: 'track', pinned_patch: null, settings: { 'php.memory_limit': '384M' }, env_vars: {} });
     expect(art.iniFile!.content).toContain('memory_limit = 384M');
-    expect(art.iniFile!.content).toContain('extension=redis');
+    // LSPHP loads its extensions itself: listing them again only produced startup warnings.
+    expect(art.iniFile!.content).not.toContain('extension=');
     expect(art.dockerfile).toContain('lsphp85');
+    // OpenLiteSpeed gets its own configuration: port, document root, PHP workers, .htaccess watcher.
+    expect(art.dockerfile).not.toMatch(/^USER /m);
+    expect(art.files!.map((f) => f.path)).toEqual(['gsm/ols/httpd_config.conf', 'gsm/ols/vhconf.conf', 'gsm/ols/watch-htaccess.sh']);
+    const server = art.files![0].content;
+    expect(server).toContain('address                *:8080');
+    expect(server).toContain('disableWebAdmin          1');
+    expect(server).toContain('user                     www-data');
+    expect(art.files![1].content).toContain('docRoot                  /var/www/html/');
     // LiteSpeed packages are per family, not per extension (lsphp85-mysql holds mysqli and pdo_mysql).
     expect(art.dockerfile).toContain('lsphp85-common');
     expect(art.dockerfile).toContain('lsphp85-mysql');
@@ -171,6 +180,20 @@ describe('parcours MVP de bout en bout', () => {
     await drain();
     expect((await owner.call('GET', `/api/deployments/${rb.body.id}`)).body.status).toBe('succeeded');
     expect((await owner.call('POST', `/api/deployments/${d.body.id}/rollback`)).status).toBe(409);
+  });
+
+  it('a failed deployment started by an administrator also reaches their bell', async () => {
+    await drain();
+    const before = (await admin.call('GET', '/api/notifications')).body.unread;
+    orch.failNext = true;
+    const d = await admin.call('POST', `/api/environments/${envId}/deployments`, {});
+    await drain();
+    expect((await admin.call('GET', `/api/deployments/${d.body.id}`)).body.status).toBe('failed');
+    const n = (await admin.call('GET', '/api/notifications')).body;
+    expect(n.unread).toBe(before + 1);
+    expect(n.items[0]).toMatchObject({ family: 'operations', critical: true });
+    expect(n.items[0].title).toMatch(/Échec du déploiement/);
+    expect((await owner.call('GET', '/api/notifications')).body.items[0].title).toMatch(/Échec du déploiement/);
   });
 
   it("one deployment at a time: the newest cancels the queued ones", async () => {

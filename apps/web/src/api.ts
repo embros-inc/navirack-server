@@ -56,5 +56,7 @@ export function useLiveInvalidation() {
     qc.invalidateQueries({ queryKey: ['sites'] });
     if (e.environmentId) qc.invalidateQueries({ queryKey: ['env', e.environmentId] });
     if (e.deploymentId) qc.invalidateQueries({ queryKey: ['deployment', e.deploymentId] });
+    // A finished operation may have left a notification (failed deploy, backup…): refresh the bell.
+    if (e.type === 'deployment.updated' || e.type === 'backup.updated') qc.invalidateQueries({ queryKey: ['notifications'] });
   }, [qc]);
 }

@@ -128,3 +128,21 @@ export async function envRecipients(q: Queryable, clientId: number): Promise<str
   const { rows } = await q.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner' AND NOT disabled`, [clientId]);
   return rows.map((r) => r.email);
 }
+
+/**
+ * Who hears about an operation on an environment: the client's owners, plus the person who started it
+ * (often an administrator working on a client's site, or on a site with no client account at all).
+ * When nobody is left (a webhook deploy on a site without owners), the platform staff is told instead.
+ */
+export async function operationRecipients(q: Queryable, clientId: number, actorId: number | null | undefined): Promise<string[]> {
+  const to = new Set(await envRecipients(q, clientId));
+  if (actorId) {
+    const a = (await q.query(`SELECT email FROM users WHERE id=$1 AND NOT disabled`, [actorId])).rows[0];
+    if (a) to.add(a.email);
+  }
+  if (!to.size) {
+    const { rows } = await q.query(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled`);
+    rows.forEach((r) => to.add(r.email));
+  }
+  return [...to];
+}
