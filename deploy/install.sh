@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the shared hosting manager (Navirack) on any Linux server with Docker, alone or next to Coolify.
 #   curl -fsSL <url>/install.sh | sudo sh
-#   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 0.2.0] [--admin-email moi@exemple.ci]
+#   sudo sh install.sh --domain panel.exemple.ci [--port 8090] [--version 1.0.0] [--admin-email moi@exemple.ci]
 #                      [--acme-email moi@exemple.ci]   (Let's Encrypt for the Navirack proxy; defaults to the administrator's e-mail)
 #                      [--cloudflare-token <token>]   (panel certificate by DNS through Cloudflare: works behind the orange proxy, SSL Full (strict); token: Zone > DNS > Edit + Zone > Zone > Read; or NAVIRACK_CLOUDFLARE_TOKEN)
 #                      [--panel-cert <cert.pem> --panel-key <key.pem>]   (the panel's own certificate, e.g. a Cloudflare Origin CA certificate made by hand: Full (strict) without a token; later: navirack panel-cert)
