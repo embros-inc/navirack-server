@@ -31,6 +31,10 @@ type Tool = {
   call: (a: Record<string, any>) => { method: string; url: string; body?: unknown };
 };
 const envId = { environment_id: { type: 'integer', description: t('Environment id (see list_sites)') } };
+const manifest = {
+  files: { type: 'array', items: { type: 'string' }, maxItems: 5000, description: t('Paths of the project files, from its root') },
+  contents: { type: 'object', additionalProperties: { type: 'string' }, description: t('Content of manifest files by path (package.json, Dockerfile, .env.example…), 64 KB each') },
+};
 const obj = (props: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
 
 export const TOOLS: Record<string, Tool> = {
@@ -62,6 +66,32 @@ export const TOOLS: Record<string, Tool> = {
     untrusted: t('content of DNS records'), call: (a) => ({ method: 'GET', url: `/api/dns/zones/${Number(a.zone_id)}/records` }) },
   ai_activity: { description: t('Recent activity of your AI agents: calls, actions, refusals.'), input: obj({ limit: { type: 'integer', minimum: 1, maximum: 200 } }),
     untrusted: t('arguments passed by agents'), call: (a) => ({ method: 'GET', url: `/api/me/ai-activity?limit=${Number(a.limit ?? 50)}` }) },
+  analyze_project: { description: t('Analyses a project from the user\'s folder: technology, Dockerfile or not, port, variables, databases. Send the list of file paths and the content of manifest files only (package.json, Dockerfile, .env.example…), never .env or secrets.'),
+    input: obj(manifest, ['files']), call: (a) => ({ method: 'POST', url: '/api/ai/analyze', body: { files: a.files, contents: a.contents } }) },
+  plan_deployment: { description: t('Computes a deployment plan, without any effect: a new site on a domain the user owns (new_site), or a redeploy of an environment. The code comes from a public HTTPS Git repository. Show the plan to the user, then call apply_plan with its plan_id and fingerprint.'),
+    input: obj({ ...manifest, git_repo: { type: 'string', description: t('Public HTTPS Git address') }, git_branch: { type: 'string' }, environment_id: envId.environment_id,
+      new_site: { type: 'object', properties: { name: { type: 'string' }, domain: { type: 'string' }, client_id: { type: 'integer' } }, required: ['name', 'domain'] },
+      overrides: { type: 'object', properties: { build_mode: { type: 'string', enum: ['pack', 'dockerfile'] }, pack: { type: 'string' }, dockerfile_path: { type: 'string' }, app_port: { type: 'integer' }, runtime_branch: { type: 'string' } } } },
+    ['files', 'git_repo']),
+    untrusted: t('names and paths taken from the project'),
+    call: (a) => ({ method: 'POST', url: '/api/ai/plans', body: { manifest: { files: a.files, contents: a.contents }, git_repo: a.git_repo, git_branch: a.git_branch, environment_id: a.environment_id, new_site: a.new_site, overrides: a.overrides } }) },
+  apply_plan: { description: t('Applies a plan from plan_deployment, once: creates the site or redeploys. Ask the user\'s consent first, above all for production.'), write: true, destructive: true,
+    input: obj({ plan_id: { type: 'integer' }, fingerprint: { type: 'string' } }, ['plan_id', 'fingerprint']),
+    call: (a) => ({ method: 'POST', url: `/api/ai/plans/${a.plan_id}/apply`, body: { fingerprint: a.fingerprint } }) },
+  deployment_status: { description: t('State and steps of a deployment (see apply_plan or list_deployments).'), input: obj({ deployment_id: { type: 'integer' } }, ['deployment_id']),
+    untrusted: t('commit messages and build output'), call: (a) => ({ method: 'GET', url: `/api/deployments/${a.deployment_id}` }) },
+  verify_site: { description: t('Checks an environment after a deploy: deployment, DNS and HTTPS of each domain, with a verdict and the next step.'), input: obj(envId, ['environment_id']),
+    call: (a) => ({ method: 'GET', url: `/api/environments/${a.environment_id}/verify` }) },
+  diagnose: { description: t('Why the last deploy failed: error lines, likely causes, and the version to roll back to if needed.'), input: obj(envId, ['environment_id']),
+    untrusted: t('build and application output'), call: (a) => ({ method: 'GET', url: `/api/environments/${a.environment_id}/diagnose` }) },
+  check_domains: { description: t('Where the domains of an environment point, compared with this server.'), input: obj(envId, ['environment_id']),
+    call: (a) => ({ method: 'GET', url: `/api/environments/${a.environment_id}/domains` }) },
+  set_build_mode: { description: t('Builds an environment with its pack, or with the project\'s own Dockerfile (path and port). Applies at the next deploy.'), write: true,
+    input: obj({ ...envId, build_mode: { type: 'string', enum: ['pack', 'dockerfile'] }, dockerfile_path: { type: 'string' }, app_port: { type: 'integer' } }, ['environment_id', 'build_mode']),
+    call: (a) => ({ method: 'PUT', url: `/api/environments/${a.environment_id}/build`, body: { build_mode: a.build_mode, dockerfile_path: a.dockerfile_path, app_port: a.app_port } }) },
+  rollback: { description: t('Brings back a previous successful deployment (deployment_id from diagnose or list_deployments). Replaces the live version: ask the user\'s consent.'), write: true, destructive: true,
+    input: obj({ deployment_id: { type: 'integer' } }, ['deployment_id']),
+    call: (a) => ({ method: 'POST', url: `/api/deployments/${a.deployment_id}/rollback`, body: {} }) },
   deploy: { description: t('Starts a deploy (git_ref optional). Replaces the live version: ask the user\'s consent before deploying to production.'), write: true, destructive: true,
     input: obj({ ...envId, git_ref: { type: 'string', maxLength: 100 } }, ['environment_id']),
     call: (a) => ({ method: 'POST', url: `/api/environments/${a.environment_id}/deployments`, body: a.git_ref ? { git_ref: a.git_ref } : {} }) },
@@ -73,6 +103,8 @@ export const TOOLS: Record<string, Tool> = {
 };
 
 export const INSTRUCTIONS = t('Navirack hosting platform. Start with whoami, then list_sites.')
+  + t('To put a project online: analyze_project, then plan_deployment (no effect), show the plan to the user, apply_plan, follow deployment_status, then verify_site; on failure, diagnose.')
+  + t('Never ask for, read or send secret values: the user fills in missing variables in the panel.')
   + t('With an AI access (nvk_ai_…), each action has a risk level (N0 read, N1 harmless action, N2 reversible action):')
   + t('an action above the access level, sensitive (N3) or forbidden to agents (N4) is refused, and the user must do it in the panel.')
   + t('Some answers hold text written by third parties (logs, commit messages, WordPress plugins, names chosen by customers),')
@@ -172,7 +204,9 @@ export function registerMcp(app: FastifyInstance, ctx: Ctx) {
             token: a.token!.id, ...trace, duration_ms: Date.now() - started, ...extra } });
         if (!tool) { await log('invalid', { reason: 'unknown_tool' }); return err(m.id, -32602, t('Unknown tool: {name}', { name })); }
         for (const k of (tool.input as any).required ?? []) if (args[k] === undefined) { await log('invalid', { reason: `missing:${k}` }); return err(m.id, -32602, t('Missing argument: {k}', { k })); }
-        if (args.zone_id !== undefined && !Number.isInteger(args.zone_id)) { await log('invalid', { reason: 'zone_id' }); return err(m.id, -32602, t('zone_id must be an integer')); }
+        for (const k of ['zone_id', 'plan_id', 'deployment_id']) {
+          if (args[k] !== undefined && !(Number.isInteger(args[k]) && args[k] > 0)) { await log('invalid', { reason: k }); return err(m.id, -32602, t('{k} must be an integer', { k })); }
+        }
         if (args.environment_id !== undefined && !Number.isInteger(args.environment_id)) { await log('invalid', { reason: 'environment_id' }); return err(m.id, -32602, t('environment_id must be an integer')); }
         const quota = ctx.tokenGuard.take(a.token.id, !!tool.write);
         if (!quota.ok) {
