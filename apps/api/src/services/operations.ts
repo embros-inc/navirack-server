@@ -403,13 +403,19 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
 }
 
 /**
- * One-click application install (WordPress) into a new PHP environment. The administrator password
+ * One-click application install (WordPress) into a PHP environment (new, or existing after a safety backup). The administrator password
  * travels encrypted in the operation payload and is erased from it once the run ends, success or not.
  */
 async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
-  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string };
+  const p = op.payload as { app: 'wordpress'; title: string; locale: string; admin_user: string; admin_email: string; table_prefix?: string; password_enc?: string; backup?: boolean };
   try {
     if (!p.password_enc) throw new Error(t('admin password missing (operation already run)'));
+    if (p.backup) {
+      // Existing environment: keep what is there (the WordPress download writes index.php at the web root).
+      const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
+        [env.id, t('Before WordPress install'), by])).rows[0];
+      await runBackup(ctx, env, pre.id);
+    }
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     if (!dbRow) throw new Error(t('no database for this environment'));
     const host = (env.domains as string[])[0];

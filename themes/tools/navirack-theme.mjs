@@ -826,7 +826,10 @@ var fr = {
   "account and site names chosen by customers": "noms de compte et de sites choisis par les clients",
   "Navirack hosting platform. Start with whoami, then list_sites.": "Plateforme d'h\xE9bergement Navirack. Commencez par whoami, puis list_sites. ",
   "Unknown tool: {name}": "Outil inconnu : {name}",
-  "Missing argument: {k}": "Argument manquant : {k}"
+  "Missing argument: {k}": "Argument manquant : {k}",
+  "Before WordPress install": "Avant installation de WordPress",
+  "WordPress is already installed on this environment": "WordPress est d\xE9j\xE0 install\xE9 sur cet environnement",
+  "An installation is already in progress on this environment": "Une installation est d\xE9j\xE0 en cours sur cet environnement"
 };
 
 // apps/api/src/lib/i18n.ts
