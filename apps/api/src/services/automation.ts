@@ -173,6 +173,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { scheduleBackups } = await import('./backups.js');
     await scheduleBackups(ctx, now, enqueue);
   }
+  // New version of the panel on the branch it follows: checked every 6 hours (the Updates page and the menu badge show it).
+  if (await due(ctx.db, 'panel-update-check', 6 * 60 * min, now)) {
+    ran.push('panel-update-check');
+    const { checkForUpdate } = await import('../routes/updates.js');
+    await checkForUpdate(ctx).catch(() => { /* no agent, no network: the page says so when opened */ });
+  }
   // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');

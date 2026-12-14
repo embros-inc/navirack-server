@@ -57,6 +57,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)
+	case "panelUpdateInfo", "panelUpdateCheck", "panelUpdateStart", "panelUpdateRun":
+		return a.panelUpdate(method, raw)
 	}
 	var x Args
 	if len(raw) > 0 {

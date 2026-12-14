@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -50,6 +50,7 @@ const AnnouncementsPage = page(() => import('./pages/Announcements'), 'Announcem
 const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
 const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
+const UpdatesPage = page(() => import('./pages/Updates'), 'UpdatesPage');
 
 
 const ICON = 'h-4 w-4 shrink-0';
@@ -71,6 +72,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
+  const upd = useQuery<{ version: string; behind: number }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');
   const lic = useExtensions().answer?.licence;
@@ -115,6 +117,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             {me.compliance && <NavLink to="/compliance" className={link}><Scale className={ICON} />{t('Compliance')}</NavLink>}
             {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
             <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
+            <NavLink to="/updates" className={link}><Sparkles className={ICON} /><span className="flex-1">{t('Updates')}</span>{(upd.data?.behind ?? 0) > 0 && <span className="rounded-sm bg-brand-600 px-1.5 text-[11px] font-semibold text-brand-ink" title={t('{n} new change(s) available', { n: upd.data!.behind })}>{upd.data!.behind}</span>}</NavLink>
             <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
             {me.role === 'superadmin' && <NavLink to="/themes" className={link}><Palette className={ICON} />{t('Themes')}</NavLink>}
             {extAdmin.map(extLink)}
@@ -136,6 +139,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />{t('Sign out')}</button>
           <ModeButton />
         </div>
+        {isStaff(me) && upd.data && <NavLink to="/updates" className="mt-2 block truncate border-t border-shell-line pt-2 text-center font-mono text-[11px] text-shell-muted hover:text-shell-ink" title={t('Installed version')}>Navirack {upd.data.version}</NavLink>}
       </div>
     </div>
   );
@@ -238,6 +242,7 @@ function App() {
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
+              <Route path="/updates" element={<StaffOnly><UpdatesPage /></StaffOnly>} />
               <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />

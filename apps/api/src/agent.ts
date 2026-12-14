@@ -8,6 +8,24 @@ export interface WpComponent { type: 'core' | 'plugin' | 'theme'; slug: string; 
 export interface Detection { path: string; signature: string; sha256: string }
 export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 
+/** Panel self-update, run on the host by navirack-agent (agent/update.go): the "navirack update|rollback" command, outside
+ *  the panel container it restarts. Steps, versions and result come from the command itself (NAVIRACK_PROGRESS). */
+export interface PanelUpdateStep { key: string; title: string; detail?: string; state: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; startedAt?: number; endedAt?: number }
+export interface PanelUpdateRun {
+  id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string;
+  state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: PanelUpdateStep[];
+}
+export interface PanelUpdateInfo {
+  version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
+  source: { dir: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
+  running: PanelUpdateRun | null; runs: PanelUpdateRun[];
+}
+export interface PanelUpdateCheck {
+  mode: 'source' | 'image'; branch: string; current: string; latest: string; behind: number; diverged: boolean;
+  commits: { commit: string; subject: string; author: string; date: string }[]; checkedAt: string; note?: string;
+}
+export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset: number; size: number }
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
@@ -127,6 +145,16 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+
+  // Panel self-update (local host only).
+  /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
+  panelUpdateInfo(): Promise<PanelUpdateInfo>;
+  /** `git fetch origin <branch>` of the sources, then the commits an update would bring (nothing else changes). */
+  panelUpdateCheck(): Promise<PanelUpdateCheck>;
+  /** Starts `navirack update` or `navirack rollback` in its own systemd unit; refused while another run is going. */
+  panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun>;
+  /** A run and its output from a byte offset (read again as it grows). */
+  panelUpdateRun(id: string, offset: number): Promise<PanelUpdateRunDetail>;
 }
 
 export interface EngineSpec {
@@ -527,6 +555,92 @@ export class FakeAgent implements Agent {
     const ref = `navirackdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }
   async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
+  // Panel self-update, simulated: each step takes updateStepMs; the version changes once the run succeeds.
+  updateStepMs = 1800;
+  updateVersion = 'src-5799361';
+  updatePrevious = '';
+  updateBehind: PanelUpdateCheck['commits'] = [
+    { commit: 'a1b2c3d', subject: 'Show the panel version and update it from the interface', author: 'Henoc Djabia', date: new Date(Date.now() - 3600_000).toISOString() },
+    { commit: '9f8e7d6', subject: 'Check domains against public resolvers', author: 'Henoc Djabia', date: new Date(Date.now() - 7200_000).toISOString() },
+    { commit: '5c4b3a2', subject: 'Fix OpenLiteSpeed sites failing to start', author: 'Henoc Djabia', date: new Date(Date.now() - 26 * 3600_000).toISOString() },
+  ];
+  updateFailAt: string | null = null;
+  updateRuns: { run: PanelUpdateRun; t0: number; short: Record<string, string>; plan: { key: string; title: string; log: string[] }[] }[] = [];
+  private simRun(x: FakeAgent['updateRuns'][number]): PanelUpdateRunDetail {
+    const n = Math.floor((Date.now() - x.t0) / this.updateStepMs);
+    const failIdx = this.updateFailAt ? x.plan.findIndex((p) => p.key === this.updateFailAt) : -1;
+    const last = failIdx >= 0 ? failIdx : x.plan.length - 1;
+    const r = x.run; const lines: string[] = [];
+    r.steps = x.plan.map((p, i) => {
+      const startedAt = Math.floor((x.t0 + i * this.updateStepMs) / 1000);
+      if (i > last || i > n) return { key: p.key, title: x.short[p.key] ?? p.title, state: (n > last ? 'skipped' : 'pending') as PanelUpdateStep['state'] };
+      lines.push(`\n[${i + 1}] ${p.title}`, ...p.log.slice(0, i < n ? p.log.length : 1));
+      const ended = i < n;
+      return { key: p.key, title: x.short[p.key] ?? p.title, detail: p.title, startedAt, ...(ended ? { endedAt: startedAt + Math.round(this.updateStepMs / 1000) } : {}),
+        state: (ended ? (i === failIdx ? 'failed' : 'done') : 'running') as PanelUpdateStep['state'] };
+    });
+    if (n > last && r.state === 'running') {
+      r.finishedAt = Math.floor((x.t0 + (last + 1) * this.updateStepMs) / 1000);
+      if (failIdx >= 0) { r.state = 'failed'; r.exitCode = 1; r.message = 'construction impossible : ' + r.from + ' reste en place.'; }
+      else {
+        r.state = 'succeeded'; r.exitCode = 0;
+        r.message = r.action === 'update' ? `Mise à jour terminée : ${r.from} → ${r.to}.` : `Retour à ${r.to} terminé.`;
+        this.updatePrevious = r.action === 'update' ? r.from : '';
+        this.updateVersion = r.to;
+        if (r.action === 'update') this.updateBehind = [];
+      }
+    }
+    if (r.state !== 'running') lines.push(r.state === 'succeeded' ? `✓ ${r.message}` : `Erreur : ${r.message}`);
+    const log = lines.join('\n') + '\n';
+    return { run: structuredClone(r), log, offset: Buffer.byteLength(log), size: Buffer.byteLength(log) };
+  }
+  async panelUpdateInfo(): Promise<PanelUpdateInfo> {
+    const runs = this.updateRuns.map((x) => this.simRun(x).run).reverse();
+    return { version: this.updateVersion, previousVersion: this.updatePrevious, rollbackAvailable: !!this.updatePrevious, mode: 'source', image: 'navirack-local',
+      source: { dir: '/opt/navirack/src', branch: 'dev-env', remote: 'https://github.com/embros-inc/navirack-server.git', commit: this.updateVersion.replace(/^src-/, ''),
+        subject: 'Rename every remaining gsm name to Navirack', date: new Date(Date.now() - 30 * 3600_000).toISOString() },
+      running: runs.find((r) => r.state === 'running') ?? null, runs: runs.slice(0, 10) };
+  }
+  async panelUpdateCheck(): Promise<PanelUpdateCheck> {
+    const cur = this.updateVersion.replace(/^src-/, '');
+    return { mode: 'source', branch: 'dev-env', current: cur, latest: this.updateBehind[0]?.commit ?? cur, behind: this.updateBehind.length, diverged: false,
+      commits: this.updateBehind, checkedAt: new Date().toISOString() };
+  }
+  async panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun> {
+    if ((await this.panelUpdateInfo()).running) throw new Error('an update is already running');
+    if (action === 'rollback' && !this.updatePrevious) throw new Error('no update to undo');
+    const to = action === 'update' ? `src-${this.updateBehind[0]?.commit ?? 'unchanged'}` : this.updatePrevious;
+    const short: Record<string, string> = { fetch: 'Récupération des sources', build: 'Construction de la nouvelle image', wait: 'Attente des opérations en cours', backup: 'Sauvegarde de la base du panneau', install: 'Installation des fichiers de la nouvelle version', restart: 'Redémarrage du panneau', verify: 'Vérification que le panneau répond', agent: "Mise à jour de l'agent serveur", revert: 'Retour à la version précédente' };
+    const plan = action === 'update' ? [
+      { key: 'fetch', title: 'Récupération des sources (/opt/navirack/src, branche dev-env)', log: ['From https://github.com/embros-inc/navirack-server', ` * branch dev-env -> FETCH_HEAD`, `Fast-forward`] },
+      { key: 'build', title: `Construction de l'image navirack-local:${to} (quelques minutes)`, log: ['#5 [deps 1/4] RUN npm ci', '#9 [build 3/4] RUN npm run build', '#14 exporting to image', '    Construction : fait en 2 min 41 s.'] },
+      { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] },
+      { key: 'backup', title: 'Sauvegarde de la base avant mise à jour', log: [`✓ Sauvegarde d'avant mise à jour : /var/lib/navirack/backups/pre-update/navirack-${this.updateVersion}.sql.gz`] },
+      { key: 'install', title: 'Installation des fichiers de la nouvelle version', log: [] },
+      { key: 'restart', title: `Redémarrage du panneau en ${to}`, log: [' Container navirack-panel-1  Recreate', ' Container navirack-panel-1  Started', '    Démarrage des conteneurs : fait en 6 s.'] },
+      { key: 'verify', title: "Vérification que le panneau répond (jusqu'à 2 min)", log: [`    Le panneau répond : {"ok":true,"version":"${to}"}`] },
+      { key: 'agent', title: "Mise à jour de l'agent serveur", log: ['✓ Agent serveur mis à jour (0.1.0).'] },
+    ] : [
+      { key: 'backup', title: 'Sauvegarde des données actuelles du panneau', log: ['✓ Sauvegarde : /var/lib/navirack/backups/navirack-now.sql.gz'] },
+      { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] },
+      { key: 'revert', title: `Retour à ${to} et restauration des données d'avant la mise à jour`, log: [' Container navirack-panel-1  Started'] },
+      { key: 'verify', title: 'Vérification que le panneau répond', log: [`    Le panneau répond : {"ok":true,"version":"${to}"}`] },
+      { key: 'agent', title: "Mise à jour de l'agent serveur", log: [] },
+    ];
+    const t0 = Date.now(); const id = new Date(t0).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15) + (this.updateRuns.length ? `-${this.updateRuns.length + 1}` : '');
+    const run: PanelUpdateRun = { id, action, by, startedAt: Math.floor(t0 / 1000), from: this.updateVersion, to, state: 'running', message: '', steps: [] };
+    this.updateRuns.push({ run, t0, plan, short });
+    return this.simRun(this.updateRuns[this.updateRuns.length - 1]).run;
+  }
+  async panelUpdateRun(id: string, offset: number): Promise<PanelUpdateRunDetail> {
+    const x = this.updateRuns.find((r) => r.run.id === id);
+    if (!x) throw new Error(`run ${id} not found`);
+    const d = this.simRun(x);
+    const buf = Buffer.from(d.log);
+    const from = offset >= 0 && offset <= buf.length ? offset : 0;
+    return { ...d, log: buf.subarray(from).toString() };
+  }
+
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
   }
