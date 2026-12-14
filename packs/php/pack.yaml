@@ -26,7 +26,7 @@ variants:
   apache:
     label: Apache + mod_php
     dockerfile: images/Dockerfile.apache.tpl
-    default: true   # OpenLiteSpeed: own configuration, runs as root then www-data (tested 2026-12-14); Nginx + PHP-FPM: P-1 #11
+    default: true   # OpenLiteSpeed: own configuration, runs as root then www-data (tested 2026-12-14); Nginx + PHP-FPM: own nginx and FPM configuration, both as www-data (tested 2026-12-14)
     ini_path: /usr/local/etc/php/conf.d/99-navirack.ini
 modes: [files, git]
 contract:
