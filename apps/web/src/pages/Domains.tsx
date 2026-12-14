@@ -6,17 +6,20 @@ import { useCan } from '../can';
 import { Empty, ErrorBox, Loading, useToast } from '../components/ui';
 import { CloudflareCard } from '../components/CloudflareCard';
 import { t } from '../i18n';
+import { isStaff, useMe } from '../me';
 
 const DNS: Record<string, [string, string, typeof CheckCircle2]> = {
   ok: ['DNS correct', 'text-emerald-700', CheckCircle2],
   cloudflare: [t('Through the Cloudflare proxy'), 'text-emerald-700', CheckCircle2],
   mismatch: ['Pointe ailleurs', 'text-amber-700', CircleAlert],
-  unresolved: ['Aucun enregistrement DNS', 'text-red-700', CircleAlert],
+  unresolved: [t('No DNS record yet'), 'text-red-700', CircleAlert],
+  unknown: [t('DNS check failed (resolver unreachable)'), 'text-amber-700', CircleAlert],
   preview: [t('Preview address'), 'text-stone-500', CircleDashed],
 };
 
 export function DomainsTab({ envId }: { envId: number }) {
   const can = useCan();
+  const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['env', envId, 'domains'], queryFn: () => get(`/environments/${envId}/domains`) });
   const [draft, setDraft] = useState('');
@@ -69,15 +72,19 @@ export function DomainsTab({ envId }: { envId: number }) {
         <h3 className="mb-2 font-semibold">{t('Point a domain')}</h3>
         {q.data.target ? (
           <>
-            <p className="mb-3 text-stone-600">{t('At the domain registrar, create:')}</p>
-            <table className="w-full text-xs"><thead><tr className="text-left text-stone-500"><th className="pb-1">Type</th><th className="pb-1">{t('Name')}</th><th className="pb-1">Valeur</th></tr></thead>
+            <p className="mb-3 text-stone-600">{t('In the DNS zone of each domain (registrar or Cloudflare), create:')}</p>
+            <table className="w-full text-xs"><thead><tr className="text-left text-stone-500"><th className="pb-1">Type</th><th className="pb-1">{t('Name')}</th><th className="pb-1">{t('Value')}</th></tr></thead>
               <tbody className="font-mono">
-                <tr><td className="py-1">A</td><td>@</td><td className="break-all">{q.data.target}</td></tr>
-                <tr><td className="py-1">A</td><td>www</td><td className="break-all">{q.data.target}</td></tr>
+                {(domains.length ? domains : ['exemple.ci', 'www.exemple.ci']).filter((d) => !d.endsWith('.localhost')).map((d) => (
+                  <tr key={d}><td className="py-1 pr-2 align-top">A</td><td className="break-all pr-2 align-top">{d}</td><td className="break-all align-top">{q.data.target}</td></tr>
+                ))}
               </tbody></table>
             <p className="mt-3 text-xs text-stone-500">{t('The HTTPS certificate is obtained automatically as soon as the DNS is correct. Propagation can take from a few minutes to a few hours.')}</p>
+            <p className="mt-2 text-xs text-stone-500">{t('Cloudflare: the record can be proxied (orange cloud). Set SSL/TLS to "Full", or to "Full (strict)" with the Cloudflare card below.')}</p>
           </>
-        ) : <p className="text-stone-600">L'adresse IP du serveur n'est pas encore configurée (variable <code>DNS_TARGET</code>). Contactez l'équipe d'hébergement.</p>}
+        ) : isStaff(me) ? (
+          <p className="text-stone-600">{t('The public IP address of this server could not be detected. Set it with DNS_TARGET=<address> in /opt/navirack/gsm.env, then run "navirack restart".')}</p>
+        ) : <p className="text-stone-600">{t('The server address is not available yet: contact your host.')}</p>}
         <p className="mt-3 text-xs text-stone-500">Un domaine ne peut être rattaché qu'à un seul site.</p>
       </aside>
     </div>

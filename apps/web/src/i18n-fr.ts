@@ -1084,4 +1084,11 @@ export const fr: Record<string, string> = {
   "Deleting a site, changing a domain, restoring a backup or touching secrets always stays with you. Every action is recorded in “My profile”, where you can disconnect the assistant at any time.": "Supprimer un site, changer un domaine, restaurer une sauvegarde ou toucher aux secrets reste toujours entre vos mains. Chaque action est enregistrée dans « Mon profil », où vous pouvez déconnecter l'assistant à tout moment.",
   "Allow": "Autoriser",
   "Refuse": "Refuser",
+  "No DNS record yet": "Aucun enregistrement DNS pour l'instant",
+  "DNS check failed (resolver unreachable)": "Vérification DNS impossible (résolveur injoignable)",
+  "In the DNS zone of each domain (registrar or Cloudflare), create:": "Dans la zone DNS de chaque domaine (registraire ou Cloudflare), créez :",
+  "Value": "Valeur",
+  "Cloudflare: the record can be proxied (orange cloud). Set SSL/TLS to \"Full\", or to \"Full (strict)\" with the Cloudflare card below.": "Cloudflare : l'enregistrement peut être proxifié (nuage orange). Réglez SSL/TLS sur « Full », ou sur « Full (strict) » avec la carte Cloudflare ci-dessous.",
+  "The public IP address of this server could not be detected. Set it with DNS_TARGET=<address> in /opt/navirack/gsm.env, then run \"navirack restart\".": "L'adresse IP publique de ce serveur n'a pas pu être détectée. Indiquez-la avec DNS_TARGET=<adresse> dans /opt/navirack/gsm.env, puis lancez « navirack restart ».",
+  "The server address is not available yet: contact your host.": "L'adresse du serveur n'est pas encore disponible : contactez votre hébergeur.",
 };
