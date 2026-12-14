@@ -17,11 +17,13 @@ export interface PanelUpdateRun {
 }
 export interface PanelUpdateInfo {
   version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
-  source: { dir: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
+  source: { dir: string; channel: 'tags' | 'branch'; tag: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
   running: PanelUpdateRun | null; runs: PanelUpdateRun[];
 }
 export interface PanelUpdateCheck {
-  mode: 'source' | 'image'; branch: string; current: string; latest: string; behind: number; diverged: boolean;
+  mode: 'source' | 'image'; channel?: 'tags' | 'branch'; branch: string; current: string; latest: string; behind: number; diverged: boolean;
+  /** Tags channel: the release versions newer than the installed one, newest first. */
+  releases?: { tag: string; version: string; date: string; subject: string }[];
   commits: { commit: string; subject: string; author: string; date: string }[]; checkedAt: string; note?: string;
 }
 export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset: number; size: number }
@@ -557,7 +559,14 @@ export class FakeAgent implements Agent {
   async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
   // Panel self-update, simulated: each step takes updateStepMs; the version changes once the run succeeds.
   updateStepMs = 1800;
-  updateVersion = 'src-5799361';
+  /** tags: production (release tags); branch: dev-env, every commit. */
+  updateChannel: 'tags' | 'branch' = 'tags';
+  updateVersion = '1.0.0';
+  updateCommit = '5799361';
+  updateReleases: NonNullable<PanelUpdateCheck['releases']> = [
+    { tag: 'v1.1.0', version: '1.1.0', date: new Date(Date.now() - 3600_000).toISOString(), subject: 'Show the panel version and update it from the interface' },
+    { tag: 'v1.0.1', version: '1.0.1', date: new Date(Date.now() - 26 * 3600_000).toISOString(), subject: 'Fix OpenLiteSpeed sites failing to start' },
+  ];
   updatePrevious = '';
   updateBehind: PanelUpdateCheck['commits'] = [
     { commit: 'a1b2c3d', subject: 'Show the panel version and update it from the interface', author: 'Henoc Djabia', date: new Date(Date.now() - 3600_000).toISOString() },
@@ -587,7 +596,8 @@ export class FakeAgent implements Agent {
         r.message = r.action === 'update' ? `Mise à jour terminée : ${r.from} → ${r.to}.` : `Retour à ${r.to} terminé.`;
         this.updatePrevious = r.action === 'update' ? r.from : '';
         this.updateVersion = r.to;
-        if (r.action === 'update') this.updateBehind = [];
+        if (r.action === 'update') { this.updateBehind = []; this.updateReleases = []; }
+        this.updateCommit = r.action === 'update' ? 'a1b2c3d' : '5799361';
       }
     }
     if (r.state !== 'running') lines.push(r.state === 'succeeded' ? `✓ ${r.message}` : `Erreur : ${r.message}`);
@@ -597,22 +607,27 @@ export class FakeAgent implements Agent {
   async panelUpdateInfo(): Promise<PanelUpdateInfo> {
     const runs = this.updateRuns.map((x) => this.simRun(x).run).reverse();
     return { version: this.updateVersion, previousVersion: this.updatePrevious, rollbackAvailable: !!this.updatePrevious, mode: 'source', image: 'navirack-local',
-      source: { dir: '/opt/navirack/src', branch: 'dev-env', remote: 'https://github.com/embros-inc/navirack-server.git', commit: this.updateVersion.replace(/^src-/, ''),
+      source: { dir: '/opt/navirack/src', channel: this.updateChannel, tag: this.updateChannel === 'tags' ? `v${this.updateVersion}` : '', branch: this.updateChannel === 'branch' ? 'dev-env' : '',
+        remote: 'https://github.com/embros-inc/navirack-server.git', commit: this.updateCommit,
         subject: 'Rename every remaining gsm name to Navirack', date: new Date(Date.now() - 30 * 3600_000).toISOString() },
       running: runs.find((r) => r.state === 'running') ?? null, runs: runs.slice(0, 10) };
   }
   async panelUpdateCheck(): Promise<PanelUpdateCheck> {
-    const cur = this.updateVersion.replace(/^src-/, '');
-    return { mode: 'source', branch: 'dev-env', current: cur, latest: this.updateBehind[0]?.commit ?? cur, behind: this.updateBehind.length, diverged: false,
+    const cur = this.updateCommit;
+    const tags = this.updateChannel === 'tags';
+    return { mode: 'source', channel: this.updateChannel, branch: tags ? '' : 'dev-env', releases: tags ? this.updateReleases : [], current: cur,
+      latest: tags ? this.updateReleases[0]?.version ?? this.updateVersion : this.updateBehind[0]?.commit ?? cur, behind: this.updateBehind.length, diverged: false,
       commits: this.updateBehind, checkedAt: new Date().toISOString() };
   }
   async panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun> {
     if ((await this.panelUpdateInfo()).running) throw new Error('an update is already running');
     if (action === 'rollback' && !this.updatePrevious) throw new Error('no update to undo');
-    const to = action === 'update' ? `src-${this.updateBehind[0]?.commit ?? 'unchanged'}` : this.updatePrevious;
+    const to = action === 'rollback' ? this.updatePrevious : this.updateChannel === 'tags' ? this.updateReleases[0]?.version ?? this.updateVersion : `src-${this.updateBehind[0]?.commit ?? 'unchanged'}`;
     const short: Record<string, string> = { fetch: 'Récupération des sources', build: 'Construction de la nouvelle image', wait: 'Attente des opérations en cours', backup: 'Sauvegarde de la base du panneau', install: 'Installation des fichiers de la nouvelle version', restart: 'Redémarrage du panneau', verify: 'Vérification que le panneau répond', agent: "Mise à jour de l'agent serveur", revert: 'Retour à la version précédente' };
     const plan = action === 'update' ? [
-      { key: 'fetch', title: 'Récupération des sources (/opt/navirack/src, branche dev-env)', log: ['From https://github.com/embros-inc/navirack-server', ` * branch dev-env -> FETCH_HEAD`, `Fast-forward`] },
+      this.updateChannel === 'tags'
+        ? { key: 'fetch', title: 'Récupération des versions publiées (tags) de /opt/navirack/src', log: ['From https://github.com/embros-inc/navirack-server', ` * [new tag] v${to} -> v${to}`, `    Version publiée la plus récente : v${to}`] }
+        : { key: 'fetch', title: 'Récupération des sources (/opt/navirack/src, branche dev-env)', log: ['From https://github.com/embros-inc/navirack-server', ` * branch dev-env -> FETCH_HEAD`, `Fast-forward`] },
       { key: 'build', title: `Construction de l'image navirack-local:${to} (quelques minutes)`, log: ['#5 [deps 1/4] RUN npm ci', '#9 [build 3/4] RUN npm run build', '#14 exporting to image', '    Construction : fait en 2 min 41 s.'] },
       { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] },
       { key: 'backup', title: 'Sauvegarde de la base avant mise à jour', log: [`✓ Sauvegarde d'avant mise à jour : /var/lib/navirack/backups/pre-update/navirack-${this.updateVersion}.sql.gz`] },

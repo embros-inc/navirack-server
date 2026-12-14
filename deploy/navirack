@@ -566,6 +566,18 @@ revert_to() { # revert_to <version> <database export>: programs, data and versio
   wait_healthy 120
 }
 
+# Sources followed by an installation made from a clone: a branch (main, dev-env: every commit is a version,
+# "src-<commit>") or the release tags (vX.Y.Z, production: the sources sit on a tag, HEAD detached from any branch).
+SEMVER_TAGS='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+src_channel() { if git -C "$NAVIRACK_SOURCE_DIR" symbolic-ref -q HEAD >/dev/null 2>&1; then echo branch; else echo tags; fi; }
+latest_tag() { # highest version, "v1.2.0" and "1.10.0" compared alike
+  git -C "$NAVIRACK_SOURCE_DIR" tag -l | grep -E "$SEMVER_TAGS" | awk '{ v = $0; sub(/^v/, "", v); print v " " $0 }' | sort -V | tail -n 1 | cut -d' ' -f2
+}
+src_version() { # version of the checked-out sources: the release number on a tag (v1.2.0 → 1.2.0), else src-<commit>
+  v=$(git -C "$NAVIRACK_SOURCE_DIR" tag --points-at HEAD 2>/dev/null | grep -E "$SEMVER_TAGS" | sort -V | tail -n 1)
+  if [ -n "$v" ]; then echo "${v#v}"; else echo "src-$(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --short HEAD)"; fi
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -581,14 +593,24 @@ cmd_update() {
   fi
   if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && [ "$target" = latest ]; then
     # Installed from a clone of the repository: pull, rebuild the image (nothing running changes until it is built).
-    stage fetch "Récupération des sources ($NAVIRACK_SOURCE_DIR, branche $(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null))"
-    git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only </dev/null || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
+    if [ "$(src_channel)" = tags ]; then
+      # Production: the sources sit on a release tag (vX.Y.Z); the update moves them to the newest one.
+      stage fetch "Récupération des versions publiées (tags) de $NAVIRACK_SOURCE_DIR"
+      git -C "$NAVIRACK_SOURCE_DIR" fetch -q --tags --force origin </dev/null || die "dépôt injoignable : rien n'a changé."
+      tag=$(latest_tag)
+      [ -n "$tag" ] || die "aucune version publiée (tag vX.Y.Z) dans le dépôt : rien n'a changé."
+      git -C "$NAVIRACK_SOURCE_DIR" -c advice.detachedHead=false checkout -q "$tag" </dev/null || die "passage à $tag impossible (modifications locales ?) : rien n'a changé."
+      say "    Version publiée la plus récente : $tag"
+    else
+      stage fetch "Récupération des sources ($NAVIRACK_SOURCE_DIR, branche $(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null))"
+      git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only </dev/null || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
+    fi
     # The update is run by the "navirack" command of the sources just fetched, which knows how to move this server.
     if [ -z "${NAVIRACK_UPDATE_REEXEC:-}" ] && [ -f "$NAVIRACK_SOURCE_DIR/deploy/navirack" ] && ! cmp -s "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"; then
       install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
       NAVIRACK_UPDATE_REEXEC=1 exec "$NAVIRACK_BIN" update "$@"
     fi
-    target="src-$(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --short HEAD)"
+    target=$(src_version)
     [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; }
     stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
     long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."

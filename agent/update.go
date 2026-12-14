@@ -121,6 +121,8 @@ func (a *Agent) readInstall() (panelInstall, error) {
 
 type sourceInfo struct {
 	Dir     string `json:"dir"`
+	Channel string `json:"channel"` // tags (release tags vX.Y.Z, production) | branch (every commit of main, dev-env…)
+	Tag     string `json:"tag"`     // release tag the sources sit on, if any
 	Branch  string `json:"branch"`
 	Remote  string `json:"remote"`
 	Commit  string `json:"commit"`
@@ -155,8 +157,10 @@ func remoteURL(u string) string {
 }
 
 func (a *Agent) sourceInfo(dir string) *sourceInfo {
-	s := &sourceInfo{Dir: dir}
-	s.Branch, _ = a.git(dir, 30*time.Second, "rev-parse", "--abbrev-ref", "HEAD")
+	s := &sourceInfo{Dir: dir, Channel: a.srcChannel(dir), Tag: a.headTag(dir)}
+	if s.Channel == "branch" {
+		s.Branch, _ = a.git(dir, 30*time.Second, "rev-parse", "--abbrev-ref", "HEAD")
+	}
 	if u, err := a.git(dir, 30*time.Second, "remote", "get-url", "origin"); err == nil {
 		s.Remote = remoteURL(u)
 	}
@@ -197,6 +201,44 @@ func (a *Agent) panelUpdateInfo() (*updateInfo, error) {
 	return info, nil
 }
 
+var semverTag = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)$`)
+
+// srcChannel: on a branch, every commit of it is followed; detached (on a release tag), the release tags are.
+func (a *Agent) srcChannel(dir string) string {
+	if _, err := a.git(dir, 30*time.Second, "symbolic-ref", "-q", "HEAD"); err != nil {
+		return "tags"
+	}
+	return "branch"
+}
+
+// releaseTags lists the release tags (vX.Y.Z or X.Y.Z), highest version first.
+func (a *Agent) releaseTags(dir string, args ...string) []string {
+	out, _ := a.git(dir, 30*time.Second, append([]string{"tag", "-l", "--sort=-v:refname"}, args...)...)
+	var tags []string
+	for _, t := range strings.Split(out, "\n") {
+		if semverTag.MatchString(strings.TrimSpace(t)) {
+			tags = append(tags, strings.TrimSpace(t))
+		}
+	}
+	// "v1.2.0" and "1.10.0" together: git sorts each prefix apart, so the order is made here.
+	sort.SliceStable(tags, func(i, j int) bool { return semverLess(tags[j], tags[i]) })
+	return tags
+}
+
+func (a *Agent) headTag(dir string) string {
+	if t := a.releaseTags(dir, "--points-at", "HEAD"); len(t) > 0 {
+		return t[0]
+	}
+	return ""
+}
+
+type release struct {
+	Tag     string `json:"tag"`
+	Version string `json:"version"`
+	Date    string `json:"date"`
+	Subject string `json:"subject"`
+}
+
 type pendingCommit struct {
 	Commit  string `json:"commit"`
 	Subject string `json:"subject"`
@@ -206,7 +248,9 @@ type pendingCommit struct {
 
 type updateCheck struct {
 	Mode      string          `json:"mode"`
+	Channel   string          `json:"channel"` // tags | branch
 	Branch    string          `json:"branch"`
+	Releases  []release       `json:"releases"` // tags channel: the versions newer than the installed one, newest first
 	Current   string          `json:"current"`
 	Latest    string          `json:"latest"`
 	Behind    int             `json:"behind"`
@@ -223,31 +267,63 @@ func (a *Agent) panelUpdateCheck() (*updateCheck, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &updateCheck{Mode: "image", Commits: []pendingCommit{}, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+	c := &updateCheck{Mode: "image", Commits: []pendingCommit{}, Releases: []release{}, CheckedAt: time.Now().UTC().Format(time.RFC3339)}
 	if in.SourceDir == "" {
 		c.Note = "image"
 		return c, nil
 	}
 	c.Mode = "source"
 	dir := in.SourceDir
-	if c.Branch, err = a.git(dir, 30*time.Second, "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
-		return nil, err
-	}
-	if c.Branch == "HEAD" {
-		return nil, errors.New("the sources are not on a branch (detached HEAD): nothing to follow")
-	}
-	if _, err := a.git(dir, updateCheckTO, "fetch", "--quiet", "origin", c.Branch); err != nil {
-		return nil, fmt.Errorf("cannot reach the repository: %v", err)
-	}
+	c.Channel = a.srcChannel(dir)
 	c.Current, _ = a.git(dir, 30*time.Second, "rev-parse", "--short", "HEAD")
-	c.Latest, _ = a.git(dir, 30*time.Second, "rev-parse", "--short", "FETCH_HEAD")
-	n, _ := a.git(dir, 30*time.Second, "rev-list", "--count", "HEAD..FETCH_HEAD")
+	target := "FETCH_HEAD"
+	if c.Channel == "tags" {
+		if _, err := a.git(dir, updateCheckTO, "fetch", "--quiet", "--tags", "--force", "origin"); err != nil {
+			return nil, fmt.Errorf("cannot reach the repository: %v", err)
+		}
+		cur := a.headTag(dir)
+		tags := a.releaseTags(dir)
+		if len(tags) == 0 {
+			c.Latest = strings.TrimPrefix(cur, "v")
+			return c, nil
+		}
+		for _, t := range tags {
+			if cur != "" && !semverLess(cur, t) {
+				break
+			}
+			r := release{Tag: t, Version: strings.TrimPrefix(t, "v")}
+			if l, err := a.git(dir, 30*time.Second, "log", "-1", "--format=%cI%x1f%s", t); err == nil {
+				if p := strings.SplitN(l, "\x1f", 2); len(p) == 2 {
+					r.Date, r.Subject = p[0], p[1]
+				}
+			}
+			c.Releases = append(c.Releases, r)
+		}
+		if len(c.Releases) == 0 {
+			c.Latest = strings.TrimPrefix(cur, "v") // up to date
+			return c, nil
+		}
+		c.Latest = c.Releases[0].Version
+		target = c.Releases[0].Tag
+	} else {
+		if c.Branch, err = a.git(dir, 30*time.Second, "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
+			return nil, err
+		}
+		if _, err := a.git(dir, updateCheckTO, "fetch", "--quiet", "origin", c.Branch); err != nil {
+			return nil, fmt.Errorf("cannot reach the repository: %v", err)
+		}
+		c.Latest, _ = a.git(dir, 30*time.Second, "rev-parse", "--short", "FETCH_HEAD")
+		if _, err := a.git(dir, 30*time.Second, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"); err != nil {
+			c.Diverged = true
+		}
+	}
+	n, _ := a.git(dir, 30*time.Second, "rev-list", "--count", "HEAD.."+target)
 	c.Behind, _ = strconv.Atoi(n)
-	if _, err := a.git(dir, 30*time.Second, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"); err != nil {
-		c.Diverged = true
+	if c.Channel == "tags" && c.Behind == 0 {
+		c.Behind = len(c.Releases) // a newer tag whose commits are already here (re-tag): still an update
 	}
 	if c.Behind > 0 {
-		l, _ := a.git(dir, 30*time.Second, "log", "--no-merges", "-n", "50", "--format=%h%x1f%s%x1f%an%x1f%cI", "HEAD..FETCH_HEAD")
+		l, _ := a.git(dir, 30*time.Second, "log", "--no-merges", "-n", "50", "--format=%h%x1f%s%x1f%an%x1f%cI", "HEAD.."+target)
 		for _, line := range strings.Split(l, "\n") {
 			p := strings.Split(line, "\x1f")
 			if len(p) == 4 {
@@ -256,6 +332,21 @@ func (a *Agent) panelUpdateCheck() (*updateCheck, error) {
 		}
 	}
 	return c, nil
+}
+
+func semverLess(a, b string) bool {
+	pa, pb := semverTag.FindStringSubmatch(a), semverTag.FindStringSubmatch(b)
+	if pa == nil || pb == nil {
+		return a < b
+	}
+	for i := 1; i <= 3; i++ {
+		x, _ := strconv.Atoi(pa[i])
+		y, _ := strconv.Atoi(pb[i])
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }
 
 // panelUpdateStart starts "navirack update" or "navirack rollback" detached from the agent and the panel.

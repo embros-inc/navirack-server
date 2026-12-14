@@ -55,8 +55,9 @@ export function registerUpdates(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/server/update/badge', async (req) => {
     requireStaff(me(req));
     const c = await lastUpdateCheck(db);
-    const stale = !!c?.current && APP_VERSION.startsWith('src-') && APP_VERSION !== `src-${c.current}`;
-    return { version: APP_VERSION, behind: stale ? 0 : c?.behind ?? 0, branch: c?.branch ?? null };
+    // A check made before the last update (version since installed): no badge until the next check.
+    const stale = c?.channel === 'tags' ? !!c.releases?.some((r) => r.version === APP_VERSION) : !!c?.current && APP_VERSION.startsWith('src-') && APP_VERSION !== `src-${c.current}`;
+    return { version: APP_VERSION, behind: stale ? 0 : c?.behind ?? 0, latest: stale ? null : c?.latest ?? null, channel: c?.channel ?? null, branch: c?.branch ?? null };
   });
 
   app.post('/api/server/update/check', async (req) => {

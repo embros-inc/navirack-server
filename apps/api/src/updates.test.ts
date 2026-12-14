@@ -8,6 +8,7 @@ import { schedulerTick } from './services/automation.js';
 
 const agent = new FakeAgent();
 agent.updateStepMs = 40;
+agent.updateChannel = 'branch'; agent.updateVersion = 'src-5799361';
 let app: any, ctx: any;
 function actor() {
   let cookie = '';
@@ -91,5 +92,22 @@ describe('panel updates from the interface', () => {
     expect((await admin.call('GET', '/api/server/update/runs/..%2F..%2Fetc')).status).toBe(400);
     expect((await admin.call('POST', '/api/server/update', { action: 'rm' })).status).toBe(400);
     expect(await schedulerTick(ctx, new Date(Date.now() + 7 * 3600_000))).toContain('panel-update-check');
+  });
+
+  it('production follows the release tags: newer versions listed, update to the newest', async () => {
+    await sleep(400);
+    Object.assign(agent, { updateChannel: 'tags', updateVersion: '1.0.0', updateCommit: '5799361', updatePrevious: '',
+      updateBehind: [{ commit: 'a1b2c3d', subject: 'Fix', author: 'Dev', date: new Date().toISOString() }],
+      updateReleases: [{ tag: 'v1.1.0', version: '1.1.0', date: new Date().toISOString(), subject: 'New' }, { tag: 'v1.0.1', version: '1.0.1', date: new Date().toISOString(), subject: 'Fix' }] });
+    const info = (await admin.call('GET', '/api/server/update')).body;
+    expect(info.source).toMatchObject({ channel: 'tags', tag: 'v1.0.0', branch: '' });
+    const c = (await admin.call('POST', '/api/server/update/check')).body;
+    expect(c).toMatchObject({ channel: 'tags', latest: '1.1.0' });
+    expect(c.releases.map((r: any) => r.version)).toEqual(['1.1.0', '1.0.1']);
+    const s = await admin.call('POST', '/api/server/update', { action: 'update' });
+    expect(s.body).toMatchObject({ from: '1.0.0', to: '1.1.0' });
+    await sleep(500);
+    const after = (await admin.call('GET', '/api/server/update')).body;
+    expect(after).toMatchObject({ version: '1.1.0', check: null });
   });
 });

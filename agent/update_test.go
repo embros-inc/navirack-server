@@ -203,3 +203,43 @@ func TestRemoteURLHidesCredentials(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPanelUpdateCheckFollowsReleaseTags(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git missing")
+	}
+	up := t.TempDir()
+	gitT(t, up, "init", "-q", "-b", "main")
+	gitT(t, up, "commit", "-q", "--allow-empty", "-m", "First release")
+	gitT(t, up, "tag", "v1.0.0")
+	src := filepath.Join(t.TempDir(), "src")
+	gitT(t, up, "clone", "-q", "--branch", "v1.0.0", up, src)
+	gitT(t, up, "commit", "-q", "--allow-empty", "-m", "Fix a bug")
+	gitT(t, up, "tag", "v1.0.1")
+	gitT(t, up, "commit", "-q", "--allow-empty", "-m", "Add a feature")
+	gitT(t, up, "tag", "1.1.0")
+	gitT(t, up, "commit", "-q", "--allow-empty", "-m", "Not released yet")
+	gitT(t, up, "tag", "nightly")
+	a, _ := updateAgent(t, "NAVIRACK_VERSION=1.0.0\nNAVIRACK_SOURCE_DIR="+src+"\n")
+	c, err := a.panelUpdateCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Channel != "tags" || c.Latest != "1.1.0" || c.Behind != 2 || len(c.Releases) != 2 || c.Releases[0].Tag != "1.1.0" || c.Releases[1].Subject != "Fix a bug" {
+		t.Fatalf("%+v", c)
+	}
+	if len(c.Commits) != 2 || c.Commits[0].Subject != "Add a feature" {
+		t.Fatalf("commits up to the newest release only: %+v", c.Commits)
+	}
+	info, _ := a.panelUpdateInfo()
+	if info.Source.Channel != "tags" || info.Source.Tag != "v1.0.0" || info.Source.Branch != "" {
+		t.Fatalf("%+v", info.Source)
+	}
+	gitT(t, src, "-c", "advice.detachedHead=false", "checkout", "-q", "1.1.0")
+	if c, _ := a.panelUpdateCheck(); c.Behind != 0 || len(c.Releases) != 0 || c.Latest != "1.1.0" {
+		t.Fatalf("up to date: %+v", c)
+	}
+	if !semverLess("v1.9.0", "1.10.0") || semverLess("1.10.0", "v1.9.0") {
+		t.Fatal("semver order")
+	}
+}
