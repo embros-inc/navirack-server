@@ -73,6 +73,15 @@ describe('runtime catalog', () => {
     expect(server).toContain('disableWebAdmin          1');
     expect(server).toContain('user                     www-data');
     expect(art.files![1].content).toContain('docRoot                  /var/www/html/');
+    // nginx + PHP-FPM: own nginx and pool configuration, started together, non-root.
+    const fpm = buildArtifacts(php, plan, { runtime_branch: '8.5', runtime_variant: 'fpm', version_policy: 'track', pinned_patch: null, settings: {}, env_vars: {} });
+    expect(fpm.dockerfile).toMatch(/^USER www-data$/m);
+    expect(fpm.dockerfile).toContain('CMD ["bash", "/usr/local/navirack/fpm/start.sh"]');
+    expect(fpm.files!.map((f) => f.path)).toEqual(['navirack/fpm/nginx.conf', 'navirack/fpm/zz-navirack.conf', 'navirack/fpm/start.sh']);
+    expect(fpm.files![0].content).toContain('listen 8080;');
+    expect(fpm.files![0].content).toContain('root /var/www/html;');
+    expect(fpm.files![0].content).toContain('try_files $uri $uri/ /index.php?$args;');
+    expect(fpm.files![1].content).toMatch(/pm.max_children = \d+/);
     // LiteSpeed packages are per family, not per extension (lsphp85-mysql holds mysqli and pdo_mysql).
     expect(art.dockerfile).toContain('lsphp85-common');
     expect(art.dockerfile).toContain('lsphp85-mysql');
