@@ -161,6 +161,8 @@ export interface Agent {
 
 export interface EngineSpec {
   dockerfile: string;
+  /** Path of the project's own Dockerfile in the fetched repository (used instead of `dockerfile`). */
+  projectDockerfile?: string;
   /** Absolute path: copied to that path in the image; relative path (navirack/…): written into the build context. */
   files: { path: string; content: string }[];
   git: { repo: string; ref: string } | null;

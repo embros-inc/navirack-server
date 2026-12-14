@@ -37,6 +37,9 @@ export const RULES: Rule[] = [
   ['GET', '/api/server', 0], ['GET', '/api/server/metrics', 0], ['GET', '/api/servers', 0], ['GET', '/api/servers/:id', 0],
   ['GET', '/api/audit', 0], ['GET', '/api/me/ai-activity', 0], ['GET', '/api/me/ai-context', 0], ['GET', '/api/me/ai-journal', 0],
   ['POST', '/api/mcp', 0], ['GET', '/api/mcp', 0], ['DELETE', '/api/mcp', 0],
+  // Autonomous deployment (routes/ai-deploy.ts): analysis, plans and checks have no effect.
+  ['POST', '/api/ai/analyze', 0], ['POST', '/api/ai/plans', 0], ['GET', '/api/ai/plans/:id', 0],
+  ['GET', `${ENV}/verify`, 0], ['GET', `${ENV}/diagnose`, 0],
 
   // ---------------------------------------------------------------- N1: benign actions (a backup, a restart, a run)
   ['POST', `${ENV}/backups`, 1],
@@ -53,6 +56,8 @@ export const RULES: Rule[] = [
   ['POST', `${ENV}/wordpress/update`, 2],                // backup first, automatic rollback
   ['POST', `${ENV}/wordpress/maintenance`, 2],
   ['POST', '/api/deployments/:id/rollback', 2],
+  ['POST', '/api/ai/plans/:id/apply', 2],                // signed plan shown first; a new site or a redeploy, never a domain change
+  ['PUT', `${ENV}/build`, 2],                             // build mode, applies at the next deploy
   ['POST', '/api/backups/:id/restore-path', 2],           // current state saved first, 7 days to go back
   ['POST', '/api/restores/:id/keep', 2], ['POST', '/api/restores/:id/revert', 2],
 
