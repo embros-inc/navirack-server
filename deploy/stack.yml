@@ -24,6 +24,31 @@ services:
     # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s
 
+  # Mail gateway of the sites (apps/api/src/mail-gateway.ts, same image): SMTP on the sites' network as "smtp-relay:587".
+  # It checks each message with the panel (credentials, quotas, spoofing) then hands it to the server's SMTP relay
+  # (Server page > E-mail sending, or SMTP_URL). Not published on the host; keeps no mail on disk.
+  mail-gateway:
+    image: ${NAVIRACK_IMAGE}:${NAVIRACK_VERSION}
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--"]
+    command: ["node", "apps/api/dist/mail-gateway.js"]
+    env_file:
+      - ${NAVIRACK_DATA}/secrets.env
+    environment:
+      PANEL_URL: http://panel:3001
+      NODE_OPTIONS: --max-old-space-size=48
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').connect(587,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on: [panel]
+    mem_limit: 96m
+    networks:
+      navirack: {}
+      edge:
+        aliases: [smtp-relay]
+
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -48,3 +73,7 @@ services:
 networks:
   navirack:
     name: navirack
+  # Sites' network, created by install.sh (and by navirack update) before the stack starts.
+  edge:
+    name: ${NAVIRACK_EDGE_NET:-navirack-edge}
+    external: true

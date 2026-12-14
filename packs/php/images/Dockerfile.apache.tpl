@@ -4,6 +4,8 @@ FROM php:{{patch}}-apache-bookworm
 COPY --from=ghcr.io/mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/
 RUN install-php-extensions {{extensions_installed}} \
     && for e in {{extensions_installed}}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done
+# msmtp: PHP's mail() hands mail to the sites' mail gateway (sendmail_path written per environment).
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends msmtp && rm -rf /var/lib/apt/lists/*
 # Listen on $PORT (expanded by httpd at start-up), allow .htaccess, run unprivileged.
 RUN a2enmod rewrite headers remoteip \
     && sed -ri 's/^Listen 80$/Listen ${PORT}/' /etc/apache2/ports.conf \

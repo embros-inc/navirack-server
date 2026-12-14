@@ -4,7 +4,8 @@ FROM php:{{patch}}-fpm-bookworm
 COPY --from=ghcr.io/mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/
 RUN install-php-extensions {{extensions_installed}} \
     && for e in {{extensions_installed}}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done
-RUN apt-get update && apt-get install -y --no-install-recommends nginx && rm -rf /var/lib/apt/lists/* \
+# msmtp: PHP's mail() hands mail to the sites' mail gateway (sendmail_path written per environment).
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx msmtp && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default
 COPY navirack/ /usr/local/navirack/
 # Our own nginx and PHP-FPM configuration (port, document root, front controller, PHP workers).

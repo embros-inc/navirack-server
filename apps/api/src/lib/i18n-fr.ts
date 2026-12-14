@@ -838,4 +838,12 @@ export const fr: Record<string, string> = {
   "Repository unreachable from the server: {detail}": "Dépôt injoignable depuis le serveur : {detail}",
   "Unknown action.": "Action inconnue.",
   "Invalid run.": "Exécution invalide.",
+  "Invalid relay settings": "Réglages du relais invalides",
+  "The sender address must be an e-mail address, e.g. Navirack <no-reply@example.com>": "L'expéditeur doit être une adresse e-mail, par ex. Navirack <no-reply@exemple.com>",
+  "Give the password (or API key) of the relay": "Indiquez le mot de passe (ou la clé d'API) du relais",
+  "No relay configured": "Aucun relais configuré",
+  "Navirack test e-mail": "E-mail de test Navirack",
+  "Hello,\n\nThis e-mail confirms that the server sends mail through {host}. The panel's alerts and the sites' e-mails (WordPress forms…) go through this relay.\n": "Bonjour,\n\nCet e-mail confirme que le serveur envoie ses messages par {host}. Les alertes du panneau et les e-mails des sites (formulaires WordPress…) passent par ce relais.\n",
+  "{host} · {failed} failure(s)": "{host} · {failed} échec(s)",
+  "No SMTP relay: e-mails are only written to the log (E-mail sending section below)": "Aucun relais SMTP : les e-mails sont seulement écrits au journal (section Envoi des e-mails ci-dessous)",
 };

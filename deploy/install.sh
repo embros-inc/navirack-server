@@ -15,6 +15,7 @@
 #                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <public IP>]]   (authoritative DNS on this server)
 #                      [--security-updates]
+#                      [--smtp-url smtp://login:key@smtp-relay.brevo.com:587 [--mail-from "Navirack <no-reply@exemple.ci>"]]   (SMTP relay for the panel's and the sites' e-mail; or NAVIRACK_SMTP_URL; later: Server page)
 #                      [--pro <navirack-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
 #                       white label, WHMCS provisioning; optional, the panel works without it)
 #   Secondary server (agent only, joined to the panel): NAVIRACK_JOIN_TOKEN='nvk_srv_…' sh install.sh --join https://panel.exemple.ci [--panel-key <key>] [--no-mariadb] [--no-proxy] [--acme-email …]
@@ -46,6 +47,8 @@ CF_TOKEN=${NAVIRACK_CLOUDFLARE_TOKEN:-}
 PANEL_CERT=
 PANEL_KEY=
 PRO_SRC= LICENCE_FILE=
+# Outgoing SMTP relay (Brevo, Mailgun, SES…): the panel's mail and the sites' mail (through the mail gateway).
+SMTP_URL=${NAVIRACK_SMTP_URL:-} MAIL_FROM=${NAVIRACK_MAIL_FROM:-}
 # The module's folder of an installation made before the rename (/opt/gsm-pro) moves to /opt/navirack-pro.
 NAVIRACK_PRO_HOST_DIR=${NAVIRACK_PRO_HOST_DIR:-/opt/navirack-pro}
 if [ "$NAVIRACK_PRO_HOST_DIR" = /opt/navirack-pro ] && [ -f /opt/gsm-pro/package.json ] && [ ! -e /opt/navirack-pro ]; then mv /opt/gsm-pro /opt/navirack-pro 2>/dev/null || NAVIRACK_PRO_HOST_DIR=/opt/gsm-pro; fi
@@ -127,8 +130,10 @@ while [ $# -gt 0 ]; do
     --security-updates) SECURITY_UPDATES=1 ;;
     --pro) PRO_SRC=$2; shift ;;
     --licence) LICENCE_FILE=$2; shift ;;
+    --smtp-url) SMTP_URL=$2; shift ;;
+    --mail-from) MAIL_FROM=$2; shift ;;
     --yes) ASSUME_YES=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) die "option inconnue : $1" ;;
   esac
   shift
@@ -143,6 +148,12 @@ if [ -z "$ENGINE" ] && [ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ]; then
   warn "Identifiants Coolify enregistrés comme connecteur ; moteur natif retenu. Pour déployer les sites par Coolify : --engine coolify."
 fi
 ENGINE=${ENGINE:-native}
+check_smtp() {
+  [ -z "$SMTP_URL" ] || printf '%s' "$SMTP_URL" | grep -Eq '^smtps?://[^[:space:]/?#]+(:[0-9]+)?/?(\?[^[:space:]]*)?$' \
+    || die "--smtp-url attend smtp://identifiant:clé@serveur:587 ou smtps://identifiant:clé@serveur:465 (dans la clé, remplacez / par %2F et + par %2B ; ou réglez le relais plus tard dans le panneau)"
+  [ -z "$MAIL_FROM" ] || printf '%s' "$MAIL_FROM" | grep -Eq '^[^[:cntrl:]]*@[^[:cntrl:]@]+$' || die "--mail-from attend une adresse, par ex. \"Navirack <no-reply@exemple.ci>\""
+}
+check_smtp
 
 # ------------------------------------------------------------------ source: cloned repository → image built here
 SRC_DIR=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || echo /nonexistent)
@@ -642,6 +653,17 @@ if [ "$WITH_WEBMAIL" = 1 ]; then
   [ "$WITH_MAIL" = 1 ] || die "--with-webmail demande --with-mail."
 fi
 
+# Optional SMTP relay, asked on a first installation run from a terminal (never through curl … | bash, which has no
+# terminal: there, pass --smtp-url, or set the relay later in the panel, Server page > E-mail sending).
+if [ "$EXISTING" = 0 ] && [ -z "$SMTP_URL" ] && [ -t 0 ] && [ "$ASSUME_YES" = 0 ] && [ -z "$JOIN_URL" ]; then
+  say "Relais SMTP (facultatif) : sans lui, aucun e-mail ne part (alertes, invitations, formulaires des sites)."
+  say "  Brevo : smtp://<identifiant>:<clé SMTP>@smtp-relay.brevo.com:587 · Mailgun : smtp://<login>:<mot de passe>@smtp.mailgun.org:587"
+  printf 'URL du relais (Entrée pour passer, réglable plus tard dans le panneau) : '; stty -echo 2>/dev/null || true; read -r SMTP_URL || true; stty echo 2>/dev/null || true; echo
+  if [ -n "$SMTP_URL" ] && [ -z "$MAIL_FROM" ]; then printf 'Expéditeur [Navirack <no-reply@%s>] : ' "${DOMAIN:-localhost}"; read -r MAIL_FROM || true; fi
+  check_smtp
+fi
+[ -n "$SMTP_URL" ] && [ -z "$MAIL_FROM" ] && [ -n "$DOMAIN" ] && MAIL_FROM="Navirack <no-reply@$DOMAIN>"
+
 # ------------------------------------------------------------------ program files
 step "Fichiers du panneau, secrets et réseau"
 mkdir -p "$NAVIRACK_HOME" "$NAVIRACK_DATA/postgres" "$NAVIRACK_DATA/backups"
@@ -742,11 +764,23 @@ PUBLIC_URL=$PUBLIC_URL
 ORCHESTRATOR=$ENGINE
 COOLIFY_URL=$COOLIFY_URL
 COOLIFY_TOKEN=$COOLIFY_TOKEN
-SMTP_URL=
-MAIL_FROM=
+SMTP_URL=$SMTP_URL
+MAIL_FROM=$MAIL_FROM
 DNS_TARGET=$( [ -n "$DNS_IP" ] && echo "$DNS_IP" )
 MAIL_HOSTNAME=$MAIL_HOSTNAME
 EOF
+
+# A relay given to a reinstall or a new run replaces the one of navirack.env (the file holds its key: owner only).
+set_panel_env() { # set_panel_env KEY VALUE
+  { grep -v "^$1=" "$NAVIRACK_HOME/navirack.env" || true; printf '%s=%s\n' "$1" "$2"; } > "$NAVIRACK_HOME/navirack.env.new"
+  mv "$NAVIRACK_HOME/navirack.env.new" "$NAVIRACK_HOME/navirack.env"
+}
+if [ -n "$SMTP_URL" ]; then
+  grep -qxF "SMTP_URL=$SMTP_URL" "$NAVIRACK_HOME/navirack.env" || set_panel_env SMTP_URL "$SMTP_URL"
+  [ -z "$MAIL_FROM" ] || grep -qxF "MAIL_FROM=$MAIL_FROM" "$NAVIRACK_HOME/navirack.env" || set_panel_env MAIL_FROM "$MAIL_FROM"
+  chmod 600 "$NAVIRACK_HOME/navirack.env"
+  ok "Relais SMTP : $(printf '%s' "$SMTP_URL" | sed -E 's#^(smtps?://).*@#\1#')"
+fi
 
 # Link to Navirack Cloud: the install command of the customer's Navirack Cloud area passes these two variables.
 # The panel then reports its servers every minute (apps/api/src/services/cloud-link.ts).
@@ -976,6 +1010,12 @@ if [ "$WITH_MAIL" = 1 ]; then
   say "     Export, import, répondeur et filtres : créez dans Stalwart le compte navirack-master avec la permission"
   say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $NAVIRACK_DATA/secrets.env."
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
+fi
+if grep -q '^SMTP_URL=.' "$NAVIRACK_HOME/navirack.env"; then
+  say "  E-mails      : relais $(sed -n 's/^SMTP_URL=//p' "$NAVIRACK_HOME/navirack.env" | sed -E 's#^(smtps?://).*@#\1#') (panneau et sites ; e-mail de test : page Serveur > Envoi des e-mails)"
+elif [ "$EXISTING" = 0 ]; then
+  warn "  E-mails      : aucun relais SMTP pour l'instant, rien ne part. Réglez-le dans le panneau (page Serveur > Envoi des e-mails)"
+  warn "                 ou relancez avec --smtp-url smtp://identifiant:clé@smtp-relay.brevo.com:587."
 fi
 if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($NAVIRACK_PRO_HOST_DIR) — état de la licence : navirack licence status"; fi
 say "  Commandes    : navirack status | navirack update | navirack backup | navirack uninstall [--purge]"
