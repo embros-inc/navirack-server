@@ -831,4 +831,11 @@ export const fr: Record<string, string> = {
   "This link is no longer valid: it was already used or it expired. Ask for a new one.": "Ce lien n'est plus valable : il a déjà servi ou il a expiré. Demandez-en un nouveau.",
   "no active account with this address": "aucun compte actif avec cette adresse",
   "(ask the team for your access)": "(demandez vos accès à l'équipe)",
+  "An update is already running.": "Une mise à jour est déjà en cours.",
+  "There is no update to undo.": "Aucune mise à jour à annuler.",
+  "The server agent is too old for updates from the panel: run \"navirack update\" once on the server.": "L'agent serveur est trop ancien pour les mises à jour depuis le panneau : lancez une fois « navirack update » sur le serveur.",
+  "No Navirack installation found on this server (development or simulation).": "Aucune installation Navirack trouvée sur ce serveur (développement ou simulation).",
+  "Repository unreachable from the server: {detail}": "Dépôt injoignable depuis le serveur : {detail}",
+  "Unknown action.": "Action inconnue.",
+  "Invalid run.": "Exécution invalide.",
 };

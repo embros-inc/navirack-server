@@ -44,7 +44,7 @@ load_settings
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
+die()  { DIE_MSG=$*; printf '\033[31mErreur : %s\033[0m\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m✓\033[0m %s\n' "$*"; }
 
 # ---- progress: numbered steps with elapsed time; long commands write to a log and report every 30 s.
@@ -54,7 +54,24 @@ NAVIRACK_LOG=${NAVIRACK_LOG:-/var/log/navirack.log}
 { : >> "$NAVIRACK_LOG"; } 2>/dev/null || NAVIRACK_LOG=/tmp/navirack.log
 STEP_N=0; RUN_START=$(date +%s)
 fmt_dur() { if [ "$1" -ge 60 ]; then printf '%d min %02d s' $(($1 / 60)) $(($1 % 60)); else printf '%d s' "$1"; fi; }
-step() { STEP_N=$((STEP_N + 1)); printf '\n\033[1m[%d] %s\033[0m  (%s écoulées)\n' "$STEP_N" "$*" "$(fmt_dur $(( $(date +%s) - RUN_START )))"; printf '\n### %s [%d] %s\n' "$(date '+%F %T')" "$STEP_N" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true; }
+step() { STEP_N=$((STEP_N + 1)); printf '\n\033[1m[%d] %s\033[0m  (%s écoulées)\n' "$STEP_N" "$*" "$(fmt_dur $(( $(date +%s) - RUN_START )))"; [ -n "${NAVIRACK_PROGRESS:-}" ] || printf '\n### %s [%d] %s\n' "$(date '+%F %T')" "$STEP_N" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true; }
+
+# ---- machine-readable progress, for the panel's Updates page. navirack-agent runs "navirack update|rollback" with
+# NAVIRACK_PROGRESS set to a file of the run: one JSON object per line, appended as the run goes —
+#   plan (the steps to come, in order), step (one starts), version (from → to), done (result and message).
+# The agent reads it back for the page; when the variable is unset (command typed in a terminal) nothing is written.
+json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\n\r\t'; }
+progress() { [ -n "${NAVIRACK_PROGRESS:-}" ] || return 0; printf '{"at":%s,%s}\n' "$(date +%s)" "$1" >> "$NAVIRACK_PROGRESS" 2>/dev/null || true; }
+progress_plan() { # progress_plan "key|title" …: the steps this run will go through
+  pp=; for x in "$@"; do pp="$pp${pp:+,}{\"key\":\"${x%%|*}\",\"title\":\"$(json_esc "${x#*|}")\"}"; done
+  PROGRESS_OPEN=1; progress "\"event\":\"plan\",\"steps\":[$pp]"
+}
+stage() { step "$2"; progress "\"event\":\"step\",\"key\":\"$1\",\"title\":\"$(json_esc "$2")\""; }   # stage <key> <title>
+progress_done() { # progress_done <ok: true|false> <message>
+  PROGRESS_DONE=1; progress "\"event\":\"done\",\"ok\":$1,\"version\":\"$(json_esc "${NAVIRACK_VERSION:-}")\",\"message\":\"$(json_esc "$2")\""
+}
+# A run that stops on an error (die, or any failing command under set -e) still reports its end, with the message.
+trap '[ -z "${PROGRESS_OPEN:-}" ] || [ -n "${PROGRESS_DONE:-}" ] || progress_done false "${DIE_MSG:-arrêt inattendu (voir le journal)}"' EXIT
 long_run() { # long_run "what" command…: output to the log, a line every 30 s, the end of the log on failure
   lr_what=$1; shift; lr_start=$(date +%s); lr_next=30
   printf '%s $ %s\n' "$(date '+%T')" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true
@@ -554,9 +571,17 @@ cmd_update() {
   prev=$NAVIRACK_VERSION
   # A rollback after this update goes back to the current names: only the update that moved the layout keeps it.
   [ "$LAYOUT" = current ] && sed -i '/^NAVIRACK_PREVIOUS_LAYOUT=/d' "$NAVIRACK_HOME/stack.env" && NAVIRACK_PREVIOUS_LAYOUT=
+  # The steps announced to the panel (the run started again by the command just fetched announces nothing new).
+  if [ -z "${NAVIRACK_UPDATE_REEXEC:-}" ]; then
+    if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && [ "$target" = latest ]; then set -- "$target" "fetch|Récupération des sources" "build|Construction de la nouvelle image"; else set -- "$target" "pull|Téléchargement de la nouvelle image"; fi
+    shift; progress_plan "$@" "wait|Attente des opérations en cours" "backup|Sauvegarde de la base du panneau" "install|Installation des fichiers de la nouvelle version" \
+      "restart|Redémarrage du panneau" "verify|Vérification que le panneau répond" "agent|Mise à jour de l'agent serveur"
+    set -- "$target"
+  else PROGRESS_OPEN=1
+  fi
   if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && [ "$target" = latest ]; then
     # Installed from a clone of the repository: pull, rebuild the image (nothing running changes until it is built).
-    step "Récupération des sources ($NAVIRACK_SOURCE_DIR)"
+    stage fetch "Récupération des sources ($NAVIRACK_SOURCE_DIR, branche $(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null))"
     git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only </dev/null || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
     # The update is run by the "navirack" command of the sources just fetched, which knows how to move this server.
     if [ -z "${NAVIRACK_UPDATE_REEXEC:-}" ] && [ -f "$NAVIRACK_SOURCE_DIR/deploy/navirack" ] && ! cmp -s "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"; then
@@ -564,17 +589,19 @@ cmd_update() {
       NAVIRACK_UPDATE_REEXEC=1 exec "$NAVIRACK_BIN" update "$@"
     fi
     target="src-$(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --short HEAD)"
-    [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; return 0; }
-    step "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
+    [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; }
+    stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
     long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
   say "Mise à jour $prev → $target"
-  step "Attente des opérations en cours (déploiements, sauvegardes)"
+  progress "\"event\":\"version\",\"from\":\"$(json_esc "$prev")\",\"to\":\"$(json_esc "$target")\""
+  stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
   wait_idle
   migrate_names
-  step "Sauvegarde de la base avant mise à jour"
+  stage backup "Sauvegarde de la base avant mise à jour"
   pre_update_backup "$prev"
   save_programs
+  stage install "Installation des fichiers de la nouvelle version"
   moved=0
   if [ "$LAYOUT" = legacy ]; then
     [ -n "${NAVIRACK_SOURCE_DIR:-}" ] || die "cette installation antérieure au nom Navirack se met à jour depuis ses sources (commande d'installation) : rien n'a changé."
@@ -592,24 +619,31 @@ cmd_update() {
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env NAVIRACK_VERSION "$target"; NAVIRACK_VERSION=$target
-  step "Redémarrage du panneau en $target"
-  [ -n "${NAVIRACK_SOURCE_DIR:-}" ] || long_run "Téléchargement de l'image" dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
+  if [ -z "${NAVIRACK_SOURCE_DIR:-}" ]; then
+    stage pull "Téléchargement de l'image $NAVIRACK_IMAGE:$target"
+    long_run "Téléchargement de l'image" dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
+  fi
+  stage restart "Redémarrage du panneau en $target"
   long_run "Démarrage des conteneurs" dc up -d || true
   # Until the agent has moved them, the sites on the former network keep reaching MariaDB there.
   if docker network inspect gsm-edge >/dev/null 2>&1; then docker network connect --alias mariadb gsm-edge navirack-mariadb >/dev/null 2>&1 || true; fi
-  say "    Vérification que le panneau répond (jusqu'à 2 min)…"
+  stage verify "Vérification que le panneau répond (jusqu'à 2 min)"
   if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then
+    say "    Le panneau répond : $(health)"
+    stage agent "Mise à jour de l'agent serveur"
     refresh_agent
     [ "$moved" = 1 ] && layout_finish
     rebuild_legacy_tools
     ok "Mise à jour terminée ($(health))."
     say "En cas de problème dans les jours qui viennent : navirack rollback (retour à $prev)."
+    progress_done true "Mise à jour terminée : $prev → $target."
     return 0
   fi
   warn "La nouvelle version ne démarre pas : retour à $prev et restauration de la sauvegarde."
+  stage revert "Retour automatique à $prev et restauration de la sauvegarde"
   revert_to "$prev" "$LAST_BACKUP" || die "retour à $prev impossible, voir : navirack logs"
   set_env NAVIRACK_PREVIOUS_VERSION ""
-  die "mise à jour annulée, $prev rétablie."
+  die "mise à jour annulée : la version $target ne démarrait pas, $prev est rétablie avec ses données."
 }
 
 # Goes back to the version before the last update, with the panel data as it was just before that update.
@@ -630,13 +664,23 @@ cmd_rollback() {
   warn "Retour de $NAVIRACK_VERSION à $prev, avec les données du panneau d'avant la mise à jour ($(basename "$b"))."
   warn "Ce qui a été changé DANS LE PANNEAU depuis la mise à jour sera perdu (les sites eux-mêmes ne sont pas touchés)."
   confirm "Continuer ?" || { say "Annulé."; exit 1; }
+  progress_plan "backup|Sauvegarde des données actuelles du panneau" "wait|Attente des opérations en cours" \
+    "revert|Retour à la version $prev et restauration des données" "verify|Vérification que le panneau répond" "agent|Mise à jour de l'agent serveur"
+  progress "\"event\":\"version\",\"from\":\"$(json_esc "$NAVIRACK_VERSION")\",\"to\":\"$(json_esc "$prev")\""
+  stage backup "Sauvegarde des données actuelles du panneau"
   cmd_backup   # today's data, in case some of it is needed afterwards
   current=$LAST_BACKUP
+  stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
   wait_idle
+  stage revert "Retour à $prev et restauration des données d'avant la mise à jour"
   revert_to "$prev" "$b" || die "le panneau ne redémarre pas en $prev, voir : navirack logs"
+  stage verify "Vérification que le panneau répond"
+  say "    Le panneau répond : $(health)"
   set_env NAVIRACK_PREVIOUS_VERSION ""
+  stage agent "Mise à jour de l'agent serveur"
   refresh_agent
   ok "Retour à $prev terminé. Données d'avant le retour : $current"
+  progress_done true "Retour à $prev terminé. Données d'avant le retour : $current"
 }
 
 # Platform-wide backup: local export of the panel database, then panel database + every site to the backup

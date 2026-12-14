@@ -112,8 +112,9 @@ check "installation déjà présente : seconde installation refusée" "! sh $ROO
 
 step "5. Mise à jour vers une version défaillante : retour automatique"
 export FAKE_APP_9_9_9=$T/broken-app; mkdir -p $T/broken-app/apps/api/dist; echo 'process.exit(1)' > $T/broken-app/apps/api/dist/server.js
-navirack update 9.9.9 > $T/update.out 2>&1; rc=$?
+NAVIRACK_PROGRESS=$T/progress-fail.jsonl navirack update 9.9.9 > $T/update.out 2>&1; rc=$?
 check "mise à jour refusée (échec signalé)" "[ $rc != 0 ] && grep -q 'retour à 0.2.0' $T/update.out"
+check "progression pour le panneau : plan, étapes, retour automatique, fin en échec avec le message" "head -n 1 $T/progress-fail.jsonl | grep -q '\"event\":\"plan\".*\"key\":\"backup\"' && grep -q '\"key\":\"revert\"' $T/progress-fail.jsonl && tail -n 1 $T/progress-fail.jsonl | grep -q '\"event\":\"done\",\"ok\":false.*la version 9.9.9 ne démarrait pas'"
 check "version 0.2.0 rétablie et en ligne, données intactes" "curl -fs $B/healthz | grep -q '0.2.0' && login ops@exemple.ci $PW && api $B/api/clients | grep -q 'Imprimerie Koné'"
 
 check "sauvegarde d'avant mise à jour gardée à part, programmes remis, aucun retour en attente" "ls $NAVIRACK_DATA/backups/pre-update/navirack-0.2.0-*.sql.gz >/dev/null 2>&1 && grep -q '^NAVIRACK_VERSION=0.2.0' $NAVIRACK_HOME/stack.env && grep -q '^NAVIRACK_PREVIOUS_VERSION=$' $NAVIRACK_HOME/stack.env && cmp -s $NAVIRACK_DATA/backups/pre-update/programs/stack.yml $NAVIRACK_HOME/stack.yml"
@@ -121,7 +122,8 @@ check "sauvegarde d'avant mise à jour gardée à part, programmes remis, aucun 
 step "5b. Mise à jour réussie pendant une opération, puis retour arrière (navirack rollback)"
 export FAKE_APP_0_2_1=$FAKE_APP_0_2_0
 psql -q -h localhost -p 5440 -U navirack -d navirack -c "insert into operations (kind, status, started_at) values ('platform-backup', 'running', now())" >/dev/null
-NAVIRACK_UPDATE_WAIT=0 navirack update 0.2.1 > $T/update2.out 2>&1; rc=$?
+NAVIRACK_UPDATE_WAIT=0 NAVIRACK_PROGRESS=$T/progress-ok.jsonl navirack update 0.2.1 > $T/update2.out 2>&1; rc=$?
+check "progression pour le panneau : versions, étape agent, fin réussie" "grep -q '\"event\":\"version\",\"from\":\"0.2.0\",\"to\":\"0.2.1\"' $T/progress-ok.jsonl && grep -q '\"key\":\"agent\"' $T/progress-ok.jsonl && tail -n 1 $T/progress-ok.jsonl | grep -q '\"ok\":true'"
 check "opération en cours signalée avant l'arrêt du panneau" "grep -q 'opération(s) en cours' $T/update2.out"
 check "mise à jour 0.2.0 → 0.2.1 réussie, retour possible annoncé" "[ $rc = 0 ] && curl -fs $B/healthz | grep -q '\"version\":\"0.2.1\"' && grep -q '^NAVIRACK_PREVIOUS_VERSION=0.2.0' $NAVIRACK_HOME/stack.env && grep -q 'navirack rollback' $T/update2.out"
 sleep 2
