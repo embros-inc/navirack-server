@@ -49,7 +49,7 @@ PRO_SRC= LICENCE_FILE=
 # The module's folder of an installation made before the rename (/opt/gsm-pro) moves to /opt/navirack-pro.
 NAVIRACK_PRO_HOST_DIR=${NAVIRACK_PRO_HOST_DIR:-/opt/navirack-pro}
 if [ "$NAVIRACK_PRO_HOST_DIR" = /opt/navirack-pro ] && [ -f /opt/gsm-pro/package.json ] && [ ! -e /opt/navirack-pro ]; then mv /opt/gsm-pro /opt/navirack-pro 2>/dev/null || NAVIRACK_PRO_HOST_DIR=/opt/gsm-pro; fi
-EDGE_NET=gsm-edge                                  # network shared by the proxy and the sites (never the panel's own "navirack" network)
+EDGE_NET=navirack-edge                                  # network shared by the proxy and the sites (never the panel's own "navirack" network)
 PROXY_IMAGE=${NAVIRACK_PROXY_IMAGE:-traefik:v3}        # [P-1] pin a tested v3 minor on a real server
 
 say()  { printf '%s\n' "$*"; }
@@ -201,12 +201,15 @@ port_busy() {
 
 # ------------------------------------------------------------------ native engine: sites network, Navirack proxy, builder
 # Proxy choice, per server (recorded in install.json and agent.env):
-#   gsm     : 80/443 free → Navirack's own Traefik (gsm-proxy, Let's Encrypt HTTP-01) routes the gsm.managed=true containers;
-#   coolify : Coolify's proxy already owns 80/443 → gsm-proxy is not started, the sites also join the "coolify"
+#   navirack: 80/443 free → Navirack's own Traefik (navirack-proxy, Let's Encrypt HTTP-01) routes the navirack.managed=true containers;
+#   coolify : Coolify's proxy already owns 80/443 → navirack-proxy is not started, the sites also join the "coolify"
 #             network and Coolify's Traefik routes them by their labels (interconnection, nothing changed in Coolify);
 #   none    : --no-proxy, or 80/443 held by another program → the sites run but are not published by Navirack.
 coolify_proxy_running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify-proxy; }
-own_proxy_exists() { docker ps -a --filter label=gsm.role=proxy --format '{{.Names}}' 2>/dev/null | grep -qx gsm-proxy; }
+own_proxy_exists() { docker ps -a --filter label=navirack.role=proxy --format '{{.Names}}' 2>/dev/null | grep -qx navirack-proxy; }
+# The proxy of a server set up before the rename to Navirack: the agent moves it (and its sites) to the current names
+# without requesting the certificates again, so its files are left as they are here.
+legacy_proxy_exists() { [ "$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy 2>/dev/null)" = proxy ]; }
 decide_proxy() {
   PROXY_MODE=navirack
   if [ "$WITH_PROXY" = 0 ]; then PROXY_MODE=none; return 0; fi
@@ -222,12 +225,12 @@ decide_proxy() {
   return 0
 }
 ensure_edge_network() {
-  docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label gsm.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
+  docker network inspect "$EDGE_NET" >/dev/null 2>&1 || docker network create --label navirack.managed=true "$EDGE_NET" >/dev/null || die "création du réseau Docker $EDGE_NET impossible"
 }
 # Panel certificate through Cloudflare (--cloudflare-token): Let's Encrypt DNS-01, so the panel's name can stay
 # behind Cloudflare's orange proxy with SSL "Full (strict)" (HTTP-01 does not get through that proxy). The token
-# (Zone > DNS > Edit, Zone > Zone > Read) is kept in $NAVIRACK_DATA/proxy/cloudflare.env (600), read by gsm-proxy only;
-# a reinstall over the same data keeps using it. The sites keep their own resolver (gsmle, or Origin CA from the panel).
+# (Zone > DNS > Edit, Zone > Zone > Read) is kept in $NAVIRACK_DATA/proxy/cloudflare.env (600), read by navirack-proxy only;
+# a reinstall over the same data keeps using it. The sites keep their own resolver (navirackle, or Origin CA from the panel).
 CF_ENV=$NAVIRACK_DATA/proxy/cloudflare.env
 save_cloudflare_token() {
   [ -n "$CF_TOKEN" ] || return 0
@@ -243,9 +246,9 @@ save_cloudflare_token() {
 }
 cloudflare_resolver() {
   [ -f "$CF_ENV" ] || return 0
-  printf '  gsmcf:\n    acme:\n      email: "%s"\n      storage: /acme/acme-cloudflare.json\n      dnsChallenge:\n        provider: cloudflare\n        resolvers:\n          - "1.1.1.1:53"\n          - "1.0.0.1:53"\n' "$ACME_EMAIL"
+  printf '  navirackcf:\n    acme:\n      email: "%s"\n      storage: /acme/acme-cloudflare.json\n      dnsChallenge:\n        provider: cloudflare\n        resolvers:\n          - "1.1.1.1:53"\n          - "1.0.0.1:53"\n' "$ACME_EMAIL"
 }
-panel_resolver() { if [ -f "$PANEL_CERT_YML" ]; then echo manual; elif [ -f "$CF_ENV" ]; then echo gsmcf; else echo gsmle; fi; }
+panel_resolver() { if [ -f "$PANEL_CERT_YML" ]; then echo manual; elif [ -f "$CF_ENV" ]; then echo navirackcf; else echo navirackle; fi; }
 # TLS of the panel's route: its own certificate when one was given (served from Traefik's store), else a resolver.
 panel_tls() { if [ "$(panel_resolver)" = manual ]; then printf '      tls: {}'; else printf '      tls:\n        certResolver: %s' "$(panel_resolver)"; fi; }
 
@@ -285,15 +288,15 @@ save_panel_cert() {
   chmod 600 "$PANEL_CERT_YML.tmp"; mv "$PANEL_CERT_YML.tmp" "$PANEL_CERT_YML"; umask 022
 }
 
-# Static configuration of gsm-proxy: docker provider limited to gsm.managed=true containers on the sites' network,
-# file provider for the shared middlewares (gsm-waf@file, written by "navirack waf-setup") and the panel's route.
+# Static configuration of navirack-proxy: docker provider limited to navirack.managed=true containers on the sites' network,
+# file provider for the shared middlewares (navirack-waf@file, written by "navirack waf-setup") and the panel's route.
 write_proxy_config() {
   mkdir -p "$NAVIRACK_DATA/proxy/dynamic" "$NAVIRACK_DATA/proxy/acme" "$NAVIRACK_DATA/proxy/plugins"
   chmod 700 "$NAVIRACK_DATA/proxy/acme"
   [ -f "$NAVIRACK_DATA/proxy/plugins.yml" ] || : > "$NAVIRACK_DATA/proxy/plugins.yml"
   case "$ACME_EMAIL" in *[!A-Za-z0-9._%+@-]*) die "--acme-email invalide : $ACME_EMAIL" ;; esac
   cat > "$NAVIRACK_DATA/proxy/traefik.yml" <<EOT
-# Managed by Navirack (install.sh, navirack proxy). Static configuration of gsm-proxy. [P-1] checked against Traefik v3 documentation only.
+# Managed by Navirack (install.sh, navirack proxy). Static configuration of navirack-proxy. [P-1] checked against Traefik v3 documentation only.
 entryPoints:
   web:
     address: ":80"
@@ -303,12 +306,12 @@ providers:
   docker:
     exposedByDefault: false
     network: $EDGE_NET
-    constraints: "Label(\`gsm.managed\`,\`true\`)"
+    constraints: "Label(\`navirack.managed\`,\`true\`)"
   file:
     directory: /etc/traefik/dynamic
     watch: true
 certificatesResolvers:
-  gsmle:
+  navirackle:
     acme:
       email: "$ACME_EMAIL"
       storage: /acme/acme.json
@@ -324,7 +327,7 @@ accessLog: {}
 $(cat "$NAVIRACK_DATA/proxy/plugins.yml")
 EOT
 }
-# The panel's own address through gsm-proxy (when --domain is given and Navirack's proxy serves this server).
+# The panel's own address through navirack-proxy (when --domain is given and Navirack's proxy serves this server).
 write_panel_route() {
   [ -n "$1" ] || { rm -f "$NAVIRACK_DATA/proxy/dynamic/navirack-panel.yml"; return 0; }
   mkdir -p "$NAVIRACK_DATA/proxy/dynamic"   # first install: written before start_proxy creates the proxy folders
@@ -354,7 +357,7 @@ $(panel_tls)
           - url: "http://panel:3001"
 EOT
 }
-# The webmail's address through gsm-proxy (reached on the "navirack" network, like the panel).
+# The webmail's address through navirack-proxy (reached on the "navirack" network, like the panel).
 write_webmail_route() {
   if [ "$WITH_WEBMAIL" != 1 ] || [ -z "$MAIL_HOSTNAME" ]; then rm -f "$NAVIRACK_DATA/proxy/dynamic/navirack-webmail.yml"; return 0; fi
   mkdir -p "$NAVIRACK_DATA/proxy/dynamic"
@@ -367,7 +370,7 @@ http:
       entryPoints: [websecure]
       service: navirack-webmail
       tls:
-        certResolver: gsmle
+        certResolver: navirackle
     navirack-webmail-http:
       rule: "Host(\`webmail.$MAIL_HOSTNAME\`)"
       entryPoints: [web]
@@ -385,20 +388,20 @@ http:
           - url: "http://webmail:8888"
 EOT
 }
-# gsm-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
+# navirack-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
 # The exact start command is kept in $NAVIRACK_DATA/proxy/run.sh, reused by "navirack proxy start|restart" and "navirack waf-setup".
 start_proxy() {
   write_proxy_config
   cat > "$NAVIRACK_DATA/proxy/run.sh" <<EOR
 #!/bin/sh
-# Managed by Navirack (install.sh): (re)starts Navirack's reverse proxy. Only a gsm-proxy created by Navirack is ever replaced.
+# Managed by Navirack (install.sh): (re)starts Navirack's reverse proxy. Only a navirack-proxy created by Navirack is ever replaced.
 set -eu
-if docker inspect gsm-proxy >/dev/null 2>&1; then
-  [ "\$(docker inspect -f '{{index .Config.Labels "gsm.role"}}' gsm-proxy)" = proxy ] || { echo "gsm-proxy existe sans avoir été créé par Navirack : non touché" >&2; exit 1; }
-  docker rm -f gsm-proxy >/dev/null
+if docker inspect navirack-proxy >/dev/null 2>&1; then
+  [ "\$(docker inspect -f '{{index .Config.Labels "navirack.role"}}' navirack-proxy)" = proxy ] || { echo "navirack-proxy existe sans avoir été créé par Navirack : non touché" >&2; exit 1; }
+  docker rm -f navirack-proxy >/dev/null
 fi
-docker run -d --name gsm-proxy --restart unless-stopped \\
-  --label gsm.managed=true --label gsm.role=proxy --label managed-by=gsm \\
+docker run -d --name navirack-proxy --restart unless-stopped \\
+  --label navirack.managed=true --label navirack.role=proxy --label managed-by=navirack \\
   --network "$EDGE_NET" -p 80:80 -p 443:443 \\
   --memory 160m --memory-swap 160m --cpus 1 --pids-limit 256 \\
   --read-only --tmpfs /tmp:size=16m --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \\
@@ -410,11 +413,11 @@ docker run -d --name gsm-proxy --restart unless-stopped \\
   $( [ -f "$CF_ENV" ] && printf -- '--env-file %s' "$CF_ENV" ) \\
   "$PROXY_IMAGE" >/dev/null
 # The panel's route needs the panel's network (main server only).
-if docker network inspect navirack >/dev/null 2>&1; then docker network connect navirack gsm-proxy >/dev/null 2>&1 || true; fi
+if docker network inspect navirack >/dev/null 2>&1; then docker network connect navirack navirack-proxy >/dev/null 2>&1 || true; fi
 EOR
   chmod 700 "$NAVIRACK_DATA/proxy/run.sh"
-  sh "$NAVIRACK_DATA/proxy/run.sh" || die "démarrage du proxy Navirack (gsm-proxy) impossible"
-  ok "Proxy Navirack démarré (gsm-proxy, ports 80/443, certificats Let's Encrypt)."
+  sh "$NAVIRACK_DATA/proxy/run.sh" || die "démarrage du proxy Navirack (navirack-proxy) impossible"
+  ok "Proxy Navirack démarré (navirack-proxy, ports 80/443, certificats Let's Encrypt)."
 }
 # Low-priority builder for the sites' images (rule: a build never slows the hosted sites). [P-1] driver options
 # checked against the buildx documentation only; the builder runs BuildKit in its own container.
@@ -437,8 +440,13 @@ engine_env() {
 }
 setup_native_engine() {
   ensure_edge_network
-  decide_proxy
-  [ "$PROXY_MODE" = navirack ] && start_proxy
+  if legacy_proxy_exists; then
+    PROXY_MODE=navirack
+    ok "Proxy Navirack en place : l'agent le passe sous son nouveau nom (navirack-proxy), puis chaque site, sans perte ni nouveau certificat."
+  else
+    decide_proxy
+    [ "$PROXY_MODE" = navirack ] && start_proxy
+  fi
   setup_builder
   return 0
 }
@@ -524,7 +532,7 @@ EOU
   fi
   printf '{ "role": "secondary", "panel": "%s", "joined_at": "%s", "mariadb": %s, "proxy": "%s" }\n' "$JOIN_URL" "$(date -u +%FT%TZ)" "$([ "$WITH_MARIADB" = 1 ] && echo true || echo false)" "$PROXY_MODE" > "$NAVIRACK_DATA/install.json"
   say ""
-  ok "Serveur secondaire prêt (proxy : $PROXY_MODE). Pour le retirer : systemctl disable --now $AGENT_UNIT; docker rm -f navirack-mariadb gsm-proxy (les données restent dans $NAVIRACK_DATA)."
+  ok "Serveur secondaire prêt (proxy : $PROXY_MODE). Pour le retirer : systemctl disable --now $AGENT_UNIT; docker rm -f navirack-mariadb navirack-proxy (les données restent dans $NAVIRACK_DATA)."
   exit 0
 fi
 

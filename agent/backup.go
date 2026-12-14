@@ -158,6 +158,7 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 	if err != nil {
 		return snapshotResult{}, err
 	}
+	a.retagLegacySnapshots(tg)
 	return parseSummary(out)
 }
 

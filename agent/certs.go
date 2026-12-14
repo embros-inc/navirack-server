@@ -148,7 +148,7 @@ func (a *Agent) engineCert(slug string, certs []certInput) ([]siteCert, error) {
 			return nil, err
 		}
 		var b strings.Builder
-		b.WriteString("# Managed by the Navirack agent: own certificates of gsm-" + slug + ".\n")
+		b.WriteString("# Managed by the Navirack agent: own certificates of " + containerName(slug) + ".\n")
 		yamlNode{"tls": yamlNode{"certificates": pairs}}.render(&b, "")
 		tmp := filepath.Join(c.RoutesDir, ".cert-"+slug+".yml.tmp")
 		if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {

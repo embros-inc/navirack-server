@@ -13,6 +13,8 @@ const cache = new WeakMap<Buffer, { priv: KeyObject; pub: string }>();
 function keys(appKey: Buffer) {
   let k = cache.get(appKey);
   if (!k) {
+    // 'gsm-agent-calls-v1': fixed derivation label from before the rename to Navirack. Changing it would change the
+    // panel's key, which every secondary server has pinned (they would refuse the panel's calls until joined again).
     const seed = Buffer.from(hkdfSync('sha256', appKey, Buffer.alloc(0), 'gsm-agent-calls-v1', 32));
     const priv = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519, seed]), format: 'der', type: 'pkcs8' });
     const pub = (createPublicKey(priv).export({ format: 'der', type: 'spki' }) as Buffer).subarray(-32).toString('base64url');
