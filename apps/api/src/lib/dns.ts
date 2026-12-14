@@ -216,11 +216,11 @@ export class FakeDns implements DnsProvider {
   purged: string[] = [];
   private seq = 0;
   constructor(readonly kind: 'cloudflare' | 'local' = 'cloudflare', zones: string[] = [], private valid = true) {
-    for (const n of zones) this.zones.set(`z-${n}`, { zone: { ref: `z-${n}`, name: n, status: 'active', nameServers: kind === 'cloudflare' ? ['ada.ns.cloudflare.com', 'bob.ns.cloudflare.com'] : ['ns1.gsm.test', 'ns2.gsm.test'] }, records: [], settings: { ssl: 'full', always_use_https: 'off', min_tls_version: '1.0', security_level: 'medium', browser_check: 'on', automatic_https_rewrites: 'off' } });
+    for (const n of zones) this.zones.set(`z-${n}`, { zone: { ref: `z-${n}`, name: n, status: 'active', nameServers: kind === 'cloudflare' ? ['ada.ns.cloudflare.com', 'bob.ns.cloudflare.com'] : ['ns1.navirack.test', 'ns2.navirack.test'] }, records: [], settings: { ssl: 'full', always_use_https: 'off', min_tls_version: '1.0', security_level: 'medium', browser_check: 'on', automatic_https_rewrites: 'off' } });
   }
   async verify() { return this.valid ? { ok: true, detail: 'jeton active (simulation)' } : { ok: false, detail: 'Cloudflare : Invalid API Token' }; }
   async listZones() { return [...this.zones.values()].map((z) => z.zone); }
-  async createZone(name: string) { const z = { ref: `z-${name}`, name, status: 'active', nameServers: ['ns1.gsm.test', 'ns2.gsm.test'] }; this.zones.set(z.ref, { zone: z, records: [], settings: {} }); return z; }
+  async createZone(name: string) { const z = { ref: `z-${name}`, name, status: 'active', nameServers: ['ns1.navirack.test', 'ns2.navirack.test'] }; this.zones.set(z.ref, { zone: z, records: [], settings: {} }); return z; }
   async deleteZone(ref: string) { this.zones.delete(ref); }
   private z(zone: DnsZone) { const x = this.zones.get(zone.ref); if (!x) throw new Error('zone inconnue'); return x; }
   async listRecords(zone: DnsZone) { return [...this.z(zone).records]; }

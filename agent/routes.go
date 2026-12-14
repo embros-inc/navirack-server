@@ -1,6 +1,6 @@
 package main
 
-// Live routes: with GSM's own proxy, the routers and the web-rule middlewares of a site live in a file of the
+// Live routes: with Navirack's own proxy, the routers and the web-rule middlewares of a site live in a file of the
 // proxy's watched directory (Traefik file provider), not in the container's labels. Adding or removing a domain
 // or a subdomain, or changing a web rule, rewrites that file only: Traefik reloads it within a second, the
 // container keeps running and no image is rebuilt (SaaS sites add customer domains all day long).
@@ -36,7 +36,7 @@ const sensitivePaths = `(?i)(` +
 	`/\.(env|git|svn|hg|bzr|htaccess|htpasswd|user\.ini|ds_store|idea|vscode|npmrc|yarnrc|composer|docker|aws|ssh)([./_-][^/]*)?(/.*)?$` +
 	`|\.(log|sql|bak|old|orig|save|swp|swo|sqlite|sqlite3|db|pem|key|p12|pfx|kdbx)$` +
 	`|\.sql\.(gz|bz2|xz|zip)$|~$` +
-	`|/(error_log|php_errors?\.log|composer\.(json|lock)|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|docker-compose\.ya?ml|compose\.ya?ml|dockerfile(\.gsm)?|web\.config|wp-config\.php\.[^/]+)$` +
+	`|/(error_log|php_errors?\.log|composer\.(json|lock)|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|docker-compose\.ya?ml|compose\.ya?ml|dockerfile(\.navirack)?|web\.config|wp-config\.php\.[^/]+)$` +
 	`)`
 
 // denyAllRange: no client address is in it, so the IP allow list answers 403 to everyone.
@@ -51,9 +51,9 @@ func sensitiveRule(hostRule string) string {
 
 var wildcardRe = regexp.MustCompile(`^\*\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
-// fileRoutes: the sites' routes are written to the proxy's watched directory (GSM's own proxy, directory present).
+// fileRoutes: the sites' routes are written to the proxy's watched directory (Navirack's own proxy, directory present).
 func (c EngineConfig) fileRoutes() bool {
-	if c.ProxyMode != "gsm" || c.RoutesDir == "" {
+	if c.ProxyMode != "navirack" || c.RoutesDir == "" {
 		return false
 	}
 	st, err := os.Stat(c.RoutesDir)
@@ -229,7 +229,7 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 		root.set(append([]string{"http", "middlewares", name}, strings.Split(rest, ".")...), v)
 	}
 	var b strings.Builder
-	b.WriteString("# Managed by the GSM agent: routes of " + svc + ". Rewritten when its domains or web rules change.\n")
+	b.WriteString("# Managed by the Navirack agent: routes of " + svc + ". Rewritten when its domains or web rules change.\n")
 	root.render(&b, "")
 	return []byte(b.String())
 }

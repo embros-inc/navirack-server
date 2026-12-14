@@ -209,7 +209,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 func (j *joiner) loop(stop <-chan struct{}) {
 	var wg sync.WaitGroup
 	backoff := time.Second
-	log.Printf("gsm-agent %s joined to %s", version, j.panel)
+	log.Printf("navirack-agent %s joined to %s", version, j.panel)
 	for {
 		select {
 		case <-stop:

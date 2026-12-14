@@ -8,7 +8,7 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 const shot = (n) => page.screenshot({ path: `/home/claude/e2e/${n}.png`, fullPage: false });
 
 await page.goto(B + '/');
-await page.fill('#email', 'admin@gsm.local'); await page.fill('#pw', 'admin-password-123');
+await page.fill('#email', 'admin@navirack.local'); await page.fill('#pw', 'admin-password-123');
 await page.click('button:has-text("Se connecter")');
 await page.waitForSelector('text=Bonjour');
 await shot('01-dashboard');

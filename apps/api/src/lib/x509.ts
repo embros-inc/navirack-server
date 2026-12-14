@@ -81,7 +81,7 @@ export function spkiFromCsr(csrPem: string): Buffer {
 }
 
 /** Certificate for the key of subject (a key, or a public key in DER), signed by signer (simulated Origin CA). */
-export function issue(signer: KeyObject, subject: KeyObject | Buffer, hosts: string[], days: number, issuer = 'GSM simulated Origin CA', now = new Date()): string {
+export function issue(signer: KeyObject, subject: KeyObject | Buffer, hosts: string[], days: number, issuer = 'Navirack simulated Origin CA', now = new Date()): string {
   const serial = createHash('sha256').update(`${hosts.join(',')}${now.getTime()}${Math.random()}`).digest().subarray(0, 16);
   serial[0] &= 0x7f;
   const tbs = seq(ctx(0, int(2)), int(serial), ECDSA_SHA256, name(issuer),

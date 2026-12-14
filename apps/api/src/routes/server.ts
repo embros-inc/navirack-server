@@ -23,7 +23,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const dbMs = Date.now() - startedAt0;
     let disk: { total_gb: number; free_gb: number } | null = null;
     try {
-      const s = await statfs(process.env.GSM_DATA_PATH ?? '/');
+      const s = await statfs(process.env.NAVIRACK_DATA_PATH ?? '/');
       disk = { total_gb: Math.round((s.blocks * s.bsize) / 1e9), free_gb: Math.round((s.bavail * s.bsize) / 1e9) };
     } catch { /* not available on this platform */ }
     const one = async (sql: string) => (await db.query(sql)).rows[0];
@@ -38,7 +38,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const [orch, mail] = await Promise.all([ctx.orch.ping().catch((e) => ({ ok: false, detail: (e as Error).message })), ctx.mailServer.ping().catch((e) => ({ ok: false, detail: (e as Error).message }))]);
     const system = await ctx.agent.systemStatus().catch(() => null);
     const agentState = ctx.agent instanceof HostAgent
-      ? await ctx.agent.health().then((h) => ({ ok: true, detail: `gsm-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
+      ? await ctx.agent.health().then((h) => ({ ok: true, detail: `navirack-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
       : { ok: true, detail: t('simulation (agent not installed)') };
     const mem = process.memoryUsage();
     return {
@@ -114,6 +114,6 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     requireStaff(me(req));
     const rows = (await db.query(`SELECT day::text AS day, name, original_bytes, compressed_bytes, sha256, deleted_at FROM log_archives ORDER BY day DESC, name LIMIT 400`)).rows;
     const totals = (await db.query(`SELECT COALESCE(sum(original_bytes),0)::bigint AS original, COALESCE(sum(compressed_bytes),0)::bigint AS compressed FROM log_archives WHERE deleted_at IS NULL`)).rows[0];
-    return { location: `${process.env.GSM_DATA || '/var/lib/gsm'}/archives/AAAA/MM/<nom>-AAAA-MM-JJ.log.zst`, compression: 'zstd -19', retention_days: Number(process.env.LOG_ARCHIVE_DAYS ?? 365), totals, archives: rows };
+    return { location: `${process.env.NAVIRACK_DATA || '/var/lib/navirack'}/archives/AAAA/MM/<nom>-AAAA-MM-JJ.log.zst`, compression: 'zstd -19', retention_days: Number(process.env.LOG_ARCHIVE_DAYS ?? 365), totals, archives: rows };
   });
 }

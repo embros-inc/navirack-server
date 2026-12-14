@@ -1,3 +1,4 @@
+import './lib/legacy-env.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import fstatic from '@fastify/static';
@@ -141,13 +142,13 @@ export async function buildApp(opts: BuildOptions = {}) {
     probe: opts.probe,
     httpChecker: opts.httpChecker,
     originProbe: opts.originProbe,
-    acme: opts.acme ?? (process.env.GSM_DNS_DEMO === '1' ? demoAcme() : undefined),
+    acme: opts.acme ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
-    // GSM_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
-    dns: opts.dns ?? (process.env.GSM_DNS_DEMO === '1' ? demoDns() : {
+    // NAVIRACK_DNS_DEMO=1 (development, browser tests): simulated Cloudflare account and local DNS.
+    dns: opts.dns ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoDns() : {
       cloudflare: (token: string) => new CloudflareDns(token),
       local: process.env.PDNS_URL && process.env.PDNS_API_KEY
-        ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.GSM_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
+        ? new PowerDns(process.env.PDNS_URL, process.env.PDNS_API_KEY, (process.env.NAVIRACK_NAMESERVERS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) : null,
       target: process.env.DNS_TARGET ?? null,
     }),
   };
@@ -261,7 +262,7 @@ if (isMain) {
   await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
   // On stop (update, restart), let the operation in progress finish within the stop grace period (stack.yml);
   // whatever is still cut short is closed as interrupted at the next start (recoverInterrupted).
-  const drainMs = Number(process.env.GSM_STOP_DRAIN_MS ?? 50_000);
+  const drainMs = Number(process.env.NAVIRACK_STOP_DRAIN_MS ?? 50_000);
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return; stopping = true;

@@ -2,6 +2,7 @@
  * Creates the first super-administrator and default plans.
  * Usage: ADMIN_EMAIL=… ADMIN_PASSWORD=… npm run seed -w apps/api
  */
+import './lib/legacy-env.js';
 import { migrate, openDb, type Queryable } from './db/index.js';
 import { loadConfig } from './lib/core.js';
 import { assertStrongPassword, hashPassword } from './services/auth.js';

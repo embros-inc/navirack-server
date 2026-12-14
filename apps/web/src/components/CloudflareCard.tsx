@@ -79,7 +79,7 @@ export function CloudflareCard({ envId }: { envId: number }) {
       <p className="mb-3 text-sm text-stone-600">{t('In Full (strict) mode, Cloudflare also encrypts the link to the server and checks its certificate. The panel installs that certificate on the site\'s server without restarting it: a Cloudflare origin certificate (15 years, trusted by Cloudflare only) or a Let\'s Encrypt certificate (trusted everywhere, validated through DNS and renewed automatically).')}</p>
       {!d ? <ErrorBox error={q.error} /> : (
         <div className="space-y-4">
-          {!d.supported && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Ce serveur n'utilise pas le proxy GSM : les certificats d'origine ne peuvent pas y être installés.</p>}
+          {!d.supported && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Ce serveur n'utilise pas le proxy Navirack : les certificats d'origine ne peuvent pas y être installés.</p>}
           {d.zones.length === 0 && <p className="text-sm text-stone-600">{t('Automatic mode: no domain of this site is in a connected Cloudflare zone.')} <Link to="/dns" className="text-brand-700 hover:underline">{t('Connect Cloudflare')}</Link> {t('Or import your certificate by hand below.')}</p>}
           {d.zones.map((z: any) => {
             const [sslLabel, sslTone] = SSL[z.ssl] ?? [z.ssl ?? 'inconnu', 'bg-stone-100 text-stone-700'];

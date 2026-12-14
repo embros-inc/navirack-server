@@ -24,7 +24,7 @@ export function BackupsAdminPage() {
   const check = useMutation<any, Error, number>({ mutationFn: (id) => post(`/backup-targets/${id}/check`), onSuccess: (r) => { toast(r.ok ? 'Destination accessible' : t('Failed: {detail}', { detail: r.detail }), r.ok ? undefined : 'error'); refresh(); } });
   const setDefault = useMutation({ mutationFn: (id: number) => post(`/backup-targets/${id}/default`), onSuccess: () => { toast(t('Default destination changed')); refresh(); } });
   const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/backup-targets/${id}`), onSuccess: () => { toast(t('Destination deleted')); refresh(); } });
-  const kit = useMutation({ mutationFn: async (target: any) => { const r = await fetch(`/api/backup-targets/${target.id}/recovery-kit`, { credentials: 'same-origin' }); if (!r.ok) throw new Error(t('Download failed')); download(await r.text(), `gsm-kit-de-reprise-${target.id}.txt`); } });
+  const kit = useMutation({ mutationFn: async (target: any) => { const r = await fetch(`/api/backup-targets/${target.id}/recovery-kit`, { credentials: 'same-origin' }); if (!r.ok) throw new Error(t('Download failed')); download(await r.text(), `navirack-kit-de-reprise-${target.id}.txt`); } });
   const startAll = useMutation({ mutationFn: () => post('/platform-backups', {}), onSuccess: () => { toast(t('Platform backup started')); refresh(); } });
   const restoreAll = useMutation<any>({ mutationFn: () => post(`/platform-backups/${restoring.id}/restore`, { confirm: typed }),
     onSuccess: (r) => { toast(t('Restore of {sites} site(s) started', { sites: r.sites })); setRestoring(null); setTyped(''); refresh(); } });
@@ -111,7 +111,7 @@ export function BackupsAdminPage() {
 }
 
 function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClose: () => void; providers: Record<string, { label: string; endpoint: string | null }>; onDone: () => void }) {
-  const empty = { provider: 'r2', name: '', endpoint: '', bucket: '', region: '', prefix: 'gsm', access_key: '', secret_key: '' };
+  const empty = { provider: 'r2', name: '', endpoint: '', bucket: '', region: '', prefix: 'navirack', access_key: '', secret_key: '' };
   const [f, setF] = useState<any>(empty);
   const [created, setCreated] = useState<any>(null);
   // Destinations already declared in Coolify: endpoint, bucket and region prefilled; keys are typed here (Coolify does not return them).
@@ -133,7 +133,7 @@ function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClos
           <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
             <b>{t('Download the recovery kit now')}</b>{' '}{t('and keep it off the server (password manager). It holds the password that encrypts the backups: without it, they cannot be read if the server is lost.')}
           </div>
-          <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={close}>{t('Close')}</button><button className="btn-primary" onClick={() => download(created.recovery_kit, `gsm-kit-de-reprise-${created.id}.txt`)}>{t('Download the recovery kit')}</button></div>
+          <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={close}>{t('Close')}</button><button className="btn-primary" onClick={() => download(created.recovery_kit, `navirack-kit-de-reprise-${created.id}.txt`)}>{t('Download the recovery kit')}</button></div>
         </div>
       ) : (
         <form className="grid gap-3 text-sm sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>

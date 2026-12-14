@@ -51,7 +51,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
                                         FROM dns_accounts a LEFT JOIN clients c ON c.id=a.client_id WHERE $1::int IS NULL OR a.client_id=$1 ORDER BY a.label`, [s])).rows;
     const zones = (await db.query(`SELECT z.id, z.client_id, c.name AS client_name, z.provider, z.account_id, z.name, z.created_at
                                      FROM dns_zones z LEFT JOIN clients c ON c.id=z.client_id WHERE $1::int IS NULL OR z.client_id=$1 ORDER BY z.name`, [s])).rows;
-    const nameServers = (process.env.GSM_NAMESERVERS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const nameServers = (process.env.NAVIRACK_NAMESERVERS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     return { accounts, zones, local: { available: !!ctx.dns.local, nameServers }, target: ctx.dns.target };
   });
 

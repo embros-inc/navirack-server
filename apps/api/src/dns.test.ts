@@ -25,8 +25,8 @@ const GOOD = 'cf-token-de-test-suffisamment-long';
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0,
     dns: { cloudflare: (t: string) => (t === GOOD ? cf : new FakeDns('cloudflare', [], false)), local, target: '203.0.113.10' } }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
   clientId = c.body.client.id;
@@ -86,7 +86,7 @@ describe('DNS', () => {
   it('server DNS: zone created with the platform\'s name servers; deletion confirmed by name', async () => {
     const z = await owner.call('POST', '/api/dns/zones', { provider: 'local', name: 'boulangerie.ci' });
     expect(z.status).toBe(200);
-    expect(z.body.nameServers).toEqual(['ns1.gsm.test', 'ns2.gsm.test']);
+    expect(z.body.nameServers).toEqual(['ns1.navirack.test', 'ns2.navirack.test']);
     expect((await owner.call('GET', `/api/dns/zones/${z.body.id}/security`)).status).toBe(422);
     expect((await owner.call('DELETE', `/api/dns/zones/${z.body.id}`, { confirm: 'x' })).status).toBe(422);
     expect((await owner.call('DELETE', `/api/dns/zones/${z.body.id}`, { confirm: 'boulangerie.ci' })).status).toBe(200);

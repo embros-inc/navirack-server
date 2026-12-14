@@ -1,11 +1,11 @@
 # Deployment in Coolify: "Docker Compose" pointing at this repository.
 # Variables marked "to be defined" are set in Coolify's environment variables tab.
 services:
-  gsm:
+  panel:
     build: .
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://gsm:${POSTGRES_PASSWORD}@postgres:5432/gsm
+      DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@postgres:5432/navirack
       APP_KEY: ${APP_KEY}                     # to be defined: at least 32 random characters, never change afterwards
       HOOK_SECRET: ${HOOK_SECRET}             # to be defined: shared with SFTPGo and ContainerSSH
       PUBLIC_URL: ${PUBLIC_URL}               # to be defined: https://panel.example.com
@@ -28,23 +28,23 @@ services:
         condition: service_healthy
     expose:
       - "3001"
-    # On stop (update, restart) the operation in progress gets up to 50 s to finish (GSM_STOP_DRAIN_MS).
+    # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s
 
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: gsm
-      POSTGRES_DB: gsm
+      POSTGRES_USER: navirack
+      POSTGRES_DB: navirack
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}  # to be defined
     volumes:
-      - gsm-postgres:/var/lib/postgresql/data
+      - navirack-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gsm -d gsm"]
+      test: ["CMD-SHELL", "pg_isready -U navirack -d navirack"]
       interval: 10s
       timeout: 5s
       retries: 5
 
 volumes:
-  gsm-postgres:
+  navirack-postgres:

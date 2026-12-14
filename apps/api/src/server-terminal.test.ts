@@ -36,8 +36,8 @@ beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${app.server.address().port}`;
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  admin = await login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  admin = await login('admin@navirack.test', 'admin-password-123');
   const plan = (await api(admin, 'GET', '/api/plans')).body[0];
   const c = await api(admin, 'POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
   owner = await login('awa@kone.ci', c.body.initialPassword);

@@ -1,4 +1,4 @@
-// gsm-agent — host agent of the shared hosting manager (GSM).
+// navirack-agent — host agent of the shared hosting manager (Navirack).
 //
 // Runs on the host as root (systemd), listens on a unix socket that is mounted into the panel
 // container only, and executes the host-side work the panel asks for: backups (restic), files of
@@ -26,11 +26,11 @@ import (
 
 var version = "0.1.0"
 
-// Config is read from the environment (systemd EnvironmentFile=/var/lib/gsm/agent.env).
+// Config is read from the environment (systemd EnvironmentFile=/var/lib/navirack/agent.env).
 type Config struct {
 	Socket         string // unix socket path
 	Token          string // shared secret with the panel (AGENT_TOKEN)
-	DataDir        string // /var/lib/gsm
+	DataDir        string // /var/lib/navirack
 	VolumePattern  string // docker volume holding a site's files, {slug} replaced
 	ContainerLabel string // label carrying the environment slug on site containers
 	WebRoot        string // web root inside site containers
@@ -38,6 +38,8 @@ type Config struct {
 	MariaDB        string // shared MariaDB container
 	MariaDBRootPW  string
 	PanelPostgres  string // panel database container
+	PanelDB        string // panel database, also its owner role
+	PanelContainer string // panel container (its logs are archived)
 	DefaultRepoPW  string // password of the default local restic repository
 	QuarantineKey  []byte // 32 bytes, AES-256-GCM
 	SiteUID        int
@@ -55,17 +57,20 @@ func env(k, def string) string {
 }
 
 func loadConfig() (*Config, error) {
+	adoptLegacyEnv()
 	c := &Config{
-		Socket:         env("AGENT_SOCKET", "/run/gsm/agent.sock"),
+		Socket:         env("AGENT_SOCKET", "/run/navirack/agent.sock"),
 		Token:          os.Getenv("AGENT_TOKEN"),
-		DataDir:        env("GSM_DATA", "/var/lib/gsm"),
+		DataDir:        env("NAVIRACK_DATA", "/var/lib/navirack"),
 		VolumePattern:  env("AGENT_VOLUME_PATTERN", "gsm_vol_{slug}"),
 		ContainerLabel: env("AGENT_CONTAINER_LABEL", "gsm.env"),
 		WebRoot:        env("AGENT_WEBROOT", "/var/www/html"),
 		WPCLIImage:     env("AGENT_WPCLI_IMAGE", "wordpress:cli"),
-		MariaDB:        env("AGENT_MARIADB_CONTAINER", "gsm-mariadb"),
+		MariaDB:        env("AGENT_MARIADB_CONTAINER", "navirack-mariadb"),
 		MariaDBRootPW:  os.Getenv("AGENT_MARIADB_ROOT_PASSWORD"),
-		PanelPostgres:  env("AGENT_PANEL_POSTGRES", "gsm-postgres-1"),
+		PanelPostgres:  env("AGENT_PANEL_POSTGRES", "navirack-postgres-1"),
+		PanelDB:        env("AGENT_PANEL_DB", "navirack"),
+		PanelContainer: env("AGENT_PANEL_CONTAINER", "navirack-panel-1"),
 		DefaultRepoPW:  os.Getenv("AGENT_REPO_PASSWORD"),
 		SiteUID:        33,
 		PanelURL:       os.Getenv("AGENT_PANEL_URL"),
@@ -209,7 +214,7 @@ func main() {
 		<-ch
 		_ = srv.Close()
 	}()
-	log.Printf("gsm-agent %s listening on %s", version, cfg.Socket)
+	log.Printf("navirack-agent %s listening on %s", version, cfg.Socket)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

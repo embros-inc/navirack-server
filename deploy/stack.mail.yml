@@ -14,20 +14,20 @@ services:
       - "4190:4190"
       - "127.0.0.1:${STALWART_ADMIN_PORT:-8091}:8080"   # administration, local only
     volumes:
-      - ${GSM_DATA}/stalwart:/opt/stalwart
+      - ${NAVIRACK_DATA}/stalwart:/opt/stalwart
     mem_limit: 256m
-    networks: [gsm]
+    networks: [navirack]
 
   # Work space of mailbox export / import jobs (exports kept 24 h at most, uploads deleted once imported).
-  gsm:
+  panel:
     environment:
-      MAIL_WORK_DIR: /var/lib/gsm-mail
+      MAIL_WORK_DIR: /var/lib/navirack-mail
     volumes:
-      - ${GSM_DATA}/mail-work:/var/lib/gsm-mail
+      - ${NAVIRACK_DATA}/mail-work:/var/lib/navirack-mail
 
   # Optional webmail (install.sh --with-webmail sets COMPOSE_PROFILES=webmail): SnappyMail, IMAP/SMTP only,
   # no database (settings and per-user data are files in its volume). Started only with the "webmail" profile,
-  # so nothing runs when it is not wanted. Published on webmail.<MAIL_HOSTNAME> by GSM's own proxy (route file
+  # so nothing runs when it is not wanted. Published on webmail.<MAIL_HOSTNAME> by Navirack's own proxy (route file
   # written by install.sh) or, next to Coolify, by Coolify's Traefik through stack.webmail-coolify.yml.
   # [P-1] Image (community image djmaze/snappymail, from a SnappyMail maintainer), port 8888, data path and the
   # UPLOAD_MAX_SIZE / MEMORY_LIMIT / SECURE_COOKIES variables to confirm against the image version pinned; the
@@ -42,10 +42,10 @@ services:
       MEMORY_LIMIT: 128M
       SECURE_COOKIES: "true"
     volumes:
-      - ${GSM_DATA}/webmail:/var/lib/snappymail
+      - ${NAVIRACK_DATA}/webmail:/var/lib/snappymail
     ports:
       - "127.0.0.1:${WEBMAIL_PORT:-8092}:8888"           # for any other reverse proxy
     mem_limit: 192m
-    networks: [gsm]
+    networks: [navirack]
     depends_on: [stalwart]
 

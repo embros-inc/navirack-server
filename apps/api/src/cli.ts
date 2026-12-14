@@ -1,11 +1,12 @@
 /**
- * Maintenance commands run inside the panel container by the `gsm` script (no HTTP session needed):
+ * Maintenance commands run inside the panel container by the `navirack` command (no HTTP session needed):
  *   node dist/cli.js platform-backup [--wait]     queue a platform-wide backup (the running panel's worker executes it)
  *   node dist/cli.js restore-platform-sites       restore every site of the latest complete platform backup
  *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
  *   node dist/cli.js licence-status               state of the installed licence
  * Output: one JSON line, exit code 0 on success.
  */
+import './lib/legacy-env.js';
 import type { Db } from './db/index.js';
 import { t } from './lib/i18n.js';
 

@@ -74,7 +74,7 @@ func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...strin
 		"--user", strconv.Itoa(a.cfg.SiteUID), "-w", a.cfg.WebRoot,
 		"--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--label", "managed-by=gsm-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
+		"--label", "managed-by=navirack-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
 	return a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
 }
 
@@ -218,7 +218,7 @@ func (a *Agent) execIn(slug, command string, timeoutS int) (execResult, error) {
 	image := strings.TrimSpace(string(out))
 	args := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--label", "managed-by=gsm-agent", image, "sh", "-c", command}
+		"--security-opt", "no-new-privileges", "--label", "managed-by=navirack-agent", image, "sh", "-c", command}
 	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second})
 	output := string(r.Stdout) + string(r.Stderr)
 	if len(output) > 256<<10 {

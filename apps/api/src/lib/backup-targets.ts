@@ -18,11 +18,11 @@ export type Provider = keyof typeof PROVIDERS;
 
 const host = z.string().trim().min(3).max(200).regex(/^(https?:\/\/)?[a-z0-9.-]+(:\d+)?$/i, t('Service address: host name, without a path'));
 export const targetSchema = z.discriminatedUnion('provider', [
-  z.object({ provider: z.literal('local'), name: z.string().trim().min(2).max(60), prefix: z.string().regex(/^[a-z0-9._/-]{1,80}$/i).default('gsm') }),
+  z.object({ provider: z.literal('local'), name: z.string().trim().min(2).max(60), prefix: z.string().regex(/^[a-z0-9._/-]{1,80}$/i).default('navirack') }),
   z.object({
     provider: z.enum(['aws', 'r2', 'b2', 'wasabi', 'minio', 'other']), name: z.string().trim().min(2).max(60),
     endpoint: host, bucket: z.string().trim().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, t('Invalid bucket name')),
-    region: z.string().trim().max(40).optional(), prefix: z.string().regex(/^[a-z0-9._/-]{1,80}$/i).default('gsm'),
+    region: z.string().trim().max(40).optional(), prefix: z.string().regex(/^[a-z0-9._/-]{1,80}$/i).default('navirack'),
     access_key: z.string().trim().min(3).max(200), secret_key: z.string().min(3).max(300),
   }),
 ]);
@@ -33,7 +33,7 @@ export interface TargetSpec {
 }
 
 /** restic repository string: local path, or s3:<scheme>://<endpoint>/<bucket>/<prefix>. */
-export function repositoryOf(t: { provider: string; endpoint?: string | null; bucket?: string | null; prefix: string }, localRoot = `${process.env.GSM_DATA || '/var/lib/gsm'}/backups/restic`): string {
+export function repositoryOf(t: { provider: string; endpoint?: string | null; bucket?: string | null; prefix: string }, localRoot = `${process.env.NAVIRACK_DATA || '/var/lib/navirack'}/backups/restic`): string {
   if (t.provider === 'local') return `${localRoot}/${t.prefix}`;
   const ep = (t.endpoint ?? '').replace(/\/+$/, '');
   const withScheme = /^https?:\/\//.test(ep) ? ep : `https://${ep}`;

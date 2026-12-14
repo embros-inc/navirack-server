@@ -41,8 +41,8 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
   const serverOfDb = async (name: string) => {
     const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM databases d JOIN environments e ON e.id=d.environment_id JOIN servers s ON s.id=e.server_id WHERE d.name=$1`, [name])).rows[0];
     if (r) return r as Remote;
-    // A database is created before its row exists; its name starts with gsm_<environment id>_.
-    const m = /^gsm_(\d+)_/.exec(name);
+    // A database is created before its row exists; its name starts with navirack_<environment id>_.
+    const m = /^navirack_(\d+)_/.exec(name);
     if (!m) return undefined;
     return (await db().query(`SELECT s.id, s.name, s.is_local FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.id=$1`, [Number(m[1])])).rows[0] as Remote | undefined;
   };

@@ -23,8 +23,8 @@ export interface Agent {
   restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null): Promise<void>;
   /** [P-1] `restic -r <repo> cat config` (or `init` when empty): credentials, bucket and repository password are valid. */
   checkTarget(target: TargetSpec): Promise<{ ok: boolean; detail: string; initialized?: boolean }>;
-  /** [P-1] Panel: `pg_dump -Fc` of the panel database and $GSM_DATA/secrets.env, as one restic snapshot tagged gsm-panel
-   *  (files gsm.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
+  /** [P-1] Panel: `pg_dump -Fc` of the panel database and $NAVIRACK_DATA/secrets.env, as one restic snapshot tagged navirack-panel
+   *  (files navirack.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
   backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
@@ -98,7 +98,7 @@ export interface Agent {
    *  on Red Hat), lines "Accepted <method> for <user> from <ip>", "Failed password for", "Invalid user". null without agent. */
   hostAuthEvents(since: Date): Promise<HostAuthEvent[] | null>;
   /** [P-1] Compresses the previous day's raw logs (SSH/auth, proxy access log, panel) with `zstd -19 -T1`
-   *  into $GSM_DATA/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst on the host and returns what was written. */
+   *  into $NAVIRACK_DATA/archives/YYYY/MM/<name>-YYYY-MM-DD.log.zst on the host and returns what was written. */
   archiveLogs(day: string): Promise<LogArchive[]>;
   deleteArchives(names: { day: string; name: string }[]): Promise<void>;
   unblock(decisionId: string): Promise<void>;
@@ -107,14 +107,14 @@ export interface Agent {
   // gsm.managed=true and gsm.env=<slug>; the agent refuses any other container.
   /** Builds the image (low priority) and swaps the site container gsm-<slug> in the background; returns the job. */
   engineDeploy(envSlug: string, spec: EngineSpec): Promise<{ jobId: string; container: string; image: string }>;
-  /** Recreates the site container from a kept image (gsm-site/<slug>:<job>) with the stored settings. */
+  /** Recreates the site container from a kept image (navirack-site/<slug>:<job>) with the stored settings. */
   engineRollback(envSlug: string, image: string): Promise<{ jobId: string; container: string; image: string }>;
   engineJob(envSlug: string, jobId: string): Promise<EngineJob>;
   engineCancel(envSlug: string, jobId: string): Promise<void>;
   /** start | stop | restart | remove (site container and the environment's databases). */
   engineAction(envSlug: string, action: 'start' | 'stop' | 'restart' | 'remove'): Promise<void>;
   engineStatus(envSlug: string): Promise<'running' | 'stopped' | 'error' | 'unknown'>;
-  /** Live routes: new domains and web-rule middlewares served at once by GSM's proxy, without restarting or
+  /** Live routes: new domains and web-rule middlewares served at once by Navirack's proxy, without restarting or
    *  rebuilding the site. applied=false (reason proxy | undeployed | legacy) means a redeployment is needed. */
   engineRoutes(envSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult>;
   /** Own certificates (Cloudflare Origin CA…): replaces the site's whole set (empty: removes them); their domains
@@ -125,13 +125,13 @@ export interface Agent {
   /** One-click database on the environment's private network gsm_net_<slug> (no published port). */
   engineDbCreate(envSlug: string, kind: 'redis' | 'postgresql', password: string, memoryMb: number): Promise<{ ref: string; host: string }>;
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
-  /** Docker version, proxy mode (gsm: gsm-proxy; coolify: Coolify's proxy routes the sites) and state. */
+  /** Docker version, proxy mode (navirack: gsm-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
 }
 
 export interface EngineSpec {
   dockerfile: string;
-  /** Absolute path: copied to that path in the image; relative path (gsm/…): written into the build context. */
+  /** Absolute path: copied to that path in the image; relative path (navirack/…): written into the build context. */
   files: { path: string; content: string }[];
   git: { repo: string; ref: string } | null;
   /** Written to a 0600 env file by the agent, never put on a command line. */
@@ -150,7 +150,7 @@ export interface EngineJob { status: 'queued' | 'running' | 'succeeded' | 'faile
 export interface SiteCertInput { cert: string; key: string; domains: string[] }
 export interface SiteCert { domains: string[]; issuer: string; notAfter: string; fingerprint: string }
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
-export interface EngineInfo { docker: string; proxyMode: 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
+export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
 export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
 export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
@@ -457,7 +457,7 @@ export class FakeAgent implements Agent {
     return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
   }
 
-  // ---- native engine, simulated: same script as the fake orchestrator, image tags gsm-site/<slug>:<job>.
+  // ---- native engine, simulated: same script as the fake orchestrator, image tags navirack-site/<slug>:<job>.
   engine = new Map<string, { state: 'running' | 'stopped'; image?: string; spec?: EngineSpec }>();
   engineJobs = new Map<string, { slug: string; polls: number; fail: boolean; cancelled: boolean; image: string; git: boolean; spec?: EngineSpec }>();
   engineDbs = new Map<string, { kind: string; memoryMb: number }>();
@@ -466,7 +466,7 @@ export class FakeAgent implements Agent {
   private engineSeq = 0;
   private newEngineJob(slug: string, image: string | null, spec?: EngineSpec) {
     const jobId = `j${String(1764400000 + ++this.engineSeq).padStart(10, '0')}-${(this.engineSeq * 2654435).toString(16).slice(-6).padStart(6, '0')}`;
-    const img = image ?? `gsm-site/${slug}:${jobId}`;
+    const img = image ?? `navirack-site/${slug}:${jobId}`;
     const fail = this.failNextEngineDeploy; this.failNextEngineDeploy = false;
     this.engineJobs.set(jobId, { slug, polls: 0, fail, cancelled: false, image: img, git: !!spec?.git, spec });
     return { jobId, container: `gsm-${slug}`, image: img };
@@ -476,7 +476,7 @@ export class FakeAgent implements Agent {
     return this.newEngineJob(envSlug, null, spec);
   }
   async engineRollback(envSlug: string, image: string) {
-    if (!image.startsWith(`gsm-site/${envSlug}:`)) throw new Error(`image ${image} was not built by the native engine for ${envSlug}`);
+    if (!image.startsWith(`navirack-site/${envSlug}:`) && !image.startsWith(`gsm-site/${envSlug}:`)) throw new Error(`image ${image} was not built by the native engine for ${envSlug}`);
     return this.newEngineJob(envSlug, image, this.engine.get(envSlug)?.spec);
   }
   async engineJob(envSlug: string, jobId: string): Promise<EngineJob> {
@@ -528,7 +528,7 @@ export class FakeAgent implements Agent {
   }
   async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`gsmdb-${kind}-${envSlug}`); }
   async engineInfo(): Promise<EngineInfo> {
-    return { docker: 'simulation', proxyMode: 'gsm', proxyRunning: true, edgeNetwork: 'gsm-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
+    return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'gsm-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };
   }
 
   volumes = new Map<string, MemoryVolume>();
