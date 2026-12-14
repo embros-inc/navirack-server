@@ -72,7 +72,7 @@ export async function openDb(url: string): Promise<Db> {
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
 export const SCHEMA_VERSION = 34;
-export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '0.2.0';
+export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '1.0.0';
 
 export class DowngradeError extends Error {}
 
