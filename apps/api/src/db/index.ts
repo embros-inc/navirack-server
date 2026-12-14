@@ -102,6 +102,11 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   if (from !== null && from < 32) {
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
   }
+  // The sites' mail gateway listens without TLS on the sites' private network: SMTP_SECURE "tls" made SMTP plugins
+  // ask for STARTTLS, which it does not offer. Idempotent, so no schema version is needed.
+  if (from !== null) {
+    await db.query(`UPDATE environments SET env_vars = jsonb_set(env_vars, '{SMTP_SECURE}', '"none"') WHERE env_vars->>'SMTP_SECURE' = 'tls'`);
+  }
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
