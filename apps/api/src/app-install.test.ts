@@ -49,6 +49,33 @@ describe('one-click app install', () => {
     expect(env.wordpress).toBe(true);
     expect((await call('GET', `/api/audit?action=app.installed`)).status).toBe(200);
   });
+  it('existing environment: listed as a candidate, safety backup first, then gone from candidates; refused twice', async () => {
+    const s = (await call('POST', '/api/sites', { client_id: clientId, name: 'Existant', runtime_pack: 'php', mode: 'files' })).body;
+    await drain();
+    const envId = s.environment.id;
+    const cands = (await call('GET', '/api/wordpress/candidates')).body;
+    expect(cands.map((c: any) => c.id)).toContain(envId);
+    expect(cands.find((c: any) => c.id === envId)).toMatchObject({ site: 'Existant', environment: 'production', installing: false });
+    const r = await call('POST', `/api/environments/${envId}/wordpress/install`, { title: 'Mon site', admin_email: 'awa@kouadio.ci', admin_user: 'awa.k2', locale: 'fr_FR' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ kind: 'wordpress', admin_user: 'awa.k2' });
+    expect(r.body.admin_password).toHaveLength(20);
+    expect((await call('POST', `/api/environments/${envId}/wordpress/install`, { title: 'Mon site', admin_email: 'awa@kouadio.ci', admin_user: 'awa.k3' })).status).toBe(409);
+    expect((await call('GET', '/api/wordpress/candidates')).body.find((c: any) => c.id === envId).installing).toBe(true);
+    await drain();
+    const ops = (await ctx.db.query(`SELECT kind, status FROM operations WHERE environment_id=$1 AND kind='app-install'`, [envId])).rows;
+    expect(ops).toEqual([{ kind: 'app-install', status: 'succeeded' }]);
+    const bk = (await ctx.db.query(`SELECT kind, note FROM backups WHERE environment_id=$1 AND kind='pre-change'`, [envId])).rows;
+    expect(bk).toHaveLength(1);
+    expect((await call('GET', '/api/wordpress/candidates')).body.map((c: any) => c.id)).not.toContain(envId);
+    expect((await call('POST', `/api/environments/${envId}/wordpress/install`, { title: 'Mon site', admin_email: 'awa@kouadio.ci', admin_user: 'awa.k4' })).status).toBe(409);
+    expect((await call('POST', `/api/environments/${envId}/wordpress/install`, { title: 'Mon site', admin_email: 'awa@kouadio.ci', admin_user: 'admin' })).status).toBe(422);
+  });
+  it('existing environment: not offered for a non-PHP site', async () => {
+    const s = (await call('POST', '/api/sites', { client_id: clientId, name: 'Appli Node', runtime_pack: 'node', mode: 'git', git_repo: 'https://github.com/x/y.git' })).body;
+    expect((await call('GET', '/api/wordpress/candidates')).body.map((c: any) => c.id)).not.toContain(s.environment.id);
+    expect((await call('POST', `/api/environments/${s.environment.id}/wordpress/install`, { title: 'X site', admin_email: 'awa@kouadio.ci', admin_user: 'awa.k5' })).status).toBe(422);
+  });
   it('rejected: "admin" login, non-PHP stack, Git mode', async () => {
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Deux', runtime_pack: 'php', mode: 'files', app: { ...wp, admin_user: 'Admin' } })).status).toBe(422);
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Deux bis', runtime_pack: 'php', mode: 'files', app: { ...wp, admin_user: 'Administrator' } })).status).toBe(422);
