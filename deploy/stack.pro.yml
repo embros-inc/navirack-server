@@ -1,10 +1,10 @@
 # Overlay of the private hosting providers module (added by "install.sh --pro" or "navirack pro install").
-# The module (a built tarball, never part of this repository) is unpacked on the host in GSM_PRO_HOST_DIR
-# (default /opt/navirack-pro, /opt/gsm-pro on older installations; owned by root) and mounted READ-ONLY in the panel; the panel loads it only with a valid
+# The module (a built tarball, never part of this repository) is unpacked on the host in NAVIRACK_PRO_HOST_DIR
+# (default /opt/navirack-pro; owned by root) and mounted READ-ONLY in the panel; the panel loads it only with a valid
 # licence ("navirack licence install <file>"). Without this overlay the panel runs the free core only.
 services:
-  gsm:
+  panel:
     volumes:
-      - ${GSM_PRO_HOST_DIR:-/opt/gsm-pro}:/opt/gsm-pro:ro
+      - ${NAVIRACK_PRO_HOST_DIR:-/opt/navirack-pro}:/opt/navirack-pro:ro
     environment:
-      GSM_PRO_DIR: /opt/gsm-pro
+      NAVIRACK_PRO_DIR: /opt/navirack-pro

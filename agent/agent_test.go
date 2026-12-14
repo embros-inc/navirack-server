@@ -81,7 +81,7 @@ func newTestAgent(t *testing.T) (*Agent, *fakeRunner, string) {
 	os.WriteFile(filepath.Join(vol, "wp-config.php"), []byte("<?php // config"), 0o644)
 	fr := &fakeRunner{volume: map[string]string{"gsm_vol_boutique": vol}, sql: map[string]string{"gsm_boutique": "CREATE TABLE t (id int);\n"}}
 	cfg := &Config{Token: strings.Repeat("x", 32), DataDir: data, VolumePattern: "gsm_vol_{slug}", ContainerLabel: "gsm.env",
-		WebRoot: "/var/www/html", WPCLIImage: "wordpress:cli", MariaDB: "gsm-mariadb", PanelPostgres: "gsm-postgres-1", DefaultRepoPW: "mot-de-passe-du-depot",
+		WebRoot: "/var/www/html", WPCLIImage: "wordpress:cli", MariaDB: "navirack-mariadb", PanelPostgres: "navirack-postgres-1", DefaultRepoPW: "mot-de-passe-du-depot",
 		QuarantineKey: deriveKey("k"), SiteUID: os.Getuid()}
 	return &Agent{cfg: cfg, run: fr}, fr, vol
 }
@@ -190,7 +190,7 @@ func TestCheckTargetCreatesRepositoryAndRejectsWrongPassword(t *testing.T) {
 	}
 }
 
-// The panel snapshot must be readable exactly the way `gsm restore-platform` reads it.
+// The panel snapshot must be readable exactly the way `navirack restore-platform` reads it.
 func TestPanelSnapshotReadableByRestorePlatform(t *testing.T) {
 	if _, err := exec.LookPath("restic"); err != nil {
 		t.Skip("restic not installed")
@@ -206,7 +206,7 @@ func TestPanelSnapshotReadableByRestorePlatform(t *testing.T) {
 		t.Fatal(s.SnapshotRef)
 	}
 	tg, _ := a.defaultTarget()
-	for _, c := range []struct{ tag, file, want string }{{"gsm-panel,secrets", "/secrets.env", "APP_KEY=abc"}, {"gsm-panel,db", "/gsm.dump", "PGDMP-fake-dump"}} {
+	for _, c := range []struct{ tag, file, want string }{{"navirack-panel,secrets", "/secrets.env", "APP_KEY=abc"}, {"navirack-panel,db", "/navirack.dump", "PGDMP-fake-dump"}} {
 		cmd := exec.Command("restic", "dump", "--tag", c.tag, "latest", c.file)
 		cmd.Env = append(os.Environ(), a.resticEnv(tg)...)
 		out, err := cmd.Output()
@@ -307,7 +307,7 @@ func TestArchiveLogs(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	a.cfg.Engine.ProxyMode = "coolify" // interconnection: Coolify's proxy serves the sites (default: gsm-proxy)
 	if (EngineConfig{}).withDefaults().proxyContainer() != "gsm-proxy" {
-		t.Fatal("GSM's own proxy by default")
+		t.Fatal("Navirack's own proxy by default")
 	}
 	fr.docker = func(c Cmd) (Result, bool) {
 		if c.Args[0] == "logs" && c.Args[len(c.Args)-1] == "coolify-proxy" {

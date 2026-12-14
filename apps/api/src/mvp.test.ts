@@ -35,8 +35,8 @@ let clientA: any, clientB: any, site: any, envId: number, ownerPassword: string;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret' }, orch, agent, mailer, pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  expect((await admin.login('admin@gsm.test', 'admin-password-123')).status).toBe(200);
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  expect((await admin.login('admin@navirack.test', 'admin-password-123')).status).toBe(200);
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
@@ -73,7 +73,7 @@ describe('runtime catalog', () => {
     expect(apache.dockerfile).toContain('FROM php:8.4.15-apache-bookworm');
     expect(apache.dockerfile).toContain('AllowOverride All');
     expect(apache.dockerfile).toContain('COPY --chown=www-data:www-data . /var/www/html'); // Git mode: the code is in the image
-    expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-gsm.ini');
+    expect(apache.iniFile!.path).toBe('/usr/local/etc/php/conf.d/99-navirack.ini');
     expect(apache.dockerfile).toContain('DocumentRoot) /var/www/html$#\\1 /var/www/html#'); // default: the code's root
     // Laravel preset: only public/ is served (.env and vendor/ out of reach); a path leaving the code is refused.
     expect(php.presets.laravel.variant).toBe('apache');
@@ -119,7 +119,7 @@ describe('parcours MVP de bout en bout', () => {
     const env = (await owner.call('GET', `/api/environments/${envId}`)).body;
     expect(env.status).toBe('running');
     expect(env.runtime_branch).toBe('8.5');
-    expect(env.database.name).toMatch(/^gsm_/);
+    expect(env.database.name).toMatch(/^navirack_/);
     expect(env.lastDeployment.status).toBe('succeeded');
     const dep = (await owner.call('GET', `/api/deployments/${env.lastDeployment.id}`)).body;
     expect(dep.steps.map((s: any) => s.status)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
@@ -216,12 +216,12 @@ describe('parcours MVP de bout en bout', () => {
     expect(c.status).toBe(200);
     const { username } = c.body.account; const password = c.body.password;
     expect(c.body.connection.command).toBe(`ssh ${username}@ssh.localhost`);
-    const hook = (url: string, payload: unknown, secret = 'test-secret') => app.inject({ method: 'POST', url, payload: payload as any, headers: { 'x-gsm-hook-secret': secret } });
+    const hook = (url: string, payload: unknown, secret = 'test-secret') => app.inject({ method: 'POST', url, payload: payload as any, headers: { 'x-navirack-hook-secret': secret } });
     expect((await hook('/hooks/containerssh/password', { username, passwordBase64: Buffer.from(password).toString('base64') }, 'bad')).statusCode).toBe(401);
     const ok = await hook('/hooks/containerssh/password', { username, remoteAddress: '203.0.113.9:51234', passwordBase64: Buffer.from(password).toString('base64') });
     expect(ok.json().success).toBe(true);
     const cfg = (await hook('/hooks/containerssh/config', { username })).json();
-    expect(cfg.config.docker.execution.container.image).toBe('gsm/tools-php:8.4');
+    expect(cfg.config.docker.execution.container.image).toBe('navirack/tools-php:8.4');
     expect(cfg.config.docker.execution.host.capdrop).toEqual(['ALL']);
     const sftp = await hook('/hooks/sftpgo/auth', { username, password, ip: '203.0.113.9', protocol: 'SSH' });
     expect(sftp.statusCode).toBe(200);
@@ -264,7 +264,7 @@ describe('parcours MVP de bout en bout', () => {
   it("impersonation audited and limited to staff", async () => {
     const users = (await admin.call('GET', `/api/clients/${clientB.id}`)).body.users;
     const imp = agentFor();
-    await imp.login('admin@gsm.test', 'admin-password-123');
+    await imp.login('admin@navirack.test', 'admin-password-123');
     expect((await imp.call('POST', `/api/auth/impersonate/${users[0].id}`)).status).toBe(200);
     const meImp = (await imp.call('GET', '/api/me')).body;
     expect(meImp.email).toBe('moussa@client-b.test');

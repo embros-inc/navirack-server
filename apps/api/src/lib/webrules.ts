@@ -52,7 +52,7 @@ export const SENSITIVE_PATHS = '(?i)('
   + '/\\.(env|git|svn|hg|bzr|htaccess|htpasswd|user\\.ini|ds_store|idea|vscode|npmrc|yarnrc|composer|docker|aws|ssh)([./_-][^/]*)?(/.*)?$'
   + '|\\.(log|sql|bak|old|orig|save|swp|swo|sqlite|sqlite3|db|pem|key|p12|pfx|kdbx)$'
   + '|\\.sql\\.(gz|bz2|xz|zip)$|~$'
-  + '|/(error_log|php_errors?\\.log|composer\\.(json|lock)|package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|docker-compose\\.ya?ml|compose\\.ya?ml|dockerfile(\\.gsm)?|web\\.config|wp-config\\.php\\.[^/]+)$'
+  + '|/(error_log|php_errors?\\.log|composer\\.(json|lock)|package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|docker-compose\\.ya?ml|compose\\.ya?ml|dockerfile(\\.navirack)?|web\\.config|wp-config\\.php\\.[^/]+)$'
   + ')';
 
 /** Whether the proxy blocks the site's sensitive files: the site's choice, else the server's default (blocked). */

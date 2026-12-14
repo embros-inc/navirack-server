@@ -34,8 +34,8 @@ const drain = async () => { for (let i = 0; i < 50 && (await workOnce(ctx)) > 0;
 beforeAll(async () => {
   process.env.DNS_TARGET = '203.0.113.10';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0, resolver }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Pro');
   for (const [who, name, email] of [[a, 'Alpha', 'a@alpha.test'], [b, 'Beta', 'b@beta.test']] as const) {
     const c = await admin.call('POST', '/api/clients', { name, plan_id: plan.id, owner: { name, email } });
@@ -85,7 +85,7 @@ describe('variables', () => {
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { DB_PASSWORD: 'x' } })).status).toBe(422);
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { remove: ['DB_HOST'] })).status).toBe(422);
     expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { 'bad-key': 'x' } })).status).toBe(422);
-    expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { GSM_X: 'x' } })).status).toBe(422);
+    expect((await a.call('PATCH', `/api/environments/${envA}/variables`, { set: { NAVIRACK_X: 'x' } })).status).toBe(422);
     const rm = await a.call('PATCH', `/api/environments/${envA}/variables`, { remove: ['STRIPE_KEY'], redeploy: true });
     expect(rm.body.deploymentId).toBeTruthy();
     expect((await a.call('GET', `/api/environments/${envA}/variables`)).body.map((v: any) => v.key)).not.toContain('STRIPE_KEY');

@@ -31,7 +31,7 @@ export const defaultHttpChecker: HttpChecker = async (domain) => {
   const base: HttpCheck = { domain, ok: false, status: null, h2: false, h3_advertised: false, redirects_to_https: null, cert: null, hsts: false, noindex: false };
   try {
     const t = await tlsInfo(domain);
-    const r = await fetch(`https://${domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'GSM-check/1.0' } });
+    const r = await fetch(`https://${domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Navirack-check/1.0' } });
     await r.body?.cancel();
     let redirects: boolean | null = null;
     try {

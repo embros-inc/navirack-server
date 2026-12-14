@@ -68,8 +68,8 @@ const admin = client(() => app);
 let ownerPassword = '';
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', publicUrl: ORIGIN }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   ownerPassword = c.body.initialPassword;
@@ -151,9 +151,9 @@ describe('connexion par code e-mail', () => {
 
   it("no code for a disabled or service account", async () => {
     await forgetThrottle(ctx.db);
-    await ctx.db.query(`INSERT INTO users (email, name, password_hash, role, is_service) VALUES ('svc@gsm.test', 'Module', 'x', 'superadmin', TRUE)`);
-    expect((await client(() => app, '10.0.0.5').call('POST', '/api/auth/email-code', { email: 'svc@gsm.test' })).status).toBe(200);
-    expect((await ctx.db.query(`SELECT 1 FROM mail_outbox WHERE to_address='svc@gsm.test'`)).rows.length).toBe(0);
+    await ctx.db.query(`INSERT INTO users (email, name, password_hash, role, is_service) VALUES ('svc@navirack.test', 'Module', 'x', 'superadmin', TRUE)`);
+    expect((await client(() => app, '10.0.0.5').call('POST', '/api/auth/email-code', { email: 'svc@navirack.test' })).status).toBe(200);
+    expect((await ctx.db.query(`SELECT 1 FROM mail_outbox WHERE to_address='svc@navirack.test'`)).rows.length).toBe(0);
   });
 
   it('still asks for the TOTP code after the e-mail code', async () => {
@@ -161,15 +161,15 @@ describe('connexion par code e-mail', () => {
     const setup = await admin.call('POST', '/api/me/2fa/setup');
     expect((await admin.call('POST', '/api/me/2fa/enable', { code: totp(setup.body.secret, currentStep()) })).status).toBe(200);
     const u = client(() => app, '10.0.0.6');
-    await u.call('POST', '/api/auth/email-code', { email: 'admin@gsm.test' });
-    const code = await lastCode(ctx.db, 'admin@gsm.test');
-    const first = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@gsm.test', code });
+    await u.call('POST', '/api/auth/email-code', { email: 'admin@navirack.test' });
+    const code = await lastCode(ctx.db, 'admin@navirack.test');
+    const first = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@navirack.test', code });
     expect(first.status).toBe(401);
     expect(first.body.details).toMatchObject({ secondFactor: true, totp: true, passkey: false });
     expect((await u.call('GET', '/api/me')).status).toBe(401);
-    const bad = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@gsm.test', code, totp: '000000' });
+    const bad = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@navirack.test', code, totp: '000000' });
     expect(bad.status).toBe(401);
-    const ok = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@gsm.test', code, totp: totp(setup.body.secret, currentStep() + 1) });
+    const ok = await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@navirack.test', code, totp: totp(setup.body.secret, currentStep() + 1) });
     expect(ok.status).toBe(200);
     expect((await u.call('GET', '/api/me')).body.role).toBe('superadmin');
   });
@@ -270,18 +270,18 @@ describe('options de configuration', () => {
   let app2: any, ctx2: any;
   beforeAll(async () => {
     ({ app: app2, ctx: ctx2 } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', publicUrl: ORIGIN, authPassword: false, requireStaff2fa: true }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-    await seed(ctx2.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+    await seed(ctx2.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   });
   afterAll(async () => { await app2.close(); await ctx2.db.close(); });
 
   it('AUTH_PASSWORD=off rejects passwords; a passkey satisfies the mandatory staff 2FA', async () => {
     const u = client(() => app2);
     expect((await u.call('GET', '/api/auth/methods')).body.password).toBe(false);
-    const r = await u.login('admin@gsm.test', 'admin-password-123');
+    const r = await u.login('admin@navirack.test', 'admin-password-123');
     expect(r.status).toBe(403);
     expect((await ctx2.db.query(`SELECT 1 FROM sessions`)).rows.length).toBe(0);
-    await u.call('POST', '/api/auth/email-code', { email: 'admin@gsm.test' });
-    expect((await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@gsm.test', code: await lastCode(ctx2.db, 'admin@gsm.test') })).status).toBe(200);
+    await u.call('POST', '/api/auth/email-code', { email: 'admin@navirack.test' });
+    expect((await u.call('POST', '/api/auth/email-code/verify', { email: 'admin@navirack.test', code: await lastCode(ctx2.db, 'admin@navirack.test') })).status).toBe(200);
     expect((await u.call('GET', '/api/me')).body.require2fa).toBe(true);
     expect((await u.call('GET', '/api/clients')).status).toBe(403);
     const a = new SoftAuthenticator();
@@ -300,7 +300,7 @@ describe('options de configuration', () => {
     expect(loadConfig({ AUTH_EMAIL_CODE: 'off', AUTH_PASSWORD: 'off' } as any)).toMatchObject({ authEmailCode: false, authPassword: false });
     expect(loadConfig({} as any)).toMatchObject({ authEmailCode: true, authPassword: true });
     ctx2.cfg.authEmailCode = false;
-    expect((await client(() => app2).call('POST', '/api/auth/email-code', { email: 'admin@gsm.test' })).status).toBe(403);
+    expect((await client(() => app2).call('POST', '/api/auth/email-code', { email: 'admin@navirack.test' })).status).toBe(403);
     ctx2.cfg.authEmailCode = true;
   });
 });

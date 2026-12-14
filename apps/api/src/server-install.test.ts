@@ -53,8 +53,8 @@ beforeAll(async () => {
   await new Promise<void>((r) => sshd.listen(0, '127.0.0.1', () => { port = sshd.address().port; r(); }));
 
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@gsm.test', password: 'admin-password-123' } });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'admin@navirack.test', password: 'admin-password-123' } });
   cookie = String(login.headers['set-cookie']).split(';')[0];
   serverId = (await call('POST', '/api/servers', { name: 'VPS SSH' })).body.server.id;
 });
@@ -70,7 +70,7 @@ describe('install a secondary server over SSH', () => {
     expect(s.install_host_key).toBe(hostFp);
     const sent = scripts.at(-1)!;
     expect(sent.command).toBe('sh -s');
-    const token = /NAVIRACK_JOIN_TOKEN='(gsmsrv_[A-Za-z0-9_-]+)'/.exec(sent.stdin)![1];
+    const token = /NAVIRACK_JOIN_TOKEN='(nvk_srv_[A-Za-z0-9_-]+)'/.exec(sent.stdin)![1];
     expect(createHash('sha256').update(token).digest('hex')).toBe(s.agent_token_hash);
     expect(sent.stdin).toMatch(/--panel-key '[A-Za-z0-9_-]{43}'/);
     expect(sent.stdin).toContain('/api/agent/install.sh');
@@ -111,7 +111,7 @@ describe('install a secondary server over SSH', () => {
   });
 
   it('the agent fetches the installation script with its token', async () => {
-    const tok = 'gsmsrv_' + 'z'.repeat(30);
+    const tok = 'nvk_srv_' + 'z'.repeat(30);
     await ctx.db.query(`UPDATE servers SET agent_token_hash=$2 WHERE id=$1`, [serverId, createHash('sha256').update(tok).digest('hex')]);
     const r = await app.inject({ method: 'GET', url: '/api/agent/install.sh', headers: { authorization: `Bearer ${tok}` } });
     expect(r.statusCode).toBe(200);

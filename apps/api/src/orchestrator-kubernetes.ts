@@ -1,7 +1,7 @@
 /**
  * Kubernetes engine (ORCHESTRATOR=kubernetes), the second supported engine after the native Docker one: for
- * operators who run a cluster. GSM talks to the API server directly (k8s/client.ts), with a service account whose
- * rights are limited to GSM's namespaces (deploy/kubernetes/rbac.yaml).
+ * operators who run a cluster. Navirack talks to the API server directly (k8s/client.ts), with a service account whose
+ * rights are limited to Navirack's namespaces (deploy/kubernetes/rbac.yaml).
  *
  * References:
  *   - client project: its namespace gsm-<client>;
@@ -9,7 +9,7 @@
  *   - deployment: <namespace>/<slug>@b<…> (build Job, then rollout) or @r<…> (rollback: rollout only);
  *   - one-click database: <namespace>/<StatefulSet name>.
  * Isolation is enforced twice, as with the native engine: the panel guard (orchestrator-guard.ts) only lets through
- * references GSM recorded and that have these shapes, and this class refuses to change or delete any object that
+ * references Navirack recorded and that have these shapes, and this class refuses to change or delete any object that
  * does not carry gsm.managed=true and the gsm.env label of the environment concerned (or a namespace without
  * gsm.managed=true). Removal lists objects by these labels: nothing else is ever deleted.
  *
@@ -76,19 +76,19 @@ export class KubernetesOrchestrator implements Orchestrator {
     return [m[1], m[3], m[5]];
   }
 
-  /** The namespace exists and GSM created it (second barrier: never act in a namespace without gsm.managed=true). */
+  /** The namespace exists and Navirack created it (second barrier: never act in a namespace without gsm.managed=true). */
   private async managedNamespace(ns: string): Promise<Obj | null> {
     const n = await this.k.get<Obj>(P.ns(ns));
-    if (n && n.metadata?.labels?.[L_MANAGED] !== 'true') throw new K8sIsolationError(t('Isolation: the namespace {ns} was not created by GSM, it is not touched', { ns }));
+    if (n && n.metadata?.labels?.[L_MANAGED] !== 'true') throw new K8sIsolationError(t('Isolation: the namespace {ns} was not created by Navirack, it is not touched', { ns }));
     return n;
   }
 
-  /** Server-side apply of an environment object, refused when an object of that name exists without GSM's labels. */
+  /** Server-side apply of an environment object, refused when an object of that name exists without Navirack's labels. */
   private async ensure(path: string, obj: Obj, slug: string | null, secrets?: string[]) {
     const cur = await this.k.get<Obj>(path);
     if (cur) {
       const ok = slug === null ? cur.metadata?.labels?.[L_MANAGED] === 'true' : owned(cur, slug);
-      if (!ok) throw new K8sIsolationError(t('Isolation: {kind} {namespace}/{name} exists without the GSM labels, it is not touched', { kind: obj.kind, namespace: obj.metadata?.namespace, name: obj.metadata?.name }));
+      if (!ok) throw new K8sIsolationError(t('Isolation: {kind} {namespace}/{name} exists without the Navirack labels, it is not touched', { kind: obj.kind, namespace: obj.metadata?.namespace, name: obj.metadata?.name }));
     }
     return this.k.apply(path, obj, secrets);
   }
@@ -96,13 +96,13 @@ export class KubernetesOrchestrator implements Orchestrator {
   /** Created once, never re-applied (a PersistentVolumeClaim's spec is immutable). */
   private async ensureOnce(path: string, obj: Obj, slug: string) {
     const cur = await this.k.get<Obj>(path);
-    if (cur) { if (!owned(cur, slug)) throw new K8sIsolationError(t('Isolation: {kind} {name} exists without the GSM labels', { kind: obj.kind, name: obj.metadata?.name })); return cur; }
+    if (cur) { if (!owned(cur, slug)) throw new K8sIsolationError(t('Isolation: {kind} {name} exists without the Navirack labels', { kind: obj.kind, name: obj.metadata?.name })); return cur; }
     return this.k.create(path.slice(0, path.lastIndexOf('/')), obj);
   }
 
   private async siteDeployment(ns: string, slug: string): Promise<Obj | null> {
     const d = await this.k.get<Obj>(P.apps(ns, 'deployments', siteName(slug)));
-    if (d && !owned(d, slug)) throw new K8sIsolationError(t('Isolation: the Deployment {ns}/{value} was not created by GSM', { ns, value: siteName(slug) }));
+    if (d && !owned(d, slug)) throw new K8sIsolationError(t('Isolation: the Deployment {ns}/{value} was not created by Navirack', { ns, value: siteName(slug) }));
     return d;
   }
 
@@ -184,7 +184,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (id.startsWith('b')) {
       const bns = this.c.buildNamespace;
       const job = await this.k.get<Obj>(P.batch(bns, buildName(id)));
-      if (job && !owned(job, slug)) throw new K8sIsolationError(t('Isolation: the build {value} was not started by GSM', { value: buildName(id) }));
+      if (job && !owned(job, slug)) throw new K8sIsolationError(t('Isolation: the build {value} was not started by Navirack', { value: buildName(id) }));
       const dep = await this.siteDeployment(ns, slug);
       const applied = dep?.metadata?.annotations?.[A_DEPLOYMENT] === ref;
       if (!job && !applied) return { status: 'cancelled', logs: [t('Build not found (cancelled or expired)')] };
@@ -212,7 +212,8 @@ export class KubernetesOrchestrator implements Orchestrator {
       if (!applied) {
         logs.push(t('Image pushed to the registry; updating the site…'));
         const cm = await this.k.get<Obj>(P.core(bns, 'configmaps', `${buildName(id)}-ctx`));
-        const plan = cm?.data?.['gsm-plan.json'] ? JSON.parse(cm.data['gsm-plan.json']) : null;
+        const planJson = cm?.data?.['navirack-plan.json'] ?? cm?.data?.['gsm-plan.json']; // jobs started before the rename
+        const plan = planJson ? JSON.parse(planJson) : null;
         if (!plan || !owned(cm, slug)) { logs.push(t('ERROR: deployment plan not found')); return { status: 'failed', logs, commitSha, commitMessage }; }
         await this.ensure(P.apps(ns, 'deployments', siteName(slug)), plan, slug);
         await this.pruneEnvSecrets(ns, slug, plan);
@@ -376,7 +377,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (!(await this.managedNamespace(ns))) return;
     const sts = await this.k.get<Obj>(P.apps(ns, 'statefulsets', name));
     const isOurs = (o: Obj | null) => !!o && o.metadata?.labels?.[L_MANAGED] === 'true' && o.metadata?.labels?.[L_COMPONENT] === 'db' && o.metadata?.labels?.[L_DB] === name;
-    if (sts && !isOurs(sts)) throw new K8sIsolationError(t('Isolation: the database {ref} was not created by GSM', { ref }));
+    if (sts && !isOurs(sts)) throw new K8sIsolationError(t('Isolation: the database {ref} was not created by Navirack', { ref }));
     for (const [path, kind] of ENV_KINDS) {
       if (!['StatefulSet', 'Service', 'Secret', 'PersistentVolumeClaim'].includes(kind)) continue;
       for (const o of await this.k.list<Obj>(path(ns), `${L_MANAGED}=true,${L_DB}=${name}`)) if (isOurs(o)) await this.k.delete(path(ns, o.metadata!.name!));

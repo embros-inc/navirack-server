@@ -1,5 +1,5 @@
 /**
- * Real agent driver: calls gsm-agent (Go, on the host) through its unix socket, mounted into the
+ * Real agent driver: calls navirack-agent (Go, on the host) through its unix socket, mounted into the
  * panel container at AGENT_SOCKET. Every call carries the shared AGENT_TOKEN.
  */
 import http from 'node:http';

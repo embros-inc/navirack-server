@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// Runs against a real Docker daemon when GSM_AGENT_DOCKER=1 (image gsmtest/site:1 must exist).
+// Runs against a real Docker daemon when NAVIRACK_AGENT_DOCKER=1 (image gsmtest/site:1 must exist).
 func TestRealDocker(t *testing.T) {
-	if os.Getenv("GSM_AGENT_DOCKER") != "1" {
-		t.Skip("set GSM_AGENT_DOCKER=1")
+	if os.Getenv("NAVIRACK_AGENT_DOCKER") != "1" {
+		t.Skip("set NAVIRACK_AGENT_DOCKER=1")
 	}
 	sh := func(args ...string) string {
 		out, err := exec.Command("docker", args...).CombinedOutput()

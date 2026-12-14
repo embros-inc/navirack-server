@@ -18,7 +18,7 @@ const pendingKeys = new Map<string, { privateKey: string; expires: number }>();
 
 export async function createTerminalSession(ctx: Ctx, envId: number, userId: number, ip: string | null) {
   const id = randomBytes(12).toString('hex');
-  const { publicKey, privateKey } = await generateSshKeyPair(`gsm-terminal-${id}`);
+  const { publicKey, privateKey } = await generateSshKeyPair(`navirack-terminal-${id}`);
   await ctx.db.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
   pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
   for (const [k, v] of pendingKeys) if (v.expires < Date.now()) pendingKeys.delete(k);
@@ -63,7 +63,7 @@ export async function checkGatewayHostKey(ctx: Ctx, key: Buffer): Promise<boolea
   const fp = fingerprint(key);
   const expected = ctx.terminalTarget?.fingerprint ?? ctx.cfg.terminalHostFingerprint;
   if (expected) return expected === fp;
-  const row = (await ctx.db.query(`SELECT value FROM gsm_meta WHERE key='terminal_host_key'`)).rows[0];
-  if (!row) { await ctx.db.query(`INSERT INTO gsm_meta (key, value) VALUES ('terminal_host_key',$1) ON CONFLICT DO NOTHING`, [fp]); return true; }
+  const row = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key='terminal_host_key'`)).rows[0];
+  if (!row) { await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ('terminal_host_key',$1) ON CONFLICT DO NOTHING`, [fp]); return true; }
   return row.value === fp;
 }

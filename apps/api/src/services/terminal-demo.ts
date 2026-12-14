@@ -9,7 +9,7 @@ import { t } from '../lib/i18n.js';
 
 export async function startDemoGateway(ctx: Ctx): Promise<{ port: number; close: () => void }> {
   const { Server, utils } = await (await import('../lib/ssh2.js')).loadSsh2();
-  const hostKey = (await generateSshKeyPair('gsm-demo-gateway')).privateKey;
+  const hostKey = (await generateSshKeyPair('navirack-demo-gateway')).privateKey;
   const server = new Server({ hostKeys: [hostKey] }, (client) => {
     let envSlug = '';
     client.on('authentication', (auth: any) => {

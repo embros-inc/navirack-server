@@ -9,7 +9,7 @@ import { buildHeartbeat, cloudLinkState, sendHeartbeat, startCloudLink } from '.
 let app: any, ctx: any;
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', publicUrl: 'https://panel.example.ci/' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 

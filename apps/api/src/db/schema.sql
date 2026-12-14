@@ -1,4 +1,4 @@
--- GSM schema v1 (MVP). Idempotent: every statement uses IF NOT EXISTS.
+-- Navirack schema v1 (MVP). Idempotent: every statement uses IF NOT EXISTS.
 
 CREATE TABLE IF NOT EXISTS plans (
   id               SERIAL PRIMARY KEY,
@@ -445,7 +445,7 @@ CREATE TABLE IF NOT EXISTS usage_samples (
   PRIMARY KEY (environment_id, at)
 );
 
--- v5: hosted mailboxes. Stalwart reads accounts through the gsm_mail_* views (read-only role), the panel writes.
+-- v5: hosted mailboxes. Stalwart reads accounts through the navirack_mail_* views (read-only role), the panel writes.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS mailboxes_max INTEGER NOT NULL DEFAULT 10;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS mailbox_quota_mb INTEGER NOT NULL DEFAULT 2048;
 
@@ -453,7 +453,7 @@ CREATE TABLE IF NOT EXISTS mail_domains (
   id           SERIAL PRIMARY KEY,
   client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   domain       TEXT NOT NULL UNIQUE,
-  dkim_selector TEXT NOT NULL DEFAULT 'gsm',
+  dkim_selector TEXT NOT NULL DEFAULT 'navirack',
   dkim_public  TEXT NOT NULL,
   dkim_private_enc TEXT NOT NULL,
   catch_all    TEXT,
@@ -482,18 +482,18 @@ CREATE TABLE IF NOT EXISTS mail_aliases (
 
 -- Stalwart SQL directory reference schema (accounts / emails / group_members), as views.
 -- An alias with one target is an extra address of that mailbox; with several it is a group (distribution list).
-CREATE OR REPLACE VIEW gsm_mail_accounts AS
+CREATE OR REPLACE VIEW navirack_mail_accounts AS
   SELECT m.address AS name, m.password_hash AS secret, m.display_name AS description, 'individual'::text AS type, (m.active AND d.active) AS active
     FROM mailboxes m JOIN mail_domains d ON d.id = m.domain_id
   UNION ALL
   SELECT a.address, NULL, 'Liste de diffusion', 'group', d.active
     FROM mail_aliases a JOIN mail_domains d ON d.id = a.domain_id WHERE cardinality(a.mailbox_ids) > 1;
 
-CREATE OR REPLACE VIEW gsm_mail_emails AS
+CREATE OR REPLACE VIEW navirack_mail_emails AS
   SELECT m.address AS name, a.address
     FROM mail_aliases a JOIN mailboxes m ON m.id = a.mailbox_ids[1] WHERE cardinality(a.mailbox_ids) = 1;
 
-CREATE OR REPLACE VIEW gsm_mail_group_members AS
+CREATE OR REPLACE VIEW navirack_mail_group_members AS
   SELECT m.address AS name, a.address AS member_of
     FROM mail_aliases a JOIN mailboxes m ON m.id = ANY (a.mailbox_ids) WHERE cardinality(a.mailbox_ids) > 1;
 
@@ -515,7 +515,7 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_state TEXT NOT NULL DEF
 -- v8: WordPress automatic update policy per environment
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS wp_auto_update TEXT NOT NULL DEFAULT 'none';
 
--- v9: personal API tokens (Bearer gsm_…); only the hash is stored
+-- v9: personal API tokens (Bearer nvk_pat_…, gsm_… before the rename to Navirack); only the hash is stored
 CREATE TABLE IF NOT EXISTS api_tokens (
   id            SERIAL PRIMARY KEY,
   user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -580,7 +580,7 @@ CREATE TABLE IF NOT EXISTS backup_targets (
   endpoint          TEXT,
   bucket            TEXT,
   region            TEXT,
-  prefix            TEXT NOT NULL DEFAULT 'gsm',
+  prefix            TEXT NOT NULL DEFAULT 'navirack',
   access_key        TEXT,
   secret_enc        TEXT,
   repo_password_enc TEXT NOT NULL,
@@ -788,7 +788,7 @@ CREATE TABLE IF NOT EXISTS dns_zones (
   CHECK ((provider = 'cloudflare') = (account_id IS NOT NULL))
 );
 -- v20: several servers. The panel's own host is the "local" server (its agent answers on the unix socket);
--- other servers run gsm-agent in "join" mode: it calls the panel (outbound HTTPS only) with its own token.
+-- other servers run navirack-agent in "join" mode: it calls the panel (outbound HTTPS only) with its own token.
 CREATE TABLE IF NOT EXISTS servers (
   id                 SERIAL PRIMARY KEY,
   name               TEXT NOT NULL UNIQUE,
@@ -971,10 +971,10 @@ CREATE TABLE IF NOT EXISTS environment_certs (
 );
 CREATE INDEX IF NOT EXISTS environment_certs_env ON environment_certs (environment_id);
 -- v28: the private module's id became "hosting" (was "hebergeurs"): move its settings and schema version keys.
-INSERT INTO gsm_meta (key, value, updated_at)
-  SELECT 'ext:hosting:' || substr(key, 16), value, updated_at FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%'
+INSERT INTO navirack_meta (key, value, updated_at)
+  SELECT 'ext:hosting:' || substr(key, 16), value, updated_at FROM navirack_meta WHERE key LIKE 'ext:hebergeurs:%'
   ON CONFLICT (key) DO NOTHING;
-DELETE FROM gsm_meta WHERE key LIKE 'ext:hebergeurs:%';
+DELETE FROM navirack_meta WHERE key LIKE 'ext:hebergeurs:%';
 -- v29: several panel processes can share one database (cloud): mails are claimed with a short lease, so each
 -- one is sent once; periodic jobs, cron runs and webhook deliveries are claimed by their own columns.
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
@@ -1071,3 +1071,9 @@ CREATE TABLE IF NOT EXISTS ai_journal (
   UNIQUE (user_id, prev_id)
 );
 CREATE INDEX IF NOT EXISTS ai_journal_user ON ai_journal (user_id, id DESC);
+-- v33: the product is named Navirack everywhere. Defaults of new rows; the mail directory views have their new names
+-- (navirack_mail_*). The former views are dropped at once where Stalwart was never connected (no gsm_mail_ro role);
+-- otherwise "navirack mail-finish-rename" drops them once Stalwart reads the new ones.
+ALTER TABLE mail_domains ALTER COLUMN dkim_selector SET DEFAULT 'navirack';
+ALTER TABLE backup_targets ALTER COLUMN prefix SET DEFAULT 'navirack';
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gsm_mail_ro') THEN DROP VIEW IF EXISTS gsm_mail_accounts; DROP VIEW IF EXISTS gsm_mail_emails; DROP VIEW IF EXISTS gsm_mail_group_members; END IF; END $$;

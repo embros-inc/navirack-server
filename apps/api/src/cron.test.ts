@@ -22,11 +22,11 @@ let envId: number, envSlug: string;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer, pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   // The scheduler queues an automatic backup that waits while the host is busy (real load of the machine running
   // the tests). On a loaded CI runner it would hold this site's queue and the stop action behind it.
   await saveResources(ctx.db, { deferWhenBusy: false });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body[0];
   const c = await call('POST', '/api/clients', { name: 'Agence', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@agence.test' } });
   const s = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Blog', runtime_pack: 'php', mode: 'files', preset: 'wordpress' });

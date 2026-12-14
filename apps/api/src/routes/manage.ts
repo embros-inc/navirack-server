@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
-import { assertStrongPassword, hashPassword, SESSION_COOKIE, verifyPassword } from '../services/auth.js';
+import { assertStrongPassword, hashPassword, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
@@ -78,7 +78,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (b.next === b.current) throw new HttpError(422, t('The new password must be different'));
     await db.query(`UPDATE users SET password_hash=$2 WHERE id=$1`, [a.id, await hashPassword(b.next)]);
     // Sign out every other session; the current one stays valid.
-    const token = String((req.cookies as Record<string, string | undefined>)[SESSION_COOKIE] ?? '');
+    const token = String(sessionCookie(req.cookies as Record<string, string | undefined>) ?? '');
     await db.query(`DELETE FROM sessions WHERE user_id=$1 AND impersonator_id IS NULL AND token_hash <> $2`, [a.id, sha256(token)]);
     await audit(db, { ...auditFor(a, req.ip), clientId: a.clientId, action: 'user.password_changed' });
     return { ok: true };

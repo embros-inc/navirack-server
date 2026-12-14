@@ -59,7 +59,7 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 func validSpec() engineSpec {
 	return engineSpec{Dockerfile: "FROM php:8.3-apache\nUSER www-data\n", Env: map[string]string{"DB_PASSWORD": "S3cret-value-xyz", "PORT": "8080"},
 		Domains: []string{"boutique.ci"}, CPU: 1, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html", HealthPath: "/",
-		Files: []engineFile{{Path: "/usr/local/etc/php/conf.d/99-gsm.ini", Content: "memory_limit = 256M\n"}, {Path: "gsm/nginx.conf", Content: "server {}\n"}}}
+		Files: []engineFile{{Path: "/usr/local/etc/php/conf.d/99-navirack.ini", Content: "memory_limit = 256M\n"}, {Path: "navirack/nginx.conf", Content: "server {}\n"}}}
 }
 
 func TestSpecValidationRefusesInjection(t *testing.T) {
@@ -97,7 +97,7 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 func TestSiteCreateArgsAreConfined(t *testing.T) {
 	c := EngineConfig{}.withDefaults()
 	r := runSpec{CPU: 0.5, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html"}
-	args := strings.Join(siteCreateArgs(c, "boutique", "gsm-boutique-next", "gsm-site/boutique:j1764400000-abcdef", "gsm_vol_boutique", "/d/env", "/d/labels", r, false), " ")
+	args := strings.Join(siteCreateArgs(c, "boutique", "gsm-boutique-next", "navirack-site/boutique:j1764400000-abcdef", "gsm_vol_boutique", "/d/env", "/d/labels", r, false), " ")
 	for _, want := range []string{"--name gsm-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
 		"--cpus 0.5", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
 		"--mount type=volume,src=gsm_vol_boutique,dst=/var/www/html", "--network gsm_net_boutique", "--log-opt max-size=10m"} {
@@ -117,12 +117,12 @@ func TestSiteCreateArgsAreConfined(t *testing.T) {
 }
 
 func TestBuildAndGitArgs(t *testing.T) {
-	name, args := buildArgs(EngineConfig{}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
-	if name != "docker" || args[0] != "build" || !contains(args, "--label") || args[len(args)-1] != "/ctx" || !contains(args, "/ctx/Dockerfile.gsm") {
+	name, args := buildArgs(EngineConfig{}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
+	if name != "docker" || args[0] != "build" || !contains(args, "--label") || args[len(args)-1] != "/ctx" || !contains(args, "/ctx/Dockerfile.navirack") {
 		t.Fatalf("%v", args)
 	}
-	_, args = buildArgs(EngineConfig{Builder: "gsm-builder"}.withDefaults(), "boutique", "gsm-site/boutique:j1", "/ctx")
-	if strings.Join(args[:5], " ") != "buildx build --builder gsm-builder --load" {
+	_, args = buildArgs(EngineConfig{Builder: "navirack-builder"}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
+	if strings.Join(args[:5], " ") != "buildx build --builder navirack-builder --load" {
 		t.Fatalf("%v", args)
 	}
 	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2")
@@ -168,7 +168,7 @@ func TestPickContainer(t *testing.T) {
 
 func TestImagesToPrune(t *testing.T) {
 	tags := []string{"j1764400001-aaaaaa", "j1764400005-bbbbbb", "j1764400003-cccccc", "j1764400004-dddddd", "latest"}
-	got := imagesToPrune(tags, "gsm-site/x:j1764400001-aaaaaa", 2)
+	got := imagesToPrune(tags, "navirack-site/x:j1764400001-aaaaaa", 2)
 	if strings.Join(got, ",") != "j1764400003-cccccc" {
 		t.Fatalf("keeps the 2 latest and the image in use: %v", got)
 	}
@@ -285,7 +285,7 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	d := &fakeDocker{containers: map[string]map[string]string{
 		"gsm-boutique": {"managed": "true", "env": "boutique", "status": "running"}, // previous version
-	}, images: []string{"gsm-site/boutique:j1764400001-aaaaaa", "gsm-site/boutique:j1764400002-aaaaaa", "gsm-site/boutique:j1764400003-aaaaaa"}}
+	}, images: []string{"navirack-site/boutique:j1764400001-aaaaaa", "navirack-site/boutique:j1764400002-aaaaaa", "navirack-site/boutique:j1764400003-aaaaaa"}}
 	fr.docker = d.handle
 	a.engine().probe = func(url, host string) (int, error) { return 200, nil }
 	a.engine().sleep = func(time.Duration) {}
@@ -336,17 +336,17 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 			pruned = append(pruned, c.Args[2])
 		}
 	}
-	if len(pruned) != 1 || pruned[0] != "gsm-site/boutique:j1764400001-aaaaaa" {
+	if len(pruned) != 1 || pruned[0] != "navirack-site/boutique:j1764400001-aaaaaa" {
 		t.Fatalf("pruned %v", pruned)
 	}
 
 	// Rollback to a kept image: same settings, no build.
 	before := len(fr.calls)
-	rb, err := a.engineRollback("boutique", "gsm-site/boutique:j1764400003-aaaaaa")
+	rb, err := a.engineRollback("boutique", "navirack-site/boutique:j1764400003-aaaaaa")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := waitJob(t, a, "boutique", rb.JobID); v.Status != "succeeded" || v.Image != "gsm-site/boutique:j1764400003-aaaaaa" {
+	if v := waitJob(t, a, "boutique", rb.JobID); v.Status != "succeeded" || v.Image != "navirack-site/boutique:j1764400003-aaaaaa" {
 		t.Fatalf("rollback: %+v", v)
 	}
 	for _, c := range fr.calls[before:] {
@@ -354,7 +354,7 @@ func TestDeploySwapsAndKeepsSecretsOffTheCommandLine(t *testing.T) {
 			t.Fatal("a rollback does not build")
 		}
 	}
-	if _, err := a.engineRollback("boutique", "gsm/php:8.3.12-apache"); err == nil {
+	if _, err := a.engineRollback("boutique", "navirack/php:8.3.12-apache"); err == nil {
 		t.Fatal("an image not built by the engine is refused")
 	}
 }
@@ -382,7 +382,7 @@ func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 func TestIsolationRefusesForeignContainers(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	d := &fakeDocker{containers: map[string]map[string]string{
-		"gsm-boutique":         {"managed": "", "env": "", "status": "running"}, // same name, not created by GSM
+		"gsm-boutique":         {"managed": "", "env": "", "status": "running"}, // same name, not created by Navirack
 		"gsmdb-redis-boutique": {"managed": "true", "env": "autre", "status": "running"},
 	}}
 	fr.docker = d.handle

@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+// deriveKey: the "gsm-agent:" label is a fixed derivation constant from before the rename, kept so that the
+// files already in quarantine stay readable. It never appears outside this computation.
 func deriveKey(s string) []byte {
 	h := sha256.Sum256([]byte("gsm-agent:" + s))
 	return h[:]

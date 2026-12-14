@@ -20,8 +20,8 @@ const wp = { kind: 'wordpress', title: 'Boulangerie Kouadio', admin_email: 'awa@
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body[0];
   clientId = (await call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } })).body.client.id;
 });
@@ -41,7 +41,7 @@ describe('one-click app install', () => {
     expect(kinds.find((k: any) => k.kind === 'app-install').status).toBe('succeeded');
     const inst = agent.installs[0];
     expect(inst.spec).toMatchObject({ title: 'Boulangerie Kouadio', adminUser: 'awa.k', adminPassword: r.body.app.admin_password, locale: 'fr_FR' });
-    expect(inst.spec.db.name).toMatch(/^gsm_/);
+    expect(inst.spec.db.name).toMatch(/^navirack_/);
     expect(inst.spec.tablePrefix).toMatch(/^wp[0-9a-f]{6}_$/);
     expect(r.body.app.table_prefix).toBe(inst.spec.tablePrefix);
     expect(JSON.stringify((await ctx.db.query(`SELECT payload FROM operations WHERE kind='app-install'`)).rows[0].payload)).not.toContain('password_enc');
