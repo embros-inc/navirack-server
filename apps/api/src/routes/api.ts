@@ -93,16 +93,24 @@ export async function queueAppInstall(ctx: Ctx, a: Actor, env: { id: number; dom
   return { operationId: op.id, kind: app.kind, admin_user: app.admin_user, admin_password: password, admin_url: `https://${host}/wp-admin/`, table_prefix: tablePrefix };
 }
 
+/** Path of a project's Dockerfile in its repository (checked again by the engine). */
+export const dockerfilePathSchema = z.string().max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9._-]+){0,9}$/)
+  .refine((p) => !p.split('/').includes('..') && p !== 'Dockerfile.navirack', t('Invalid Dockerfile path'));
+
 export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
   domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
   git_repo: z.string().url().optional(), git_branch: z.string().optional(),
   app: appBody.optional(),
+  /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
+  build_mode: z.enum(['pack', 'dockerfile']).optional(),
+  dockerfile_path: dockerfilePathSchema.optional(),
+  app_port: z.number().int().min(1).max(65535).optional(),
 });
 
 /** Creates a site and its production environment with every panel check (also offered to extension modules, see extensions/types.ts). */
-export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>) {
+export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>, extra: { env_vars?: Record<string, string> } = {}) {
   const { db } = ctx;
   if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
   const pack = ctx.packs.get(b.runtime_pack);
@@ -112,6 +120,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
   if (!pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
+  if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
@@ -129,6 +138,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   const env = await createEnvironment(ctx, a, site, client, {
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
     domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
+    build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null }, env_vars: extra.env_vars,
   });
   if (b.app) {
     const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
@@ -788,6 +798,7 @@ async function saveRevision(ctx: Ctx, a: Actor, env: any, settings: Record<strin
 async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: {
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
   domain?: string; git_repo?: string | null; git_branch?: string | null;
+  build?: { mode: 'pack' | 'dockerfile'; dockerfile_path: string | null; app_port: number | null }; env_vars?: Record<string, string>;
 }) {
   const pack = ctx.packs.get(site.runtime_pack)!;
   const views = branchViews(pack);
@@ -814,9 +825,11 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     let slug = `${stem}-${o.name}`;
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
-      `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId])).rows[0];
+      `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
+         build_mode, dockerfile_path, app_port, env_vars)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
+        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {})])).rows[0];
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);
     // Primary file account (password shown once, see access routes for reset).

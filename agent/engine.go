@@ -139,19 +139,22 @@ type engineFile struct {
 }
 
 type engineSpec struct {
-	Dockerfile    string                      `json:"dockerfile"`
-	Files         []engineFile                `json:"files"`
-	Git           *struct{ Repo, Ref string } `json:"git"`
-	Env           map[string]string           `json:"env"`
-	Domains       []string                    `json:"domains"`
-	CPU           float64                     `json:"cpu"`
-	MemoryMb      int                         `json:"memoryMb"`
-	Port          int                         `json:"port"`
-	VolumePath    string                      `json:"volumePath"`
-	HealthPath    string                      `json:"healthPath"`
-	Middlewares   middlewares                 `json:"middlewares"`
-	SleepAfterMin int                         `json:"sleepAfterMin"`
-	RuntimeTag    string                      `json:"runtimeTag"`
+	Dockerfile string `json:"dockerfile"`
+	// ProjectDockerfile: path of the project's own Dockerfile in the fetched repository, built instead of
+	// Dockerfile (build mode « dockerfile »). Needs Git.
+	ProjectDockerfile string                      `json:"projectDockerfile"`
+	Files             []engineFile                `json:"files"`
+	Git               *struct{ Repo, Ref string } `json:"git"`
+	Env               map[string]string           `json:"env"`
+	Domains           []string                    `json:"domains"`
+	CPU               float64                     `json:"cpu"`
+	MemoryMb          int                         `json:"memoryMb"`
+	Port              int                         `json:"port"`
+	VolumePath        string                      `json:"volumePath"`
+	HealthPath        string                      `json:"healthPath"`
+	Middlewares       middlewares                 `json:"middlewares"`
+	SleepAfterMin     int                         `json:"sleepAfterMin"`
+	RuntimeTag        string                      `json:"runtimeTag"`
 }
 
 type middlewares struct {
@@ -200,7 +203,14 @@ func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
 func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runSpec, error) {
 	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
 		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
-	if strings.TrimSpace(s.Dockerfile) == "" {
+	if s.ProjectDockerfile != "" {
+		if _, err := projectDockerfilePath(s.ProjectDockerfile); err != nil {
+			return r, err
+		}
+		if s.Git == nil {
+			return r, errors.New("the project Dockerfile needs a git source")
+		}
+	} else if strings.TrimSpace(s.Dockerfile) == "" {
 		return r, errors.New("empty Dockerfile")
 	}
 	if len(s.Dockerfile) > 1<<20 {
@@ -337,6 +347,51 @@ func contextPath(p string) (string, error) {
 
 // ---------------------------------------------------------------------------------------------
 // Pure builders (unit-tested without a Docker daemon).
+
+var projectDockerfileRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+){0,9}$`)
+
+// projectDockerfilePath checks the repository path of a project's Dockerfile: relative, inside the repository.
+func projectDockerfilePath(p string) (string, error) {
+	clean := path.Clean(p)
+	if len(p) > 200 || !projectDockerfileRe.MatchString(p) || clean != p || strings.HasPrefix(clean, "..") || strings.Contains(clean, "/../") || clean == "Dockerfile.navirack" {
+		return "", fmt.Errorf("invalid project Dockerfile path %q", p)
+	}
+	return clean, nil
+}
+
+// readProjectDockerfile reads the project's Dockerfile from the build context: a regular file (never a link
+// that could point outside the repository), at most 1 MiB.
+func readProjectDockerfile(dir, p string) (string, error) {
+	rel, err := projectDockerfilePath(p)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(dir, filepath.FromSlash(rel))
+	if !strings.HasPrefix(full, dir+string(os.PathSeparator)) {
+		return "", fmt.Errorf("invalid project Dockerfile path %q", p)
+	}
+	// Every parent folder must be a real folder too (a linked folder could lead outside the repository).
+	for cur := filepath.Dir(full); cur != dir && strings.HasPrefix(cur, dir); cur = filepath.Dir(cur) {
+		if fi, err := os.Lstat(cur); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return "", fmt.Errorf("Dockerfile %s not found in the repository", rel)
+		}
+	}
+	fi, err := os.Lstat(full)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("Dockerfile %s not found in the repository", rel)
+	}
+	if fi.Size() > 1<<20 {
+		return "", errors.New("Dockerfile too large")
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		return "", errors.New("empty Dockerfile")
+	}
+	return string(b), nil
+}
 
 func containerName(slug string) string     { return "navirack-" + slug }
 func privateNetwork(slug string) string    { return "navirack_net_" + slug }
@@ -835,6 +890,14 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 			j.mu.Unlock()
 		}
 		_ = os.RemoveAll(filepath.Join(dir, ".git"))
+	}
+	if s.ProjectDockerfile != "" {
+		own, err := readProjectDockerfile(dir, s.ProjectDockerfile)
+		if err != nil {
+			return err
+		}
+		j.log("Building with the project Dockerfile (%s)", s.ProjectDockerfile)
+		df = own
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "navirack"), 0o755); err != nil {
 		return err

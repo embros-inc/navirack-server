@@ -79,6 +79,7 @@ import type { Ctx } from './app-context.js';
 import { t } from './lib/i18n.js';
 import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
+import { registerAiDeploy } from './routes/ai-deploy.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -234,6 +235,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServices(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);
+  registerAiDeploy(app, ctx, { resolver: opts.resolver });
   registerMcp(app, ctx);
   // Private modules (e.g. hosting providers): loaded only when present and licensed; the core works the same without.
   ctx.extensions = await setupExtensions(app, ctx, opts.extensions);

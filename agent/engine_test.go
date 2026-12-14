@@ -458,3 +458,42 @@ func TestJobLogKeepsTailWhenTruncated(t *testing.T) {
 		t.Fatalf("%d lines, want %d", len(logs), want)
 	}
 }
+
+func TestProjectDockerfile(t *testing.T) {
+	for _, bad := range []string{"", "/etc/passwd", "../Dockerfile", "a/../../b", "Dockerfile.navirack", "a//b", "-f", "a b"} {
+		if _, err := projectDockerfilePath(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, good := range []string{"Dockerfile", "docker/Dockerfile.prod", "api/Dockerfile"} {
+		if _, err := projectDockerfilePath(good); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine\n"), 0o644)
+	if df, err := readProjectDockerfile(dir, "Dockerfile"); err != nil || df != "FROM alpine\n" {
+		t.Fatalf("read: %q %v", df, err)
+	}
+	// A link (to a file outside the repository, or through a linked folder) is refused.
+	outside := filepath.Join(t.TempDir(), "secret")
+	_ = os.WriteFile(outside, []byte("FROM evil\n"), 0o644)
+	_ = os.Symlink(outside, filepath.Join(dir, "Linked"))
+	if _, err := readProjectDockerfile(dir, "Linked"); err == nil {
+		t.Fatal("symlink accepted")
+	}
+	_ = os.Symlink(filepath.Dir(outside), filepath.Join(dir, "out"))
+	if _, err := readProjectDockerfile(dir, "out/secret"); err == nil {
+		t.Fatal("linked folder accepted")
+	}
+	if _, err := readProjectDockerfile(dir, "missing/Dockerfile"); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	s := engineSpec{ProjectDockerfile: "Dockerfile", Port: 8080, CPU: 1, MemoryMb: 256}
+	if _, err := s.validate(EngineConfig{}.withDefaults(), "app", ""); err == nil || !strings.Contains(err.Error(), "git") {
+		t.Fatalf("project Dockerfile without git: %v", err)
+	}
+}
