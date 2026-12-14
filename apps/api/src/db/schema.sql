@@ -1098,3 +1098,20 @@ CREATE TABLE IF NOT EXISTS password_links (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS password_links_user ON password_links (user_id);
+-- v35: build from the project's own Dockerfile (instead of the pack's generated one) and deployment plans of AI agents.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS build_mode TEXT NOT NULL DEFAULT 'pack';
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS dockerfile_path TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS app_port INTEGER;
+-- A plan is computed without any effect, shown to the user, then applied once with its fingerprint (HMAC of its content).
+CREATE TABLE IF NOT EXISTS ai_plans (
+  id           SERIAL PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_id     INTEGER REFERENCES api_tokens(id) ON DELETE SET NULL,
+  fingerprint  TEXT NOT NULL,
+  plan         JSONB NOT NULL,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  applied_at   TIMESTAMPTZ,
+  result       JSONB,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_plans_user ON ai_plans (user_id, created_at DESC);

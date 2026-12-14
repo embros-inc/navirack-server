@@ -45,7 +45,7 @@ export class NativeOrchestrator implements Orchestrator {
     const resourceRef = NativeOrchestrator.resourceRef(spec.environmentSlug);
     const port = spec.port ?? spec.healthcheck?.port ?? (Number(spec.env.PORT) || 8080);
     const r = await this.agent().engineDeploy(spec.environmentSlug, {
-      dockerfile: spec.dockerfile, files: spec.files, git: spec.git ?? null, env: spec.env, domains: spec.domains,
+      dockerfile: spec.dockerfile, ...(spec.projectDockerfile ? { projectDockerfile: spec.projectDockerfile } : {}), files: spec.files, git: spec.git ?? null, env: spec.env, domains: spec.domains,
       cpu: spec.limits.cpu, memoryMb: spec.limits.memoryMb, port, volumePath: spec.volumePath, healthPath: spec.healthcheck?.path ?? '/',
       middlewares: spec.middlewares ?? { labels: {}, chain: [] }, sleepAfterMin: spec.sleepAfterMin ?? 0, runtimeTag: spec.imageTag,
     });
