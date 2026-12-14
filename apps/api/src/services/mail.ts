@@ -14,15 +14,6 @@ export class LogMailer implements Mailer {
   async send(msg: MailMessage) { this.sent.push(msg); }
 }
 
-export function smtpMailer(url: string, from: string): Mailer {
-  // nodemailer is loaded on the first send only.
-  let t: Promise<{ sendMail(o: object): Promise<unknown> }> | null = null;
-  return { send: async (m) => {
-    t ??= import('nodemailer').then((n) => n.default.createTransport(url));
-    await (await t).sendMail({ from, to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) });
-  } };
-}
-
 type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; critical?: boolean };
 
 // Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body, except the
