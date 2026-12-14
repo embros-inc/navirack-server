@@ -1,5 +1,5 @@
-// Example GSM module: refuses PHP files that look like web shells, and keeps the last events.
-// No dependency. GSM_MODULE_SECRET is the signing secret shown once when the module is installed.
+// Example Navirack module: refuses PHP files that look like web shells, and keeps the last events.
+// No dependency. NAVIRACK_MODULE_SECRET is the signing secret shown once when the module is installed.
 import { createServer } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -23,7 +23,7 @@ export function inspect(path, content) {
   return null;
 }
 
-export function createModule(secret = process.env.GSM_MODULE_SECRET ?? '') {
+export function createModule(secret = process.env.NAVIRACK_MODULE_SECRET ?? '') {
   const events = [];
   const verified = (body, sig) => {
     if (!secret || !sig) return false;
@@ -36,13 +36,13 @@ export function createModule(secret = process.env.GSM_MODULE_SECRET ?? '') {
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 3e6) req.destroy(); });
     req.on('end', () => {
-      if (req.method === 'GET' && req.url === '/gsm-module.json') return send(res, 200, manifest);
+      if (req.method === 'GET' && req.url === '/navirack-module.json') return send(res, 200, manifest);
       if (req.method === 'GET' && req.url === '/') {
         const rows = events.slice(-50).reverse().map((e) => `<li>${new Date(e.at).toISOString()} — ${e.event}</li>`).join('');
         return send(res, 200, `<!doctype html><meta charset="utf-8"><title>Garde des envois</title><h1>Garde des envois</h1><p>Derniers événements reçus :</p><ul>${rows || '<li>aucun</li>'}</ul>`, 'text/html; charset=utf-8');
       }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
-      if (!verified(body, req.headers['x-gsm-signature'])) return send(res, 401, { error: 'bad signature' });
+      if (!verified(body, req.headers['x-navirack-signature'])) return send(res, 401, { error: 'bad signature' });
       const msg = JSON.parse(body);
       if (req.url === '/events') { events.push({ at: Date.now(), event: msg.event }); if (events.length > 500) events.shift(); return send(res, 200, { ok: true }); }
       if (req.url === '/hooks/before') {

@@ -79,7 +79,7 @@ function SystemSection({ system, className = 'mb-6' }: { system: any; className?
 
 /** A secondary server, as its agent reports it. */
 function RemoteHealth({ d }: { d: any }) {
-  if (!d.server.agent_ok) return <div className="card p-4 text-sm text-stone-600">L'agent de ce serveur ne s'est pas connecté récemment : son état ne peut pas être lu. Vérifiez que le service <span className="font-mono">navirack-agent</span> (gsm-agent sur les installations antérieures) tourne sur la machine et qu'elle joint le panneau en HTTPS.</div>;
+  if (!d.server.agent_ok) return <div className="card p-4 text-sm text-stone-600">L'agent de ce serveur ne s'est pas connecté récemment : son état ne peut pas être lu. Vérifiez que le service <span className="font-mono">navirack-agent</span> tourne sur la machine et qu'elle joint le panneau en HTTPS.</div>;
   const old = d.error && /unknown method/.test(d.error);
   return (
     <>

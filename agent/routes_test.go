@@ -114,7 +114,7 @@ func TestLiveRoutesWithoutRestart(t *testing.T) {
 	old := validSpec() // domains: boutique.ci only
 	j := &job{ID: "j0000000001-aaaaaa", Slug: "boutique", cancel: make(chan struct{}), created: r.RoutesAt - 1}
 	spec, _ := old.validate(a.ecfg(), "boutique", "/var/www/html")
-	spec.Image = "gsm-site/boutique:" + res.JobID
+	spec.Image = "navirack-site/boutique:" + res.JobID
 	if err := a.swap(j, "boutique", spec); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestSensitivePaths(t *testing.T) {
 	for _, p := range []string{"/.env", "/.env.local", "/.ENV", "/app/.env.production", "/.git/config", "/.git/HEAD", "/.htaccess", "/wp-content/.htaccess",
 		"/.htpasswd", "/.user.ini", "/.DS_Store", "/.vscode/settings.json", "/storage/logs/laravel.log", "/debug.log", "/wp-content/debug.log",
 		"/dump.sql", "/backup/site.sql.gz", "/index.php.bak", "/wp-config.php.old", "/wp-config.php.save", "/wp-config.php~", "/wp-config.php.swp",
-		"/database.sqlite", "/server.key", "/error_log", "/composer.json", "/composer.lock", "/package-lock.json", "/docker-compose.yml", "/Dockerfile.gsm"} {
+		"/database.sqlite", "/server.key", "/error_log", "/composer.json", "/composer.lock", "/package-lock.json", "/docker-compose.yml", "/Dockerfile.navirack"} {
 		if !re.MatchString(p) {
 			t.Errorf("%s not blocked", p)
 		}

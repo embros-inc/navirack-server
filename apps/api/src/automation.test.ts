@@ -23,7 +23,7 @@ let envId: number, envSlug: string;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', requireStaff2fa: true, publicUrl: 'https://panel.test' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
@@ -41,7 +41,7 @@ describe('TOTP', () => {
   });
 
   it("staff must enable two-factor authentication before using the panel", async () => {
-    expect((await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' })).status).toBe(200);
+    expect((await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' })).status).toBe(200);
     expect((await call('GET', '/api/me')).body.require2fa).toBe(true);
     const blocked = await call('GET', '/api/clients');
     expect(blocked.status).toBe(403);
@@ -52,10 +52,10 @@ describe('TOTP', () => {
     expect((await call('POST', '/api/me/2fa/enable', { code: totp(setup.body.secret, currentStep()) })).status).toBe(200);
     expect((await call('GET', '/api/clients')).status).toBe(200);
     await call('POST', '/api/auth/logout');
-    const noCode = await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+    const noCode = await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
     expect(noCode.status).toBe(401);
     expect(noCode.body.details.totp).toBe(true);
-    const ok = await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123', code: totp(setup.body.secret, currentStep() + 1) });
+    const ok = await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123', code: totp(setup.body.secret, currentStep() + 1) });
     expect(ok.status).toBe(200);
   });
 });

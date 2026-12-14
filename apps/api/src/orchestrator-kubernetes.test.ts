@@ -201,8 +201,8 @@ const cfg = (over: Partial<K8sConfig> = {}): K8sConfig => ({
 });
 
 const spec = (over: Partial<DeploySpec> = {}): DeploySpec => ({
-  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'gsm/php:8.3.12-apache',
-  env: { DB_PASSWORD: 'secret-value-42', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-gsm.ini', content: 'memory_limit=256M\n' }],
+  environmentSlug: 'boutique-prod', projectRef: 'gsm-kone', resourceRef: null, dockerfile: 'FROM php:8.3-apache\n', imageTag: 'navirack/php:8.3.12-apache',
+  env: { DB_PASSWORD: 'secret-value-42', PORT: '8080' }, files: [{ path: '/usr/local/etc/php/conf.d/99-navirack.ini', content: 'memory_limit=256M\n' }],
   domains: ['boutique.ci', 'www.boutique.ci'], git: { repo: 'https://kone:ghp_tokenvalue123@github.com/kone/boutique.git', ref: 'main' }, limits: { cpu: 1, memoryMb: 512 }, sleepAfterMin: null,
   middlewares: { labels: {}, chain: [] }, volumePath: '/var/www/html', port: 8080, runAsUser: 'www-data', ...over,
 });
@@ -265,8 +265,8 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(job.spec).toMatchObject({ backoffLimit: 0, activeDeadlineSeconds: 2700, ttlSecondsAfterFinished: 3600 });
     // Build context: Dockerfile with the COPY of the generated file, files mapped like the native engine.
     const cm = kube.get(`/api/v1/namespaces/gsm-build/configmaps/gsm-build-${h.deploymentRef.split('@')[1]}-ctx`);
-    expect(cm.data['Dockerfile.gsm']).toContain('COPY gsm/files/usr/local/etc/php/conf.d/99-gsm.ini /usr/local/etc/php/conf.d/99-gsm.ini');
-    expect(pod.volumes.find((v: any) => v.name === 'ctx').configMap.items).toContainEqual({ key: 'f0', path: 'gsm/files/usr/local/etc/php/conf.d/99-gsm.ini' });
+    expect(cm.data['Dockerfile.navirack']).toContain('COPY navirack/files/usr/local/etc/php/conf.d/99-navirack.ini /usr/local/etc/php/conf.d/99-navirack.ini');
+    expect(pod.volumes.find((v: any) => v.name === 'ctx').configMap.items).toContainEqual({ key: 'f0', path: 'navirack/files/usr/local/etc/php/conf.d/99-navirack.ini' });
     expect(cm.metadata.ownerReferences[0]).toMatchObject({ kind: 'Job', uid: job.metadata.uid });
     // Secrets: the variables only in their Secret, the Git address (token) only in the build's Secret.
     const everything = JSON.stringify([...kube.store.entries()].filter(([k]) => !k.includes('/secrets/')));
@@ -274,7 +274,7 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(everything).not.toContain('ghp_tokenvalue123');
     const envSecret = kube.all(`${NS}/secrets`).find((s) => s.metadata.labels['gsm.component'] === 'site-env');
     expect(envSecret.stringData.DB_PASSWORD).toBe('secret-value-42');
-    expect(pod.initContainers[0].env).toContainEqual({ name: 'GSM_GIT_URL', valueFrom: { secretKeyRef: { name: `gsm-build-${h.deploymentRef.split('@')[1]}-git`, key: 'url' } } });
+    expect(pod.initContainers[0].env).toContainEqual({ name: 'NAVIRACK_GIT_URL', valueFrom: { secretKeyRef: { name: `gsm-build-${h.deploymentRef.split('@')[1]}-git`, key: 'url' } } });
 
     // Objects applied before the build ends (the running version keeps serving).
     expect(kube.get(`${NS}/persistentvolumeclaims/gsm-boutique-prod-data`).spec).toMatchObject({ accessModes: ['ReadWriteOnce'], storageClassName: 'longhorn' });
@@ -408,7 +408,7 @@ describe('Kubernetes engine (simulated API)', () => {
     expect(kube.get(NS)).toBeTruthy(); // the client's namespace is never deleted with an environment
   });
 
-  it('isolation: namespace or same-name object without GSM labels rejected, foreign references rejected', async () => {
+  it('isolation: namespace or same-name object without Navirack labels rejected, foreign references rejected', async () => {
     kube.put('/api/v1/namespaces/gsm-autre', { metadata: { name: 'gsm-autre', labels: {} } });
     await expect(o.ensureProject('autre', null)).rejects.toThrow('Isolement');
     await o.ensureProject('kone', null);
@@ -590,8 +590,8 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
     kube = new FakeKube(); kube.auto = true; await kube.start();
     kube.put('/api/v1/namespaces/gsm-build', { metadata: { name: 'gsm-build', labels: { 'gsm.managed': 'true' } } });
     ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', orchestrator: 'kubernetes' }, orch: new KubernetesOrchestrator(kube.client(), cfg()), mailer: new LogMailer(), pollMs: 0 }));
-    await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-    await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+    await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+    await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
     const plan = (await call('GET', '/api/plans')).body[0];
     const c = await call('POST', '/api/clients', { name: 'Imprimerie Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } });
     ns = `gsm-${c.body.client.slug}`;
@@ -637,7 +637,7 @@ describe('Kubernetes engine in the panel (full flow, isolation guard)', () => {
     expect(vars.REDIS_URL).toMatch(/@gsmdb-redis-[a-z0-9-]+:6379\/0$/);
   });
 
-  it('guard: only Kubernetes references recorded by GSM pass', async () => {
+  it('guard: only Kubernetes references recorded by Navirack pass', async () => {
     await expect(ctx.orch.stop('kube-system/coredns')).rejects.toThrow('Isolement');
     await expect(ctx.orch.stop(`gsm-${envSlug}`)).rejects.toThrow('moteur Kubernetes');
     await expect(ctx.orch.stop(`${ns}/inconnu`)).rejects.toThrow('Isolement');

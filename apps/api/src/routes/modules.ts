@@ -1,5 +1,5 @@
 /**
- * Module management (super-admin): install from the module's own address (it serves gsm-module.json),
+ * Module management (super-admin): install from the module's own address (it serves navirack-module.json),
  * enable/disable live, fail mode of its hooks, removal. Installing creates, as the manifest asks:
  * a platform webhook for its events (signed with the module secret), a service account with an API
  * token (read or write). Secret and token are shown once.
@@ -17,17 +17,22 @@ import { t } from '../lib/i18n.js';
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const pub = (m: any) => { const { secret_enc, ...rest } = m; return rest; };
 
+const LEGACY_MANIFEST = 'gsm-module.json';
+
 export function registerModules(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   const fetcher = () => ctx.moduleFetch ?? fetch;
 
   async function readManifest(baseUrl: string): Promise<Manifest> {
     let raw: unknown;
+    const base = baseUrl.replace(/\/$/, '');
     try {
-      const r = await fetcher()(`${baseUrl.replace(/\/$/, '')}/gsm-module.json`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
+      let r = await fetcher()(`${base}/navirack-module.json`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
+      // Modules written before the rename to Navirack publish the same manifest under its former name.
+      if (r.status === 404) r = await fetcher()(`${base}/${LEGACY_MANIFEST}`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
       if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
       raw = await r.json();
-    } catch (e) { throw new HttpError(422, t('Unreadable manifest at {baseUrl}/gsm-module.json: {value}', { baseUrl, value: (e as Error).message })); }
+    } catch (e) { throw new HttpError(422, t('Unreadable manifest at {baseUrl}/navirack-module.json: {value}', { baseUrl, value: (e as Error).message })); }
     const p = manifestSchema.safeParse(raw);
     if (!p.success) throw new HttpError(422, 'Manifeste invalide', p.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     return p.data;
@@ -57,7 +62,7 @@ export function registerModules(app: FastifyInstance, ctx: Ctx) {
       if (token) {
         // Service account: API token only (no panel login, no 2FA prompt), staff scope, read-only unless the manifest asks for write.
         userId = (await q.query(`INSERT INTO users (email, name, password_hash, role, is_service, disabled) VALUES ($1,$2,$3,'technician',TRUE,TRUE) RETURNING id`,
-          [`module-${m.id}@modules.gsm.invalid`, `Module ${m.name}`, await hashPassword(randomPassword(32))])).rows[0].id;
+          [`module-${m.id}@modules.navirack.invalid`, `Module ${m.name}`, await hashPassword(randomPassword(32))])).rows[0].id;
         await q.query(`INSERT INTO api_tokens (user_id, name, token_hash, prefix, read_only) VALUES ($1,$2,$3,$4,$5)`,
           [userId, `Module ${m.id}`, sha256(token), token.slice(0, 10), m.api === 'read']);
       }

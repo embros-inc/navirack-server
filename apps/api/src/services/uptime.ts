@@ -11,7 +11,7 @@ export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: nu
 
 export const defaultProbe: HttpProbe = async (url, timeoutMs) => {
   const t = Date.now();
-  const r = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'GSM-uptime/1.0' } });
+  const r = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Navirack-uptime/1.0' } });
   await r.body?.cancel();
   return { status: r.status, ms: Date.now() - t };
 };

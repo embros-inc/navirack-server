@@ -144,7 +144,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
         .filter((c) => c.domains.length));
     } catch (e) {
       const m = (e as Error).message;
-      throw new HttpError(409, /GSM's proxy/.test(m) ? 'Certificats propres : il faut le moteur natif avec le proxy GSM sur le serveur de ce site' : t('Installing the certificate on the server: {m}', { m }));
+      throw new HttpError(409, /Navirack's proxy/.test(m) ? 'Certificats propres : il faut le moteur natif avec le proxy Navirack sur le serveur de ce site' : t('Installing the certificate on the server: {m}', { m }));
     }
   };
   const log = (a: Actor, env: any, action: string, details: Record<string, unknown>) =>
@@ -195,7 +195,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
       proxied: z.boolean().default(true) }).parse(req.body);
     const kind = b.kind === 'origin' ? 'cloudflare_origin' : 'letsencrypt';
     const proxied = b.kind === 'origin' ? true : b.proxied;
-    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the GSM proxy'));
+    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the Navirack proxy'));
     const target = await serverTarget(db, env.id, ctx.dns.target);
     if (!target) throw new HttpError(503, t('Public address of this site\'s server unknown: fill it in under Servers'));
     const { zones } = await zonesOf(a, env);
@@ -291,7 +291,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await load(a, id.parse((req.params as any).id));
     const b = z.object({ cert: z.string().trim().min(1).max(64 * 1024), key: z.string().trim().min(1).max(16 * 1024) }).parse(req.body);
-    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the GSM proxy'));
+    if (!ctx.orch.updateRoutes) throw new HttpError(409, t('Own certificates: this site\'s server needs the native engine with the Navirack proxy'));
     const certPem = b.cert.replace(/\r\n/g, '\n') + '\n';
     const keyPem = b.key.replace(/\r\n/g, '\n') + '\n';
     let leaf: X509Certificate;

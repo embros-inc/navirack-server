@@ -86,8 +86,8 @@ beforeAll(async () => {
   process.env.MAIL_HOSTNAME = 'mail.hebergeur.test';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0, mailServer: ms, mailImport,
     mailResolver: { resolveTxt: async () => { throw new Error('ENODATA'); }, resolveMx: async () => { throw new Error('ENODATA'); } } }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel');
   await admin.call('PUT', `/api/plans/${plan.id}`, { ...plan, cpu_limit: Number(plan.cpu_limit), mailboxes_max: 5, mailbox_quota_mb: 1024 });
   const c = await admin.call('POST', '/api/clients', { name: 'Cabinet', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@cabinet.test' } });

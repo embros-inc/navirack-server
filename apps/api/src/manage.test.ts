@@ -25,8 +25,8 @@ const drain = async () => { for (let i = 0; i < 50 && (await workOnce(ctx)) > 0;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent, mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   plans = (await admin.call('GET', '/api/plans')).body;
   const pro = plans.find((p) => p.name === 'Pro');
   const c = await admin.call('POST', '/api/clients', { name: 'Imprimerie', plan_id: pro.id, owner: { name: 'Ama', email: 'ama@imp.test' } });

@@ -6,7 +6,7 @@ import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
-import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, SESSION_COOKIE } from '../services/auth.js';
+import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
@@ -173,7 +173,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       await gateFeature(req);
       return;
     }
-    req.actor = await actorFromToken(db, req.cookies[SESSION_COOKIE], req.ip);
+    req.actor = await actorFromToken(db, sessionCookie(req.cookies), req.ip);
     await gateFeature(req);
     // Staff without a second factor (TOTP or passkey) may only enroll one (compliance control B1).
     const a = req.actor;
@@ -238,9 +238,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    const t = req.cookies[SESSION_COOKIE];
+    const t = sessionCookie(req.cookies);
     if (t) await destroySession(db, t);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    if (req.cookies[LEGACY_SESSION_COOKIE]) reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
 
@@ -268,7 +269,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/auth/stop-impersonation', async (req, reply) => {
     const a = me(req);
     if (!a.impersonatorId) throw new HttpError(400, 'Aucune impersonation en cours');
-    await destroySession(db, req.cookies[SESSION_COOKIE]!);
+    await destroySession(db, sessionCookie(req.cookies)!);
     await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
     setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
     const back = (await db.query(`SELECT role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
@@ -746,6 +747,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 // ---------------------------------------------------------------------------
 export function setCookie(reply: FastifyReply, token: string, hours: number) {
   reply.setCookie(SESSION_COOKIE, token, { path: '/', httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', maxAge: hours * 3600 });
+  reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
 }
 
 function publicEnv(e: any) {
@@ -821,7 +823,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     return e;
   });
   if (pack.id === 'php') {
-    const dbName = `gsm_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
+    const dbName = `navirack_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
     const user = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
     const pw = randomPassword(24);
     await ctx.agent.createDatabase(dbName, user, pw);

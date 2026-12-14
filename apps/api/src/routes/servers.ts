@@ -17,7 +17,10 @@ import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
-export const SERVER_TOKEN_PREFIX = 'gsmsrv_';
+export const SERVER_TOKEN_PREFIX = 'nvk_srv_';
+/** Tokens of secondary servers joined before the rename to Navirack: still accepted. */
+const LEGACY_SERVER_TOKEN_PREFIX = 'gsmsrv_';
+const SERVER_TOKEN_RE = new RegExp(`^Bearer ((?:${SERVER_TOKEN_PREFIX}|${LEGACY_SERVER_TOKEN_PREFIX})[A-Za-z0-9_-]{20,})$`);
 
 /** Servers with what is placed on them: environments and the memory their plans reserve. */
 export async function serverLoads(ctx: Ctx): Promise<(ServerLoad & Record<string, any>)[]> {
@@ -35,7 +38,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
 
   // ---------------------------------------------------------------- agents of secondary servers
   const serverFromToken = async (req: FastifyRequest) => {
-    const token = /^Bearer (gsmsrv_[A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization ?? '')?.[1];
+    const token = SERVER_TOKEN_RE.exec(req.headers.authorization ?? '')?.[1];
     const s = token ? (await db.query(`SELECT id, name, status, agent_seen_at, agent_token_hash FROM servers WHERE agent_token_hash=$1 AND NOT is_local`, [sha256(token)])).rows[0] : null;
     if (!s || s.status === 'disabled') throw new HttpError(401, t('Invalid server token'));
     return s;
@@ -67,7 +70,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   /** The agent binary shipped in the panel image, for install.sh --join on a secondary server. */
   app.get('/api/agent/binary', async (req, reply) => {
     await serverFromToken(req);
-    const path = process.env.AGENT_BINARY_PATH ?? '/app/bin/gsm-agent';
+    const path = process.env.AGENT_BINARY_PATH ?? '/app/bin/navirack-agent';
     const { createReadStream, existsSync } = await import('node:fs');
     if (!existsSync(path)) throw new HttpError(404, t('Agent binary missing from this image'));
     return reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store').send(createReadStream(path));

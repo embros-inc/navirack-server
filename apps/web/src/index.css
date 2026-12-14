@@ -11,7 +11,7 @@
  *  - stone   : neutrals, from the background (50) to the text (900).
  *  - emerald, amber, red, sky : ok, warn, err, info statuses; 700 is the token, readable on the surface.
  *  - brand   : the accent; 600 = main button background, 700 = accent as text.
- * The scales are "static": the hosting providers module (gsm-pro) reads the same variables.
+ * The scales are "static": the hosting providers module (navirack-pro) reads the same variables.
  */
 :root {
   color-scheme: light;

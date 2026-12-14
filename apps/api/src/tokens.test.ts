@@ -20,8 +20,8 @@ function actor() {
 const admin = actor(), owner = actor();
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await admin.login('admin@gsm.test', 'admin-password-123');
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   await owner.login('ama@atelier.test', c.body.initialPassword);
@@ -38,7 +38,7 @@ describe('jetons d\'API', () => {
   it('creation (shown once, hashed), read-only enforced, immediate revocation', async () => {
     const c = await owner.call('POST', '/api/me/tokens', { name: 'Script de suivi' });
     expect(c.status).toBe(200);
-    expect(c.body.token).toMatch(/^gsm_/);
+    expect(c.body.token).toMatch(/^nvk_pat_/);
     expect(c.body.read_only).toBe(true);
     const list = (await owner.call('GET', '/api/me/tokens')).body;
     expect(list).toHaveLength(1);
@@ -62,7 +62,7 @@ describe('jetons d\'API', () => {
     expect((await bearer(t, 'POST', '/api/auth/logout')).status).toBe(403);
     expect((await bearer(t, 'GET', '/api/server')).status).toBe(403);
     expect((await bearer(t, 'GET', '/api/clients')).status).toBe(403);
-    expect((await bearer('gsm_inconnu', 'GET', '/api/sites')).status).toBe(401);
+    expect((await bearer('nvk_pat_inconnu', 'GET', '/api/sites')).status).toBe(401);
   });
   it('an expired token is rejected; input validation', async () => {
     const c = (await admin.call('POST', '/api/me/tokens', { name: 'Ancien', expires_days: 30 })).body;

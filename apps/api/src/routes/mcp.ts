@@ -129,7 +129,7 @@ export function registerMcp(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/mcp', async (req: FastifyRequest, reply) => {
     if (!ctx.cfg.aiAccess) return reply.code(503).send(err(null, -32000, t('AI agent access is turned off on this platform (AI_ACCESS=off)')));
     const a: Actor | null = req.actor;
-    if (!a?.token) throw new HttpError(401, t('AI access or API token required (Authorization: Bearer nvk_ai_… or gsm_…)'));
+    if (!a?.token) throw new HttpError(401, t('AI access or API token required (Authorization: Bearer nvk_ai_… or nvk_pat_…)'));
     const m = req.body as { jsonrpc?: string; id?: unknown; method?: string; params?: any };
     if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return err(m?.id, -32600, t('Invalid JSON-RPC request'));
 
@@ -155,7 +155,7 @@ export function registerMcp(app: FastifyInstance, ctx: Ctx) {
         await audit(ctx.db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'mcp.session_started',
           details: { session: sha256(id).slice(0, 12), client, token: a.token.id, read_only: a.token.readOnly } });
         return ok(m.id, { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'gsm', version: process.env.GSM_VERSION ?? 'dev' }, instructions: INSTRUCTIONS });
+          serverInfo: { name: 'navirack', version: process.env.NAVIRACK_VERSION ?? 'dev' }, instructions: INSTRUCTIONS });
       }
       case 'ping': return ok(m.id, {});
       case 'tools/list':

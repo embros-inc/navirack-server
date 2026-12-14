@@ -143,7 +143,7 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); if (a.role !== 'superadmin') throw new HttpError(403, t('Access refused'));
     if (ctx.cfg.edition === 'cloud') throw new HttpError(422, t('Always on in the cloud edition'));
     const b = z.object({ enabled: z.boolean() }).parse(req.body);
-    await db.query(`INSERT INTO gsm_meta (key, value) VALUES ('compliance_enabled', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [b.enabled ? '1' : '0']);
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('compliance_enabled', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [b.enabled ? '1' : '0']);
     await audit(db, { actorId: a.id, ip: a.ip, action: b.enabled ? 'compliance.enabled' : 'compliance.disabled' });
     return { enabled: b.enabled };
   });

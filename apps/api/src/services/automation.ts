@@ -41,7 +41,7 @@ export function verifyTotp(secret: string, code: string, now = Date.now(), lastS
   return null;
 }
 export const otpauthUrl = (email: string, secret: string) =>
-  `otpauth://totp/GSM:${encodeURIComponent(email)}?secret=${secret}&issuer=GSM&algorithm=SHA1&digits=6&period=30`;
+  `otpauth://totp/Navirack:${encodeURIComponent(email)}?secret=${secret}&issuer=Navirack&algorithm=SHA1&digits=6&period=30`;
 
 // ===========================================================================
 // Git push webhooks (GitHub, Gitea/Forgejo, GitLab) → deployment

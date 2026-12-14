@@ -20,8 +20,8 @@ const rpc = async (token: string, method: string, params?: unknown, id: number |
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
-  await seed(ctx.db, { email: 'admin@gsm.test', password: 'admin-password-123' });
-  await call('POST', '/api/auth/login', { email: 'admin@gsm.test', password: 'admin-password-123' });
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await call('POST', '/api/auth/login', { email: 'admin@navirack.test', password: 'admin-password-123' });
   const plan = (await call('GET', '/api/plans')).body[0];
   const c = await call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
   cookie = '';
@@ -36,7 +36,7 @@ describe('serveur MCP', () => {
   it('token required; initialisation; action tools absent for a read-only token', async () => {
     expect((await app.inject({ method: 'POST', url: '/api/mcp', payload: { jsonrpc: '2.0', id: 1, method: 'initialize' } })).statusCode).toBe(401);
     const i = await rpc(rw, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-    expect(i.body.result.serverInfo.name).toBe('gsm');
+    expect(i.body.result.serverInfo.name).toBe('navirack');
     expect((await app.inject({ method: 'POST', url: '/api/mcp', payload: { jsonrpc: '2.0', method: 'notifications/initialized' }, headers: { authorization: `Bearer ${rw}` } })).statusCode).toBe(202);
     const all = (await rpc(rw, 'tools/list')).body.result.tools.map((t: any) => t.name);
     expect(all).toContain('deploy');

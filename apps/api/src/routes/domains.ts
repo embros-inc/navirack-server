@@ -1,7 +1,7 @@
 /**
  * Domains (with ownership protection and DNS check) and environment variables (merge updates,
  * system variables protected, values never returned). Domains and web rules apply live when the engine
- * routes through GSM's proxy (native engine: no restart, no rebuild); otherwise, like variables, they apply
+ * routes through Navirack's proxy (native engine: no restart, no rebuild); otherwise, like variables, they apply
  * on the next deployment and the caller can ask for an immediate redeploy.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -24,7 +24,7 @@ const id = z.coerce.number().int().positive();
 /** Variables written by the platform (database credentials); visible by name, never editable. */
 export const SYSTEM_VARS = new Set(['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_PORT', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', 'MAIL_FROM']);
 const VAR_KEY = /^[A-Z_][A-Z0-9_]{0,63}$/;
-const RESERVED_PREFIXES = ['GSM_', 'COOLIFY_', 'SERVICE_'];
+const RESERVED_PREFIXES = ['NAVIRACK_', 'COOLIFY_', 'SERVICE_'];
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 export const MAX_DOMAINS = 20;
 

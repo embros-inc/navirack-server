@@ -59,7 +59,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     let username = accountUsername(env.slug, env.id, `${b.kind}${n}`);
     while ((await db.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [username])).rows.length) username = accountUsername(env.slug, env.id, `${b.kind}${++n}`);
     if (b.generate_key) {
-      generated = await generateSshKeyPair(`${username}@gsm`);
+      generated = await generateSshKeyPair(`${username}@navirack`);
       b.public_keys.push(generated.publicKey);
     }
     const password = b.auth === 'key' ? null : randomPassword(20);
@@ -126,7 +126,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   // -------------------------------------------------------------------------
   const checkHookSecret = (req: FastifyRequest) => {
     // Header preferred; path form /hooks/k/<secret>/… for gateways that cannot send custom headers.
-    const got = Buffer.from(String(req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
+    const got = Buffer.from(String(req.headers['x-navirack-hook-secret'] ?? req.headers['x-gsm-hook-secret'] ?? (req.params as { key?: string })?.key ?? ''));
     const want = Buffer.from(ctx.cfg.hookSecret);
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new HttpError(401, 'hook secret invalide');
   };
@@ -187,7 +187,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
       quota_size: 0,
       expiration_date: acc.expires_at ? new Date(acc.expires_at).getTime() : 0,
       filters: { denied_protocols: ['FTP'], allowed_ip: acc.allowed_ips },
-      additional_info: `gsm env=${acc.env_slug}`,
+      additional_info: `navirack env=${acc.env_slug}`,
     };
   });
 
@@ -249,12 +249,12 @@ function toolContainer(acc: any, ctx: Ctx) {
       docker: {
         execution: {
           container: {
-            image: `gsm/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
+            image: `navirack/tools-${acc.runtime_pack}:${acc.runtime_branch}`,
             // Same unprivileged user as the site's runtime (pack contract), so files keep the owner the site expects;
             // static sites keep www-data (nginx only reads the files).
             user: acc.runtime_pack === 'static' ? 'www-data' : ctx.packs.get(acc.runtime_pack)?.contract.user ?? 'www-data',
             workingdir: '/workspace',
-            env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `GSM_MOTD=${motd}`, `GSM_ENV=${acc.env_slug}`],
+            env: [...Object.entries(acc.env_vars ?? {}).map(([k, v]) => `${k}=${v}`), `NAVIRACK_MOTD=${motd}`, `NAVIRACK_ENV=${acc.env_slug}`],
             labels: { 'managed-by': 'gsm', 'gsm.env': acc.env_slug, 'gsm.session-user': acc.username },
           },
           // zsh with completion (tools/Dockerfile); its history goes to a per-environment home volume, outside the web root. [P-1] shellCommand
