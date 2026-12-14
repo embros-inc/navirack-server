@@ -151,7 +151,10 @@ if [ "${IMAGE_SET:-0}" != 1 ] && [ "${NO_BUILD:-0}" != 1 ] && [ -f "$SRC_DIR/Doc
   BUILD=1
   NAVIRACK_IMAGE=navirack-local
   if [ "$VERSION" = latest ]; then
-    VERSION="src-$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M)"
+    # On a release tag (vX.Y.Z, production) the version is its number, else src-<commit>.
+    VERSION=$(git -C "$SRC_DIR" tag --points-at HEAD 2>/dev/null | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+    VERSION=${VERSION#v}
+    [ -n "$VERSION" ] || VERSION="src-$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M)"
   fi
 fi
 
