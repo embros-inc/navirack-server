@@ -960,7 +960,10 @@ export const fr: Record<string, string> = {
   "Malicious files found": "Fichiers malveillants trouvés",
   "Test notification": "Notification de test",
   // Messages of the server agent (agent/security.go), translated when they reach the panel.
-  "ClamAV has no signatures yet: run « navirack antivirus enable » as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez « navirack antivirus enable » en root, puis relancez l'analyse",
+  "A change of this tool is already under way on this server": "Une modification de cet outil est déjà en cours sur ce serveur",
+  "server removed": "serveur supprimé",
+  "The antivirus is switched off on this server: switch it on under Servers > this server > Security tools": "L'antivirus est désactivé sur ce serveur : activez-le dans Serveurs > ce serveur > Outils de sécurité",
+  "ClamAV has no signatures yet: switch the antivirus on under Servers > this server > Security tools, then start the scan again": "ClamAV n'a pas encore de signatures : activez l'antivirus dans Serveurs > ce serveur > Outils de sécurité, puis relancez l'analyse",
   "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arrêté avant la fin : probablement pas assez de mémoire pour ses signatures (environ 1,1 Go)",
   "Database manager unavailable": "Gestionnaire de base de données indisponible",
   "Database managers need Docker on the server (not available in demo mode)": "Les gestionnaires de base de données ont besoin de Docker sur le serveur (indisponible en mode démo)",

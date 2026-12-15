@@ -13,6 +13,7 @@ import { ResourcesSection } from './Resources';
 import { MailRelaySection } from './MailRelay';
 import { DbToolsSection } from './DbTools';
 import { ServerTerminal } from './ServerTerminal';
+import { SecurityTools } from './SecurityTools';
 
 const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks') };
 
@@ -44,6 +45,7 @@ export function ServerPage() {
         <Bar label={t('Environments placed here')} used={s.sites} max={s.capacity_sites} unit="" />
         <Bar label={t('Memory reserved by plans')} used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />
       </section>
+      {(s.is_local || s.agent_ok) && <SecurityTools serverId={s.id} canEdit={me.role === 'superadmin'} />}
       {me.role === 'superadmin' && (s.is_local || s.agent_ok) && <ServerTerminal serverId={s.id} />}
       {s.is_local ? <LocalHealth /> : <RemoteHealth d={q.data} />}
     </>

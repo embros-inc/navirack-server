@@ -105,11 +105,16 @@ var (
 
 var errClamKilled = errors.New("the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)")
 
-var errNoSignatures = errors.New("ClamAV has no signatures yet: run « navirack antivirus enable » as root, then start the scan again")
+var errNoSignatures = errors.New("ClamAV has no signatures yet: switch the antivirus on under Servers > this server > Security tools, then start the scan again")
+
+var errAntivirusOff = errors.New("The antivirus is switched off on this server: switch it on under Servers > this server > Security tools")
 
 // clamscan runs ClamAV over the roots at the lowest priority: the host's clamscan in a scope of its own (its
 // memory far exceeds the agent's limit), else a throwaway container. Exit 0 is clean and 1 is infected files found.
 func (a *Agent) clamscan(roots []scanRoot) ([]byte, error) {
+	if fileExists(a.antivirusOff()) {
+		return nil, errAntivirusOff
+	}
 	if avail := memAvailableMB(); avail > 0 && avail < clamscanMinMB {
 		return nil, fmt.Errorf("not enough free memory for the antivirus: %d MB available, about %d MB needed to load the signatures; try again when the server is less busy", avail, clamscanMinMB)
 	}
