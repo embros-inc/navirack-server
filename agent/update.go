@@ -410,6 +410,8 @@ func (a *Agent) panelUpdateStart(action, by string) (*updateRun, error) {
 }
 
 // updateScript is run by /bin/sh with the run folder, the navirack command and the action as $1 $2 $3.
+// It is written to run.sh in the run folder and never passed on a command line: systemd expands "$" in the
+// command of a unit ("$$" becomes "$"), which made the pid file hold "$" and every run look stopped at once.
 const updateScript = `echo $$ > "$1/pid"
 "$2" "$3" >> "$1/output.log" 2>&1 </dev/null
 echo $? > "$1/exit"`
@@ -419,20 +421,19 @@ func updateEnv(dir string) []string {
 		"NAVIRACK_PROGRESS=" + filepath.Join(dir, "events.jsonl"),
 		"NAVIRACK_LOG=" + filepath.Join(dir, "output.log"),
 		"ASSUME_YES=1",
+		"HOME=/root", // git and docker read their settings there; a system unit has no HOME
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	}
 }
 
 // spawnUpdate is replaced in tests.
 var spawnUpdate = func(dir, bin, action string) error {
+	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte(updateScript+"\n"), 0o700); err != nil {
+		return err
+	}
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		if sr, err := exec.LookPath("systemd-run"); err == nil {
-			args := []string{"--unit", "navirack-update-" + filepath.Base(dir), "--collect", "--quiet", "--description", "Navirack " + action}
-			for _, e := range updateEnv(dir) {
-				args = append(args, "--setenv="+e)
-			}
-			args = append(args, "/bin/sh", "-c", updateScript, "navirack-update", dir, bin, action)
-			if out, err := exec.Command(sr, args...).CombinedOutput(); err != nil {
+			if out, err := exec.Command(sr, unitArgs(dir, bin, action)...).CombinedOutput(); err != nil {
 				return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
 			}
 			return nil
@@ -441,9 +442,24 @@ var spawnUpdate = func(dir, bin, action string) error {
 	return spawnSession(dir, bin, action)
 }
 
+// unitArgs are the systemd-run arguments of a run. None may hold a "$": systemd would expand it.
+func unitArgs(dir, bin, action string) []string {
+	args := []string{"--unit", "navirack-update-" + filepath.Base(dir), "--collect", "--quiet", "--description", "Navirack " + action}
+	for _, e := range updateEnv(dir) {
+		args = append(args, "--setenv="+e)
+	}
+	return append(args, "/bin/sh", filepath.Join(dir, "run.sh"), dir, bin, action)
+}
+
 // spawnSession starts the run in a new session (no systemd): it outlives this agent, not a reboot.
 func spawnSession(dir, bin, action string) error {
-	cmd := exec.Command("/bin/sh", "-c", updateScript, "navirack-update", dir, bin, action)
+	script := filepath.Join(dir, "run.sh")
+	if _, err := os.Stat(script); err != nil {
+		if err := os.WriteFile(script, []byte(updateScript+"\n"), 0o700); err != nil {
+			return err
+		}
+	}
+	cmd := exec.Command("/bin/sh", script, dir, bin, action)
 	cmd.Env = append(os.Environ(), updateEnv(dir)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
