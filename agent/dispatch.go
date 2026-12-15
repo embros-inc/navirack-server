@@ -52,6 +52,10 @@ type Args struct {
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
 	Key         string                       `json:"key"`
+	Firewall    fwConfig                     `json:"firewall"`
+	CallerIP    string                       `json:"callerIp"`
+	Token       string                       `json:"token"`
+	TakeOver    bool                         `json:"takeOver"`
 }
 
 const maxFile = 64 << 20
@@ -240,6 +244,15 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.dbToolStop(x.Tool)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
+	// Host firewall (firewall.go).
+	case "firewallStatus":
+		return a.firewallStatus()
+	case "firewallApply":
+		return a.firewallApply(x.Firewall, x.CallerIP, x.TimeoutS, x.TakeOver)
+	case "firewallConfirm":
+		return nil, a.firewallConfirm(x.Token)
+	case "firewallRollback":
+		return nil, a.firewallRollback()
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

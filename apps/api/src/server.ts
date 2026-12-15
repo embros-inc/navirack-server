@@ -73,6 +73,7 @@ import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
 import { registerServerTerminal } from './routes/server-terminal.js';
 import { registerSecurityTools } from './routes/security-tools.js';
+import { registerFirewall } from './routes/firewall.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
@@ -234,6 +235,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerTerminal(app, ctx);
   registerServerTerminal(app, ctx);
   registerSecurityTools(app, ctx);
+  registerFirewall(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);

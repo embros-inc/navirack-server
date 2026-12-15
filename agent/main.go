@@ -182,6 +182,7 @@ func main() {
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
 	a.startRename()
+	go a.startFirewall()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
