@@ -20,6 +20,7 @@ var fr = {
   "A plan already has this name": "Un forfait porte d\xE9j\xE0 ce nom",
   "a platform backup is already running": "une sauvegarde globale est d\xE9j\xE0 en cours",
   "A platform backup is already running": "Une sauvegarde globale est d\xE9j\xE0 en cours",
+  "A server-wide scan is already queued or running": "Une analyse de tout le serveur est d\xE9j\xE0 pr\xE9vue ou en cours",
   "a single SPF record: merge them into {value}": "un seul enregistrement SPF : fusionnez-les en {value}",
   "A site already has this name": "Un site porte d\xE9j\xE0 ce nom",
   "A site is already installed at the root": "Un site est d\xE9j\xE0 install\xE9 \xE0 la racine",
@@ -959,7 +960,11 @@ var fr = {
   "Deploy failed": "D\xE9ploiement en \xE9chec",
   "Certificate renewal failed": "Renouvellement du certificat en \xE9chec",
   "Malicious files found": "Fichiers malveillants trouv\xE9s",
-  "Test notification": "Notification de test"
+  "Test notification": "Notification de test",
+  // Messages of the server agent (agent/security.go), translated when they reach the panel.
+  "ClamAV is not installed on this server: run \xAB navirack antivirus enable \xBB as root, then start the scan again": "L'antivirus ClamAV n'est pas install\xE9 sur ce serveur : lancez \xAB navirack antivirus enable \xBB en root, puis relancez l'analyse",
+  "ClamAV has no signatures yet: run \xAB navirack antivirus enable \xBB as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez \xAB navirack antivirus enable \xBB en root, puis relancez l'analyse",
+  "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arr\xEAt\xE9 avant la fin : probablement pas assez de m\xE9moire pour ses signatures (environ 1,1 Go)"
 };
 
 // apps/api/src/lib/i18n.ts

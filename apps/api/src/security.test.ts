@@ -156,3 +156,35 @@ describe('compliance and abuse reports', () => {
     expect(c.controls.every((x: any) => x.legal.length > 0)).toBe(true);
   });
 });
+
+describe('antivirus on the whole server', () => {
+  it('scans every site in one antivirus run and handles each site like its own scan', async () => {
+    const calls: string[][] = [];
+    const orig = agent.scanMalwareMany.bind(agent);
+    agent.scanMalwareMany = async (slugs: string[]) => { calls.push(slugs); return orig(slugs); };
+    agent.infections.set(envs[0].slug, [{ path: 'wp-content/uploads/2026/12/x.php', signature: 'Php.Webshell.Generic', sha256: 'd'.repeat(64) }]);
+    const r = await call('POST', '/api/security/server-scan', {});
+    expect(r.status).toBe(200);
+    expect((await call('POST', '/api/security/server-scan', {})).status).toBe(409); // one at a time
+    await drain();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].sort()).toEqual(envs.map((e) => e.slug).sort());
+    const last = (await call('GET', '/api/security/server-scan')).body.last;
+    expect(last.status).toBe('succeeded');
+    const sec = (await call('GET', `/api/environments/${envs[0].id}/security`)).body;
+    expect(sec.quarantine.some((q: any) => q.original_path === 'wp-content/uploads/2026/12/x.php')).toBe(true);
+    expect(sec.lastScan).toBeTruthy();
+    agent.scanMalwareMany = orig;
+  });
+
+  it('fails with the reason when the antivirus cannot run', async () => {
+    const orig = agent.scanMalwareMany.bind(agent);
+    agent.scanMalwareMany = async () => { throw new Error('agent : ClamAV absent'); };
+    await call('POST', '/api/security/server-scan', {});
+    await drain();
+    const last = (await call('GET', '/api/security/server-scan')).body.last;
+    expect(last.status).toBe('failed');
+    expect(last.error).toMatch(/ClamAV absent/);
+    agent.scanMalwareMany = orig;
+  });
+});

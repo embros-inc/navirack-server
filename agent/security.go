@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,14 +36,104 @@ func (a *Agent) scanMalware(slug string) ([]detection, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := a.run.Run(Cmd{Name: "clamscan", Args: []string{"-r", "-i", "--no-summary", "--max-filesize=50M", "--max-scansize=200M", vol}, Timeout: 3 * time.Hour, Background: true})
+	out, err := a.clamscan([]string{vol})
 	if err != nil {
 		return nil, err
 	}
-	if r.ExitCode > 1 { // 0 clean, 1 infected found, 2 error
-		return nil, errors.New("clamscan: " + strings.TrimSpace(string(r.Stderr)))
+	return parseClamscan(out, vol), nil
+}
+
+type manyScan struct {
+	Results map[string][]detection `json:"results"` // by environment slug
+	Skipped map[string]string      `json:"skipped"` // environment slug → why it was not scanned
+}
+
+// scanMalwareMany scans several environments of this server in one ClamAV run: the signatures (about 1 GB in
+// memory, a minute to load) are loaded once for the whole server instead of once per site.
+func (a *Agent) scanMalwareMany(slugs []string) (manyScan, error) {
+	res := manyScan{Results: map[string][]detection{}, Skipped: map[string]string{}}
+	roots := map[string]string{}
+	paths := []string{}
+	for _, s := range slugs {
+		if err := a.ensureMigrated(s); err != nil {
+			res.Skipped[s] = err.Error()
+			continue
+		}
+		vol, err := a.volumePath(s)
+		if err != nil {
+			res.Skipped[s] = err.Error()
+			continue
+		}
+		roots[s] = vol
+		paths = append(paths, vol)
 	}
-	return parseClamscan(r.Stdout, vol), nil
+	if len(paths) == 0 {
+		return res, nil
+	}
+	out, err := a.clamscan(paths)
+	if err != nil {
+		return res, err
+	}
+	for s, vol := range roots {
+		res.Results[s] = parseClamscan(out, vol)
+	}
+	return res, nil
+}
+
+// clamscanMinMB is the memory a scan needs free: ClamAV holds its whole signature database in memory.
+const clamscanMinMB = 1100
+
+var errClamKilled = errors.New("the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)")
+
+var errNoSignatures = errors.New("ClamAV has no signatures yet: run « navirack antivirus enable » as root, then start the scan again")
+
+var errNoClamAV = errors.New("ClamAV is not installed on this server: run « navirack antivirus enable » as root, then start the scan again")
+
+// clamscan runs ClamAV over the paths, in a scope of its own (its memory far exceeds the agent's limit), at
+// the lowest priority. Exit 0 is clean and 1 is infected files found; anything else is an error.
+func (a *Agent) clamscan(paths []string) ([]byte, error) {
+	if _, err := lookPath("clamscan"); err != nil {
+		return nil, errNoClamAV
+	}
+	if avail := memAvailableMB(); avail > 0 && avail < clamscanMinMB {
+		return nil, fmt.Errorf("not enough free memory for the antivirus: %d MB available, about %d MB needed to load the signatures; try again when the server is less busy", avail, clamscanMinMB)
+	}
+	args := append([]string{"-r", "-i", "--no-summary", "--max-filesize=50M", "--max-scansize=200M"}, paths...)
+	r, err := a.run.Run(Cmd{Name: "clamscan", Args: args, Timeout: 3 * time.Hour, Background: true})
+	if err != nil {
+		return nil, err
+	}
+	if r.ExitCode > 1 || r.ExitCode < 0 {
+		msg := strings.TrimSpace(string(r.Stderr))
+		switch {
+		case strings.Contains(msg, "No supported database files found") || strings.Contains(msg, "cl_load"):
+			return nil, errNoSignatures
+		case r.ExitCode < 0 || msg == "":
+			// Killed by a signal: the kernel's out-of-memory killer, most of the time.
+			return nil, errClamKilled
+		}
+		if len(msg) > 600 {
+			msg = msg[len(msg)-600:]
+		}
+		return nil, errors.New("clamscan: " + msg)
+	}
+	return r.Stdout, nil
+}
+
+// memAvailableMB reads MemAvailable from /proc/meminfo (0 when unknown).
+func memAvailableMB() int {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "MemAvailable:") {
+			var kb int
+			fmt.Sscanf(strings.TrimSpace(strings.TrimPrefix(l, "MemAvailable:")), "%d", &kb)
+			return kb / 1024
+		}
+	}
+	return 0
 }
 
 func parseClamscan(out []byte, root string) []detection {
@@ -58,6 +149,9 @@ func parseClamscan(out []byte, root string) []detection {
 			continue
 		}
 		full := line[:i]
+		if full != root && !strings.HasPrefix(full, strings.TrimSuffix(root, "/")+"/") {
+			continue // another site of the same run
+		}
 		sig := strings.TrimSuffix(line[i+2:], " FOUND")
 		rel := "/" + strings.TrimPrefix(strings.TrimPrefix(full, root), "/")
 		sum := ""

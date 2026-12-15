@@ -32,6 +32,7 @@ export function SecurityPage() {
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
+      {isStaff(me) && <ServerScan />}
       {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <Intrusions />}
       {isStaff(me) && <HostAccess />}
@@ -228,6 +229,34 @@ const SCENARIOS: Record<string, string> = {
   'crowdsecurity/ssh-bf': 'Force brute SSH', 'crowdsecurity/http-wordpress-scan': 'Scan WordPress', 'crowdsecurity/http-bad-user-agent': 'Robot malveillant',
   'crowdsecurity/http-probing': t('Page probing'), 'crowdsecurity/http-sensitive-files': t('Sensitive file scanning'),
 };
+
+/** Antivirus over every site of the server in one run: ClamAV loads its signatures (about 1 GB) once for all. */
+function ServerScan() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['security', 'server-scan'], queryFn: () => get('/security/server-scan'), refetchInterval: (r) => (['queued', 'running'].includes((r.state.data as any)?.last?.status) ? 5_000 : 60_000) });
+  const start = useMutation({
+    mutationFn: () => post('/security/server-scan', {}),
+    onSuccess: () => { toast(t('Server-wide scan started')); queryClient.invalidateQueries({ queryKey: ['security', 'server-scan'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const last = q.data?.last;
+  const busy = last && ['queued', 'running'].includes(last.status);
+  return (
+    <section className="card mb-6 flex flex-wrap items-start justify-between gap-3 p-4 text-sm">
+      <div className="min-w-0 max-w-prose">
+        <h3 className="mb-1 font-semibold">{t('Antivirus on the whole server')}</h3>
+        <p className="text-stone-600">{t('Every site in one pass: the antivirus loads its signatures once instead of once per site. To scan a single site, open its Security tab. The nightly scan already covers every site this way.')}</p>
+        {last && (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-stone-600">
+            {t('Last run: {date}', { date: fmtDate(last.finished_at ?? last.created_at) })} <Status task value={last.status} />
+          </p>
+        )}
+        {last?.status === 'failed' && last.error && <p className="mt-1 text-red-700">{last.error}</p>}
+      </div>
+      <button className="btn-primary" disabled={start.isPending || busy} onClick={() => start.mutate()}>{busy ? t('Scan in progress…') : t('Scan the whole server')}</button>
+    </section>
+  );
+}
 
 function Intrusions() {
   const toast = useToast();
