@@ -66,6 +66,7 @@ import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
 import { registerThemes } from './routes/themes.js';
 import { registerWebhooks } from './routes/webhooks.js';
+import { registerMonitoring } from './routes/monitoring.js';
 import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
@@ -224,6 +225,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerAnnouncements(app, ctx);
   registerThemes(app, ctx);
   registerWebhooks(app, ctx);
+  registerMonitoring(app, ctx);
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
   registerServerTerminal(app, ctx);

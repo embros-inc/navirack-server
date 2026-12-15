@@ -10,6 +10,7 @@ import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
 import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
+import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
@@ -48,7 +49,7 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['monitoring', t('Monitoring'), 'view'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
   const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files', import: 'files' };
@@ -96,6 +97,7 @@ export function EnvironmentPage() {
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
       {sub[0] === 'terminal' && can('ssh') && hasFeature(me, 'ssh') && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
       {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
+      {sub[0] === 'monitoring' && <MonitoringTab envId={id} />}
       {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
       {sub[0] === 'journal' && <Journal envId={id} />}
       </CanCtx.Provider>
@@ -509,6 +511,7 @@ function Access({ envId }: { envId: number }) {
         <p className="text-sm text-stone-600">Chaque compte donne accès à cet environnement uniquement. FTP non chiffré interdit. Le SSH ouvre un conteneur d'outils avec la même version que le site.</p>
         {(can('access.manage') || can('ssh')) && <button className="btn-primary shrink-0" onClick={() => setOpen(true)}>Nouveau compte</button>}
       </div>
+      <SftpConnection sftp={q.data.sftp} accounts={q.data.accounts.filter((a: any) => a.status === 'active')} />
       {created && (
         <div className="card space-y-2 p-4">
           <div className="text-sm">Compte <b className="font-mono">{created.account.username}</b> {created.connection && <>— <code className="text-xs">{created.connection.command}</code></>}</div>
@@ -568,6 +571,42 @@ function Access({ envId }: { envId: number }) {
         </form>
       </Modal>
     </div>
+  );
+}
+
+/** How to connect: host, port, protocol and login, ready to copy into FileZilla, WinSCP, Cyberduck or a terminal. */
+function SftpConnection({ sftp, accounts }: { sftp: { host: string; port: number }; accounts: any[] }) {
+  const toast = useToast();
+  const [user, setUser] = useState<string>(accounts.find((a) => a.is_primary)?.username ?? accounts[0]?.username ?? '');
+  if (!sftp) return null;
+  const copy = (v: string) => { void navigator.clipboard?.writeText(v).then(() => toast(t('Copied'))); };
+  const Row = ({ k, v, mono = true }: { k: string; v: string; mono?: boolean }) => (
+    <div className="flex items-center justify-between gap-3 py-1.5"><dt className="text-stone-500">{k}</dt>
+      <dd className="flex min-w-0 items-center gap-2"><span className={`truncate ${mono ? 'font-mono text-xs' : ''}`}>{v}</span><button type="button" className="text-xs text-brand-700 hover:underline" onClick={() => copy(v)}>{t('Copy')}</button></dd></div>
+  );
+  const cmd = `sftp${sftp.port !== 22 ? ` -P ${sftp.port}` : ''} ${user || '<identifiant>'}@${sftp.host}`;
+  return (
+    <section className="card p-4">
+      <h3 className="mb-1 text-sm font-semibold">{t('SFTP connection details')}</h3>
+      <p className="mb-3 text-xs text-stone-500">{t('In FileZilla, WinSCP or Cyberduck choose the SFTP protocol (not FTP), then enter these details.')}</p>
+      <div className="grid gap-x-8 md:grid-cols-2">
+        <dl className="divide-y divide-stone-100 text-sm">
+          <Row k={t('Protocol')} v="SFTP" mono={false} />
+          <Row k={t('Host')} v={sftp.host} />
+          <Row k="Port" v={String(sftp.port)} />
+          {accounts.length > 1 ? (
+            <div className="flex items-center justify-between gap-3 py-1.5"><dt className="text-stone-500">{t('Login')}</dt>
+              <dd className="flex items-center gap-2"><select aria-label={t('Login')} className="input !w-auto !py-1 font-mono text-xs" value={user} onChange={(e) => setUser(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.username}>{a.username}</option>)}</select>
+                <button type="button" className="text-xs text-brand-700 hover:underline" onClick={() => copy(user)}>{t('Copy')}</button></dd></div>
+          ) : user ? <Row k={t('Login')} v={user} /> : null}
+        </dl>
+        <div className="space-y-2 text-xs text-stone-600">
+          <p><b>{t('Password')} :</b> {t('never kept in the clear. Use “New password” on the account below: it is shown once.')}</p>
+          <p><b>{t('SSH key')} :</b> {t('accounts created with a key connect with the private key downloaded at creation.')}</p>
+          <div><div className="mb-1 text-stone-500">{t('From a terminal')}</div><div className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-stone-100 px-2 py-1">{cmd}</code><button type="button" className="text-brand-700 hover:underline" onClick={() => copy(cmd)}>{t('Copy')}</button></div></div>
+        </div>
+      </div>
+    </section>
   );
 }
 

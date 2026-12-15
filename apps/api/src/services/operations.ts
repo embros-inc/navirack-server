@@ -412,6 +412,7 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
   const { refreshInventory, matchFindings } = await import('./security.js');
   await refreshInventory(ctx, env);
   await matchFindings(ctx, [env.id]);
+  (await import('../routes/wordpress.js')).dropWordpressLive(env.id);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.updated',
     details: { items: todo.map((u) => `${u.type}:${u.slug} ${u.current} → ${u.latest}`), trigger: p.trigger ?? 'manual' } });
 }
@@ -581,7 +582,12 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
         mail.kickMailJobs(ctx);
         const n = await workOnce(ctx);
         const now = Date.now();
-        if (n || now - lastOutbox >= 5_000) { lastOutbox = now; const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl); const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx); }
+        if (n || now - lastOutbox >= 5_000) { lastOutbox = now;
+          // Notification channels first: their e-mails then leave in the same turn.
+          const { flushNotifications } = await import('./notifications.js'); await flushNotifications(ctx);
+          const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl);
+          const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx);
+        }
         if (now - lastTick >= tickMs) { lastTick = now; const { schedulerTick } = await import('./automation.js'); await schedulerTick(ctx); }
         if (n) { idle = intervalMs; continue; }
         await sleep(idle);

@@ -214,8 +214,15 @@ cmd_panel_cert() {
 
 dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (written aside, then renamed)
   mkdir -p "$(dirname "$1")"
-  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null | gzip > "$1.tmp" && mv "$1.tmp" "$1"
-  [ -s "$1" ] || die "sauvegarde vide"
+  dump_db_try "$1" || die "sauvegarde vide (la base du panneau répond-elle ? navirack logs postgres)"
+}
+dump_db_try() { # same, returns 1 instead of stopping when the export is empty (database not reachable)
+  mkdir -p "$(dirname "$1")"
+  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null 2>"$1.err" | gzip > "$1.tmp" || true
+  if gzip -dc "$1.tmp" 2>/dev/null | head -c 1 | grep -q .; then mv "$1.tmp" "$1"; rm -f "$1.err"; return 0; fi
+  # Why it failed, for the message that follows (database stopped, wrong name, memory…).
+  [ -s "$1.err" ] && tail -n 5 "$1.err" | sed 's/^/    pg_dump : /' >&2
+  rm -f "$1.tmp" "$1.err"; return 1
 }
 
 cmd_backup() {
@@ -408,7 +415,11 @@ retag_images() { # retag_images <from repository> <to repository>: same images u
 # secrets and backups stay where they are). gsm-proxy is first detached from that network so that it can go.
 layout_down() {
   docker network disconnect gsm gsm-proxy >/dev/null 2>&1 || true
-  dc down >/dev/null || die "arrêt du panneau impossible : rien n'a été changé."
+  # The programs may already be the new ones (an update by a "navirack" command older than the rename stopped half
+  # way): their services do not match the running ones, so every container of the former project is removed too.
+  dc down --remove-orphans >/dev/null 2>&1 || true
+  ids=$(docker ps -aq --filter label=com.docker.compose.project=gsm)
+  [ -z "$ids" ] || docker rm -f $ids >/dev/null || die "arrêt du panneau impossible : rien n'a été changé."
 }
 
 wait_postgres() {
@@ -526,7 +537,15 @@ restore_programs() {
 
 pre_update_backup() { # pre_update_backup <version being left>
   f="$PRE_DIR/navirack-$1-$(date +%Y%m%d-%H%M%S).sql.gz"
-  dump_db "$f"
+  if ! dump_db_try "$f"; then
+    # An update stopped after it had stopped the panel: the export made by that run (less than a day old) is kept.
+    last=$(ls -1t "$PRE_DIR"/navirack-*.sql.gz 2>/dev/null | head -n 1)
+    if [ -z "$(health)" ] && [ -n "$last" ] && [ -n "$(find "$last" -mmin -1440 2>/dev/null)" ]; then
+      warn "Base du panneau arrêtée (mise à jour interrompue) : la sauvegarde faite juste avant est gardée ($last)."
+      LAST_BACKUP=$last; return 0
+    fi
+    die "sauvegarde de la base impossible (navirack logs postgres) : rien n'a changé."
+  fi
   ls -1t "$PRE_DIR"/navirack-*.sql.gz 2>/dev/null | tail -n +6 | xargs -r rm -f   # keep the 5 latest
   ok "Sauvegarde d'avant mise à jour : $f"
   LAST_BACKUP=$f
@@ -578,6 +597,27 @@ src_version() { # version of the checked-out sources: the release number on a ta
   if [ -n "$v" ]; then echo "${v#v}"; else echo "src-$(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --short HEAD)"; fi
 }
 
+# Run from a terminal, the update goes on in its own session and the terminal follows its log. It stops the panel
+# on the way, which closes the panel's web terminal (and an SSH connection can drop): the update must not stop with
+# them. The panel's update button already runs it in its own systemd unit (NAVIRACK_PROGRESS set).
+detach_update() {
+  [ -t 1 ] && [ -z "${NAVIRACK_DETACHED:-}" ] && [ -z "${NAVIRACK_PROGRESS:-}" ] && [ "${NAVIRACK_TEST:-0}" != 1 ] || return 0
+  command -v setsid >/dev/null 2>&1 || return 0
+  dlog="$NAVIRACK_DATA/updates/cli-$(date +%Y%m%d-%H%M%S).log"
+  mkdir -p "$(dirname "$dlog")" || return 0
+  say "La mise à jour se poursuit même si ce terminal se ferme (la console web du panneau se coupe pendant le redémarrage)."
+  say "Pour la suivre de nouveau : tail -f $dlog"
+  # In a scope of its own: out of the unit of whatever opened this terminal (the agent's, for the panel's console,
+  # whose small memory limit got docker and pg_dump killed), and still going if that unit stops.
+  scope=; has_systemd && [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 \
+    && scope="systemd-run --scope --quiet --collect --unit navirack-update-cli-$(date +%Y%m%d-%H%M%S)"
+  # shellcheck disable=SC2086
+  NAVIRACK_DETACHED=1 $scope setsid "$NAVIRACK_BIN" update "$@" </dev/null >"$dlog" 2>&1 &
+  dpid=$!
+  tail -n +1 -f --pid="$dpid" "$dlog" 2>/dev/null || true
+  wait "$dpid"; exit $?
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -611,7 +651,15 @@ cmd_update() {
       NAVIRACK_UPDATE_REEXEC=1 exec "$NAVIRACK_BIN" update "$@"
     fi
     target=$(src_version)
-    [ "$target" = "$prev" ] && { ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; }
+    # Up to date only when the panel really runs this version under the current names. An update stopped half way
+    # can leave the settings on the new version while the former one still runs: it is then finished now.
+    running=$(health | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+    if [ -n "$running" ] && [ "$running" != "$prev" ]; then
+      warn "Le panneau tourne en $running alors que les réglages indiquent $prev : la mise à jour interrompue est reprise."
+      prev=$running
+    fi
+    if [ "$target" = "$prev" ] && [ "$LAYOUT" = current ]; then ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; fi
+    from_src=1
     stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
     long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
@@ -630,15 +678,22 @@ cmd_update() {
     say "Passage de l'installation aux noms Navirack (le panneau s'arrête quelques instants)…"
     layout_down
   fi
-  if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && { [ "${target#src-}" != "$target" ] || [ "$LAYOUT" = legacy ]; }; then
+  # The program files (stack.yml…) of the sources just built: on a branch (src-…) and on a release tag alike.
+  if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && { [ "${from_src:-0}" = 1 ] || [ "${target#src-}" != "$target" ] || [ "$LAYOUT" = legacy ]; }; then
     for f in $PROGRAM_FILES; do cp "$NAVIRACK_SOURCE_DIR/deploy/$f" "$NAVIRACK_HOME/$f"; done
     install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
   fi
   if [ "$LAYOUT" = legacy ]; then layout_to_current; moved=1; fi
+  # A run stopped between the new settings and the renamed database: finish the renaming (does nothing when done).
+  if [ "$moved" = 0 ] && is_root && [ "${NAVIRACK_TEST:-0}" != 1 ] && ! dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc 'SELECT 1' </dev/null >/dev/null 2>&1; then
+    { dc up -d postgres >/dev/null 2>&1 && wait_postgres && rename_panel_db gsm "$PANEL_DB"; } || true
+  fi
   is_root && move_data_dir
   # The sites' shared network (MariaDB joins it at start); the agent moves the sites still on the former one (gsm-edge).
   if grep -q '^NAVIRACK_EDGE_NET=gsm-edge$' "$NAVIRACK_HOME/stack.env"; then set_env NAVIRACK_EDGE_NET navirack-edge; NAVIRACK_EDGE_NET=navirack-edge; fi
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
+  # SFTP gateway (stack.yml, service sftp): where Docker keeps the sites' volumes on this server.
+  grep -q '^NAVIRACK_DOCKER_VOLUMES=' "$NAVIRACK_HOME/stack.env" || set_env NAVIRACK_DOCKER_VOLUMES "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)/volumes"
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env NAVIRACK_VERSION "$target"; NAVIRACK_VERSION=$target
   if [ -z "${NAVIRACK_SOURCE_DIR:-}" ]; then
@@ -1104,7 +1159,7 @@ case "${1:-help}" in
   backup) if [ "${2:-}" = --all ]; then cmd_backup_all; else cmd_backup; fi ;;
   restore-platform) shift; cmd_restore_platform "$@" ;;
   restore) shift; cmd_restore "${1:-}" ;;
-  update) shift; cmd_update "${1:-latest}" ;;
+  update) shift; detach_update "$@"; cmd_update "${1:-latest}" ;;
   rollback) cmd_rollback ;;
   migrate) is_root || die "à lancer en root"; migrate_names
            [ "$LAYOUT" = legacy ] && { warn "Le reste (projet, base et réglages du panneau) passe aux noms Navirack avec « navirack update »."; exit 0; }

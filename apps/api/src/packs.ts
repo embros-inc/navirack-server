@@ -18,7 +18,9 @@ export interface SettingDef {
   integer?: boolean;
   group: string; level: Level; apply: 'reload' | 'restart' | 'redeploy'; target: string;
 }
-export interface BranchDef { branch: string; latest_patch?: string | null; released_at?: string; eol_at?: string; lts?: boolean; default?: boolean; candidate?: boolean }
+export interface BranchDef { branch: string; latest_patch?: string | null; released_at?: string; eol_at?: string; lts?: boolean; default?: boolean; candidate?: boolean;
+  /** Gone from the pack and the synced catalogue but still used by an environment: kept so the site keeps working. */
+  retired?: boolean }
 export interface Pack {
   id: string; name: string; tier: 'managed' | 'standard' | 'generic';
   upstream: { eol_product: string; image: string };
@@ -120,7 +122,8 @@ export function branchViews(pack: Pack, today = new Date()): BranchView[] {
   const def = explicitDefault ?? fallbackDefault;
   return pack.branches.map((b) => {
     let status: BranchStatus;
-    if (!released(b)) status = 'candidate';
+    if (b.retired) status = 'eol';
+    else if (!released(b)) status = 'candidate';
     else if (!alive(b)) status = 'eol';
     else if (managed.has(b.branch)) status = 'managed';
     else status = 'legacy';

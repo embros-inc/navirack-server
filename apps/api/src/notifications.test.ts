@@ -1,11 +1,24 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createHmac } from 'node:crypto';
+
+// Channel addresses are checked to resolve to public addresses: no real DNS in tests.
+vi.mock('node:dns/promises', () => ({ lookup: async (h: string) => [{ address: h.endsWith('.internal') ? '10.0.0.5' : '93.184.216.34', family: 4 }] }));
+
 import { buildApp } from './server.js';
 import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
-import { LogMailer, flushOutbox, queueMail } from './services/mail.js';
+import { LogMailer } from './services/mail.js';
+import { workOnce } from './services/operations.js';
+import { checkUptime, type HttpProbe } from './services/uptime.js';
+import { flushNotifications } from './services/notifications.js';
+import { decryptSecret } from './lib/core.js';
 
+const agent = new FakeAgent();
 const mailer = new LogMailer();
+let down = false;
+const probed: string[] = [];
+const probe: HttpProbe = async (url) => { probed.push(url); if (down) throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); return { status: 200, ms: 80 }; };
 let app: any, ctx: any;
 function actor() {
   let cookie = '';
@@ -13,49 +26,160 @@ function actor() {
     const r = await app.inject({ method, url, payload, headers: { cookie } });
     const set = r.headers['set-cookie'];
     if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
-    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+    const json = String(r.headers['content-type'] ?? '').includes('json');
+    return { status: r.statusCode, body: json && r.body ? JSON.parse(r.body) : r.body };
   };
   return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
 }
-const admin = actor(), owner = actor();
+const admin = actor(), owner = actor(), collab = actor();
+let env: any;
+const drain = async () => { for (let i = 0; i < 40 && (await workOnce(ctx)) > 0; i++); };
 
 beforeAll(async () => {
-  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer, pollMs: 0 }));
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer, pollMs: 0, probe }));
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
   const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   await owner.login('ama@atelier.test', c.body.initialPassword);
+  const s = await owner.call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Blog', runtime_pack: 'php', mode: 'files' });
+  env = s.body.environment;
+  const col = await owner.call('POST', `/api/clients/${c.body.client.id}/users`, { name: 'Yao', email: 'yao@atelier.test', client_role: 'collaborator' });
+  await owner.call('PUT', `/api/sites/${s.body.site.id}/permissions/${col.body.id}`, { permissions: ['view'] });
+  await collab.login('yao@atelier.test', col.body.initialPassword);
+  await drain();
+  await owner.call('PUT', `/api/environments/${env.id}/domains`, { domains: ['atelier.ci'], redeploy: false });
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
-describe('notifications', () => {
-  it("every e-mail sent to a user also shows in the panel; not invitations", async () => {
-    await queueMail(ctx.db, 'ama@atelier.test', 'backup.failed', { env: 'boutique-production', error: 'disque plein' });
-    const n = (await owner.call('GET', '/api/notifications')).body;
-    expect(n.unread).toBe(1);
-    expect(n.items[0]).toMatchObject({ family: 'operations', title: 'Sauvegarde échouée — boutique-production', critical: true });
-    expect((await admin.call('GET', '/api/notifications')).body.unread).toBe(0);
+describe('availability check settings', () => {
+  it('each environment is checked at its own interval and declared down after its own number of failures', async () => {
+    const m = (await owner.call('GET', `/api/environments/${env.id}/monitoring`)).body;
+    expect(m).toMatchObject({ uptime_interval_min: null, default_interval_min: 5, uptime_fail_threshold: 2, channels: [] });
+    expect((await collab.call('PUT', `/api/environments/${env.id}/monitoring`, { uptime_interval_min: 1 })).status).toBe(403);
+    expect((await owner.call('PUT', `/api/environments/${env.id}/monitoring`, { uptime_interval_min: 7 })).status).toBe(422);
+    expect((await owner.call('PUT', `/api/environments/${env.id}/monitoring`, { uptime_interval_min: 1, uptime_fail_threshold: 1 })).status).toBe(200);
+    const t0 = Date.parse('2030-01-01T10:00:00Z');
+    await checkUptime(ctx, probe, new Date(t0));
+    await checkUptime(ctx, probe, new Date(t0 + 30_000));   // not due yet
+    await checkUptime(ctx, probe, new Date(t0 + 60_000));   // due
+    expect(probed.filter((u) => u.includes('atelier.ci'))).toHaveLength(2);
+    expect((await owner.call('GET', `/api/environments/${env.id}/uptime`)).body).toMatchObject({ state: 'up', interval_min: 1 });
+    down = true;
+    await checkUptime(ctx, probe, new Date(t0 + 120_000));
+    expect((await owner.call('GET', `/api/environments/${env.id}/uptime`)).body.state).toBe('down'); // threshold 1: at once
+    down = false;
+    await checkUptime(ctx, probe, new Date(t0 + 180_000));
+    expect((await owner.call('GET', `/api/environments/${env.id}/uptime`)).body.state).toBe('up');
+    // Back to the server's default (5 min): a check one minute later is skipped.
+    await owner.call('PUT', `/api/environments/${env.id}/monitoring`, { uptime_interval_min: null, uptime_fail_threshold: 2 });
+    await checkUptime(ctx, probe, new Date(t0 + 240_000));
+    const n = probed.length;
+    await checkUptime(ctx, probe, new Date(t0 + 300_000));
+    expect(probed.length).toBe(n);
+  });
+});
+
+describe('notification channels', () => {
+  const sent: { url: string; body: any; headers: any }[] = [];
+  let status = 200;
+  const fetcher = (async (url: string, init: any) => { sent.push({ url, body: JSON.parse(init.body), headers: init.headers }); return new Response('ok', { status }); }) as any;
+  const ids: Record<string, number> = {};
+  let secret = '';
+
+  it('creation: addresses checked, secrets kept encrypted and never sent back, owner only', async () => {
+    const add = (b: any) => owner.call('POST', `/api/environments/${env.id}/notifications`, b);
+    expect((await collab.call('POST', `/api/environments/${env.id}/notifications`, { kind: 'email', target: 'x@y.ci', events: ['uptime.down'] })).status).toBe(403);
+    expect((await add({ kind: 'slack', target: 'https://evil.example/hook', events: ['uptime.down'] })).status).toBe(422);
+    expect((await add({ kind: 'webhook', target: 'http://hooks.example.com/x', events: ['uptime.down'] })).status).toBe(422);
+    expect((await add({ kind: 'webhook', target: 'https://hooks.internal/x', events: ['uptime.down'] })).status).toBe(422);
+    expect((await add({ kind: 'telegram', target: '-1001234567890', events: ['uptime.down'] })).status).toBe(422); // token missing
+    expect((await add({ kind: 'email', target: 'pas-une-adresse', events: ['uptime.down'] })).status).toBe(422);
+    const w = await add({ kind: 'webhook', label: 'n8n', target: 'https://hooks.example.com/navirack', events: ['uptime.down', 'uptime.up'] });
+    expect(w.status).toBe(200);
+    expect(w.body.secret).toMatch(/^whsec_/);
+    secret = w.body.secret; ids.webhook = w.body.channel.id;
+    ids.slack = (await add({ kind: 'slack', target: 'https://hooks.slack.com/services/T000/B000/abcdefabcdef', events: ['uptime.down'] })).body.channel.id;
+    ids.discord = (await add({ kind: 'discord', target: 'https://discord.com/api/webhooks/123/tok', events: ['uptime.down'] })).body.channel.id;
+    ids.sheets = (await add({ kind: 'google_sheets', target: 'https://script.google.com/macros/s/AKfycbx123/exec', events: ['uptime.down'] })).body.channel.id;
+    const tg = await add({ kind: 'telegram', target: '-1001234567890', token: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ', events: ['uptime.down'] });
+    expect(tg.body.secret).toBeNull();
+    ids.telegram = tg.body.channel.id;
+    ids.email = (await add({ kind: 'email', target: 'alerte@atelier.test; tech@atelier.test', events: ['uptime.down', 'wordpress.updated'] })).body.channel.id;
+    const m = (await owner.call('GET', `/api/environments/${env.id}/monitoring`)).body;
+    expect(m.channels).toHaveLength(6);
+    const txt = JSON.stringify(m);
+    expect(txt).not.toContain('AAHdqTcv');
+    expect(txt).not.toContain('abcdefabcdef');       // the secret part of a Slack address is not shown back
+    expect(txt).not.toContain(secret);
+    expect(m.channels.find((c: any) => c.kind === 'email').target).toBe('alerte@atelier.test, tech@atelier.test');
+    const row = (await ctx.db.query(`SELECT secret_enc FROM notification_channels WHERE id=$1`, [ids.telegram])).rows[0];
+    expect(row.secret_enc).not.toContain('AAHdqTcv');
+    expect(decryptSecret(ctx.cfg.appKey, row.secret_enc)).toBe('123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ');
   });
 
-  it('marque comme lu', async () => {
-    await owner.call('POST', '/api/notifications/read', {});
-    expect((await owner.call('GET', '/api/notifications')).body.unread).toBe(0);
+  it('a site going down reaches every channel following that event, each in its own format', async () => {
+    const t0 = Date.parse('2030-01-02T10:00:00Z');
+    down = true;
+    await checkUptime(ctx, probe, new Date(t0));
+    await checkUptime(ctx, probe, new Date(t0 + 300_000));
+    down = false;
+    expect(await flushNotifications(ctx, 20, fetcher)).toBe(6);
+    const byHost = (h: string) => sent.find((s) => s.url.includes(h))!;
+    const wh = byHost('hooks.example.com');
+    expect(wh.body).toMatchObject({ event: 'uptime.down', site: 'Blog', environment: 'production', domain: 'atelier.ci' });
+    expect(wh.headers['x-navirack-signature']).toBe('sha256=' + createHmac('sha256', secret).update(JSON.stringify(wh.body)).digest('hex'));
+    expect(byHost('hooks.slack.com').body.text).toContain('Site injoignable');
+    expect(byHost('discord.com').body.content).toContain('atelier.ci');
+    expect(byHost('script.google.com').body).toMatchObject({ event: 'uptime.down', site: 'Blog' });
+    const tg = byHost('api.telegram.org');
+    expect(tg.url).toBe('https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage');
+    expect(tg.body.chat_id).toBe('-1001234567890');
+    const mails = (await ctx.db.query(`SELECT to_address, subject, body FROM mail_outbox WHERE template='site.notification' ORDER BY id`)).rows;
+    expect(mails.map((m: any) => m.to_address)).toEqual(['alerte@atelier.test', 'tech@atelier.test']);
+    expect(mails[0].subject).toContain('Site injoignable');
+    expect(mails[0].body).toContain('onglet Surveillance');
+    const m = (await owner.call('GET', `/api/environments/${env.id}/monitoring`)).body;
+    expect(m.channels.every((c: any) => c.last_status === 'ok')).toBe(true);
   });
 
-  it("disabling a family stops the e-mail but keeps the notification; security and account cannot be disabled", async () => {
-    const prefs = (await owner.call('GET', '/api/me/notification-prefs')).body;
-    expect(prefs.find((p: any) => p.family === 'security')).toMatchObject({ locked: true, email: true });
-    expect((await owner.call('PUT', '/api/me/notification-prefs', { family: 'security', email: false })).status).toBe(422);
-    expect((await owner.call('PUT', '/api/me/notification-prefs', { family: 'operations', email: false })).status).toBe(200);
-    await flushOutbox(ctx.db, mailer);
-    const before = mailer.sent.length;
-    await queueMail(ctx.db, 'ama@atelier.test', 'cron.failed', { site: 'Boutique', environment: 'production', job: 'Export', exitCode: 1 });
-    await queueMail(ctx.db, 'ama@atelier.test', 'mail.blocked', { site: 'Boutique', environment: 'production', limit: 300 });
-    await flushOutbox(ctx.db, mailer);
-    const sent = mailer.sent.slice(before).map((m) => m.subject);
-    expect(sent.some((s) => s.includes('Export'))).toBe(false);
-    expect(sent.some((s) => s.includes('bloqués'))).toBe(true);
-    expect((await owner.call('GET', '/api/notifications')).body.unread).toBe(2);
+  it('only the chosen events; paused channels get nothing; failures are retried then reported', async () => {
+    sent.length = 0;
+    await owner.call('PATCH', `/api/notifications/${ids.slack}`, { active: false });
+    await checkUptime(ctx, probe, new Date(Date.parse('2030-01-02T10:10:00Z')));   // back up
+    await flushNotifications(ctx, 20, fetcher);
+    expect(sent.map((s) => new URL(s.url).hostname)).toEqual(['hooks.example.com']); // the only channel following "up"
+    status = 500;
+    await owner.call('POST', `/api/notifications/${ids.discord}/test`);
+    await flushNotifications(ctx, 20, fetcher);
+    const d = (await ctx.db.query(`SELECT status, attempts, error FROM notification_deliveries WHERE channel_id=$1 AND event='notification.test'`, [ids.discord])).rows[0];
+    expect(d).toMatchObject({ status: 'queued', attempts: 1, error: 'HTTP 500' });
+    const ch = (await owner.call('GET', `/api/environments/${env.id}/monitoring`)).body.channels.find((c: any) => c.id === ids.discord);
+    expect(ch).toMatchObject({ last_status: 'error', last_error: 'HTTP 500' });
+    status = 200;
+    expect((await collab.call('DELETE', `/api/notifications/${ids.discord}`)).status).toBe(403);
+    expect((await owner.call('DELETE', `/api/notifications/${ids.discord}`)).status).toBe(200);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM notification_deliveries WHERE channel_id=$1`, [ids.discord])).rows[0].n).toBe(0);
+  });
+});
+
+describe('SFTP connection details', () => {
+  it('host, port and a ready-made command, never the panel host behind Cloudflare', async () => {
+    ctx.dns.target = '203.0.113.10';
+    const a = (await owner.call('GET', `/api/environments/${env.id}/access`)).body;
+    expect(a.sftp).toEqual({ host: '203.0.113.10', port: 2022 });
+    const e = (await owner.call('GET', `/api/environments/${env.id}`)).body;
+    expect(e.connection.sftp).toEqual({ host: '203.0.113.10', port: 2022 });
+    const c = (await owner.call('POST', `/api/environments/${env.id}/access`, { kind: 'sftp', auth: 'password' })).body;
+    expect(c.connection).toMatchObject({ host: '203.0.113.10', port: 2022 });
+    expect(c.connection.command).toBe(`sftp -P 2022 ${c.account.username}@203.0.113.10`);
+  });
+
+  it('the SFTP gateway hook points each account to its site volume', async () => {
+    const c = (await owner.call('POST', `/api/environments/${env.id}/access`, { kind: 'sftp', auth: 'password', root_path: '/wp-content/' })).body;
+    const r = await app.inject({ method: 'POST', url: '/hooks/sftpgo/auth', headers: { 'x-navirack-hook-secret': ctx.cfg.hookSecret },
+      payload: { username: c.account.username, password: c.password, ip: '198.51.100.7', protocol: 'SSH', public_key: '', keyboard_interactive: '', tls_cert: '' } });
+    expect(r.statusCode).toBe(200);
+    expect(JSON.parse(r.body)).toMatchObject({ username: c.account.username, home_dir: `/srv/volumes/navirack_vol_${env.slug}/_data/wp-content`, uid: 33, gid: 33 });
   });
 });

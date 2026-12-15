@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,4 +243,33 @@ func TestPanelUpdateCheckFollowsReleaseTags(t *testing.T) {
 	if !semverLess("v1.9.0", "1.10.0") || semverLess("1.10.0", "v1.9.0") {
 		t.Fatal("semver order")
 	}
+}
+
+// systemd expands "$" in a unit's command ("$$" becomes "$"): the pid file then held "$" and every run
+// started from the panel was reported stopped two seconds in, while it went on.
+func TestUpdateUnitArgsHoldNoDollar(t *testing.T) {
+	dir := t.TempDir()
+	for _, a := range unitArgs(dir, "/usr/local/bin/navirack", "update") {
+		if strings.Contains(a, "$") {
+			t.Fatalf("systemd-run argument %q holds a $", a)
+		}
+	}
+}
+
+func TestSpawnWritesRunScript(t *testing.T) {
+	dir := t.TempDir()
+	if err := spawnSession(dir, "/bin/true", "update"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		if b, err := os.ReadFile(filepath.Join(dir, "exit")); err == nil && strings.TrimSpace(string(b)) == "0" {
+			pid, _ := os.ReadFile(filepath.Join(dir, "pid"))
+			if _, err := strconv.Atoi(strings.TrimSpace(string(pid))); err != nil {
+				t.Fatalf("pid file holds %q", pid)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("run did not finish")
 }

@@ -8,6 +8,7 @@ import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
 import { appBody, queueAppInstall } from './api.js';
+import { getResources } from '../lib/resources.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -19,13 +20,25 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip, clientId: env.client_id, environmentId: env.id, action: `wordpress.${action}`, details });
   const envOf = (req: FastifyRequest, perm: 'view' | 'deploy' | 'settings') => envFor(db, me(req), id.parse((req.params as { id: string }).id), perm);
 
+  // The page opens on what the panel already knows (instant); what needs WP-CLI in the site (available updates,
+  // maintenance mode, administrators: several seconds) comes from /live, kept a few minutes in a cache.
   app.get('/api/environments/:id/wordpress', async (req) => {
     const env = await envOf(req, 'view');
     const components = (await db.query(`SELECT type, slug, version, active, premium FROM wp_components WHERE environment_id=$1 ORDER BY type, slug`, [env.id])).rows;
     if (!components.length) return { installed: false };
-    const [updates, maintenance, admins] = await Promise.all([agent.wpAvailableUpdates(env.slug), agent.wpMaintenance(env.slug), agent.wpAdmins(env.slug)]);
     const pending = (await db.query(`SELECT status FROM operations WHERE environment_id=$1 AND kind='wp-update' AND status IN ('queued','running') LIMIT 1`, [env.id])).rows[0];
-    return { installed: true, components, updates, maintenance, admins: admins.map((u) => ({ login: u.login, email: u.email })), autoUpdate: env.wp_auto_update, updating: !!pending };
+    const res = await getResources(db);
+    return { installed: true, components, autoUpdate: env.wp_auto_update, autoUpdateHour: env.wp_auto_update_hour, defaultHour: res.wpUpdateHourUtc,
+      lastAutoUpdate: env.wp_auto_update_last, updating: !!pending, live: liveCache.peek(env.id) };
+  });
+
+  app.get('/api/environments/:id/wordpress/live', async (req) => {
+    const env = await envOf(req, 'view');
+    const fresh = (req.query as { fresh?: string })?.fresh === '1';
+    return liveCache.get(env.id, fresh, async () => {
+      const [updates, maintenance, admins] = await Promise.all([agent.wpAvailableUpdates(env.slug), agent.wpMaintenance(env.slug), agent.wpAdmins(env.slug)]);
+      return { updates, maintenance, admins: admins.map((u) => ({ login: u.login, email: u.email })), checkedAt: new Date().toISOString() };
+    });
   });
 
   app.post('/api/environments/:id/wordpress/update', async (req) => {
@@ -33,6 +46,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     const env = await envOf(req, 'deploy');
     const b = z.object({ items: z.array(item).max(500).optional() }).parse(req.body ?? {});
     const op = await enqueue(db, env.id, 'wp-update', { items: b.items, trigger: 'manual' }, a.id);
+    liveCache.drop(env.id);
     await log(a, env, 'update_requested', { items: b.items?.length ?? 'tout' }, req.ip);
     return { operationId: op.id };
   });
@@ -42,6 +56,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     const env = await envOf(req, 'deploy');
     const b = z.object({ on: z.boolean() }).parse(req.body);
     const state = await agent.wpMaintenance(env.slug, b.on);
+    liveCache.drop(env.id);
     await log(a, env, b.on ? 'maintenance_on' : 'maintenance_off', {}, req.ip);
     return { maintenance: state };
   });
@@ -53,6 +68,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ active: z.boolean() }).parse(req.body);
     try { await agent.wpSetPluginActive(env.slug, slug, b.active); } catch (e) { throw new HttpError(404, (e as Error).message); }
     await db.query(`UPDATE wp_components SET active=$3 WHERE environment_id=$1 AND type='plugin' AND slug=$2`, [env.id, slug, b.active]);
+    liveCache.drop(env.id);
     await log(a, env, b.active ? 'plugin_activated' : 'plugin_deactivated', { slug }, req.ip);
     return { ok: true };
   });
@@ -69,13 +85,16 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     return { login: b.login, password };
   });
 
+  /** Automatic update policy and its hour (UTC; null = the server's default hour). Only the panel's database: instant. */
   app.put('/api/environments/:id/wordpress/auto-update', async (req) => {
     const a = me(req);
     const env = await envOf(req, 'settings');
-    const b = z.object({ policy: z.enum(['none', 'minor', 'all']) }).parse(req.body);
-    await db.query(`UPDATE environments SET wp_auto_update=$2 WHERE id=$1`, [env.id, b.policy]);
-    await log(a, env, 'auto_update', { policy: b.policy }, req.ip);
-    return { ok: true };
+    const b = z.object({ policy: z.enum(['none', 'minor', 'all']).optional(), hour: z.number().int().min(0).max(23).nullable().optional() }).parse(req.body);
+    const policy = b.policy ?? env.wp_auto_update;
+    const hour = b.hour === undefined ? env.wp_auto_update_hour : b.hour;
+    await db.query(`UPDATE environments SET wp_auto_update=$2, wp_auto_update_hour=$3 WHERE id=$1`, [env.id, policy, hour]);
+    await log(a, env, 'auto_update', { policy, hour }, req.ip);
+    return { ok: true, autoUpdate: policy, autoUpdateHour: hour };
   });
 
   /** Fleet view: every WordPress environment the user can see, with its pending updates. */
@@ -140,10 +159,41 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
   });
 }
 
-/** Nightly automatic updates per environment policy (called by the scheduler). */
-export async function autoUpdateWordpress(ctx: Ctx) {
+/**
+ * Automatic updates per environment policy (called by the scheduler every quarter of an hour). With `now`, only the
+ * environments whose hour (UTC, theirs or the server's default) has come, at most once in 20 hours; without, all of them.
+ */
+export async function autoUpdateWordpress(ctx: Ctx, now?: Date, defaultHour = 4) {
   const envs = (await ctx.db.query(`SELECT e.id, e.wp_auto_update FROM environments e WHERE e.wp_auto_update <> 'none' AND e.status='running'
-                                     AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.kind='wp-update' AND o.status IN ('queued','running'))`)).rows;
-  for (const e of envs) await enqueue(ctx.db, e.id, 'wp-update', { scope: e.wp_auto_update === 'minor' ? 'minor' : 'all', trigger: 'auto' }, null);
+                                     AND ($1::timestamptz IS NULL OR (COALESCE(e.wp_auto_update_hour, $2::int) = extract(hour FROM $1::timestamptz AT TIME ZONE 'UTC')
+                                          AND (e.wp_auto_update_last IS NULL OR e.wp_auto_update_last < $1::timestamptz - interval '20 hours')))
+                                     AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.kind='wp-update' AND o.status IN ('queued','running'))`,
+  [now?.toISOString() ?? null, defaultHour])).rows;
+  for (const e of envs) {
+    await enqueue(ctx.db, e.id, 'wp-update', { scope: e.wp_auto_update === 'minor' ? 'minor' : 'all', trigger: 'auto' }, null);
+    await ctx.db.query(`UPDATE environments SET wp_auto_update_last=$2 WHERE id=$1`, [e.id, (now ?? new Date()).toISOString()]);
+  }
   return envs.length;
 }
+
+/** Results of WP-CLI per environment, kept 10 minutes; one run at a time per environment (concurrent asks share it). */
+function makeLiveCache<T>(ttlMs = 10 * 60_000) {
+  const store = new Map<number, { at: number; value: T }>();
+  const running = new Map<number, Promise<T>>();
+  return {
+    peek(id: number) { const e = store.get(id); return e && Date.now() - e.at < ttlMs ? e.value : null; },
+    drop(id: number) { store.delete(id); },
+    async get(id: number, fresh: boolean, load: () => Promise<T>) {
+      const hit = !fresh && this.peek(id);
+      if (hit) return hit;
+      let p = running.get(id);
+      if (!p) {
+        p = load().then((value) => { store.set(id, { at: Date.now(), value }); return value; }).finally(() => running.delete(id));
+        running.set(id, p);
+      }
+      return p;
+    },
+  };
+}
+const liveCache = makeLiveCache<{ updates: any[]; maintenance: boolean; admins: { login: string; email: string }[]; checkedAt: string }>();
+export const dropWordpressLive = (envId: number) => liveCache.drop(envId);
