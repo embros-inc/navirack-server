@@ -1159,7 +1159,7 @@ cmd_antivirus() {
         ok "ClamAV présent : $(clamscan --version 2>/dev/null | head -n 1)"
         ls /var/lib/clamav/*.c[lv]d >/dev/null 2>&1 && ok "Signatures présentes (/var/lib/clamav)." || warn "Aucune signature : lancez « freshclam » (ou « navirack antivirus enable »)."
       else
-        warn "ClamAV absent : les analyses antivirus échouent. Installez-le avec « navirack antivirus enable »."
+        warn "ClamAV absent de l'hôte : les analyses utilisent un conteneur ClamAV jetable (image téléchargée à la première analyse). « navirack antivirus enable » l'installe sur l'hôte."
       fi ;;
     enable)
       is_root || die "à lancer en root"

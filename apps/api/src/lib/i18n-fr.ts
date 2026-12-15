@@ -960,7 +960,6 @@ export const fr: Record<string, string> = {
   "Malicious files found": "Fichiers malveillants trouvés",
   "Test notification": "Notification de test",
   // Messages of the server agent (agent/security.go), translated when they reach the panel.
-  "ClamAV is not installed on this server: run « navirack antivirus enable » as root, then start the scan again": "L'antivirus ClamAV n'est pas installé sur ce serveur : lancez « navirack antivirus enable » en root, puis relancez l'analyse",
   "ClamAV has no signatures yet: run « navirack antivirus enable » as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez « navirack antivirus enable » en root, puis relancez l'analyse",
   "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arrêté avant la fin : probablement pas assez de mémoire pour ses signatures (environ 1,1 Go)",
 };
