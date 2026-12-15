@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { DbManagerButton } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
@@ -196,6 +197,7 @@ function Overview({ env }: { env: any }) {
           </dl>
           {can('database') && (
             <div className="mt-3 flex flex-wrap gap-2">
+              <DbManagerButton envId={env.id} />
               <a className="btn-ghost" href={`/api/environments/${env.id}/database/export`} download>Exporter (.sql.gz)</a>
               <DbImport env={env} />
               <button className="btn-ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>{t('Regenerate the password')}</button>

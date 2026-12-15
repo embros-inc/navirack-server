@@ -963,7 +963,19 @@ var fr = {
   "Test notification": "Notification de test",
   // Messages of the server agent (agent/security.go), translated when they reach the panel.
   "ClamAV has no signatures yet: run \xAB navirack antivirus enable \xBB as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez \xAB navirack antivirus enable \xBB en root, puis relancez l'analyse",
-  "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arr\xEAt\xE9 avant la fin : probablement pas assez de m\xE9moire pour ses signatures (environ 1,1 Go)"
+  "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arr\xEAt\xE9 avant la fin : probablement pas assez de m\xE9moire pour ses signatures (environ 1,1 Go)",
+  "Database manager unavailable": "Gestionnaire de base de donn\xE9es indisponible",
+  "Database managers need Docker on the server (not available in demo mode)": "Les gestionnaires de base de donn\xE9es ont besoin de Docker sur le serveur (indisponible en mode d\xE9mo)",
+  "File too large (64 MB max): import it over SSH.": "Fichier trop volumineux (64 Mo max) : importez-le par SSH.",
+  "It could not be started: {value}": "Il n'a pas pu d\xE9marrer : {value}",
+  "No database manager is turned on for this server: the hosting team turns it on in Server settings.": "Aucun gestionnaire de base de donn\xE9es n'est activ\xE9 sur ce serveur : l'\xE9quipe d'h\xE9bergement l'active dans les r\xE9glages du serveur.",
+  "Session ended": "Session termin\xE9e",
+  "Starting the database manager\u2026": "D\xE9marrage du gestionnaire de base de donn\xE9es\u2026",
+  "The database manager is only available for sites on the main server for now.": "Le gestionnaire de base de donn\xE9es n'est disponible pour l'instant que pour les sites du serveur principal.",
+  "This database manager session has ended (inactivity, sign-out or access removed). Open it again from the Navirack panel.": "Cette session du gestionnaire de base de donn\xE9es est termin\xE9e (inactivit\xE9, d\xE9connexion ou acc\xE8s retir\xE9). Rouvrez-le depuis le panneau Navirack.",
+  "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la premi\xE8re fois. La page se recharge toute seule.",
+  "Light and quick: tables, data, SQL, import and export.": "L\xE9ger et rapide : tables, donn\xE9es, SQL, import et export.",
+  "The most complete for MariaDB/MySQL: users, charts, advanced export.": "Le plus complet pour MariaDB/MySQL : requ\xEAtes guid\xE9es, graphiques, export avanc\xE9."
 };
 
 // apps/api/src/lib/i18n.ts

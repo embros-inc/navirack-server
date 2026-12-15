@@ -201,6 +201,10 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkForUpdate } = await import('../routes/updates.js');
     await checkForUpdate(ctx).catch(() => { /* no agent, no network: the page says so when opened */ });
   }
+  // Database managers: idle sessions end, containers nobody uses are removed (every minute).
+  if (ctx.dbToolsIdle && await due(ctx.db, 'db-tools-idle', min, now)) {
+    if ((await ctx.dbToolsIdle(now)).length) ran.push('db-tools-idle');
+  }
   // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');
