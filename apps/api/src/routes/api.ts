@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
-import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
+import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
@@ -487,7 +487,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const runtime = branchViews(pack).find((b) => b.branch === env.runtime_branch) ?? null;
     return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, runtime_pack: env.runtime_pack, pack_name: pack.name,
       mode: env.mode, runtime, lastDeployment, database,
-      connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } },
+      connection: { sftp: sftpEndpoint(ctx), ssh: { host: ctx.cfg.sshHost, port: 22 } },
       can: await effectivePermissions(db, a, env.site_id, env.client_id),
       canDelete: isStaff(a) || (a.clientId === env.client_id && a.clientRole === 'owner'),
       wordpress: (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0 };

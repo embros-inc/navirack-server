@@ -46,9 +46,10 @@ export function UptimeCard({ env }: { env: any }) {
     <section className="card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{t('Availability')}</h3>
-        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge[1]}`}>{badge[0]}</span>
+        <span className="flex items-center gap-3"><Link to={`/environments/${env.id}/monitoring`} className="text-xs text-brand-700 hover:underline">{t('Every {n} min · settings and alerts', { n: u.interval_min ?? 5 })}</Link>
+          <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge[1]}`}>{badge[0]}</span></span>
       </div>
-      {u.history.length === 0 ? <p className="text-sm text-stone-500">Le site est vérifié toutes les 5 minutes dès qu'il a un domaine public.</p> : (
+      {u.history.length === 0 ? <p className="text-sm text-stone-500">{t('The site is checked every {n} min as soon as it has a public domain.', { n: u.interval_min ?? 5 })}</p> : (
         <>
           <div className="mb-3 grid grid-cols-3 gap-3 text-center">
             <div><div className="text-xl font-semibold tabular-nums">{u.uptime24h ?? '—'} %</div><div className="text-xs text-stone-500">24 heures</div></div>

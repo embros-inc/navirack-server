@@ -65,7 +65,9 @@ describe('resource settings', () => {
     const t0 = new Date('2026-12-12T10:00:00Z');
     expect(await schedulerTick(ctx, t0)).toEqual(expect.arrayContaining(['uptime', 'host-sample']));
     const ran = await schedulerTick(ctx, new Date(t0.getTime() + 6 * 60_000));
-    expect(ran).not.toContain('uptime');
+    // The uptime job is looked at every minute; each environment is then checked at its own interval
+    // (uptimeMin by default, see monitoring.test.ts).
+    expect(ran).toContain('uptime');
     expect(ran).not.toContain('host-sample');
     expect(await schedulerTick(ctx, new Date(t0.getTime() + 11 * 60_000))).toContain('host-sample');
     expect(await schedulerTick(ctx, new Date(t0.getTime() + 31 * 60_000))).toContain('uptime');

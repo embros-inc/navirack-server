@@ -126,3 +126,14 @@ export async function effectivePermissions(q: Queryable, a: Actor, siteId: numbe
 export function planOf(env: { php_memory_max: string; memory_mb: number; cpu_limit: number | string; disk_mb: number }): PlanLimits {
   return { php_memory_max: env.php_memory_max, memory_mb: env.memory_mb, cpu_limit: Number(env.cpu_limit), disk_mb: env.disk_mb };
 }
+
+/**
+ * Where SFTP clients connect: SFTP_HOST when set, otherwise the server's public address (detected at start-up, never
+ * the panel's name when it is behind Cloudflare: Cloudflare only carries the web), otherwise the panel's host name.
+ */
+export function sftpEndpoint(ctx: Pick<Ctx, 'cfg' | 'dns'>) {
+  let host = ctx.cfg.sftpHost || ctx.dns.target || '';
+  if (!host) { try { host = new URL(ctx.cfg.publicUrl).hostname; } catch { host = 'localhost'; } }
+  return { host, port: ctx.cfg.sftpPort };
+}
+

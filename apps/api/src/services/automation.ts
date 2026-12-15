@@ -229,17 +229,18 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
-  // WordPress automatic updates: nightly (04:00 UTC by default, after the 03:00 security scan; set in Resources).
-  if (now.getUTCHours() === res.wpUpdateHourUtc && await due(ctx.db, 'wp-auto-update', 20 * 3600_000, now)) {
+  // WordPress automatic updates: looked at every quarter of an hour; each environment runs once a day at its own hour
+  // (default: 04:00 UTC, after the 03:00 security scan; set in Resources).
+  if (await due(ctx.db, 'wp-auto-update', 15 * min, now)) {
     ran.push('wp-auto-update');
     const { autoUpdateWordpress } = await import('../routes/wordpress.js');
-    await autoUpdateWordpress(ctx);
+    await autoUpdateWordpress(ctx, now, res.wpUpdateHourUtc);
   }
-  // Uptime: every 5 minutes by default.
-  if (await due(ctx.db, 'uptime', res.uptimeMin * min, now)) {
+  // Uptime: looked at every minute; each environment is checked at its own interval (default: Resources, 5 minutes).
+  if (await due(ctx.db, 'uptime', min - 5_000, now)) {
     ran.push('uptime');
     const { checkUptime, defaultProbe } = await import('./uptime.js');
-    await checkUptime(ctx, ctx.probe ?? defaultProbe, now);
+    await checkUptime(ctx, ctx.probe ?? defaultProbe, now, res.uptimeMin);
   }
   // Certificates: daily, warns 14 days before expiry.
   if (await due(ctx.db, 'certificates', 24 * 3600_000, now)) {
