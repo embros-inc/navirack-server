@@ -162,6 +162,12 @@ export interface Agent {
   dbToolStop(tool: string): Promise<void>;
   /** Downloads the tool's image ahead of the first opening. */
   dbToolPull(tool: string): Promise<void>;
+  // Host firewall of the server (agent/firewall.go): nftables table inet navirack, change rolled back unless confirmed.
+  firewallStatus(): Promise<FirewallStatus>;
+  /** Applies the rules for timeoutS seconds (30-900); firewallConfirm with the returned token keeps them. Turning off applies at once. */
+  firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean): Promise<FirewallApplyResult>;
+  firewallConfirm(token: string): Promise<void>;
+  firewallRollback(): Promise<void>;
 
   // Panel self-update (local host only).
   /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
@@ -207,6 +213,7 @@ export interface IntrusionDecision { id: string; ip: string; scenario: string; o
 
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeFirewall, type FirewallApplyResult, type FirewallConfig, type FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
@@ -711,6 +718,11 @@ export class FakeAgent implements Agent {
   }
   async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
   async dbToolPull(tool: string) { this.dbToolPulled.add(tool); }
+  firewall = new FakeFirewall();
+  async firewallStatus() { return this.firewall.status(); }
+  async firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number) { return this.firewall.apply(config, callerIp, timeoutS); }
+  async firewallConfirm(token: string) { this.firewall.confirm(token); }
+  async firewallRollback() { this.firewall.rollback(); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

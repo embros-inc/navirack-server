@@ -978,7 +978,29 @@ var fr = {
   "This database manager session has ended (inactivity, sign-out or access removed). Open it again from the Navirack panel.": "Cette session du gestionnaire de base de donn\xE9es est termin\xE9e (inactivit\xE9, d\xE9connexion ou acc\xE8s retir\xE9). Rouvrez-le depuis le panneau Navirack.",
   "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la premi\xE8re fois. La page se recharge toute seule.",
   "Light and quick: tables, data, SQL, import and export.": "L\xE9ger et rapide : tables, donn\xE9es, SQL, import et export.",
-  "The most complete for MariaDB/MySQL: users, charts, advanced export.": "Le plus complet pour MariaDB/MySQL : requ\xEAtes guid\xE9es, graphiques, export avanc\xE9."
+  "The most complete for MariaDB/MySQL: users, charts, advanced export.": "Le plus complet pour MariaDB/MySQL : requ\xEAtes guid\xE9es, graphiques, export avanc\xE9.",
+  "This server's agent is too old for the firewall: update it first": "L'agent de ce serveur est trop ancien pour le pare-feu : mettez-le \xE0 jour d'abord",
+  "blocked addresses include {ip}, which is connected (SSH or panel): refused, it would cut your own access": "les adresses bloqu\xE9es contiennent {ip}, actuellement connect\xE9e (SSH ou panneau) : refus\xE9, vous couperiez votre propre acc\xE8s",
+  "rule {n} closes port {port} to everyone: refused, it carries SSH or the panel": "la r\xE8gle n\xB0 {n} ferme le port {port} \xE0 tout le monde : refus\xE9, il sert \xE0 SSH ou au panneau",
+  "rule {n} refuses {ip} on port {port}, which is connected (SSH or panel): refused": "la r\xE8gle n\xB0 {n} refuse {ip} sur le port {port}, alors que cette adresse est connect\xE9e (SSH ou panneau) : refus\xE9",
+  "{value} is active and can still block the ports opened here": "{value} est actif et peut encore bloquer les ports ouverts ici",
+  "rules refused by nftables: {value}": "r\xE8gles refus\xE9es par nftables : {value}",
+  "rule {n}: {value}": "r\xE8gle n\xB0 {n} : {value}",
+  "invalid or duplicate id": "identifiant invalide ou en double",
+  "a firewall change is waiting for confirmation: confirm it or roll it back first": "une modification du pare-feu attend sa confirmation : confirmez-la ou annulez-la d'abord",
+  "confirmation delay must be between 30 and 900 seconds": "le d\xE9lai de confirmation doit \xEAtre compris entre 30 et 900 secondes",
+  "blocking every address is refused: close the ports instead": "bloquer toutes les adresses est refus\xE9 : fermez plut\xF4t les ports",
+  "no firewall change is waiting for confirmation (it may have been rolled back)": "aucune modification du pare-feu n'attend de confirmation (elle a peut-\xEAtre \xE9t\xE9 annul\xE9e)",
+  "this confirmation does not match the pending firewall change": "cette confirmation ne correspond pas \xE0 la modification en attente",
+  "confirmation came too late: the previous rules are back": "confirmation trop tardive : les r\xE8gles pr\xE9c\xE9dentes sont revenues",
+  "no firewall change is waiting for confirmation": "aucune modification du pare-feu n'attend de confirmation",
+  "no systemd safety timer: the rollback relies on the agent alone": "pas de minuterie de secours systemd : le retour arri\xE8re repose sur l'agent seul",
+  "nftables (nft) is not installed and no package manager was found": "nftables (nft) n'est pas install\xE9 et aucun gestionnaire de paquets n'a \xE9t\xE9 trouv\xE9",
+  "list the allowed or refused addresses": "indiquez les adresses autoris\xE9es ou refus\xE9es",
+  "protocol must be tcp, udp or both": "le protocole doit \xEAtre tcp, udp ou les deux",
+  "port missing": "port manquant",
+  "too many ports in one rule (50 at most)": "trop de ports dans une r\xE8gle (50 au maximum)",
+  "invalid comment": "commentaire invalide"
 };
 
 // apps/api/src/lib/i18n.ts

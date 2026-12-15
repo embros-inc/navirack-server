@@ -6,6 +6,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import type { Agent, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
+import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
@@ -161,6 +162,13 @@ export class HostAgent implements Agent {
   dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
   dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
   dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
+  firewallStatus() { return this.call<FirewallStatus>('firewallStatus', {}, 60_000); }
+  firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean) {
+    // Installing nftables when missing can take a few minutes.
+    return this.call<FirewallApplyResult>('firewallApply', { firewall: config, callerIp, timeoutS, takeOver }, 12 * 60_000);
+  }
+  firewallConfirm(token: string) { return this.call<void>('firewallConfirm', { token }, 60_000); }
+  firewallRollback() { return this.call<void>('firewallRollback', {}, 3 * 60_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }
   panelUpdateStart(action: 'update' | 'rollback', by: string) { return this.call<PanelUpdateRun>('panelUpdateStart', { action, by }, 60_000); }
