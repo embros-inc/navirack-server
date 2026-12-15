@@ -1157,7 +1157,7 @@ func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
 	}
 }
 
-// pruneImages keeps the last KeepImages images of the environment (and the one in use).
+// pruneImages keeps the last KeepImages images of the environment, plus the one deployed and any image a container uses.
 func (a *Agent) pruneImages(slug, current string) {
 	byTag := map[string]string{}
 	var tags []string
@@ -1173,7 +1173,19 @@ func (a *Agent) pruneImages(slug, current string) {
 			}
 		}
 	}
+	// An image a container still runs (or can restart from) is never removed, whatever its age.
+	inUse := map[string]bool{}
+	if out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--format", "{{.Image}}"}, Timeout: 30 * time.Second}); err == nil {
+		for _, img := range strings.Fields(string(out)) {
+			inUse[img] = true
+		}
+	} else {
+		return // without the list of images in use, removing nothing is the safe choice
+	}
 	for _, tag := range imagesToPrune(tags, current, a.ecfg().KeepImages) {
+		if inUse[byTag[tag]+slug+":"+tag] {
+			continue
+		}
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"image", "rm", byTag[tag] + slug + ":" + tag}, Timeout: 2 * time.Minute, Background: true})
 	}
 }
