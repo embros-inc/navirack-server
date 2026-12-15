@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff, requireStaff } from '../app-context.js';
 import { audit, HttpError, maskSecrets, notFound } from '../lib/core.js';
-import { enqueue } from '../services/operations.js';
+import { enqueue, nudgeWorker } from '../services/operations.js';
 import { matchFindings, normalizeWordfence, notifyFindings, storeVulns } from '../services/security.js';
 import { httpFetcher } from '../services/automation.js';
 import { runCompliance } from '../services/compliance.js';
@@ -36,6 +36,25 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     await ctx.agent.unblock(decisionId);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.unblocked', details: { ip: d.ip, scenario: d.scenario, reason: b.reason } });
     return { ok: true };
+  });
+
+  // Server-wide antivirus scan (staff): every site of one server, or of all of them, in one ClamAV run per server.
+  app.get('/api/security/server-scan', async (req) => {
+    const a = me(req); requireStaff(a);
+    const last = (await db.query(`SELECT id, status, error, payload, created_at, finished_at FROM operations WHERE kind='scan-server' ORDER BY id DESC LIMIT 1`)).rows[0] ?? null;
+    return { last };
+  });
+  app.post('/api/security/server-scan', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = z.object({ serverId: id.nullable().optional() }).parse(req.body ?? {});
+    if ((await db.query(`SELECT 1 FROM operations WHERE kind='scan-server' AND status IN ('queued','running') LIMIT 1`)).rows.length) {
+      throw new HttpError(409, t('A server-wide scan is already queued or running'));
+    }
+    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'scan-server',$1,$2) RETURNING id`,
+      [JSON.stringify({ serverId: b.serverId ?? null }), a.id])).rows[0];
+    nudgeWorker();
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.server_scan_requested', details: { serverId: b.serverId ?? null } });
+    return { operationId: op.id };
   });
 
   app.get('/api/security', async (req) => {

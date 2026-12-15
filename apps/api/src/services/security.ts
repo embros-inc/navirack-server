@@ -1,7 +1,7 @@
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
-import type { WpComponent } from '../agent.js';
+import type { Detection, ManyScan, WpComponent } from '../agent.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
@@ -189,8 +189,9 @@ export function classifyFile(path: string, opts: { coreChecksumMismatch?: boolea
 }
 
 /** Runs a scan. Safe actions are automatic (core repair, intruder quarantine); everything else waits for a human. */
-export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; client_id: number }, by: number | null) {
-  const detections = await ctx.agent.scanMalware(env.slug);
+export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; client_id: number }, by: number | null, found?: Detection[]) {
+  // `found`: this environment's part of a server-wide run (runServerScan), else a scan of its own.
+  const detections = found ?? await ctx.agent.scanMalware(env.slug);
   const inventory = (await ctx.db.query(`SELECT type, slug, premium FROM wp_components WHERE environment_id=$1`, [env.id])).rows;
   const premium = new Set(inventory.filter((c) => c.premium).map((c) => c.slug));
   const official = new Set(inventory.filter((c) => !c.premium && c.type !== 'core').map((c) => c.slug));
@@ -237,4 +238,48 @@ export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; 
   }
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
   return result;
+}
+
+/**
+ * Server-wide antivirus: one ClamAV run for every environment of the server (the signatures, about 1 GB in
+ * memory, load once instead of once per site), then each environment's detections are handled like its own scan.
+ * Environments of other servers are scanned by their own run. `envIds`: only these (else every deployed one).
+ */
+export async function runServerScan(ctx: Ctx, serverId: number | null, by: number | null, envIds?: number[]) {
+  const { rows: envs } = await ctx.db.query(
+    `SELECT e.id, e.slug, e.server_id, s.client_id, s.runtime_pack FROM environments e JOIN sites s ON s.id=e.site_id
+      WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping')
+        AND ($1::int IS NULL OR e.server_id = $1) AND ($2::int[] IS NULL OR e.id = ANY($2))
+      ORDER BY e.id`, [serverId, envIds ?? null]);
+  const summary = { environments: envs.length, scanned: 0, infected: 0, skipped: 0, errors: [] as string[] };
+  const byServer = new Map<number | null, typeof envs>();
+  for (const e of envs) byServer.set(e.server_id ?? null, [...(byServer.get(e.server_id ?? null) ?? []), e]);
+  for (const group of byServer.values()) {
+    for (const e of group) {
+      if (e.runtime_pack === 'php') {
+        try { await refreshInventory(ctx, e); } catch { /* inventory is best effort: the antivirus still runs */ }
+      }
+    }
+    const phpIds = group.filter((e) => e.runtime_pack === 'php').map((e) => e.id);
+    if (phpIds.length) await matchFindings(ctx, phpIds);
+    let run: ManyScan;
+    try {
+      run = await ctx.agent.scanMalwareMany(group.map((e) => e.slug));
+    } catch (err) {
+      summary.errors.push((err as Error).message);
+      continue;
+    }
+    for (const e of group) {
+      const found = run.results[e.slug];
+      if (!found) { summary.skipped++; continue; }
+      const r = await runMalwareScan(ctx, e, by, found);
+      summary.scanned++;
+      if (r.detected) summary.infected++;
+      await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1, now()) ON CONFLICT (job) DO UPDATE SET last_run=now()`, [`scan:${e.id}`]);
+    }
+  }
+  await audit(ctx.db, { actorId: by, action: 'security.server_scan', details: { serverId, ...summary } });
+  // Every run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel.
+  if (summary.errors.length && !summary.scanned) throw new Error(summary.errors[0]);
+  return summary;
 }

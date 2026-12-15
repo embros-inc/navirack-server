@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -68,7 +68,7 @@ export class HostAgent implements Agent {
           try {
             const r = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (res.statusCode === 401) return reject(new Error(t('agent: token refused (AGENT_TOKEN)')));
-            if (!r.ok) return reject(new Error(`agent : ${r.error}`));
+            if (!r.ok) return reject(new Error(`agent : ${t(String(r.error))}`)); // fixed agent messages have a translation
             resolve((r.result ?? null) as T);
           } catch (e) { reject(new Error(t('agent: unreadable answer ({value})', { value: (e as Error).message }))); }
         });
@@ -100,6 +100,7 @@ export class HostAgent implements Agent {
   wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) { return this.call<void>('wpUpdate', { envSlug, type, slug, version }); }
   wpRepairCore(envSlug: string) { return this.call<void>('wpRepairCore', { envSlug }); }
   scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }); }
+  scanMalwareMany(envSlugs: string[]) { return this.call<ManyScan>('scanMalwareMany', { envSlugs }); }
   quarantine(envSlug: string, path: string) { return this.call<string>('quarantine', { envSlug, path }); }
   restoreQuarantined(envSlug: string, storageRef: string, path: string) { return this.call<void>('restoreQuarantined', { envSlug, storageRef, path }); }
   healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 60_000); }

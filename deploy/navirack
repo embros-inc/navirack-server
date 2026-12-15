@@ -1149,6 +1149,40 @@ cmd_pro() {
   esac
 }
 
+# ClamAV on the host, for the malware scans run by the agent (one site or the whole server). Installed on
+# request only: a scan loads about 1 GB of signatures for its duration, nothing stays in memory between scans
+# (no clamd daemon), only the small signature updater runs.
+cmd_antivirus() {
+  case "${1:-status}" in
+    status)
+      if command -v clamscan >/dev/null 2>&1; then
+        ok "ClamAV présent : $(clamscan --version 2>/dev/null | head -n 1)"
+        ls /var/lib/clamav/*.c[lv]d >/dev/null 2>&1 && ok "Signatures présentes (/var/lib/clamav)." || warn "Aucune signature : lancez « freshclam » (ou « navirack antivirus enable »)."
+      else
+        warn "ClamAV absent : les analyses antivirus échouent. Installez-le avec « navirack antivirus enable »."
+      fi ;;
+    enable)
+      is_root || die "à lancer en root"
+      if ! command -v clamscan >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q clamav clamav-freshclam >/dev/null || die "installation de ClamAV impossible (apt-get)"
+        elif command -v dnf >/dev/null 2>&1; then
+          dnf install -y -q clamav clamav-update >/dev/null || die "installation de ClamAV impossible (dnf ; EPEL requis)"
+        else die "installez ClamAV à la main (paquet clamav)"; fi
+      fi
+      say "Téléchargement des signatures (1 à 3 minutes)…"
+      if has_systemd && systemctl list-unit-files clamav-freshclam.service >/dev/null 2>&1; then
+        systemctl stop clamav-freshclam >/dev/null 2>&1 || true
+        freshclam --quiet || warn "freshclam a échoué : nouvel essai automatique par le service de mise à jour."
+        systemctl enable --now clamav-freshclam >/dev/null 2>&1 || true
+      else
+        freshclam --quiet || warn "freshclam a échoué : relancez-le plus tard."
+      fi
+      cmd_antivirus status ;;
+    *) die "usage : navirack antivirus [status|enable]" ;;
+  esac
+}
+
 case "${1:-help}" in
   status) cmd_status ;;
   logs) shift; dc logs --tail 200 "$@" ;;
@@ -1174,6 +1208,7 @@ case "${1:-help}" in
   validate) cmd_validate ;;
   tools-build) shift; cmd_tools_build "$@" ;;
   waf-setup) cmd_waf_setup ;;
+  antivirus) shift; cmd_antivirus "$@" ;;
   proxy) shift; cmd_proxy "$@" ;;
   panel-cert) shift; is_root || die "à lancer en root"; cmd_panel_cert "$@" ;;
   password-link) shift; [ -n "${1:-}" ] || die "usage : navirack password-link <e-mail> [--hours N]"
@@ -1205,6 +1240,7 @@ Usage : navirack <commande>
   proxy [status|start|restart|stop]   proxy Navirack des sites (Traefik sur 80/443)
   panel-cert <cert.pem> <clé.pem> | --remove | status   certificat du panneau fourni à la main (ex. Cloudflare Origin CA, Full strict sans jeton)
   tools-build <techno> <version>   image du terminal (zsh, complétion) pour une technologie, ex. php 8.4
+  antivirus [status|enable]   antivirus ClamAV des analyses de sites (état, installation et signatures)
   waf-setup              pare-feu applicatif (CrowdSec AppSec, patch virtuel) pour les sites
   licence [status|install <fichier>]   licence du module Hébergeurs (état, serveurs utilisés / autorisés, échéance)
   pro install <archive> | pro remove   ajoute ou retire le module Hébergeurs (revendeurs, marque blanche, WHMCS)
