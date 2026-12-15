@@ -218,8 +218,11 @@ dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (wr
 }
 dump_db_try() { # same, returns 1 instead of stopping when the export is empty (database not reachable)
   mkdir -p "$(dirname "$1")"
-  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null 2>/dev/null | gzip > "$1.tmp" || true
-  if gzip -dc "$1.tmp" 2>/dev/null | head -c 1 | grep -q .; then mv "$1.tmp" "$1"; else rm -f "$1.tmp"; return 1; fi
+  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null 2>"$1.err" | gzip > "$1.tmp" || true
+  if gzip -dc "$1.tmp" 2>/dev/null | head -c 1 | grep -q .; then mv "$1.tmp" "$1"; rm -f "$1.err"; return 0; fi
+  # Why it failed, for the message that follows (database stopped, wrong name, memory…).
+  [ -s "$1.err" ] && tail -n 5 "$1.err" | sed 's/^/    pg_dump : /' >&2
+  rm -f "$1.tmp" "$1.err"; return 1
 }
 
 cmd_backup() {
@@ -604,7 +607,12 @@ detach_update() {
   mkdir -p "$(dirname "$dlog")" || return 0
   say "La mise à jour se poursuit même si ce terminal se ferme (la console web du panneau se coupe pendant le redémarrage)."
   say "Pour la suivre de nouveau : tail -f $dlog"
-  NAVIRACK_DETACHED=1 setsid "$NAVIRACK_BIN" update "$@" </dev/null >"$dlog" 2>&1 &
+  # In a scope of its own: out of the unit of whatever opened this terminal (the agent's, for the panel's console,
+  # whose small memory limit got docker and pg_dump killed), and still going if that unit stops.
+  scope=; has_systemd && [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 \
+    && scope="systemd-run --scope --quiet --collect --unit navirack-update-cli-$(date +%Y%m%d-%H%M%S)"
+  # shellcheck disable=SC2086
+  NAVIRACK_DETACHED=1 $scope setsid "$NAVIRACK_BIN" update "$@" </dev/null >"$dlog" 2>&1 &
   dpid=$!
   tail -n +1 -f --pid="$dpid" "$dlog" 2>/dev/null || true
   wait "$dpid"; exit $?
