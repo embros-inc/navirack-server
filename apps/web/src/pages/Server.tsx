@@ -11,6 +11,7 @@ import { useMe } from '../me';
 import { t } from '../i18n';
 import { ResourcesSection } from './Resources';
 import { MailRelaySection } from './MailRelay';
+import { DbToolsSection } from './DbTools';
 import { ServerTerminal } from './ServerTerminal';
 import { SecurityTools } from './SecurityTools';
 
@@ -126,6 +127,7 @@ function LocalHealth() {
       <History />
       <ResourcesSection />
       <MailRelaySection />
+      <DbToolsSection />
       <SystemSection system={d.system} />
       <div className="grid gap-4 md:grid-cols-2">
         <section><h3 className="mb-2 text-sm font-semibold">{t('Linked services')}</h3>
