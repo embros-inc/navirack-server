@@ -50,16 +50,20 @@ export function SecurityTools({ serverId, canEdit }: { serverId: number; canEdit
                     <span className={`rounded px-1.5 py-0.5 text-xs ${!x.installed ? 'bg-stone-100 text-stone-600' : x.active ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
                       {!x.installed ? t('not installed') : x.active ? t('switched on') : t('switched off')}
                     </span>
+                    {x.id === 'clamav' && !x.installed && <span className={`rounded px-1.5 py-0.5 text-xs ${x.active ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>{x.active ? t('scans through a temporary container') : t('scans switched off')}</span>}
                     {x.version && <span className="font-mono text-xs text-stone-400">{x.version}</span>}
                   </div>
-                  <p className="mt-0.5 text-xs text-stone-500">{TOOLS[x.id]?.about}{x.detail && ` · ${x.detail}`}</p>
+                  <p className="mt-0.5 text-xs text-stone-500">{TOOLS[x.id]?.about}{x.detail === 'no signatures yet' && ` · ${t('no signatures yet')}`}</p>
                   {busy && <p className="mt-1 text-xs text-brand-700">{t('{action} under way…', { action: ACTION[op.action] })}</p>}
                   {!busy && op?.status === 'failed' && <p className="mt-1 line-clamp-3 break-words text-xs text-red-700" title={op.error}>{t('Last {action} failed: {error}', { action: ACTION[op.action], error: op.error })}</p>}
                 </div>
                 {canEdit && (
                   <div className="flex shrink-0 gap-2">
                     {!x.installed ? (
-                      <button className="btn-primary" disabled={busy || act.isPending || missing} title={missing ? t('Install CrowdSec first') : undefined} onClick={() => run(x.id, 'install')}>{t('Install')}</button>
+                      <>
+                        {x.id === 'clamav' && <button className="btn-ghost" disabled={busy || act.isPending} onClick={() => run(x.id, x.active ? 'disable' : 'enable')}>{x.active ? t('Switch off') : t('Switch on')}</button>}
+                        <button className="btn-primary" disabled={busy || act.isPending || missing} title={missing ? t('Install CrowdSec first') : undefined} onClick={() => run(x.id, 'install')}>{t('Install')}</button>
+                      </>
                     ) : (<>
                       <button className="btn-ghost" disabled={busy || act.isPending} onClick={() => run(x.id, x.active ? 'disable' : 'enable')}>{x.active ? t('Switch off') : t('Switch on')}</button>
                       <button className="btn-ghost text-red-700" disabled={busy || act.isPending} onClick={() => run(x.id, 'uninstall')}>{t('Uninstall')}</button>

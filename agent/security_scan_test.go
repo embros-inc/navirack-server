@@ -65,12 +65,37 @@ func TestScanMalwareManyOneRun(t *testing.T) {
 	}
 }
 
-func TestScanMalwareClearErrors(t *testing.T) {
-	a, fr, _ := newTestAgent(t)
+// Without ClamAV on the host, a throwaway container scans the volumes read-only.
+func TestScanMalwareContainerFallback(t *testing.T) {
+	a, fr, vol := newTestAgent(t)
 	withClamscan(t, false)
-	if _, err := a.scanMalware("boutique"); err != errNoClamAV {
-		t.Fatalf("missing ClamAV: %v", err)
+	os.MkdirAll(filepath.Join(vol, "wp-content", "uploads"), 0o755)
+	os.WriteFile(filepath.Join(vol, "wp-content", "uploads", "x.php"), []byte("evil"), 0o644)
+	var run []string
+	fr.docker = func(c Cmd) (Result, bool) {
+		switch c.Args[0] {
+		case "rm":
+			return Result{}, true
+		case "run":
+			run = c.Args
+			return Result{ExitCode: 1, Stdout: []byte("/scan/boutique/wp-content/uploads/x.php: Php.Webshell-1 FOUND\n")}, true
+		}
+		return Result{}, false
 	}
+	d, err := a.scanMalware("boutique")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(run, vol+":/scan/boutique:ro") || !contains(run, clamavImage) {
+		t.Fatalf("read-only mount of the volume expected: %v", run)
+	}
+	if len(d) != 1 || d[0].Path != "/wp-content/uploads/x.php" || d[0].Sha256 == "" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestScanMalwareClearErrors(t *testing.T) {
+	a, fr, vol := newTestAgent(t)
 	withClamscan(t, true)
 	for _, c := range []struct {
 		r    Result
@@ -78,10 +103,18 @@ func TestScanMalwareClearErrors(t *testing.T) {
 	}{
 		{Result{ExitCode: 2, Stderr: []byte("LibClamAV Error: cli_loaddbdir(): No supported database files found in /var/lib/clamav")}, "no signatures"},
 		{Result{ExitCode: -1}, "not enough memory"},
-		{Result{ExitCode: 2, Stderr: []byte("Can't access file")}, "clamscan: Can't access file"},
+		{Result{ExitCode: 2, Stderr: []byte("Can't open /etc/clamav/clamd.conf")}, "clamscan: Can't open"},
+		{Result{ExitCode: 2, Stderr: []byte(vol + "/broken-link: Can't access file")}, ""}, // unreadable file only: not fatal
 	} {
 		a.run = &clamRunner{fakeRunner: fr, clam: func(Cmd) Result { return c.r }}
-		if _, err := a.scanMalware("boutique"); err == nil || !strings.Contains(err.Error(), c.want) {
+		_, err := a.scanMalware("boutique")
+		if c.want == "" {
+			if err != nil {
+				t.Fatalf("unreadable file must not fail the scan: %v", err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("want %q, got %v", c.want, err)
 		}
 	}

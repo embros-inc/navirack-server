@@ -53,6 +53,7 @@ describe('rules', () => {
     expect(classifyFile('wp-includes/version.php')).toBe('core');
     expect(classifyFile('wp-content/uploads/2026/11/x.php')).toBe('intruder');
     expect(classifyFile('wp-content/uploads/2026/11/photo.jpg')).toBe('media');
+    expect(classifyFile('/wp-content/uploads/2026/11/x.php')).toBe('intruder'); // as the agent gives it
     expect(classifyFile('wp-config.php')).toBe('sensitive');
     expect(classifyFile('wp-content/themes/mon-theme/functions.php')).toBe('custom');
     expect(classifyFile('wp-content/plugins/contact-form-7/x.php', { officialPlugin: true })).toBe('official');

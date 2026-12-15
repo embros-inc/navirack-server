@@ -1152,3 +1152,23 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS notification_deliveries_queue ON notification_deliveries (status, next_at);
+-- v37: database managers (Adminer, phpMyAdmin) opened from the panel. The session token is in the address
+-- (/dbtools/<token>/), only its hash is kept; the tool's own cookies stay here, never in the browser.
+CREATE TABLE IF NOT EXISTS db_tool_sessions (
+  id              SERIAL PRIMARY KEY,
+  token_hash      TEXT NOT NULL UNIQUE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  impersonator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  -- The panel session it was opened from: signing out (or its expiry) ends it too.
+  panel_session_hash TEXT NOT NULL,
+  environment_id  INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  tool            TEXT NOT NULL,
+  cookies         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  theme           JSONB,
+  ip              TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at       TIMESTAMPTZ,
+  close_reason    TEXT
+);
+CREATE INDEX IF NOT EXISTS db_tool_sessions_open ON db_tool_sessions (tool, last_seen_at) WHERE closed_at IS NULL;

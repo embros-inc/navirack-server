@@ -99,7 +99,7 @@ Le panneau dialogue avec deux abstractions :
   - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
   - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
   - WP-CLI dans un conteneur d'outils qui partage les volumes et le réseau du site (non-root, sans capacités, secrets passés par l'entrée standard) ;
-  - ClamAV et quarantaine chiffrée (AES-256-GCM) : analyse d'un site (onglet Sécurité) ou de tout le serveur en un seul passage (page Sécurité, et chaque nuit), les signatures (environ 1 Go) n'étant chargées qu'une fois ; ClamAV s'installe avec `--with-antivirus` ou plus tard avec `navirack antivirus enable` ;
+  - ClamAV et quarantaine chiffrée (AES-256-GCM) : analyse d'un site (onglet Sécurité) ou de tout le serveur en un seul passage (page Sécurité, et chaque nuit), les signatures (environ 1 Go) n'étant chargées qu'une fois ; ClamAV de l'hôte s'il est installé (`--with-antivirus` ou `navirack antivirus enable`), sinon un conteneur jetable `clamav/clamav:stable` (volumes en lecture seule, signatures dans le volume `navirack-clamav-db`, `freshclam` toutes les 6 h au plus) ;
   - `docker stats` et `docker logs` ;
   - état du système (apt/dnf), événements SSH (journald), archives zstd, CrowdSec.
 

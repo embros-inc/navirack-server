@@ -143,7 +143,7 @@ func TestAntivirusSwitchedOffRefusesScans(t *testing.T) {
 	if toolOf(t, a, toolClamAV).Active {
 		t.Fatal("antivirus off")
 	}
-	if _, err := a.clamscan([]string{"/tmp"}); err != errAntivirusOff {
+	if _, err := a.clamscan(nil); err != errAntivirusOff {
 		t.Fatal(err)
 	}
 	if _, err := a.securityToolAction(toolClamAV, "enable"); err != nil || !toolOf(t, a, toolClamAV).Active {

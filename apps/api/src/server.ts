@@ -19,6 +19,7 @@ import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
+import { registerDbTools } from './routes/db-tools.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
 import { registerMcp } from './routes/mcp.js';
@@ -172,8 +173,10 @@ export async function buildApp(opts: BuildOptions = {}) {
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
   const hsts = cfg.publicUrl.startsWith('https://');
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
+    // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
+    if (req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');
     reply.header('x-frame-options', 'SAMEORIGIN');
     reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
@@ -237,6 +240,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCerts(app, ctx);
   registerServers(app, ctx);
   registerServices(app, ctx);
+  registerDbTools(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);
   registerAiDeploy(app, ctx, { resolver: opts.resolver });

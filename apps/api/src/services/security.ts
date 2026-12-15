@@ -181,7 +181,7 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
 // ---------------------------------------------------------------------------
 export type FileClass = 'core' | 'official' | 'premium' | 'intruder' | 'custom' | 'sensitive' | 'media';
 export function classifyFile(path: string, opts: { coreChecksumMismatch?: boolean; officialPlugin?: boolean; premium?: boolean } = {}): FileClass {
-  path = path.replace(/^\/+/, ''); // the agent gives paths from the site's root ("/wp-content/…")
+  path = path.replace(/^\/+/, ''); // the agent gives paths from the site root ("/wp-content/…")
   if (/(^|\/)(wp-config\.php|\.htaccess|\.user\.ini)$/.test(path)) return 'sensitive';
   if (/^wp-content\/uploads\//.test(path)) return /\.(php\d?|phtml|phar)$/i.test(path) ? 'intruder' : 'media';
   if (/^(wp-admin|wp-includes)\//.test(path) || /^wp-[a-z-]+\.php$/.test(path)) return 'core';

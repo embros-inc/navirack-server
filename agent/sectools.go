@@ -131,14 +131,16 @@ func (a *Agent) secToolState(id string) secTool {
 	t := secTool{ID: id}
 	switch id {
 	case toolClamAV:
+		// Scans work without the package too (throwaway clamav/clamav container): the switch applies either way.
 		t.Installed = has("clamscan")
+		t.Active = !fileExists(a.antivirusOff())
 		if t.Installed {
 			t.Version = a.firstLine("clamscan", "--version")
-			_, off := os.Stat(a.antivirusOff())
-			t.Active = off != nil
 			if sigs, _ := filepath.Glob("/var/lib/clamav/*.c[lv]d"); len(sigs) == 0 {
 				t.Detail = "no signatures yet"
 			}
+		} else {
+			t.Detail = "container"
 		}
 	case toolCrowdSec:
 		t.Installed = has("cscli")
@@ -195,6 +197,14 @@ func (a *Agent) securityToolAction(id, action string) (map[string]interface{}, e
 	case "uninstall":
 		log, err = a.removeTool(pm, id)
 	case "enable", "disable":
+		if id == toolClamAV && !a.secToolState(id).Installed { // the container scans: only the marker changes
+			if action == "enable" {
+				_ = os.Remove(a.antivirusOff())
+			} else if err := os.WriteFile(a.antivirusOff(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+				return nil, err
+			}
+			return map[string]interface{}{"tool": a.secToolState(id), "log": ""}, nil
+		}
 		if !a.secToolState(id).Installed {
 			return nil, fmt.Errorf("%s is not installed on this server", id)
 		}
