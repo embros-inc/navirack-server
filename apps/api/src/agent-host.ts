@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, ScanReport, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -99,7 +99,8 @@ export class HostAgent implements Agent {
   wpInventory(envSlug: string) { return this.call<WpComponent[]>('wpInventory', { envSlug }); }
   wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) { return this.call<void>('wpUpdate', { envSlug, type, slug, version }); }
   wpRepairCore(envSlug: string) { return this.call<void>('wpRepairCore', { envSlug }); }
-  scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }); }
+  scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }, 7 * 3600_000); }
+  scanMalwareMany(envSlugs: string[]) { return this.call<ScanReport>('scanMalwareMany', { slugs: envSlugs }, 7 * 3600_000); }
   quarantine(envSlug: string, path: string) { return this.call<string>('quarantine', { envSlug, path }); }
   restoreQuarantined(envSlug: string, storageRef: string, path: string) { return this.call<void>('restoreQuarantined', { envSlug, storageRef, path }); }
   healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 60_000); }

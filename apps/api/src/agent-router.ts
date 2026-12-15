@@ -51,11 +51,13 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
       if (typeof prop !== 'string' || typeof v !== 'function') return v;
-      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
+      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'scanMalwareMany' && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
       return async (...args: any[]) => {
         if (!(await hasRemote())) return v.apply(target, args);
         if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0])) as any)[prop](...args);
         if (BY_DB.has(prop)) return (agentFor(await serverOfDb(args[0])) as any)[prop](...args);
+        // The caller groups the environments by server (runServerScan): the first one names the server.
+        if (prop === 'scanMalwareMany') return (agentFor(args[0].length ? await serverOfEnv(args[0][0]) : undefined) as any).scanMalwareMany(...args);
         if (prop === 'snapshotList') {
           const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM backups b JOIN environments e ON e.id=b.environment_id JOIN servers s ON s.id=e.server_id WHERE b.snapshot_ref=$1`, [args[0]])).rows[0];
           return (agentFor(r) as any).snapshotList(...args);

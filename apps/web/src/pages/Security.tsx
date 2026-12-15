@@ -32,6 +32,7 @@ export function SecurityPage() {
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
+      {isStaff(me) && <ServerScan last={q.data.serverScan} />}
       {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <Intrusions />}
       {isStaff(me) && <HostAccess />}
@@ -72,7 +73,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   const [ignoring, setIgnoring] = useState<any>(null);
   const [reason, setReason] = useState('');
   const inv = () => queryClient.invalidateQueries({ queryKey: ['env', envId] });
-  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: () => { toast(t('Scan started')); inv(); } });
+  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: (r: any) => { toast(r.already ? t('A scan of this site is already under way') : t('Scan started')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const fix = useMutation({ mutationFn: (id: number) => post(`/findings/${id}/fix`), onSuccess: () => { toast(t('Fix scheduled')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const ignore = useMutation({ mutationFn: () => post(`/findings/${ignoring.id}/ignore`, { reason, falsePositive: ignoring.kind === 'malware' }), onSuccess: () => { setIgnoring(null); setReason(''); inv(); } });
   const restore = useMutation({ mutationFn: (id: number) => post(`/quarantine/${id}/restore`), onSuccess: () => { toast(t('File restored')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
@@ -251,6 +252,43 @@ function Intrusions() {
           ))}</ul>
         </>)}
       <ErrorBox error={unblock.error} />
+    </section>
+  );
+}
+
+/** Antivirus scan of every site in one pass (ClamAV loads its signatures once), on demand or each night. */
+function ServerScan({ last }: { last: any }) {
+  const toast = useToast();
+  const scan = useMutation({
+    mutationFn: () => post('/security/scan', {}),
+    onSuccess: (r: any) => { toast(r.already ? t('A server scan is already under way') : t('Server scan started')); queryClient.invalidateQueries({ queryKey: ['security'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const busy = last && ['queued', 'running'].includes(last.status);
+  const r = last?.result;
+  return (
+    <section className="card mb-6 p-4 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-semibold">{t('Antivirus scan of the server')}</h3>
+          <p className="mt-0.5 text-stone-600">{t('Every site in a single pass, at low priority. It also runs each night; to scan one site, open its Security tab.')}</p>
+        </div>
+        <button className="btn-primary" disabled={scan.isPending || busy} onClick={() => scan.mutate()}>{busy ? t('Scan under way…') : t('Scan the whole server')}</button>
+      </div>
+      {last && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-600">
+          <Status task value={last.status} />
+          <span>{fmtDate(last.finished_at ?? last.started_at ?? last.created_at)}</span>
+          {r && <span>{t('{sites} site(s) scanned · {detected} suspicious file(s) · {quarantined} quarantined · {repaired} repaired · {needsReview} to review', r)}</span>}
+        </div>
+      )}
+      {last?.status === 'failed' && last.error && <p className="mt-2 rounded-md bg-red-50 p-2 text-xs text-red-800">{last.error}</p>}
+      {r?.errors?.length > 0 && <ul className="mt-2 space-y-1 text-xs text-red-800">{r.errors.map((e: any) => <li key={e.server}>{e.server} : {e.error}</li>)}</ul>}
+      {r?.infected?.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-2 text-xs">{r.infected.map((x: any) => (
+          <li key={x.environmentId}><Link className="text-brand-700 hover:underline" to={`/environments/${x.environmentId}/security`}>{x.slug} ({x.detected})</Link></li>
+        ))}</ul>
+      )}
     </section>
   );
 }

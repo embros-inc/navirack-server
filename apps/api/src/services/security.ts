@@ -1,7 +1,7 @@
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
-import type { WpComponent } from '../agent.js';
+import type { Detection, WpComponent } from '../agent.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
@@ -181,6 +181,7 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
 // ---------------------------------------------------------------------------
 export type FileClass = 'core' | 'official' | 'premium' | 'intruder' | 'custom' | 'sensitive' | 'media';
 export function classifyFile(path: string, opts: { coreChecksumMismatch?: boolean; officialPlugin?: boolean; premium?: boolean } = {}): FileClass {
+  path = path.replace(/^\/+/, ''); // the agent gives paths from the site root ("/wp-content/…")
   if (/(^|\/)(wp-config\.php|\.htaccess|\.user\.ini)$/.test(path)) return 'sensitive';
   if (/^wp-content\/uploads\//.test(path)) return /\.(php\d?|phtml|phar)$/i.test(path) ? 'intruder' : 'media';
   if (/^(wp-admin|wp-includes)\//.test(path) || /^wp-[a-z-]+\.php$/.test(path)) return 'core';
@@ -188,9 +189,13 @@ export function classifyFile(path: string, opts: { coreChecksumMismatch?: boolea
   return 'custom';
 }
 
-/** Runs a scan. Safe actions are automatic (core repair, intruder quarantine); everything else waits for a human. */
+/** Runs a scan of one site. Safe actions are automatic (core repair, intruder quarantine); everything else waits for a human. */
 export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; client_id: number }, by: number | null) {
-  const detections = await ctx.agent.scanMalware(env.slug);
+  return handleDetections(ctx, env, await ctx.agent.scanMalware(env.slug), by);
+}
+
+/** Acts on the detections of one site (from a site scan or a server scan). */
+export async function handleDetections(ctx: Ctx, env: { id: number; slug: string; client_id: number }, detections: Detection[], by: number | null) {
   const inventory = (await ctx.db.query(`SELECT type, slug, premium FROM wp_components WHERE environment_id=$1`, [env.id])).rows;
   const premium = new Set(inventory.filter((c) => c.premium).map((c) => c.slug));
   const official = new Set(inventory.filter((c) => !c.premium && c.type !== 'core').map((c) => c.slug));
@@ -205,7 +210,7 @@ export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; 
     [env.id, snap.snapshotRef, snap.sizeBytes, by]);
   let repairedCore = false;
   for (const d of detections) {
-    const compSlug = /^wp-content\/(?:plugins|themes)\/([^/]+)/.exec(d.path)?.[1];
+    const compSlug = /^\/?wp-content\/(?:plugins|themes)\/([^/]+)/.exec(d.path)?.[1];
     const cls = classifyFile(d.path, { premium: !!compSlug && premium.has(compSlug), officialPlugin: !!compSlug && official.has(compSlug) });
     const ref = `${d.path}:${d.sha256.slice(0, 12)}`;
     const f = (await ctx.db.query(
@@ -237,4 +242,51 @@ export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; 
   }
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Server scan: every site, one ClamAV run per server (signatures loaded once, not once per site)
+// ---------------------------------------------------------------------------
+export interface ServerScanResult {
+  sites: number; detected: number; quarantined: number; repaired: number; needsReview: number;
+  infected: { environmentId: number; slug: string; detected: number }[];
+  skipped: { slug: string; reason: string }[];
+  errors: { server: string; error: string }[];
+}
+
+/** Scans every deployed site (or those of one server): inventory and known flaws for PHP sites, then malware. */
+export async function runServerScan(ctx: Ctx, by: number | null, opts: { serverId?: number | null } = {}): Promise<ServerScanResult> {
+  const envs = (await ctx.db.query(
+    `SELECT e.id, e.slug, e.server_id, s.client_id, s.runtime_pack, COALESCE(sv.name, 'local') AS server_name
+       FROM environments e JOIN sites s ON s.id=e.site_id LEFT JOIN servers sv ON sv.id=e.server_id
+      WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping') AND ($1::int IS NULL OR e.server_id = $1)
+      ORDER BY e.server_id NULLS FIRST, e.id`, [opts.serverId ?? null])).rows;
+  const res: ServerScanResult = { sites: 0, detected: 0, quarantined: 0, repaired: 0, needsReview: 0, infected: [], skipped: [], errors: [] };
+  const byServer = new Map<string, any[]>();
+  for (const e of envs) byServer.set(String(e.server_id ?? 'local'), [...(byServer.get(String(e.server_id ?? 'local')) ?? []), e]);
+  for (const list of byServer.values()) {
+    let report;
+    try {
+      report = await ctx.agent.scanMalwareMany(list.map((e) => e.slug));
+    } catch (e) {
+      res.errors.push({ server: list[0].server_name, error: (e as Error).message });
+      continue;
+    }
+    for (const [slug, reason] of Object.entries(report.skipped ?? {})) res.skipped.push({ slug, reason });
+    for (const env of list) {
+      const found = report.detections?.[env.slug];
+      if (!found) continue;
+      res.sites++;
+      try {
+        if (env.runtime_pack === 'php') { await refreshInventory(ctx, env); await matchFindings(ctx, [env.id]); }
+      } catch { /* inventory is best effort (WordPress absent or unreachable); the malware result still counts */ }
+      const r = await handleDetections(ctx, env, found, by);
+      res.detected += r.detected; res.quarantined += r.quarantined; res.repaired += r.repaired; res.needsReview += r.needsReview;
+      if (r.detected) res.infected.push({ environmentId: env.id, slug: env.slug, detected: r.detected });
+      await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1, now()) ON CONFLICT (job) DO UPDATE SET last_run=now()`, [`scan:${env.id}`]);
+    }
+  }
+  await audit(ctx.db, { actorId: by, action: 'security.server_scan', details: { ...res } });
+  if (envs.length && byServer.size === res.errors.length) throw new Error(res.errors.map((e) => `${e.server} : ${e.error}`).join(' ; '));
+  return res;
 }

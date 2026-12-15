@@ -99,7 +99,7 @@ Le panneau dialogue avec deux abstractions :
   - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
   - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
   - WP-CLI dans un conteneur d'outils qui partage les volumes et le réseau du site (non-root, sans capacités, secrets passés par l'entrée standard) ;
-  - ClamAV et quarantaine chiffrée (AES-256-GCM) ;
+  - ClamAV à la demande (clamscan de l'hôte dans sa propre scope systemd, sinon un conteneur `clamav/clamav` jetable ; plusieurs sites en une passe, jamais de démon résident) et quarantaine chiffrée (AES-256-GCM) ;
   - `docker stats` et `docker logs` ;
   - état du système (apt/dnf), événements SSH (journald), archives zstd, CrowdSec.
 

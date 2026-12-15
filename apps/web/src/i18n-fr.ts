@@ -1311,4 +1311,12 @@ export const fr: Record<string, string> = {
   "{n} failed checks in a row": "{n} vérifications ratées d'affilée",
   "{time} (server default)": "{time} (réglage du serveur)",
   "{value} (server default)": "{value} (réglage du serveur)",
+  "A server scan is already under way": "Une analyse du serveur est déjà en cours",
+  "Server scan started": "Analyse du serveur lancée",
+  "Antivirus scan of the server": "Analyse antivirus du serveur",
+  "Every site in a single pass, at low priority. It also runs each night; to scan one site, open its Security tab.": "Tous les sites en une seule passe, en priorité basse. Elle a aussi lieu chaque nuit ; pour un seul site, ouvrez son onglet Sécurité.",
+  "Scan under way…": "Analyse en cours…",
+  "Scan the whole server": "Analyser tout le serveur",
+  "{sites} site(s) scanned · {detected} suspicious file(s) · {quarantined} quarantined · {repaired} repaired · {needsReview} to review": "{sites} site(s) analysé(s) · {detected} fichier(s) suspect(s) · {quarantined} en quarantaine · {repaired} réparé(s) · {needsReview} à examiner",
+  "A scan of this site is already under way": "Une analyse de ce site est déjà en cours",
 };

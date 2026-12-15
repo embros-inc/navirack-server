@@ -880,7 +880,7 @@ cmd_validate() {
   else res ÉCHEC "Agent serveur" "socket /run/navirack/agent.sock absent (systemctl status $AGENT_UNIT)"; fi
   for t in restic zstd clamscan cscli; do
     if command -v $t >/dev/null 2>&1; then res OK "Outil $t" "$($t --version 2>/dev/null | head -1 || $t version 2>/dev/null | head -1)"
-    else case $t in clamscan|cscli) res ATTENTION "Outil $t" "absent (antivirus / prévention d'intrusion)" ;; *) res ÉCHEC "Outil $t" "absent" ;; esac; fi
+    else case $t in clamscan) res OK "Antivirus" "ClamAV en conteneur temporaire à chaque analyse (clamav/clamav, signatures dans le volume navirack-clamav-db)" ;; cscli) res ATTENTION "Outil $t" "absent (prévention d'intrusion)" ;; *) res ÉCHEC "Outil $t" "absent" ;; esac; fi
   done
   line ""
   line "== Bases et conventions des sites"

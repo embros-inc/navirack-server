@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff, requireStaff } from '../app-context.js';
 import { audit, HttpError, maskSecrets, notFound } from '../lib/core.js';
-import { enqueue } from '../services/operations.js';
+import { enqueue, nudgeWorker } from '../services/operations.js';
 import { matchFindings, normalizeWordfence, notifyFindings, storeVulns } from '../services/security.js';
 import { httpFetcher } from '../services/automation.js';
 import { runCompliance } from '../services/compliance.js';
@@ -48,7 +48,23 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
         WHERE f.status IN ('open','fixing') ${scope}
         ORDER BY f.priority, f.detected_at DESC LIMIT 500`, params)).rows;
     const byPriority = Object.fromEntries(['P0', 'P1', 'P2', 'P3'].map((p) => [p, findings.filter((f) => f.priority === p).length]));
-    return { byPriority, findings };
+    const serverScan = isStaff(a) ? (await db.query(
+      `SELECT id, status, error, payload->'result' AS result, payload->'serverId' AS server_id, created_at, started_at, finished_at
+         FROM operations WHERE kind='scan-server' ORDER BY id DESC LIMIT 1`)).rows[0] ?? null : undefined;
+    return { byPriority, findings, serverScan };
+  });
+
+  // Antivirus scan of every site (or those of one server), in one run per server. Staff only.
+  app.post('/api/security/scan', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = z.object({ serverId: id.nullish() }).parse(req.body ?? {});
+    const pending = (await db.query(`SELECT id FROM operations WHERE kind='scan-server' AND status IN ('queued','running') ORDER BY id LIMIT 1`)).rows[0];
+    if (pending) return { operationId: pending.id, already: true };
+    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'scan-server',$1,$2) RETURNING id`,
+      [JSON.stringify({ serverId: b.serverId ?? null }), a.id])).rows[0];
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.server_scan_requested', details: { serverId: b.serverId ?? null } });
+    nudgeWorker();
+    return { operationId: op.id };
   });
 
   app.get('/api/environments/:id/security', async (req) => {
@@ -66,6 +82,8 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/environments/:id/security/scan', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'view');
+    const pending = (await db.query(`SELECT id FROM operations WHERE environment_id=$1 AND kind='scan' AND status IN ('queued','running') ORDER BY id LIMIT 1`, [env.id])).rows[0];
+    if (pending) return { operationId: pending.id, already: true };
     const op = await enqueue(db, env.id, 'scan', {}, a.id);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_requested' });
     return { operationId: op.id };

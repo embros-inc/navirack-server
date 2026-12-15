@@ -277,7 +277,7 @@ func TestParsers(t *testing.T) {
 	}
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "x.php"), []byte("bad"), 0o644)
-	c := parseClamscan([]byte(root+"/x.php: Php.Webshell-1 FOUND\n"), root)
+	c := parseClamscan([]byte(root+"/x.php: Php.Webshell-1 FOUND\n"), root, root)
 	if len(c) != 1 || c[0].Path != "/x.php" || c[0].Signature != "Php.Webshell-1" || len(c[0].Sha256) != 64 {
 		t.Fatalf("%+v", c)
 	}

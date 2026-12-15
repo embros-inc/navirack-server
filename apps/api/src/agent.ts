@@ -6,6 +6,8 @@
  */
 export interface WpComponent { type: 'core' | 'plugin' | 'theme'; slug: string; version: string; active: boolean; premium?: boolean }
 export interface Detection { path: string; signature: string; sha256: string }
+/** Detections by environment slug; skipped: environments left out (no volume), with the reason. */
+export interface ScanReport { detections: Record<string, Detection[]>; skipped: Record<string, string>; engine: string }
 export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 
 /** Panel self-update, run on the host by navirack-agent (agent/update.go): the "navirack update|rollback" command, outside
@@ -54,6 +56,8 @@ export interface Agent {
   wpRepairCore(envSlug: string): Promise<void>;
   /** ClamAV + Linux Malware Detect + YARA rules on the volume (read-only). */
   scanMalware(envSlug: string): Promise<Detection[]>;
+  /** One ClamAV run over several sites of the same server (signatures loaded once). */
+  scanMalwareMany(envSlugs: string[]): Promise<ScanReport>;
   /** Moves a file out of the served tree into encrypted quarantine storage; returns its storage reference. */
   quarantine(envSlug: string, path: string): Promise<string>;
   restoreQuarantined(envSlug: string, storageRef: string, path: string): Promise<void>;
@@ -401,6 +405,11 @@ export class FakeAgent implements Agent {
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !/^(wp-admin|wp-includes)\//.test(d.path)));
   }
   async scanMalware(envSlug: string) { return this.infections.get(envSlug) ?? []; }
+  scanCalls: string[][] = [];
+  async scanMalwareMany(envSlugs: string[]) {
+    this.scanCalls.push(envSlugs);
+    return { detections: Object.fromEntries(envSlugs.map((s) => [s, this.infections.get(s) ?? []])), skipped: {}, engine: 'fake' };
+  }
   async quarantine(envSlug: string, path: string) {
     const ref = `q-${this.quarantined.size + 1}`;
     this.quarantined.set(ref, { env: envSlug, path });

@@ -12,7 +12,7 @@
 #                      [--with-mail --mail-hostname mail.exemple.ci]   (full mail server, Stalwart)
 #                      [--with-webmail]   (SnappyMail webmail on webmail.<mail-hostname>, with --with-mail)
 #                      [--image <registry/image>] [--no-build]   (default, from a clone of the repository: image built on the server)
-#                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host)
+#                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host; without it, scans use a throwaway ClamAV container)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <public IP>]]   (authoritative DNS on this server)
 #                      [--security-updates]
 #                      [--smtp-url smtp://login:key@smtp-relay.brevo.com:587 [--mail-from "Navirack <no-reply@exemple.ci>"]]   (SMTP relay for the panel's and the sites' e-mail; or NAVIRACK_SMTP_URL; later: Server page)

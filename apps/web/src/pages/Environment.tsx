@@ -178,7 +178,8 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">{t('Recent operations')}</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id}><div className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></div>
+              {o.status === 'failed' && o.error && <p className="mt-0.5 line-clamp-2 break-words text-xs text-red-700" title={o.error}>{o.error}</p>}</li>
           ))}
         </ul>
       </div>

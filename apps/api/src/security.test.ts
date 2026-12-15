@@ -129,6 +129,27 @@ describe('nettoyage sans perte', () => {
   });
 });
 
+describe('server scan', () => {
+  it('scans every site in one antivirus run and acts on each site\'s detections', async () => {
+    agent.scanCalls.length = 0;
+    agent.infections.set(envs[0].slug, [{ path: '/wp-content/uploads/2026/12/x.php', signature: 'Php.Webshell.Generic', sha256: 'd'.repeat(64) }]);
+    expect(classifyFile('/wp-content/uploads/2026/12/x.php')).toBe('intruder'); // the agent's paths start with "/"
+    const r = await call('POST', '/api/security/scan', {});
+    expect(r.status).toBe(200);
+    expect((await call('POST', '/api/security/scan', {})).body).toMatchObject({ operationId: r.body.operationId, already: true });
+    await drain();
+    expect(agent.scanCalls).toHaveLength(1);
+    expect(agent.scanCalls[0]).toEqual(expect.arrayContaining(envs.map((e) => e.slug)));
+    const sec = (await call('GET', '/api/security')).body;
+    expect(sec.serverScan).toMatchObject({ status: 'succeeded' });
+    expect(sec.serverScan.result).toMatchObject({ sites: envs.length, detected: 2, quarantined: 1, needsReview: 1 }); // + the client's file left for review by the previous test
+    const env0 = (await call('GET', `/api/environments/${envs[0].id}/security`)).body;
+    expect(env0.lastScan).not.toBeNull();
+    expect(env0.quarantine.some((q: any) => q.original_path === '/wp-content/uploads/2026/12/x.php')).toBe(true);
+    agent.infections.delete(envs[0].slug);
+  });
+});
+
 describe('compliance and abuse reports', () => {
   it('self-hosted: disabled by default (404), can be enabled by the super admin', async () => {
     expect((await app.inject({ method: 'POST', url: '/api/public/abuse', payload: {} })).statusCode).toBe(404);

@@ -15,6 +15,7 @@ type Args struct {
 	DBName      string                       `json:"dbName"`
 	SnapshotRef string                       `json:"snapshotRef"`
 	Refs        []string                     `json:"refs"`
+	Slugs       []string                     `json:"slugs"`
 	Target      *Target                      `json:"target"`
 	Type        string                       `json:"type"`
 	Slug        string                       `json:"slug"`
@@ -98,6 +99,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.wpRepairCore(x.EnvSlug)
 	case "scanMalware":
 		return a.scanMalware(x.EnvSlug)
+	case "scanMalwareMany":
+		return a.scanMalwareMany(x.Slugs)
 	case "quarantine":
 		return a.quarantine(x.EnvSlug, x.Path)
 	case "restoreQuarantined":
