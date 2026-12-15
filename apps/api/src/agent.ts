@@ -115,6 +115,10 @@ export interface Agent {
    *  `dnf updateinfo list --security`, `needs-restarting -r`, `systemctl is-enabled dnf-automatic.timer`.
    *  null when no host agent is connected. */
   systemStatus(): Promise<SystemStatus | null>;
+  /** Security tools of the host (ClamAV, CrowdSec and its firewall bouncer, fail2ban, automatic security updates). */
+  securityTools(): Promise<SecurityTool[]>;
+  /** Installs, removes, switches on or off one of them (package manager on the host: minutes). */
+  securityToolAction(tool: SecurityToolId, action: SecurityToolAction): Promise<{ tool: SecurityTool; log: string }>;
   /** [P-1] Intrusion prevention (CrowdSec on the host, reading Traefik and SSH logs):
    *  `cscli decisions list -o json` / `cscli decisions delete --id <id>`. null when not installed. */
   intrusions(): Promise<IntrusionDecision[] | null>;
@@ -247,6 +251,11 @@ class MemoryVolume {
   subtree(p: string) { return [...this.nodes.keys()].filter((k) => k === p || k.startsWith(`${p}/`)); }
 }
 
+export const SECURITY_TOOLS = ['clamav', 'crowdsec', 'crowdsec-firewall-bouncer', 'fail2ban', 'security-updates'] as const;
+export type SecurityToolId = typeof SECURITY_TOOLS[number];
+export type SecurityToolAction = 'install' | 'uninstall' | 'enable' | 'disable';
+export interface SecurityTool { id: SecurityToolId; installed: boolean; active: boolean; version: string; detail: string; requires?: string }
+
 export class FakeAgent implements Agent {
   readonly name = 'fake';
   /** Demo mode (dev server without a real agent): environments whose files contain wp-config.php get a WordPress. */
@@ -340,6 +349,20 @@ export class FakeAgent implements Agent {
   async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
   async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
   system: SystemStatus | null = null;
+  tools = new Map<string, SecurityTool>(SECURITY_TOOLS.map((id) => [id, { id, installed: false, active: false, version: '', detail: '', ...(id === 'crowdsec-firewall-bouncer' ? { requires: 'crowdsec' } : {}) }]));
+  toolActions: string[] = [];
+  async securityTools() { return [...this.tools.values()].map((x) => ({ ...x })); }
+  async securityToolAction(tool: SecurityToolId, action: SecurityToolAction) {
+    this.toolActions.push(`${tool}:${action}`);
+    const x = this.tools.get(tool);
+    if (!x) throw new Error(`unknown security tool "${tool}"`);
+    if (action === 'install' && x.requires && !this.tools.get(x.requires)?.installed) throw new Error('install CrowdSec first: the firewall bouncer applies its decisions');
+    if ((action === 'enable' || action === 'disable') && !x.installed) throw new Error(`${tool} is not installed on this server`);
+    if (action === 'install') Object.assign(x, { installed: true, active: true, version: '1.0' });
+    if (action === 'uninstall') Object.assign(x, { installed: false, active: false, version: '' });
+    if (action === 'enable' || action === 'disable') x.active = action === 'enable';
+    return { tool: { ...x }, log: 'ok' };
+  }
   async systemStatus() {
     if (this.system || !this.opts.demo) return this.system;
     return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };

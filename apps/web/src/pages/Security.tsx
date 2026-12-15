@@ -73,7 +73,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   const [ignoring, setIgnoring] = useState<any>(null);
   const [reason, setReason] = useState('');
   const inv = () => queryClient.invalidateQueries({ queryKey: ['env', envId] });
-  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: () => { toast(t('Scan started')); inv(); } });
+  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: (r: any) => { toast(r.already ? t('A scan of this site is already under way') : t('Scan started')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const fix = useMutation({ mutationFn: (id: number) => post(`/findings/${id}/fix`), onSuccess: () => { toast(t('Fix scheduled')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const ignore = useMutation({ mutationFn: () => post(`/findings/${ignoring.id}/ignore`, { reason, falsePositive: ignoring.kind === 'malware' }), onSuccess: () => { setIgnoring(null); setReason(''); inv(); } });
   const restore = useMutation({ mutationFn: (id: number) => post(`/quarantine/${id}/restore`), onSuccess: () => { toast(t('File restored')); inv(); }, onError: (e: any) => toast(e.message, 'error') });

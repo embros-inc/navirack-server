@@ -46,6 +46,7 @@ type Args struct {
 	JobID       string                       `json:"jobId"`
 	Image       string                       `json:"image"`
 	Action      string                       `json:"action"`
+	Tool        string                       `json:"tool"`
 	MemoryMb    int                          `json:"memoryMb"`
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
@@ -101,6 +102,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.scanMalware(x.EnvSlug)
 	case "scanMalwareMany":
 		return a.scanMalwareMany(x.EnvSlugs)
+	case "securityTools":
+		return a.securityTools()
+	case "securityToolAction":
+		return a.securityToolAction(x.Tool, x.Action)
 	case "quarantine":
 		return a.quarantine(x.EnvSlug, x.Path)
 	case "restoreQuarantined":

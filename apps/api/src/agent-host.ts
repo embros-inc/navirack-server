@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -133,6 +133,8 @@ export class HostAgent implements Agent {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
   }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
+  securityTools() { return this.call<SecurityTool[]>('securityTools', {}, 120_000); }
+  securityToolAction(tool: SecurityToolId, action: SecurityToolAction) { return this.call<{ tool: SecurityTool; log: string }>('securityToolAction', { tool, action }, 45 * 60_000); }
   /** Live resources of the agent's machine (used for secondary servers; the panel reads its own host directly). */
   hostInfo() { return this.call<HostInfo>('hostInfo', {}, 30_000); }
   intrusions() { return this.call<IntrusionDecision[] | null>('intrusions', {}, 60_000); }
