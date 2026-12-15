@@ -85,6 +85,8 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/environments/:id/security/scan', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'view');
+    const pending = (await db.query(`SELECT id FROM operations WHERE environment_id=$1 AND kind='scan' AND status IN ('queued','running') ORDER BY id LIMIT 1`, [env.id])).rows[0];
+    if (pending) return { operationId: pending.id, already: true };
     const op = await enqueue(db, env.id, 'scan', {}, a.id);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_requested' });
     return { operationId: op.id };

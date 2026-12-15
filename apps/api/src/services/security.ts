@@ -181,6 +181,7 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
 // ---------------------------------------------------------------------------
 export type FileClass = 'core' | 'official' | 'premium' | 'intruder' | 'custom' | 'sensitive' | 'media';
 export function classifyFile(path: string, opts: { coreChecksumMismatch?: boolean; officialPlugin?: boolean; premium?: boolean } = {}): FileClass {
+  path = path.replace(/^\/+/, ''); // the agent gives paths from the site's root ("/wp-content/…")
   if (/(^|\/)(wp-config\.php|\.htaccess|\.user\.ini)$/.test(path)) return 'sensitive';
   if (/^wp-content\/uploads\//.test(path)) return /\.(php\d?|phtml|phar)$/i.test(path) ? 'intruder' : 'media';
   if (/^(wp-admin|wp-includes)\//.test(path) || /^wp-[a-z-]+\.php$/.test(path)) return 'core';
@@ -206,7 +207,7 @@ export async function runMalwareScan(ctx: Ctx, env: { id: number; slug: string; 
     [env.id, snap.snapshotRef, snap.sizeBytes, by]);
   let repairedCore = false;
   for (const d of detections) {
-    const compSlug = /^wp-content\/(?:plugins|themes)\/([^/]+)/.exec(d.path)?.[1];
+    const compSlug = /^\/?wp-content\/(?:plugins|themes)\/([^/]+)/.exec(d.path)?.[1];
     const cls = classifyFile(d.path, { premium: !!compSlug && premium.has(compSlug), officialPlugin: !!compSlug && official.has(compSlug) });
     const ref = `${d.path}:${d.sha256.slice(0, 12)}`;
     const f = (await ctx.db.query(
