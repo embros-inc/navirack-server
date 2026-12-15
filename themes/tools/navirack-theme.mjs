@@ -962,7 +962,10 @@ var fr = {
   "Malicious files found": "Fichiers malveillants trouv\xE9s",
   "Test notification": "Notification de test",
   // Messages of the server agent (agent/security.go), translated when they reach the panel.
-  "ClamAV has no signatures yet: run \xAB navirack antivirus enable \xBB as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez \xAB navirack antivirus enable \xBB en root, puis relancez l'analyse",
+  "A change of this tool is already under way on this server": "Une modification de cet outil est d\xE9j\xE0 en cours sur ce serveur",
+  "server removed": "serveur supprim\xE9",
+  "The antivirus is switched off on this server: switch it on under Servers > this server > Security tools": "L'antivirus est d\xE9sactiv\xE9 sur ce serveur : activez-le dans Serveurs > ce serveur > Outils de s\xE9curit\xE9",
+  "ClamAV has no signatures yet: switch the antivirus on under Servers > this server > Security tools, then start the scan again": "ClamAV n'a pas encore de signatures : activez l'antivirus dans Serveurs > ce serveur > Outils de s\xE9curit\xE9, puis relancez l'analyse",
   "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arr\xEAt\xE9 avant la fin : probablement pas assez de m\xE9moire pour ses signatures (environ 1,1 Go)",
   "Database manager unavailable": "Gestionnaire de base de donn\xE9es indisponible",
   "Database managers need Docker on the server (not available in demo mode)": "Les gestionnaires de base de donn\xE9es ont besoin de Docker sur le serveur (indisponible en mode d\xE9mo)",
