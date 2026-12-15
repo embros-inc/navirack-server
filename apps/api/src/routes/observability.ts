@@ -5,6 +5,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { HttpError, maskSecrets } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
+import { getResources } from '../lib/resources.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -46,7 +47,8 @@ export function registerObservability(app: FastifyInstance, ctx: Ctx) {
     const pct = (s: any) => (s.n ? Math.round((s.up / s.n) * 10000) / 100 : null);
     const history = (await db.query(`SELECT at, ok, status, ms, error FROM uptime_checks WHERE environment_id=$1 AND at > now() - interval '24 hours' ORDER BY at`, [env.id])).rows;
     const incidents = (await db.query(`SELECT at, error FROM uptime_checks WHERE environment_id=$1 AND NOT ok ORDER BY at DESC LIMIT 10`, [env.id])).rows;
-    return { state: env.uptime_state, uptime24h: pct(d1), uptime7d: pct(d7), avg_ms: d1.avg_ms, last: history.at(-1) ?? null, history, incidents };
+    const interval_min = env.uptime_interval_min ?? (await getResources(db)).uptimeMin;
+    return { state: env.uptime_state, uptime24h: pct(d1), uptime7d: pct(d7), avg_ms: d1.avg_ms, last: history.at(-1) ?? null, history, incidents, interval_min };
   });
 
   app.get('/api/uptime/down', async (req) => {

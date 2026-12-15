@@ -651,6 +651,7 @@ cmd_update() {
       prev=$running
     fi
     if [ "$target" = "$prev" ] && [ "$LAYOUT" = current ]; then ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; fi
+    from_src=1
     stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
     long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
@@ -669,7 +670,8 @@ cmd_update() {
     say "Passage de l'installation aux noms Navirack (le panneau s'arrête quelques instants)…"
     layout_down
   fi
-  if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && { [ "${target#src-}" != "$target" ] || [ "$LAYOUT" = legacy ]; }; then
+  # The program files (stack.yml…) of the sources just built: on a branch (src-…) and on a release tag alike.
+  if [ -n "${NAVIRACK_SOURCE_DIR:-}" ] && { [ "${from_src:-0}" = 1 ] || [ "${target#src-}" != "$target" ] || [ "$LAYOUT" = legacy ]; }; then
     for f in $PROGRAM_FILES; do cp "$NAVIRACK_SOURCE_DIR/deploy/$f" "$NAVIRACK_HOME/$f"; done
     install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
   fi
@@ -682,6 +684,8 @@ cmd_update() {
   # The sites' shared network (MariaDB joins it at start); the agent moves the sites still on the former one (gsm-edge).
   if grep -q '^NAVIRACK_EDGE_NET=gsm-edge$' "$NAVIRACK_HOME/stack.env"; then set_env NAVIRACK_EDGE_NET navirack-edge; NAVIRACK_EDGE_NET=navirack-edge; fi
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
+  # SFTP gateway (stack.yml, service sftp): where Docker keeps the sites' volumes on this server.
+  grep -q '^NAVIRACK_DOCKER_VOLUMES=' "$NAVIRACK_HOME/stack.env" || set_env NAVIRACK_DOCKER_VOLUMES "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)/volumes"
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
   set_env NAVIRACK_VERSION "$target"; NAVIRACK_VERSION=$target
   if [ -z "${NAVIRACK_SOURCE_DIR:-}" ]; then

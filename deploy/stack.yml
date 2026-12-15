@@ -49,6 +49,41 @@ services:
       edge:
         aliases: [smtp-relay]
 
+  # SFTP gateway of the sites (SFTPGo). Every login is asked to the panel (/hooks/sftpgo/auth: account, password or key,
+  # expiry, allowed addresses, lock after 5 failures); SFTPGo keeps no account of its own and has no web admin here.
+  # Each account only sees its site's Docker volume (home_dir under /srv/volumes), with the site's owner (uid 33).
+  # Port NAVIRACK_SFTP_PORT (2022 by default; 22 stays the server's own SSH). Plain FTP is never offered.
+  sftp:
+    image: ${NAVIRACK_SFTPGO_IMAGE:-drakkan/sftpgo:v2-alpine}
+    restart: unless-stopped
+    user: "0:0"                                   # to write the sites' files with their owner (uid/gid of the hook's answer)
+    environment:
+      SFTPGO_DATA_PROVIDER__DRIVER: memory
+      SFTPGO_DATA_PROVIDER__EXTERNAL_AUTH_HOOK: http://panel:3001/hooks/sftpgo/auth
+      SFTPGO_DATA_PROVIDER__EXTERNAL_AUTH_SCOPE: "3"  # passwords and public keys
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
+      SFTPGO_HTTP__HEADERS__0__KEY: x-navirack-hook-secret
+      SFTPGO_HTTP__HEADERS__0__VALUE: ${HOOK_SECRET}
+      SFTPGO_HTTP__HEADERS__0__URL: http://panel:3001/hooks/
+      SFTPGO_SFTPD__BINDINGS__0__PORT: "2022"
+      SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION: "false"
+      SFTPGO_FTPD__BINDINGS__0__PORT: "0"
+      SFTPGO_WEBDAVD__BINDINGS__0__PORT: "0"
+      SFTPGO_HTTPD__BINDINGS__0__PORT: "0"
+      SFTPGO_TELEMETRY__BIND_PORT: "0"
+      SFTPGO_COMMON__DEFENDER__ENABLED: "true"
+    volumes:
+      - ${NAVIRACK_DATA}/sftpgo:/var/lib/sftpgo   # host keys: clients keep trusting the server across updates
+      - ${NAVIRACK_DOCKER_VOLUMES:-/var/lib/docker/volumes}:/srv/volumes
+    ports:
+      - "${NAVIRACK_SFTP_PORT:-2022}:2022"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    depends_on: [panel]
+    mem_limit: 128m
+    networks: [navirack]
+
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped

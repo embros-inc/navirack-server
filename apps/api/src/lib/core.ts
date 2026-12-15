@@ -18,7 +18,8 @@ export interface Config {
   mailFrom: string;
   smtpUrl?: string;          // e.g. smtp://user:pass@relay:587 ; absent => log transport
   sshHost: string;
-  sftpHost: string;
+  sftpHost: string;          // empty: the server's public address (see sftpEndpoint in app-context.ts)
+  sftpPort: number;          // port of the SFTP gateway (SFTPGo of deploy/stack.yml), 2022 by default (22 is the server's own SSH)
   sessionTtlHours: number;
   requireStaff2fa: boolean;  // staff must enroll a second factor before using the panel
   /** AUTH_EMAIL_CODE=on|off: passwordless sign-in with a one-time code sent by e-mail (default on). */
@@ -74,7 +75,8 @@ export function loadConfig(env = process.env): Config {
     mailFrom: env.MAIL_FROM || '',
     smtpUrl: env.SMTP_URL || undefined,
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
-    sftpHost: env.SFTP_HOST ?? 'sftp.localhost',
+    sftpHost: env.SFTP_HOST?.trim() ?? '',
+    sftpPort: Number(env.SFTP_PORT) || 2022,
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
     edition: env.NAVIRACK_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
     wafAvailable: env.NAVIRACK_WAF === 'on',
@@ -179,6 +181,13 @@ export async function audit(q: Queryable, a: AuditInput): Promise<void> {
       WHERE w.active AND (w.client_id IS NULL OR w.client_id = $2::int)
         AND EXISTS (SELECT 1 FROM unnest(w.events) e WHERE e = '*' OR e = $1 OR $1 LIKE e || '.%')`,
     [a.action, a.clientId ?? null, JSON.stringify(payload)]);
+  // Notification channels of the environment (services/notifications.ts): same outbox principle.
+  if (a.environmentId) {
+    await q.query(
+      `INSERT INTO notification_deliveries (channel_id, event, payload)
+       SELECT n.id, $1, $3::jsonb FROM notification_channels n WHERE n.active AND n.environment_id = $2::int AND $1 = ANY(n.events)`,
+      [a.action, a.environmentId, JSON.stringify(payload)]);
+  }
   // AI activity is also kept in the user's chained journal (lib/ai-journal.ts).
   if (a.actorId && isAiAction(a.action)) {
     await appendAiJournal(q, a.actorId, { action: a.action, environment_id: a.environmentId ?? null, details: a.details ?? {}, ip: a.ip ?? null });
