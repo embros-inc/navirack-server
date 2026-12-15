@@ -143,7 +143,29 @@ export async function applyCatalogOverrides(ctx: Ctx) {
     b.lts = r.lts || b.lts;
     if (r.published) b.candidate = false;
   }
+  await retainUsedBranches(ctx);
   for (const p of ctx.packs.values()) p.branches.sort((a, b) => (b.released_at ?? '9999').localeCompare(a.released_at ?? '9999'));
+}
+
+/** Number of environments on each runtime version, keyed "pack/branch". */
+export async function branchUsage(ctx: Ctx, clientId?: number): Promise<Map<string, number>> {
+  const { rows } = await ctx.db.query(
+    `SELECT s.runtime_pack AS pack, e.runtime_branch AS branch, count(*)::int AS n FROM environments e JOIN sites s ON s.id=e.site_id
+      ${clientId !== undefined ? 'WHERE s.client_id=$1' : ''} GROUP BY 1, 2`, clientId !== undefined ? [clientId] : []);
+  return new Map(rows.map((r: any) => [`${r.pack}/${r.branch}`, r.n]));
+}
+
+/**
+ * A runtime version still used by a site or an app is never dropped from the catalogue: if a pack update or
+ * the upstream catalogue no longer lists it, it stays as an end-of-life entry until the last environment moves off it.
+ */
+export async function retainUsedBranches(ctx: Ctx) {
+  for (const key of (await branchUsage(ctx)).keys()) {
+    const cut = key.indexOf('/');
+    const pack = ctx.packs.get(key.slice(0, cut));
+    const branch = key.slice(cut + 1);
+    if (pack && branch && !pack.branches.some((b) => b.branch === branch)) pack.branches.push({ branch, retired: true });
+  }
 }
 
 // ===========================================================================
@@ -229,17 +251,18 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   }
-  // WordPress automatic updates: nightly (04:00 UTC by default, after the 03:00 security scan; set in Resources).
-  if (now.getUTCHours() === res.wpUpdateHourUtc && await due(ctx.db, 'wp-auto-update', 20 * 3600_000, now)) {
+  // WordPress automatic updates: looked at every quarter of an hour; each environment runs once a day at its own hour
+  // (default: 04:00 UTC, after the 03:00 security scan; set in Resources).
+  if (await due(ctx.db, 'wp-auto-update', 15 * min, now)) {
     ran.push('wp-auto-update');
     const { autoUpdateWordpress } = await import('../routes/wordpress.js');
-    await autoUpdateWordpress(ctx);
+    await autoUpdateWordpress(ctx, now, res.wpUpdateHourUtc);
   }
-  // Uptime: every 5 minutes by default.
-  if (await due(ctx.db, 'uptime', res.uptimeMin * min, now)) {
+  // Uptime: looked at every minute; each environment is checked at its own interval (default: Resources, 5 minutes).
+  if (await due(ctx.db, 'uptime', min - 5_000, now)) {
     ran.push('uptime');
     const { checkUptime, defaultProbe } = await import('./uptime.js');
-    await checkUptime(ctx, ctx.probe ?? defaultProbe, now);
+    await checkUptime(ctx, ctx.probe ?? defaultProbe, now, res.uptimeMin);
   }
   // Certificates: daily, warns 14 days before expiry.
   if (await due(ctx.db, 'certificates', 24 * 3600_000, now)) {

@@ -11,41 +11,76 @@ import { t } from '../i18n';
 
 const TYPE: Record<string, string> = { core: 'WordPress', plugin: 'Extension', theme: t('Theme') };
 
+/** Hours of the automatic updates, stored in UTC, shown in the viewer's local time. */
+const localHour = (utc: number) => { const d = new Date(); d.setUTCHours(utc, 0, 0, 0); return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+
 export function WordPressTab({ envId }: { envId: number }) {
   const can = useCan();
   const toast = useToast();
-  const q = useQuery({ queryKey: ['env', envId, 'wordpress'], queryFn: () => get(`/environments/${envId}/wordpress`), refetchInterval: (d: any) => (d?.state?.data?.updating ? 3000 : 30_000) });
+  const key = ['env', envId, 'wordpress'];
+  const liveKey = ['env', envId, 'wordpress', 'live'];
+  // What the panel knows answers at once; what WP-CLI must read in the site (updates, maintenance, admins) loads beside it.
+  const q = useQuery({ queryKey: key, queryFn: () => get(`/environments/${envId}/wordpress`), refetchInterval: (d: any) => (d?.state?.data?.updating ? 3000 : 60_000) });
+  const live = useQuery({ queryKey: liveKey, queryFn: () => get(`/environments/${envId}/wordpress/live`), enabled: !!q.data?.installed, staleTime: 5 * 60_000,
+    initialData: q.data?.live ?? undefined, refetchInterval: q.data?.updating ? 5000 : false });
   const [secret, setSecret] = useState<any>(null);
-  const inv = () => queryClient.invalidateQueries({ queryKey: ['env', envId] });
+  const inv = () => { queryClient.invalidateQueries({ queryKey: key, exact: true }); queryClient.invalidateQueries({ queryKey: liveKey }); };
   const update = useMutation({ mutationFn: (items?: any[]) => post(`/environments/${envId}/wordpress/update`, { items }), onSuccess: () => { toast(t('Update started: backup, update, check')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
-  const maint = useMutation({ mutationFn: (on: boolean) => post(`/environments/${envId}/wordpress/maintenance`, { on }), onSuccess: (r: any) => { toast(r.maintenance ? t('Maintenance mode on') : t('Site open again')); inv(); } });
+  const maint = useMutation({ mutationFn: (on: boolean) => post(`/environments/${envId}/wordpress/maintenance`, { on }), onSuccess: (r: any) => { toast(r.maintenance ? t('Maintenance mode on') : t('Site open again')); queryClient.setQueryData(liveKey, (old: any) => old && { ...old, maintenance: r.maintenance }); }, onError: (e: any) => toast(e.message, 'error') });
   const toggle = useMutation({ mutationFn: ({ slug, active }: any) => post(`/environments/${envId}/wordpress/plugins/${slug}`, { active }), onSuccess: () => inv(), onError: (e: any) => toast(e.message, 'error') });
   const pw = useMutation({ mutationFn: (login: string) => post(`/environments/${envId}/wordpress/admin-password`, { login }), onSuccess: (r: any) => setSecret(r) });
-  const auto = useMutation({ mutationFn: (policy: string) => api('PUT', `/environments/${envId}/wordpress/auto-update`, { policy }), onSuccess: () => { toast(t('Update policy saved')); inv(); } });
+  // Saved in the panel's database only: the choice shows at once and stays (rolled back if the server refuses it).
+  const auto = useMutation({
+    mutationFn: (b: { policy?: string; hour?: number | null }) => api('PUT', `/environments/${envId}/wordpress/auto-update`, b),
+    onMutate: (b) => {
+      const prev = queryClient.getQueryData(key);
+      queryClient.setQueryData(key, (old: any) => old && { ...old, ...(b.policy !== undefined ? { autoUpdate: b.policy } : {}), ...(b.hour !== undefined ? { autoUpdateHour: b.hour } : {}) });
+      return { prev };
+    },
+    onSuccess: () => toast(t('Update policy saved')),
+    onError: (e: any, _b, c: any) => { queryClient.setQueryData(key, c?.prev); toast(e.message, 'error'); },
+  });
   if (!q.data) return <Loading error={q.error} />;
   const w = q.data;
   if (!w.installed) return <NotInstalled envId={envId} />;
-  const upd = (c: any) => w.updates.find((u: any) => u.type === c.type && u.slug === c.slug);
+  const l = live.data;
+  const updates: any[] = l?.updates ?? [];
+  const upd = (c: any) => updates.find((u: any) => u.type === c.type && u.slug === c.slug);
+  const hour = w.autoUpdateHour ?? w.defaultHour;
   return (
     <div className="space-y-6">
-      {w.maintenance && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span className="flex items-center gap-2"><Construction className="h-4 w-4" />{t('Maintenance mode on: visitors see a “maintenance” page (code 503).')}</span>{can('deploy') && <button className="btn-ghost" onClick={() => maint.mutate(false)}>{t('Reopen the site')}</button>}</div>}
+      {l?.maintenance && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><span className="flex items-center gap-2"><Construction className="h-4 w-4" />{t('Maintenance mode on: visitors see a “maintenance” page (code 503).')}</span>{can('deploy') && <button className="btn-ghost" onClick={() => maint.mutate(false)}>{t('Reopen the site')}</button>}</div>}
       <div className="grid gap-4 md:grid-cols-3">
         <section className="card p-4">
-          <div className="text-xs text-stone-500">{t('Updates available')}</div>
-          <div className="mt-1 text-2xl font-semibold">{w.updates.length}</div>
-          {can('deploy') && w.updates.length > 0 && <button className="btn-primary mt-3" disabled={update.isPending || w.updating} onClick={() => { if (confirm(t('Update {length} item(s)? A backup is made first; if anything goes wrong, everything is restored.', { length: w.updates.length }))) update.mutate(undefined); }}>{w.updating ? t('Updating…') : t('Update everything')}</button>}
+          <div className="flex items-center justify-between text-xs text-stone-500"><span>{t('Updates available')}</span>
+            <button className="hover:underline disabled:opacity-50" disabled={live.isFetching} onClick={() => queryClient.fetchQuery({ queryKey: liveKey, queryFn: () => get(`/environments/${envId}/wordpress/live?fresh=1`) })}>{live.isFetching ? t('Checking…') : t('Check again')}</button></div>
+          <div className="mt-1 text-2xl font-semibold">{l ? updates.length : <span className="text-base font-normal text-stone-500">{live.error ? t('Check impossible') : t('Checking…')}</span>}</div>
+          {l?.checkedAt && <div className="text-xs text-stone-500">{t('Checked at {time}', { time: new Date(l.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}</div>}
+          {can('deploy') && updates.length > 0 && <button className="btn-primary mt-3" disabled={update.isPending || w.updating} onClick={() => { if (confirm(t('Update {length} item(s)? A backup is made first; if anything goes wrong, everything is restored.', { length: updates.length }))) update.mutate(undefined); }}>{w.updating ? t('Updating…') : t('Update everything')}</button>}
         </section>
         <section className="card p-4">
-          <label className="text-xs text-stone-500" htmlFor="wp-auto">{t('Automatic updates (at night)')}</label>
-          <select id="wp-auto" className="input mt-2" disabled={!can('settings') || auto.isPending} value={w.autoUpdate} onChange={(e) => auto.mutate(e.target.value)}>
-            <option value="none">{t('Off')}</option><option value="minor">Correctifs uniquement (6.8.1 → 6.8.3)</option><option value="all">{t('All, including major ones')}</option>
+          <label className="text-xs text-stone-500" htmlFor="wp-auto">{t('Automatic updates')}</label>
+          <select id="wp-auto" className="input mt-2" disabled={!can('settings')} value={w.autoUpdate} onChange={(e) => auto.mutate({ policy: e.target.value })}>
+            <option value="none">{t('Off')}</option><option value="minor">{t('Fixes only (6.8.1 → 6.8.3)')}</option><option value="all">{t('All, including major ones')}</option>
           </select>
-          <p className="mt-2 text-xs text-stone-500">{t('Always with a backup and automatic rollback.')}</p>
+          {w.autoUpdate !== 'none' && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-stone-600">
+              <label htmlFor="wp-hour">{t('Every day at')}</label>
+              <select id="wp-hour" className="input !w-auto !py-1 text-xs" disabled={!can('settings')} value={w.autoUpdateHour ?? ''} onChange={(e) => auto.mutate({ hour: e.target.value === '' ? null : Number(e.target.value) })}>
+                <option value="">{t('{time} (server default)', { time: localHour(w.defaultHour) })}</option>
+                {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{localHour(h)}</option>)}
+              </select>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-stone-500">{w.autoUpdate === 'none' ? t('Always with a backup and automatic rollback.') : t('Next run around {time}, with a backup and automatic rollback.', { time: localHour(hour) })}{w.lastAutoUpdate && <> {t('Last run: {date}.', { date: new Date(w.lastAutoUpdate).toLocaleString() })}</>}</p>
+          <p className="mt-1 text-xs"><Link className="text-brand-700 hover:underline" to={`/environments/${envId}/monitoring`}>{t('Be told of the results (e-mail, webhook, Slack…)')}</Link></p>
         </section>
         <section className="card p-4">
           <div className="text-xs text-stone-500">Maintenance</div>
-          {can('deploy') && !w.maintenance && <button className="btn-ghost mt-2" onClick={() => { if (confirm(t('Close the site to visitors during your work?'))) maint.mutate(true); }}><Construction className="h-4 w-4" />{t('Turn on maintenance mode')}</button>}
-          {w.maintenance && <p className="mt-2 text-sm text-amber-700">{t('On')}</p>}
+          {!l ? <p className="mt-2 text-sm text-stone-500">{t('Checking…')}</p> : <>
+            {can('deploy') && !l.maintenance && <button className="btn-ghost mt-2" disabled={maint.isPending} onClick={() => { if (confirm(t('Close the site to visitors during your work?'))) maint.mutate(true); }}><Construction className="h-4 w-4" />{t('Turn on maintenance mode')}</button>}
+            {l.maintenance && <p className="mt-2 text-sm text-amber-700">{t('On')}</p>}
+          </>}
         </section>
       </div>
       <section>
@@ -65,10 +100,10 @@ export function WordPressTab({ envId }: { envId: number }) {
           ); })}</tbody>
         </table></div>
       </section>
-      {can('settings') && w.admins.length > 0 && (
+      {can('settings') && (l?.admins ?? []).length > 0 && (
         <section className="card p-4">
           <h3 className="mb-2 text-sm font-semibold">Administrateurs WordPress</h3>
-          <ul className="divide-y divide-stone-100 text-sm">{w.admins.map((u: any) => (
+          <ul className="divide-y divide-stone-100 text-sm">{l.admins.map((u: any) => (
             <li key={u.login} className="flex flex-wrap items-center justify-between gap-2 py-2"><span><b>{u.login}</b> <span className="text-stone-500">{u.email}</span></span>
               <button className="btn-ghost" disabled={pw.isPending} onClick={() => { if (confirm(t('Generate a new password for {login}?', { login: u.login }))) pw.mutate(u.login); }}><KeyRound className="h-4 w-4" />{t('New password')}</button></li>
           ))}</ul>

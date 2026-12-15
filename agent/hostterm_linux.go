@@ -115,6 +115,13 @@ func openHostTerm(x termArgs) error {
 		shell = "/bin/sh"
 	}
 	cmd := exec.Command(shell, "-l")
+	if sr := termScope(); sr != "" {
+		// The shell runs in a scope of its own, out of the agent's unit: what it starts (docker, a navirack update)
+		// is not counted against the agent's small memory limit, where the kernel killed it and the agent with it,
+		// which ended the session; and it survives an agent restart.
+		cmd = exec.Command(sr, "--scope", "--quiet", "--collect", "--unit", "navirack-terminal-"+x.Session,
+			"--description", "Navirack root terminal", "--nice=0", shell, "-l")
+	}
 	// The agent runs as root on a server; under another user (tests) the shell starts in that user's home.
 	home, user := "/root", "root"
 	if os.Geteuid() != 0 {
@@ -288,4 +295,19 @@ func setWinsize(f *os.File, cols, rows int) {
 	}
 	ws := struct{ Row, Col, X, Y uint16 }{uint16(rows), uint16(cols), 0, 0}
 	syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+}
+
+// termScope is the systemd-run command when the shell can get a scope of its own (root, under systemd).
+var termScope = func() string {
+	if os.Geteuid() != 0 {
+		return ""
+	}
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		return ""
+	}
+	sr, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return ""
+	}
+	return sr
 }

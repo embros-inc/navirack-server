@@ -5,13 +5,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
-import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin } from '../app-context.js';
+import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
+import { branchUsage } from '../services/automation.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
@@ -430,10 +431,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ catalog
   app.get('/api/catalog', async (req) => {
     const a = me(req);
+    // Staff see how many environments use each version; a client also sees the versions its own sites still use.
+    const usage = await branchUsage(ctx, isStaff(a) ? undefined : a.clientId ?? -1);
+    const used = (p: string, b: string) => usage.get(`${p}/${b}`) ?? 0;
     return [...ctx.packs.values()].map((p) => ({
       id: p.id, name: p.name, tier: p.tier, modes: p.modes,
       variants: Object.entries(p.variants).map(([key, v]) => ({ key, label: v.label, default: !!v.default })),
-      branches: branchViews(p).filter((b) => isStaff(a) || b.status === 'managed' || b.status === 'legacy'),
+      branches: branchViews(p).filter((b) => isStaff(a) || b.status === 'managed' || b.status === 'legacy' || used(p.id, b.branch) > 0)
+        .map((b) => (isStaff(a) ? { ...b, inUse: used(p.id, b.branch) } : b)),
       presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label, variant: v.variant ?? null })),
       extensions: p.extensions ?? null,
     }));
@@ -487,7 +492,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const runtime = branchViews(pack).find((b) => b.branch === env.runtime_branch) ?? null;
     return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, runtime_pack: env.runtime_pack, pack_name: pack.name,
       mode: env.mode, runtime, lastDeployment, database,
-      connection: { sftp: { host: ctx.cfg.sftpHost, port: 22 }, ssh: { host: ctx.cfg.sshHost, port: 22 } },
+      connection: { sftp: sftpEndpoint(ctx), ssh: { host: ctx.cfg.sshHost, port: 22 } },
       can: await effectivePermissions(db, a, env.site_id, env.client_id),
       canDelete: isStaff(a) || (a.clientId === env.client_id && a.clientRole === 'owner'),
       wordpress: (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0 };
@@ -572,7 +577,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const view = branchViews(pack).find((v) => v.branch === b.branch);
     if (!view) throw new HttpError(422, t('Version missing from the catalogue'));
     if (view.status === 'candidate' && !isStaff(a)) throw new HttpError(422, t('Version not published yet'));
-    if (view.status === 'eol' && !isStaff(a)) throw new HttpError(422, t('End-of-life version: administrator waiver required'));
+    // Staying on the version already in place (variant or patch policy change) is always allowed, even at end of life.
+    if (view.status === 'eol' && !isStaff(a) && b.branch !== env.runtime_branch) throw new HttpError(422, t('End-of-life version: administrator waiver required'));
     if (!pack.variants[b.variant]) throw new HttpError(422, 'Variante inconnue');
     // Safety net before a runtime change (conception: sauvegarde automatique avant changement de version).
     const backup = (await db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,

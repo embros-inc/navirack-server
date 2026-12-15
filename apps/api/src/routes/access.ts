@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor } from '../app-context.js';
+import { envFor, sftpEndpoint } from '../app-context.js';
 import { audit, HttpError, notFound, randomPassword } from '../lib/core.js';
 import { hashPassword, verifyPassword } from '../services/auth.js';
 import { verifyTerminalKey } from '../services/terminal.js';
@@ -41,7 +41,8 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const env = await envFor(db, a, id.parse((req.params as any).id), 'files');
     const accounts = (await db.query(`SELECT * FROM access_accounts WHERE environment_id=$1 ORDER BY id`, [env.id])).rows.map(publicAccount);
     const sessions = (await db.query(`SELECT s.*, a.username FROM access_sessions s LEFT JOIN access_accounts a ON a.id=s.account_id WHERE s.environment_id=$1 ORDER BY s.id DESC LIMIT 50`, [env.id])).rows;
-    return { accounts, sessions, hosts: { sftp: ctx.cfg.sftpHost, ssh: ctx.cfg.sshHost } };
+    const sftp = sftpEndpoint(ctx);
+    return { accounts, sessions, hosts: { sftp: sftp.host, ssh: ctx.cfg.sshHost }, sftp };
   });
 
   app.post('/api/environments/:id/access', async (req) => {
@@ -70,12 +71,14 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
         b.permission, b.expires_at ?? null, JSON.stringify(b.allowed_ips), a.id])).rows[0];
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id,
       action: 'access.created', details: { username, kind: b.kind, root: b.root_path, permission: b.permission, auth: b.auth, generated_key: !!generated } });
-    const host = b.kind === 'ssh' ? ctx.cfg.sshHost : ctx.cfg.sftpHost;
+    const sftp = sftpEndpoint(ctx);
+    const host = b.kind === 'ssh' ? ctx.cfg.sshHost : sftp.host;
+    const port = b.kind === 'ssh' ? 22 : sftp.port;
     const keyFile = `~/.ssh/${username}`;
-    const opt = generated ? ` -i ${keyFile}` : '';
+    const opt = (generated ? ` -i ${keyFile}` : '') + (b.kind === 'sftp' && port !== 22 ? ` -P ${port}` : '');
     return { account: publicAccount(row), password, private_key: generated?.privateKey ?? null, key_file_name: generated ? username : null,
       fingerprint: generated ? fingerprint(generated.publicKey) : null, shownOnce: !!password || !!generated,
-      connection: { host, port: 22, username, command: b.kind === 'ssh' ? `ssh${opt} ${username}@${host}` : `sftp${opt} ${username}@${host}` } };
+      connection: { host, port, username, command: b.kind === 'ssh' ? `ssh${opt} ${username}@${host}` : `sftp${opt} ${username}@${host}` } };
   });
 
   const loadAccount = async (a: Actor, accId: number) => {
@@ -181,7 +184,8 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     return {
       status: 1,
       username: acc.username,
-      home_dir: `/srv/navirack/volumes/${acc.env_slug}${acc.root_path === '/' ? '' : acc.root_path}`,
+      // The SFTP gateway sees the host's Docker volumes under /srv/volumes (deploy/stack.yml); each site's files are in its volume.
+      home_dir: `${(process.env.SFTP_HOME_PATTERN || '/srv/volumes/navirack_vol_{slug}/_data').replace('{slug}', acc.env_slug)}${acc.root_path === '/' ? '' : acc.root_path.replace(/\/+$/, '')}`,
       uid: 33, gid: 33,
       permissions: { '/': perms },
       quota_size: 0,

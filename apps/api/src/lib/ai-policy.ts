@@ -27,7 +27,7 @@ export const RULES: Rule[] = [
   ['GET', '/api/sites', 0], ['GET', '/api/sites/:siteId', 0], ['GET', '/api/sites/:id', 0],
   ['GET', ENV, 0],
   ...(['settings', 'security', 'sensitive-files', 'services', 'revisions', 'restores/open', 'deployments', 'domains', 'journal', 'backups',
-    'backup-settings', 'operations', 'web-rules', 'wordpress', 'files', 'cron', 'cloudflare', 'usage', 'uptime', 'logs', 'http-check', 'imports']
+    'backup-settings', 'operations', 'web-rules', 'wordpress', 'files', 'cron', 'cloudflare', 'usage', 'uptime', 'logs', 'http-check', 'imports', 'wordpress/live', 'monitoring']
     .map((p) => ['GET', `${ENV}/${p}`, 0] as Rule)),
   ['GET', '/api/deployments/:id', 0], ['GET', '/api/deployments/:id/logs', 0], ['GET', '/api/cron/:id/runs', 0],
   ['GET', '/api/backups/:id/files', 0],
@@ -71,7 +71,7 @@ export const RULES: Rule[] = [
   ['PUT', `${ENV}/files/content`, 3], ['POST', `${ENV}/files/upload`, 3], ['POST', `${ENV}/files/rename`, 3], ['POST', `${ENV}/files/mkdir`, 3],
   ['POST', '/api/dns/zones/:id/records', 3], ['PUT', '/api/dns/zones/:id/records/:rid', 3], ['DELETE', '/api/dns/zones/:id/records/:rid', 3],
   ['POST', '/api/dns/zones/:id/point', 3], ['PUT', '/api/dns/zones/:id/security', 3], ['POST', '/api/dns/zones/:id/purge', 3],
-  ['POST', `${ENV}/wordpress/plugins/:slug`, 3], ['PUT', `${ENV}/wordpress/auto-update`, 3],
+  ['POST', `${ENV}/wordpress/plugins/:slug`, 3], ['PUT', `${ENV}/wordpress/auto-update`, 3], ['PUT', `${ENV}/monitoring`, 3],
   ['PUT', `${ENV}/sleep`, 3], ['PUT', `${ENV}/runtime`, 3], ['PUT', `${ENV}/backup-settings`, 3],
   ['POST', '/api/wordpress/update-all', 3],
   // Everything else is N4: accounts, access, secrets, downloads, deletions, terminal, modules, licences, servers…
