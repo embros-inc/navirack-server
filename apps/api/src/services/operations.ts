@@ -9,7 +9,7 @@ import { buildArtifacts } from '../packs.js';
 import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -55,7 +55,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
 /** Advisory lock key serialising the claim of heavy jobs across panel processes. */
 const HEAVY_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'import', 'sync', 'platform-backup', 'wp-update']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update']);
 
 /** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
 export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
@@ -129,6 +129,11 @@ async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 async function runOperation(ctx: Ctx, op: any) {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
+    if (op.kind === 'scan-server') {
+      const sec = await import('./security.js');
+      await sec.runServerScan(ctx, op.payload.serverId ?? null, op.requested_by, op.payload.envIds ?? undefined);
+      return;
+    }
     throw new Error(t('unknown platform operation: {kind}', { kind: op.kind }));
   }
   const env = await envRow(ctx, op.environment_id);

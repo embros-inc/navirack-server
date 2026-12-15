@@ -99,9 +99,11 @@ Le panneau dialogue avec deux abstractions :
   - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
   - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
   - WP-CLI dans un conteneur d'outils qui partage les volumes et le réseau du site (non-root, sans capacités, secrets passés par l'entrée standard) ;
-  - ClamAV et quarantaine chiffrée (AES-256-GCM) ;
+  - ClamAV et quarantaine chiffrée (AES-256-GCM) : analyse d'un site (onglet Sécurité) ou de tout le serveur en un seul passage (page Sécurité, et chaque nuit), les signatures (environ 1 Go) n'étant chargées qu'une fois ; ClamAV s'installe avec `--with-antivirus` ou plus tard avec `navirack antivirus enable` ;
   - `docker stats` et `docker logs` ;
   - état du système (apt/dnf), événements SSH (journald), archives zstd, CrowdSec.
+
+  Les outils gourmands qu'il lance (restic, ClamAV, compression, constructions) tournent chacun dans un scope systemd à part (`navirack-job-*`), hors de la limite de 96 Mo de l'agent, avec un faible poids CPU et disque.
 
   L'agent est livré dans l'image du panneau et installé par `install.sh` (service `navirack-agent`). Sans lui, le panneau reste en simulation.
 

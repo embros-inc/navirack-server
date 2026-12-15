@@ -1311,4 +1311,10 @@ export const fr: Record<string, string> = {
   "{n} failed checks in a row": "{n} vérifications ratées d'affilée",
   "{time} (server default)": "{time} (réglage du serveur)",
   "{value} (server default)": "{value} (réglage du serveur)",
+  "Antivirus on the whole server": "Antivirus sur tout le serveur",
+  "Every site in one pass: the antivirus loads its signatures once instead of once per site. To scan a single site, open its Security tab. The nightly scan already covers every site this way.": "Tous les sites en un seul passage : l'antivirus charge ses signatures une seule fois au lieu d'une fois par site. Pour un seul site, ouvrez son onglet Sécurité. L'analyse de chaque nuit couvre déjà tous les sites de cette façon.",
+  "Last run: {date}": "Dernière analyse : {date}",
+  "Scan in progress…": "Analyse en cours…",
+  "Scan the whole server": "Analyser tout le serveur",
+  "Server-wide scan started": "Analyse de tout le serveur lancée",
 };

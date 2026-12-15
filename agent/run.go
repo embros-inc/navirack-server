@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,11 +29,49 @@ type Cmd struct {
 	// Background marks heavy, non-urgent work (backups, scans, compression): it runs at the lowest CPU
 	// priority and in the idle I/O class, so the hosted sites keep the machine first.
 	Background bool
+	// OwnScope runs the command in a systemd scope of its own, out of the agent's unit: restic, ClamAV and
+	// dumps need far more memory than the agent's small limit (MemoryMax=96M), where the kernel killed them.
+	// Background commands always get one.
+	OwnScope bool
 }
 
 var lowPrio struct {
 	once         sync.Once
 	nice, ionice string
+}
+
+var scopeRun struct {
+	once sync.Once
+	bin  string
+}
+
+// scopeBin is systemd-run when a command can get a scope of its own (root, under systemd), else "".
+var scopeBin = func() string {
+	scopeRun.once.Do(func() {
+		if os.Geteuid() != 0 {
+			return
+		}
+		if _, err := os.Stat("/run/systemd/system"); err != nil {
+			return
+		}
+		scopeRun.bin, _ = exec.LookPath("systemd-run")
+	})
+	return scopeRun.bin
+}
+
+var scopeSeq atomic.Uint64
+
+// inScope wraps a command so that it runs in a transient systemd scope: its memory is counted on its own,
+// not against the agent's limit, and it keeps a small CPU and I/O weight so the sites come first.
+// systemd-run --scope execs the command in place: same process, same exit code, same stdio.
+func inScope(label, name string, args []string) (string, []string) {
+	sr := scopeBin()
+	if sr == "" {
+		return name, args
+	}
+	unit := fmt.Sprintf("navirack-job-%d-%d", os.Getpid(), scopeSeq.Add(1))
+	return sr, append([]string{"--scope", "--quiet", "--collect", "--unit", unit, "--description", "Navirack agent job: " + filepath.Base(label),
+		"-p", "CPUWeight=20", "-p", "IOWeight=20", name}, args...)
 }
 
 // background wraps a command with nice/ionice when they exist on the host.
@@ -80,6 +120,9 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	name, args := c.Name, c.Args
 	if c.Background {
 		name, args = background(c)
+	}
+	if c.Background || c.OwnScope {
+		name, args = inScope(c.Name, name, args)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), c.Env...)

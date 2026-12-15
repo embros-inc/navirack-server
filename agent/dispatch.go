@@ -9,6 +9,7 @@ import (
 // Args are the named parameters of every method (the panel's Agent interface).
 type Args struct {
 	EnvSlug     string                       `json:"envSlug"`
+	EnvSlugs    []string                     `json:"envSlugs"`
 	Name        string                       `json:"name"`
 	User        string                       `json:"user"`
 	Password    string                       `json:"password"`
@@ -98,6 +99,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.wpRepairCore(x.EnvSlug)
 	case "scanMalware":
 		return a.scanMalware(x.EnvSlug)
+	case "scanMalwareMany":
+		return a.scanMalwareMany(x.EnvSlugs)
 	case "quarantine":
 		return a.quarantine(x.EnvSlug, x.Path)
 	case "restoreQuarantined":
