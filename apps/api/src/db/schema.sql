@@ -1115,3 +1115,40 @@ CREATE TABLE IF NOT EXISTS ai_plans (
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ai_plans_user ON ai_plans (user_id, created_at DESC);
+-- v36: monitoring settings per environment (check interval, failures before an alert, automatic update hour) and
+-- notification channels per environment (e-mail, signed webhook, Slack, Discord, Google Sheets, Telegram), delivered
+-- from an outbox filled by audit() like the webhooks.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_interval_min INTEGER;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_fail_threshold INTEGER NOT NULL DEFAULT 2;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS uptime_last_check TIMESTAMPTZ;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS wp_auto_update_hour INTEGER;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS wp_auto_update_last TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS notification_channels (
+  id              SERIAL PRIMARY KEY,
+  environment_id  INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  kind            TEXT NOT NULL CHECK (kind IN ('email','webhook','slack','discord','google_sheets','telegram')),
+  label           TEXT,
+  target          TEXT NOT NULL,
+  secret_enc      TEXT,
+  events          TEXT[] NOT NULL,
+  active          BOOLEAN NOT NULL DEFAULT true,
+  last_status     TEXT,
+  last_error      TEXT,
+  last_at         TIMESTAMPTZ,
+  created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notification_channels_env ON notification_channels (environment_id);
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id          BIGSERIAL PRIMARY KEY,
+  channel_id  INTEGER NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+  event       TEXT NOT NULL,
+  payload     JSONB NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'queued',
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  error       TEXT,
+  next_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS notification_deliveries_queue ON notification_deliveries (status, next_at);

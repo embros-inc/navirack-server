@@ -51,10 +51,22 @@ afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('WordPress toolkit', () => {
   it('inventory and available updates', async () => {
+    // The page itself answers without WP-CLI; what WP-CLI reads comes from /live, then sits in a short cache.
+    const calls = { n: 0 };
+    const orig = agent.wpAvailableUpdates.bind(agent);
+    agent.wpAvailableUpdates = async (slug: string) => { calls.n++; return orig(slug); };
     const w = (await owner.call('GET', `/api/environments/${env.id}/wordpress`)).body;
-    expect(w.installed).toBe(true);
-    expect(w.updates.map((u: any) => u.slug).sort()).toEqual(['contact-form-7', 'woocommerce', 'wordpress']);
-    expect(w.admins).toEqual([{ login: 'admin', email: `admin@${env.slug}.test` }]);
+    expect(w).toMatchObject({ installed: true, autoUpdate: 'none', live: null });
+    expect(calls.n).toBe(0);
+    const l = (await owner.call('GET', `/api/environments/${env.id}/wordpress/live`)).body;
+    expect(l.updates.map((u: any) => u.slug).sort()).toEqual(['contact-form-7', 'woocommerce', 'wordpress']);
+    expect(l.admins).toEqual([{ login: 'admin', email: `admin@${env.slug}.test` }]);
+    await owner.call('GET', `/api/environments/${env.id}/wordpress/live`);
+    expect(calls.n).toBe(1);
+    expect((await owner.call('GET', `/api/environments/${env.id}/wordpress`)).body.live.updates).toHaveLength(3);
+    await owner.call('GET', `/api/environments/${env.id}/wordpress/live?fresh=1`);
+    expect(calls.n).toBe(2);
+    agent.wpAvailableUpdates = orig;
   });
 
   it('updates an item after a backup; a collaborator without permission cannot', async () => {
@@ -84,6 +96,19 @@ describe('WordPress toolkit', () => {
     await drain();
     expect(inv().find((c) => c.slug === 'wordpress')!.version).toBe('6.8.3');
     expect(inv().find((c) => c.slug === 'woocommerce')!.version).toBe('9.1.0');
+  });
+
+  it('automatic updates run at the environment\'s own hour, once a day', async () => {
+    const r = await owner.call('PUT', `/api/environments/${env.id}/wordpress/auto-update`, { hour: 22 });
+    expect(r.body).toMatchObject({ autoUpdate: 'minor', autoUpdateHour: 22 });
+    expect((await collab.call('PUT', `/api/environments/${env.id}/wordpress/auto-update`, { hour: 3 })).status).toBe(403);
+    expect(await autoUpdateWordpress(ctx, new Date('2030-01-01T04:10:00Z'), 4)).toBe(0); // the server's hour is not this one's
+    expect(await autoUpdateWordpress(ctx, new Date('2030-01-01T22:05:00Z'), 4)).toBe(1);
+    await drain();
+    expect(await autoUpdateWordpress(ctx, new Date('2030-01-01T22:20:00Z'), 4)).toBe(0); // already done today
+    expect(await autoUpdateWordpress(ctx, new Date('2030-01-02T22:05:00Z'), 4)).toBe(1);
+    await drain();
+    expect((await owner.call('GET', `/api/environments/${env.id}/wordpress`)).body).toMatchObject({ autoUpdateHour: 22, defaultHour: 4 });
   });
 
   it('maintenance, plugin disabled, administrator password (shown once, never stored)', async () => {

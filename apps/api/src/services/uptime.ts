@@ -1,6 +1,7 @@
 /**
- * Uptime monitoring: every running environment with a public domain is requested every 5 minutes.
- * Down after 2 consecutive failures (avoids alerts on a single network hiccup), up again on the first success.
+ * Uptime monitoring: every running environment with a public domain is requested at its own interval (Monitoring tab;
+ * by default the server's, 5 minutes). Down after N consecutive failures (2 by default: avoids alerts on a single
+ * network hiccup), up again on the first success. Called every minute; an environment not yet due is skipped.
  */
 import type { Ctx } from '../app-context.js';
 import { audit } from '../lib/core.js';
@@ -16,10 +17,13 @@ export const defaultProbe: HttpProbe = async (url, timeoutMs) => {
   return { status: r.status, ms: Date.now() - t };
 };
 
-export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now = new Date()) {
+export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now = new Date(), defaultIntervalMin = 5) {
+  // Due when the last check is older than the interval (20 s of slack absorbs the scheduler's jitter).
   const envs = (await ctx.db.query(
-    `SELECT e.id, e.name, e.domains, e.uptime_state, s.client_id, s.name AS site_name FROM environments e JOIN sites s ON s.id=e.site_id
-      JOIN clients c ON c.id=s.client_id WHERE e.status='running' AND c.status='active'`)).rows;
+    `SELECT e.id, e.name, e.domains, e.uptime_state, e.uptime_fail_threshold, s.client_id, s.name AS site_name FROM environments e JOIN sites s ON s.id=e.site_id
+      JOIN clients c ON c.id=s.client_id WHERE e.status='running' AND c.status='active'
+       AND (e.uptime_last_check IS NULL OR e.uptime_last_check <= $1::timestamptz - make_interval(secs => COALESCE(e.uptime_interval_min, $2::int) * 60 - 20))`,
+    [now.toISOString(), defaultIntervalMin])).rows;
   let checked = 0;
   for (const e of envs) {
     const domain = (e.domains as string[]).find((d) => !d.endsWith('.localhost'));
@@ -33,11 +37,13 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
     } catch (err) { error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200); }
     await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
       [e.id, now.toISOString(), ok, status, ms, error]);
+    await ctx.db.query(`UPDATE environments SET uptime_last_check=$2 WHERE id=$1`, [e.id, now.toISOString()]);
     let next = e.uptime_state;
     if (ok) next = 'up';
     else {
-      const last2 = (await ctx.db.query(`SELECT ok FROM uptime_checks WHERE environment_id=$1 ORDER BY at DESC LIMIT 2`, [e.id])).rows;
-      if (last2.length === 2 && last2.every((r: any) => !r.ok)) next = 'down';
+      const need = Math.min(5, Math.max(1, Number(e.uptime_fail_threshold) || 2));
+      const last = (await ctx.db.query(`SELECT ok FROM uptime_checks WHERE environment_id=$1 ORDER BY at DESC LIMIT $2`, [e.id, need])).rows;
+      if (last.length === need && last.every((r: any) => !r.ok)) next = 'down';
     }
     if (next !== e.uptime_state) {
       await ctx.db.query(`UPDATE environments SET uptime_state=$2 WHERE id=$1`, [e.id, next]);
