@@ -1,0 +1,140 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDbToolStartRunsIsolatedContainer(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	t.Setenv("AGENT_PANEL_NETWORK", "navirack")
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			return Result{ExitCode: 1}, true // no container yet
+		}
+		return Result{}, c.Args[0] == "run" || c.Args[0] == "network"
+	}
+	key := strings.Repeat("k", 40)
+	r, err := a.dbToolStart("adminer", key)
+	if err != nil || r.Host != "navirack-dbtool-adminer" || r.Port != 8080 || !r.Started {
+		t.Fatal(r, err)
+	}
+	var run, connect []string
+	for _, c := range fr.calls {
+		if c.Name == "docker" && c.Args[0] == "run" {
+			run = c.Args
+		}
+		if c.Name == "docker" && c.Args[0] == "network" {
+			connect = c.Args
+		}
+	}
+	line := strings.Join(run, " ")
+	for _, want := range []string{"--name navirack-dbtool-adminer", "--network navirack", "--cap-drop ALL", "no-new-privileges",
+		"--label navirack.managed=true", "--label navirack.dbtool.key=" + dbToolKeyHash(key), "--memory 96m", "adminer:6.3.2"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("run args miss %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, key) || strings.Contains(line, " -p ") || strings.Contains(line, "--publish") {
+		t.Fatalf("the key never goes on the command line and no port is published: %s", line)
+	}
+	if strings.Join(connect, " ") != "network connect navirack-edge navirack-dbtool-adminer" {
+		t.Fatal(connect)
+	}
+	env, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "dbtools", "adminer.env"))
+	if !strings.Contains(string(env), "NAVIRACK_DBADMIN_KEY="+key) {
+		t.Fatal(string(env))
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.DataDir, "dbtools", "adminer", "navirack.php")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.dbToolStart("adminer", "short"); err == nil {
+		t.Fatal("short key accepted")
+	}
+	if _, err := a.dbToolStart("../x", key); err == nil {
+		t.Fatal("unknown tool accepted")
+	}
+}
+
+func TestDbToolKeepsRunningContainerAndRefusesForeign(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	key := strings.Repeat("a", 40)
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			return Result{Stdout: []byte("true|" + dbToolKeyHash(key) + "|running\n")}, true
+		}
+		return Result{}, false
+	}
+	if r, err := a.dbToolStart("phpmyadmin", key); err != nil || r.Started || r.Port != 80 {
+		t.Fatal(r, err)
+	}
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			return Result{Stdout: []byte("|x|running\n")}, true
+		}
+		return Result{}, false
+	}
+	if _, err := a.dbToolStart("phpmyadmin", key); err == nil || !strings.Contains(err.Error(), "isolation") {
+		t.Fatal(err)
+	}
+	if err := a.dbToolStop("phpmyadmin"); err == nil {
+		t.Fatal("foreign container removed")
+	}
+}
+
+// Real Docker (NAVIRACK_AGENT_DOCKER=1): Adminer and phpMyAdmin start without published port, refuse a
+// request without the key, and open the database given by the panel's headers.
+func TestRealDbTools(t *testing.T) {
+	if os.Getenv("NAVIRACK_AGENT_DOCKER") != "1" {
+		t.Skip("set NAVIRACK_AGENT_DOCKER=1")
+	}
+	sh := func(args ...string) string {
+		out, err := exec.Command("docker", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	exec.Command("docker", "network", "create", "navirack-it-panel").Run()
+	exec.Command("docker", "network", "create", "navirack-it-edge").Run()
+	t.Setenv("AGENT_PANEL_NETWORK", "navirack-it-panel")
+	t.Setenv("AGENT_EDGE_NETWORK", "navirack-it-edge")
+	a := &Agent{cfg: &Config{DataDir: t.TempDir(), Engine: loadEngineConfig()}, run: execRunner{}}
+	key := strings.Repeat("z", 48)
+	for _, tool := range []string{"adminer", "phpmyadmin"} {
+		r, err := a.dbToolStart(tool, key)
+		if err != nil {
+			t.Fatal(tool, err)
+		}
+		if ports := sh("inspect", "-f", "{{json .HostConfig.PortBindings}}", r.Host); ports != "{}" && ports != "null" {
+			t.Fatal(tool, "published ports:", ports)
+		}
+		nets := sh("inspect", "-f", `{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`, r.Host)
+		if !strings.Contains(nets, "navirack-it-panel") || !strings.Contains(nets, "navirack-it-edge") {
+			t.Fatal(tool, nets)
+		}
+		url := "http://" + r.Host + ":" + strconv.Itoa(r.Port) + "/"
+		var code string
+		for i := 0; i < 30; i++ {
+			out, _ := exec.Command("docker", "run", "--rm", "--network", "navirack-it-panel", "curlimages/curl:8.11.1", "-s", "-o", "/dev/null", "-w", "%{http_code}", url).Output()
+			if code = string(out); code != "" && code != "000" {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if code != "403" {
+			t.Fatal(tool, "without key:", code)
+		}
+		if r2, err := a.dbToolStart(tool, key); err != nil || r2.Started {
+			t.Fatal(tool, "second start should keep the container", r2, err)
+		}
+		if err := a.dbToolStop(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

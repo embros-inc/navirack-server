@@ -31,6 +31,8 @@ export interface Ctx {
   pollMs: number;
   /** SSH gateway reached by the web terminal (ContainerSSH, or the development demo gateway). */
   terminalTarget?: { host: string; port: number; fingerprint?: string } | null;
+  /** Ends idle database manager sessions and removes unused tool containers (routes/db-tools.ts); called by the scheduler. */
+  dbToolsIdle?: (now?: Date) => Promise<string[]>;
   /** DNS providers: a Cloudflare client per account token, and the local PowerDNS when configured. */
   dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
   /** HTTP client for module before-hooks (tests inject one). */
