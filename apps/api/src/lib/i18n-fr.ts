@@ -962,4 +962,16 @@ export const fr: Record<string, string> = {
   // Messages of the server agent (agent/security.go), translated when they reach the panel.
   "ClamAV has no signatures yet: run « navirack antivirus enable » as root, then start the scan again": "ClamAV n'a pas encore de signatures : lancez « navirack antivirus enable » en root, puis relancez l'analyse",
   "the antivirus stopped before the end: probably not enough memory for its signatures (about 1.1 GB)": "l'antivirus s'est arrêté avant la fin : probablement pas assez de mémoire pour ses signatures (environ 1,1 Go)",
+  "Database manager unavailable": "Gestionnaire de base de données indisponible",
+  "Database managers need Docker on the server (not available in demo mode)": "Les gestionnaires de base de données ont besoin de Docker sur le serveur (indisponible en mode démo)",
+  "File too large (64 MB max): import it over SSH.": "Fichier trop volumineux (64 Mo max) : importez-le par SSH.",
+  "It could not be started: {value}": "Il n'a pas pu démarrer : {value}",
+  "No database manager is turned on for this server: the hosting team turns it on in Server settings.": "Aucun gestionnaire de base de données n'est activé sur ce serveur : l'équipe d'hébergement l'active dans les réglages du serveur.",
+  "Session ended": "Session terminée",
+  "Starting the database manager…": "Démarrage du gestionnaire de base de données…",
+  "The database manager is only available for sites on the main server for now.": "Le gestionnaire de base de données n'est disponible pour l'instant que pour les sites du serveur principal.",
+  "This database manager session has ended (inactivity, sign-out or access removed). Open it again from the Navirack panel.": "Cette session du gestionnaire de base de données est terminée (inactivité, déconnexion ou accès retiré). Rouvrez-le depuis le panneau Navirack.",
+  "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la première fois. La page se recharge toute seule.",
+  "Light and quick: tables, data, SQL, import and export.": "Léger et rapide : tables, données, SQL, import et export.",
+  "The most complete for MariaDB/MySQL: users, charts, advanced export.": "Le plus complet pour MariaDB/MySQL : requêtes guidées, graphiques, export avancé.",
 };

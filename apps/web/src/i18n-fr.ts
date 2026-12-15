@@ -1317,4 +1317,12 @@ export const fr: Record<string, string> = {
   "Scan in progress…": "Analyse en cours…",
   "Scan the whole server": "Analyser tout le serveur",
   "Server-wide scan started": "Analyse de tout le serveur lancée",
+  "Database managers": "Gestionnaires de bases de données",
+  "Database managers saved": "Gestionnaires de bases de données enregistrés",
+  "Opened from a site's Database card, through the panel: no port and no domain are opened. A manager only runs while someone uses it and stops after the idle delay.": "Ils s'ouvrent depuis la carte Base de données d'un site, à travers le panneau : aucun port ni domaine n'est ouvert. Un gestionnaire ne tourne que pendant son utilisation et s'arrête après le délai d'inactivité.",
+  "running · {n} open": "en marche · {n} ouvert(s)",
+  "Default manager": "Gestionnaire par défaut",
+  "Stop after (minutes idle)": "Arrêt après (minutes d'inactivité)",
+  "Only a super administrator can change these settings.": "Seul un super administrateur peut modifier ces réglages.",
+  "Open {tool}": "Ouvrir {tool}",
 };

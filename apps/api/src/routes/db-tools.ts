@@ -1,0 +1,408 @@
+/**
+ * Database managers opened from the panel (lib/db-tools.ts): settings of the hosting team, opening a session
+ * from an environment, and the proxy that serves the tool under /dbtools/<session>/.
+ *
+ * Security, in short:
+ *  - no port and no domain: the tool's container is only on the panel's and the sites' internal networks, and
+ *    refuses any request without the key only the panel knows;
+ *  - every request is checked again: the panel session it was opened from must still be valid, and the user
+ *    must still have the "database" permission on the environment (revoking it, or signing out, ends it at once);
+ *  - the session token sits in the address, only its hash is stored, and it ends after a few idle minutes;
+ *  - the tool's pages are sandboxed (CSP sandbox without allow-same-origin): a flaw in the tool cannot act with
+ *    the user's panel session, which is SameSite=Strict and never sent from such a page;
+ *  - the tool's own cookies stay on the panel side and the database password never reaches the browser.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { assertSitePermission, envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
+import { audit, decryptSecret, HttpError, sha256 } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
+import { DB_TOOL_IDS, DB_TOOLS, getSettings, MAX_SESSION_MS, saveSettings, settingsSchema, themeVariables, TOOL_CSS, toolKey, type DbToolId, type DbToolSettings } from '../lib/db-tools.js';
+import { NAVIRACK, type Palette } from '../services/themes.js';
+import { requireFeature } from './api.js';
+import { sessionCookie } from '../services/auth.js';
+
+const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
+const id = z.coerce.number().int().positive();
+/** Uploads through the tool (imports): same ceiling as the panel's own import. */
+export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+const RUNNING_KEY = 'db_tools_running';
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const FONT_RE = /^(gantari|bai-jamjuree|azeret-mono)-latin-[\w-]+\.woff2$/;
+
+/**
+ * Sandboxed, a tool's page has no origin of its own: document.cookie, localStorage and service workers throw,
+ * which stops the tools' scripts. This runs first and gives them in-memory stand-ins (the tool's real session
+ * cookie is kept by the panel and never needed by its scripts).
+ */
+const SHIM = `(function(){function m(){var d={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}`
+  + `try{window.localStorage}catch(e){Object.defineProperty(window,'localStorage',{value:m(),configurable:true});Object.defineProperty(window,'sessionStorage',{value:m(),configurable:true})}`
+  + `try{document.cookie}catch(e){var j={};Object.defineProperty(document,'cookie',{configurable:true,get:function(){return Object.keys(j).map(function(k){return k+'='+j[k]}).join('; ')},set:function(v){var p=String(v).split(';')[0],i=p.indexOf('=');if(i>0){var k=p.slice(0,i).trim();if(/max-age=(0|-)|expires=thu, 01 jan 1970/i.test(v))delete j[k];else j[k]=p.slice(i+1).trim()}}})}`
+  + `try{navigator.serviceWorker}catch(e){Object.defineProperty(navigator,'serviceWorker',{value:undefined,configurable:true})}})();`;
+
+/** Answer headers of a tool page: sandboxed, never cached, never framed, never indexed, no referrer (the token). */
+const SANDBOX = "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'";
+const PASS_RESPONSE = ['content-type', 'content-disposition', 'content-length', 'cache-control', 'etag', 'last-modified', 'expires', 'content-security-policy', 'location', 'accept-ranges', 'content-range'];
+const PASS_REQUEST = ['accept', 'accept-language', 'content-type', 'content-length', 'user-agent', 'x-requested-with', 'if-none-match', 'if-modified-since', 'range'];
+
+// ---------------------------------------------------------------------------------------------
+
+function page(title: string, body: string, refresh = false) {
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">${refresh ? '<meta http-equiv="refresh" content="2">' : ''}`
+    + `<title>${title}</title><style>body{font:16px/1.5 system-ui,sans-serif;background:#F6F7FB;color:#1A1D45;display:grid;place-items:center;min-height:100vh;margin:0}`
+    + `@media (prefers-color-scheme:dark){body{background:#12153A;color:#EEF0FA}}main{max-width:32rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:0;opacity:.8}</style>`
+    + `</head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`;
+}
+
+/** Self-hosted fonts of the panel's interface (hashed names in web/dist/assets), for the tools' stylesheet. */
+const ASSETS = resolve(dirname(fileURLToPath(import.meta.url)), '../../../web/dist/assets');
+let fontFiles: string[] | null = null;
+function fonts(): string[] {
+  if (fontFiles) return fontFiles;
+  try { fontFiles = existsSync(ASSETS) ? readdirSync(ASSETS).filter((f) => FONT_RE.test(f)) : []; } catch { fontFiles = []; /* no built interface (tests) */ }
+  return fontFiles;
+}
+const fontFile = (name: string) => (fonts().includes(name) ? join(ASSETS, name) : null);
+/** @font-face rules for the panel's fonts, served under the session's address (base). */
+function fontFaces(base: string): string {
+  const find = (re: RegExp) => fonts().find((f) => re.test(f));
+  const faces: string[] = [];
+  const g = find(/^gantari-latin-wght-normal-.*\.woff2$/), b = find(/^bai-jamjuree-latin-600-normal-.*\.woff2$/), m = find(/^azeret-mono-latin-wght-normal-.*\.woff2$/);
+  if (g) faces.push(`@font-face{font-family:"Gantari Variable";font-weight:100 900;font-display:swap;src:url(${base}navirack-font/${g}) format("woff2")}`);
+  if (b) faces.push(`@font-face{font-family:"Bai Jamjuree";font-weight:600;font-display:swap;src:url(${base}navirack-font/${b}) format("woff2")}`);
+  if (m) faces.push(`@font-face{font-family:"Azeret Mono Variable";font-weight:100 900;font-display:swap;src:url(${base}navirack-font/${m}) format("woff2")}`);
+  return faces.join('');
+}
+
+/** Cookies set by the tool, kept server-side for the session. */
+function applySetCookies(jar: Record<string, string>, setCookie: string[] | string | undefined): boolean {
+  if (!setCookie) return false;
+  let changed = false;
+  for (const line of Array.isArray(setCookie) ? setCookie : [setCookie]) {
+    const [pair, ...attrs] = line.split(';');
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim(), value = pair.slice(eq + 1).trim();
+    if (!/^[\w.!#$%&'*+^`|~-]{1,64}$/.test(name)) continue;
+    const expired = attrs.some((a) => /^\s*max-age\s*=\s*(-\d+|0)\s*$/i.test(a))
+      || attrs.some((a) => { const m = /^\s*expires\s*=\s*(.+)$/i.exec(a); return !!m && Date.parse(m[1]) < Date.now(); })
+      || value === '' || value === 'deleted';
+    if (expired) { if (name in jar) { delete jar[name]; changed = true; } continue; }
+    if (jar[name] !== value) { jar[name] = value.slice(0, 4096); changed = true; }
+  }
+  if (Object.keys(jar).length > 40) for (const k of Object.keys(jar).slice(0, Object.keys(jar).length - 40)) delete jar[k];
+  return changed;
+}
+
+/**
+ * Puts the stand-ins first in the page (with the nonce of the tool's own policy when it uses one) and the theme's
+ * stylesheet last in the head, so that it wins over the tool's. Some pages (Adminer) have no <head> tag at all.
+ */
+export function injectIntoPage(html: string, stylesheet: string, toolPolicy: string): string {
+  const nonce = /'nonce-([A-Za-z0-9+/=_-]+)'/.exec(toolPolicy)?.[1];
+  const shim = `<script${nonce ? ` nonce="${nonce}"` : ''}>${SHIM}</script>`;
+  // First: right after <head>, else after <html>, else after the doctype; never before the doctype (quirks mode).
+  const first = /<head(\s[^>]*)?>/i.exec(html) ?? /<html(\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+  const at = first ? first.index + first[0].length : 0;
+  html = html.slice(0, at) + shim + html.slice(at);
+  // Last in the head: before </head>, else before <body>, else at the end.
+  const end = /<\/head>/i.exec(html) ?? /<body[\s>]/i.exec(html);
+  return end ? html.slice(0, end.index) + stylesheet + html.slice(end.index) : html + stylesheet;
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+  /** Containers started (or being started) by this process: tool → where to reach it. */
+  const targets = new Map<DbToolId, Promise<{ host: string; port: number }>>();
+
+  async function markRunning(tool: DbToolId, on: boolean) {
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
+    const set = new Set<string>(raw ? JSON.parse(raw) : []);
+    if (on === set.has(tool)) return;
+    if (on) set.add(tool); else set.delete(tool);
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [RUNNING_KEY, JSON.stringify([...set])]);
+  }
+
+  /** Starts the tool if needed (once at a time per tool); the agent keeps a container already running with the key. */
+  function ensureStarted(tool: DbToolId) {
+    let p = targets.get(tool);
+    if (!p) {
+      p = (async () => {
+        const key = await toolKey(db, ctx.cfg.appKey);
+        const r = await ctx.agent.dbToolStart(tool, key);
+        await markRunning(tool, true);
+        return { host: r.host, port: r.port };
+      })();
+      targets.set(tool, p);
+      p.catch(() => { if (targets.get(tool) === p) targets.delete(tool); });
+    }
+    return p;
+  }
+
+  async function stopTool(tool: DbToolId) {
+    targets.delete(tool);
+    try { await ctx.agent.dbToolStop(tool); } catch { /* already gone, or no Docker: nothing runs */ }
+    await markRunning(tool, false);
+  }
+
+  /** Scheduler (every minute): ends idle and expired sessions, removes the containers nobody uses any more. */
+  ctx.dbToolsIdle = async (now = new Date()) => {
+    const s = await getSettings(db);
+    await db.query(`UPDATE db_tool_sessions SET closed_at=$1, close_reason='idle'
+                     WHERE closed_at IS NULL AND (last_seen_at < $1::timestamptz - make_interval(mins => $2) OR created_at < $1::timestamptz - make_interval(secs => $3))`,
+      [now.toISOString(), s.idleMinutes, MAX_SESSION_MS / 1000]);
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
+    const running: DbToolId[] = raw ? JSON.parse(raw) : [];
+    const stopped: string[] = [];
+    for (const tool of running) {
+      const open = (await db.query(`SELECT 1 FROM db_tool_sessions WHERE tool=$1 AND closed_at IS NULL LIMIT 1`, [tool])).rows.length;
+      if (!open || !s.enabled.includes(tool)) { await stopTool(tool); stopped.push(tool); }
+    }
+    return stopped;
+  };
+
+  // --- Settings (hosting team) ------------------------------------------------------------------
+
+  app.get('/api/db-tools', async (req) => {
+    requireStaff(me(req));
+    const s = await getSettings(db);
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
+    const open = (await db.query(`SELECT tool, count(*)::int AS n FROM db_tool_sessions WHERE closed_at IS NULL GROUP BY tool`)).rows;
+    return {
+      settings: s,
+      tools: DB_TOOL_IDS.map((k) => ({ id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), engines: DB_TOOLS[k].engines,
+        running: (raw ? JSON.parse(raw) : []).includes(k), openSessions: open.find((o: any) => o.tool === k)?.n ?? 0 })),
+    };
+  });
+
+  app.put('/api/db-tools', async (req) => {
+    const a = me(req);
+    requireSuperadmin(a);
+    const b = settingsSchema.parse(req.body);
+    const enabled = [...new Set(b.enabled)];
+    // The default tool is always one of the enabled ones.
+    const next: DbToolSettings = { ...b, enabled, default: enabled.includes(b.default) ? b.default : (enabled[0] ?? 'adminer') };
+    const before = await getSettings(db);
+    await saveSettings(db, next);
+    for (const tool of before.enabled.filter((x) => !next.enabled.includes(x))) {
+      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='disabled' WHERE tool=$1 AND closed_at IS NULL`, [tool]);
+      await stopTool(tool);
+    }
+    // Downloads the image of a newly enabled tool now, so its first opening is quick.
+    for (const tool of next.enabled.filter((x) => !before.enabled.includes(x))) void ctx.agent.dbToolPull(tool).catch(() => {});
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'db_tools.updated', details: next });
+    return next;
+  });
+
+  // --- Opening from an environment ---------------------------------------------------------------
+
+  async function toolsFor(envId: number) {
+    const s = await getSettings(db);
+    const d = (await db.query(`SELECT d.engine, sv.is_local FROM databases d JOIN environments e ON e.id=d.environment_id
+                                 LEFT JOIN servers sv ON sv.id=e.server_id WHERE d.environment_id=$1`, [envId])).rows[0];
+    if (!d) return { s, d: null, tools: [] as DbToolId[] };
+    const tools = s.enabled.filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine));
+    return { s, d, tools };
+  }
+
+  app.get('/api/environments/:id/database/manager', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'database');
+    const { s, d, tools } = await toolsFor(env.id);
+    return {
+      tools: tools.map((k) => ({ id: k, label: DB_TOOLS[k].label })),
+      default: tools.includes(s.default) ? s.default : (tools[0] ?? null),
+      // Only on the panel's own server for now: the other servers have no port open towards the panel.
+      available: !!d && tools.length > 0 && d.is_local !== false,
+      reason: !d ? 'no_database' : !tools.length ? 'disabled' : d.is_local === false ? 'remote_server' : null,
+      idleMinutes: s.idleMinutes,
+    };
+  });
+
+  app.post('/api/environments/:id/database/manager', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'database');
+    const panelSession = sessionCookie(req.cookies);
+    // Only from a panel session: never with an API token or an AI access.
+    if (a.token || !panelSession) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+    const b = z.object({ tool: z.enum(DB_TOOL_IDS as [DbToolId, ...DbToolId[]]).optional() }).parse(req.body ?? {});
+    const { s, d, tools } = await toolsFor(env.id);
+    if (!d) throw new HttpError(404, t('This environment has no database'));
+    const tool = b.tool ?? (tools.includes(s.default) ? s.default : tools[0]);
+    if (!tool || !tools.includes(tool)) throw new HttpError(409, t('No database manager is turned on for this server: the hosting team turns it on in Server settings.'));
+    if (d.is_local === false) throw new HttpError(409, t('The database manager is only available for sites on the main server for now.'));
+    const open = (await db.query(`SELECT count(*)::int AS n FROM db_tool_sessions WHERE user_id=$1 AND closed_at IS NULL`, [a.id])).rows[0].n;
+    if (open >= 5) {
+      // The oldest one gives way: a user rarely needs more than a few tabs.
+      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='replaced' WHERE id IN (SELECT id FROM db_tool_sessions WHERE user_id=$1 AND closed_at IS NULL ORDER BY last_seen_at LIMIT $2)`, [a.id, open - 4]);
+    }
+    const appearance = (await db.query(`SELECT u.ui_mode, u.ui_theme FROM users u WHERE u.id=$1`, [a.id])).rows[0];
+    const themeRow = appearance?.ui_theme && appearance.ui_theme !== 'navirack'
+      ? (await db.query(`SELECT palettes FROM themes WHERE slug=$1`, [appearance.ui_theme])).rows[0]
+      : (await db.query(`SELECT palettes FROM themes WHERE is_default LIMIT 1`)).rows[0];
+    const palettes: { light: Palette; dark: Palette } = themeRow?.palettes ?? NAVIRACK;
+    const token = randomBytes(32).toString('base64url');
+    await db.query(`INSERT INTO db_tool_sessions (token_hash, user_id, impersonator_id, panel_session_hash, environment_id, tool, theme, ip) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [sha256(token), a.id, a.impersonatorId, sha256(panelSession), env.id, tool, JSON.stringify({ ...palettes, mode: appearance?.ui_mode ?? null }), a.ip]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'database.manager_opened', details: { tool } });
+    void ensureStarted(tool).catch(() => {});
+    return { url: `/dbtools/${token}/`, tool, idleMinutes: s.idleMinutes };
+  });
+
+  // --- The proxy -----------------------------------------------------------------------------------
+
+  type Session = { id: number; user_id: number; environment_id: number; tool: DbToolId; cookies: Record<string, string>; theme: any;
+    db_name: string; db_user: string; password_enc: string; engine: string; env_vars: Record<string, string> | null };
+
+  /** The session behind a token, if it may still be used: open, recent, its panel session valid, the permission still there. */
+  async function sessionOf(token: string, ip: string): Promise<Session | null> {
+    if (!TOKEN_RE.test(token)) return null;
+    const r = (await db.query(
+      `SELECT ts.*, d.name AS db_name, d.username AS db_user, d.password_enc, d.engine, e.env_vars, e.site_id, s.client_id,
+              u.role, u.client_id AS user_client_id, u.client_role, u.email, u.name AS user_name, ps.impersonator_id AS ps_impersonator
+         FROM db_tool_sessions ts
+         JOIN users u ON u.id=ts.user_id AND NOT u.disabled
+         JOIN sessions ps ON ps.token_hash=ts.panel_session_hash AND ps.user_id=ts.user_id AND ps.expires_at > now()
+         JOIN environments e ON e.id=ts.environment_id JOIN sites s ON s.id=e.site_id
+         JOIN databases d ON d.environment_id=ts.environment_id
+        WHERE ts.token_hash=$1 AND ts.closed_at IS NULL`, [sha256(token)])).rows[0];
+    if (!r) return null;
+    const st = await getSettings(db);
+    const idle = Date.now() - new Date(r.last_seen_at).getTime() > st.idleMinutes * 60_000;
+    if (idle || Date.now() - new Date(r.created_at).getTime() > MAX_SESSION_MS || !st.enabled.includes(r.tool)) {
+      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason=$2 WHERE id=$1`, [r.id, idle ? 'idle' : !st.enabled.includes(r.tool) ? 'disabled' : 'expired']);
+      return null;
+    }
+    const actor: Actor = { id: r.user_id, email: r.email, name: r.user_name, role: r.role, clientId: r.user_client_id, clientRole: r.client_role, impersonatorId: r.ps_impersonator, ip };
+    try {
+      await assertSitePermission(db, actor, r.site_id, r.client_id, 'database');
+      if (!isStaff(actor) && actor.clientId) await requireFeature(db, actor.clientId, 'database');
+    } catch {
+      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='revoked' WHERE id=$1`, [r.id]);
+      return null;
+    }
+    return r as Session;
+  }
+
+  const ended = (reply: FastifyReply) => reply.code(410).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store')
+    .header('content-security-policy', SANDBOX).header('referrer-policy', 'no-referrer')
+    .send(page(t('Session ended'), t('This database manager session has ended (inactivity, sign-out or access removed). Open it again from the Navirack panel.')));
+
+  app.register(async (sub) => {
+    // The request body goes to the tool as it comes (forms, file imports): no parsing here.
+    sub.removeAllContentTypeParsers();
+    sub.addContentTypeParser('*', (_req, _payload, done) => done(null, undefined));
+
+    sub.all('/dbtools/:token', async (req, reply) => reply.redirect(`/dbtools/${(req.params as any).token}/`));
+
+    sub.all('/dbtools/:token/*', async (req, reply) => {
+      const { token } = req.params as { token: string; '*': string };
+      const rest = (req.params as any)['*'] as string;
+      const s = await sessionOf(token, req.ip);
+      if (!s) { req.raw.resume(); return ended(reply); }
+      const base = `/dbtools/${token}/`;
+
+      // The page has an opaque origin ("null"): its own requests (Ajax, fonts) are cross-origin and need this.
+      // No credentials are involved: the token in the address is the access.
+      if (req.headers.origin === 'null') reply.header('access-control-allow-origin', 'null').header('vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        req.raw.resume();
+        return reply.code(204).header('access-control-allow-methods', 'GET, POST, HEAD')
+          .header('access-control-allow-headers', 'X-Requested-With, Content-Type, Accept, Accept-Language').header('access-control-max-age', '600').send();
+      }
+      // The panel's fonts, for the theme.
+      if (rest.startsWith('navirack-font/')) {
+        const name = rest.slice('navirack-font/'.length);
+        const file = FONT_RE.test(name) ? fontFile(name) : null;
+        if (!file) return reply.code(404).send('Not found');
+        return reply.header('content-type', 'font/woff2').header('cache-control', 'private, max-age=86400').header('access-control-allow-origin', '*').send(createReadStream(file));
+      }
+      // The panel's theme, dressed for this tool.
+      if (rest === 'navirack-theme.css') {
+        const th = s.theme ?? { ...NAVIRACK, mode: null };
+        return reply.header('content-type', 'text/css; charset=utf-8').header('cache-control', 'private, max-age=600')
+          .send(themeVariables(th, fontFaces(base)) + TOOL_CSS[s.tool]);
+      }
+
+      // Every minute at most: the session is in use.
+      if (Date.now() - new Date((s as any).last_seen_at).getTime() > 60_000) await db.query(`UPDATE db_tool_sessions SET last_seen_at=now() WHERE id=$1`, [s.id]);
+
+      let target: { host: string; port: number };
+      try { target = await ensureStarted(s.tool); } catch (e) {
+        req.raw.resume();
+        return reply.code(502).header('content-type', 'text/html; charset=utf-8').header('content-security-policy', SANDBOX).header('cache-control', 'no-store')
+          .send(page(t('Database manager unavailable'), t('It could not be started: {value}', { value: String((e as Error).message).replace(/[<>&]/g, '') })));
+      }
+
+      const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+      const headers: Record<string, string> = {};
+      for (const h of PASS_REQUEST) { const v = req.headers[h]; if (typeof v === 'string') headers[h] = v; }
+      const password = decryptSecret(ctx.cfg.appKey, s.password_enc);
+      const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64');
+      Object.assign(headers, {
+        'accept-encoding': 'identity',
+        'x-navirack-key': await toolKey(db, ctx.cfg.appKey),
+        'x-navirack-db-driver': b64(s.engine === 'postgresql' ? 'pgsql' : 'server'),
+        'x-navirack-db-server': b64(s.env_vars?.DB_HOST || 'mariadb'),
+        'x-navirack-db-username': b64(s.db_user),
+        'x-navirack-db-password': b64(password),
+        'x-navirack-db-db': b64(s.db_name),
+        'x-navirack-base': `${ctx.cfg.publicUrl.replace(/\/$/, '')}${base}`,
+        'x-forwarded-for': req.ip,
+      });
+      const jar = { ...(s.cookies ?? {}) };
+      const cookie = Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
+      if (cookie) headers.cookie = cookie;
+      const declared = Number(req.headers['content-length'] ?? 0);
+      if (declared > MAX_UPLOAD_BYTES) { req.raw.resume(); throw new HttpError(413, t('File too large (64 MB max): import it over SSH.')); }
+
+      const upstream = await new Promise<http.IncomingMessage | null>((ok, ko) => {
+        const out = http.request({ host: target.host, port: target.port, method: req.method, path: '/' + rest + qs, headers, timeout: 600_000 }, ok);
+        out.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN' || e.code === 'ECONNRESET') ? ok(null) : ko(e));
+        out.on('timeout', () => out.destroy(new Error('timeout')));
+        let sent = 0;
+        req.raw.on('data', (c: Buffer) => { sent += c.length; if (sent > MAX_UPLOAD_BYTES) { out.destroy(new Error(t('File too large (64 MB max): import it over SSH.'))); req.raw.destroy(); } });
+        if (req.method === 'GET' || req.method === 'HEAD') { req.raw.resume(); out.end(); } else req.raw.pipe(out);
+      });
+      if (!upstream) {
+        // Just started: the tool's server takes a moment to listen.
+        targets.delete(s.tool);
+        return reply.code(503).header('content-type', 'text/html; charset=utf-8').header('content-security-policy', SANDBOX).header('cache-control', 'no-store')
+          .header('referrer-policy', 'no-referrer').send(page(t('Starting the database manager…'), t('This takes a few seconds the first time. The page reloads on its own.'), true));
+      }
+
+      if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      reply.code(upstream.statusCode ?? 502);
+      for (const h of PASS_RESPONSE) {
+        const v = upstream.headers[h];
+        if (v === undefined) continue;
+        if (h === 'location') {
+          const loc = String(v).replace(/^https?:\/\/[^/]+\//, '/');
+          reply.header('location', loc.startsWith('/') && !loc.startsWith(base) ? base + loc.slice(1) : loc);
+        } else reply.header(h, v as string);
+      }
+      // Both policies apply: the tool's own, and the sandbox that keeps it away from the panel's session.
+      const own = upstream.headers['content-security-policy'];
+      reply.header('content-security-policy', own ? [String(own), SANDBOX] : SANDBOX);
+      reply.header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('x-robots-tag', 'noindex, nofollow');
+      const type = String(upstream.headers['content-type'] ?? '');
+      if (type.startsWith('text/html')) {
+        const chunks: Buffer[] = [];
+        for await (const c of upstream) chunks.push(c as Buffer);
+        let html = Buffer.concat(chunks).toString('utf8');
+        html = injectIntoPage(html, `<link rel="stylesheet" href="${base}navirack-theme.css">`, String(own ?? ''));
+        reply.removeHeader('content-length');
+        return reply.header('cache-control', 'no-store').send(html);
+      }
+      return reply.send(upstream);
+    });
+  });
+}
