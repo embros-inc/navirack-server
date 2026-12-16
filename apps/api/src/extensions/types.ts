@@ -37,6 +37,11 @@ export interface ExtensionNavEntry {
   icon?: string;
   /** Main navigation (everyone) or the Administration section (staff). Default: main. */
   section?: 'main' | 'admin';
+  /**
+   * Menu group the entry goes in: hosting, domains, customers, infrastructure, security, customize or account.
+   * Default: account for the main section, customize for the administration section.
+   */
+  group?: 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'security' | 'customize' | 'account';
   /** Shown only when this returns true for the signed-in actor (default: always). */
   visible?: (actor: Actor, db: Queryable) => boolean | Promise<boolean>;
 }

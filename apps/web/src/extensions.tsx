@@ -12,7 +12,7 @@ import { get } from './api';
 import { webExtensionHost, WEB_EXTENSION_API_VERSION, type SlotName, type WebExtension } from './extension-host';
 import { t } from './i18n';
 
-export interface ExtensionNav { path: string; label: string; icon: string | null; section: 'main' | 'admin' }
+export interface ExtensionNav { path: string; label: string; icon: string | null; section: 'main' | 'admin'; group?: string | null }
 interface ExtensionInfo { name: string; title: string; version: string; features: string[]; nav: ExtensionNav[]; web: { module: string; styles: string[] } | null }
 export interface ExtensionsAnswer { extensions: ExtensionInfo[]; licence?: { state: string; message: string | null; module_present?: boolean } }
 

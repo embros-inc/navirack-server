@@ -6,6 +6,7 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { ServiceTrail, SiteTrail } from '../components/Crumbs';
 
 // ---------- vocabulary ----------
 const CATEGORY: Record<string, string> = {
@@ -339,8 +340,11 @@ export function ServicePage() {
   if (!q.data) return <Loading error={q.error} />;
   const s = q.data;
   const running = s.status === 'running';
+  // Breadcrumb: the environment the service belongs to, or the only one it serves; otherwise Services › name.
+  const trailEnv: number | undefined = s.environment_id ?? (s.connections?.length === 1 ? s.connections[0].environment_id : undefined);
   return (
     <>
+      {trailEnv ? <SiteTrail envId={trailEnv} resource={s.id} status={s.status} /> : <ServiceTrail name={s.name} status={s.status} />}
       <Link to="/services" className="mb-4 inline-flex items-center gap-1 text-sm text-stone-600 hover:text-stone-900"><ArrowLeft className="h-4 w-4" />{t('Services')}</Link>
       <div className="mb-6 flex flex-wrap items-center gap-4">
         <Monogram name={s.name} size="lg" />

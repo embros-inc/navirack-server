@@ -17,7 +17,10 @@ import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
 import { EnvironmentServicesTab } from './Services';
 import { BackupBrowser } from '../components/BackupBrowser';
-import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { SectionTabs, type SectionTab, type SubTab } from '../components/SectionTabs';
+import { SiteTrail } from '../components/Crumbs';
+import { Activity as ActivityIcon, Blocks, Boxes, DatabaseBackup, FolderOpen, Globe, LayoutGrid, Rocket, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { HourGrid } from '../components/HourGrid';
@@ -52,23 +55,34 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['services', t('Services'), 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['monitoring', t('Monitoring'), 'view'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
-  const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
-  // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
-  const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files', import: 'files' };
   const canImport = can('files') && can('database') && ['php', 'static'].includes(e.runtime_pack);
+  // Sections, each with its pages: 10 entries instead of 13, the rarely used ones grouped (URLs unchanged).
+  const sub_ = (key: string, label: string, show = true): SubTab | null => (show ? { key, label, to: `${base}/${key}` } : null);
+  const kids = (...l: (SubTab | null)[]) => l.filter((x): x is SubTab => !!x);
+  const SECTIONS: (SectionTab & { perm: string })[] = [
+    { key: '', label: t('Overview'), to: base, icon: LayoutGrid, perm: 'view' },
+    { key: 'deployments', label: t('Deploys'), to: `${base}/deployments`, icon: Rocket, perm: 'view' },
+    { key: 'domains', label: t('Domains'), to: `${base}/domains`, icon: Globe, perm: 'view' },
+    { key: 'services', label: t('Services'), to: `${base}/services`, icon: Boxes, perm: 'view' },
+    ...(e.wordpress && hasFeature(me, 'wordpress') ? [{ key: 'wordpress', label: 'WordPress', to: `${base}/wordpress`, icon: Blocks, perm: 'view' }] : []),
+    { key: 'settings', label: t('Configuration'), to: `${base}/settings`, icon: SlidersHorizontal, perm: 'view',
+      children: kids(sub_('settings', t('Runtime')), sub_('variables', t('Variables and sleep'), can('settings')), sub_('cron', t('Scheduled tasks'), hasFeature(me, 'cron')), sub_('mail', t('E-mails'), hasFeature(me, 'site_mail'))) },
+    { key: 'files', label: t('Files'), to: `${base}/files`, icon: FolderOpen, perm: 'files',
+      children: kids(sub_('files', t('File manager')), sub_('access', t('SFTP / SSH accounts')), sub_('terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')), sub_('import', t('Import a site'), canImport)) },
+    { key: 'backups', label: t('Backups'), to: `${base}/backups`, icon: DatabaseBackup, perm: 'backups.read' },
+    { key: 'monitoring', label: t('Monitoring'), to: `${base}/monitoring`, icon: ActivityIcon, perm: 'view',
+      children: kids(sub_('monitoring', t('Availability and alerts')), sub_('journal', t('Activity log'))) },
+    { key: 'security', label: t('Security'), to: `${base}/security`, icon: ShieldCheck, perm: 'view' },
+  ];
+  const TABS = SECTIONS.filter((x) => can(x.perm));
+  // Pages grouped under a section (their own URLs still work).
+  const GROUP: Record<string, string> = { variables: 'settings', cron: 'settings', mail: 'settings', access: 'files', terminal: 'files', import: 'files', journal: 'monitoring' };
   const active = GROUP[sub[0]] ?? sub[0];
-  const subNav = (items: [string, string, boolean][]) => (
-    <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
-      {items.filter(([, , show]) => show).map(([k, l]) => <Link key={k} to={`${base}/${k}`} className={`-mb-px border-b-2 pb-2 ${sub[0] === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500 hover:text-stone-800'}`}>{l}</Link>)}
-    </div>
-  );
-  const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${active === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
     <>
-      <div className="mb-1 text-xs text-stone-500"><Link to={`/sites/${e.site_id}`} className="hover:underline">{e.site_name}</Link> /</div>
+      <SiteTrail siteId={e.site_id} envId={e.id} resource="app" status={e.status} />
       <PageHeader
         title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
         subtitle={<span className="flex flex-wrap items-center gap-x-2">{e.pack_name} {e.runtime_branch} · {e.runtime_variant} {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="break-all text-brand-700 hover:underline">{d}</a>)}</span>}
@@ -80,14 +94,11 @@ export function EnvironmentPage() {
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
-      <Tabs>
-        {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
-      </Tabs>
+      <SectionTabs tabs={TABS} active={active} activeSub={sub[0]} />
       <CanCtx.Provider value={can}>
-      {!TABS.some(([k]) => k === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
+      {!TABS.some((x) => x.key === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-      {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', t('Runtime settings'), true], ['variables', t('Variables, databases and sleep'), can('settings')]])}
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'services' && <EnvironmentServicesTab envId={id} canEdit={can('settings')} />}
@@ -95,7 +106,6 @@ export function EnvironmentPage() {
       {sub[0] === 'wordpress' && <WordPressTab envId={id} view={sub[1]} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
-      {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal' || sub[0] === 'import') && can('files') && subNav([['files', t('File manager'), true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')], ['import', t('Import a site'), canImport]])}
       {sub[0] === 'import' && canImport && <ImportTab envId={id} envName={e.name} />}
       {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
       {sub[0] === 'access' && can('files') && <Access envId={id} />}
