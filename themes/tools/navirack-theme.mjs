@@ -1064,7 +1064,9 @@ var fr = {
   "{name} appears twice": "{name} appara\xEEt deux fois",
   "The server agent is too old to edit wp-config.php: update Navirack first": "L'agent du serveur est trop ancien pour modifier wp-config.php : mettez d'abord Navirack \xE0 jour",
   "wp-config.php was not found at the root of the site": "wp-config.php est introuvable \xE0 la racine du site",
-  "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus \xE0 lire wp-config.php apr\xE8s la modification : rien n'a \xE9t\xE9 chang\xE9, l'ancien fichier a \xE9t\xE9 remis. V\xE9rifiez les valeurs PHP."
+  "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus \xE0 lire wp-config.php apr\xE8s la modification : rien n'a \xE9t\xE9 chang\xE9, l'ancien fichier a \xE9t\xE9 remis. V\xE9rifiez les valeurs PHP.",
+  "At least one scan a day is required": "Au moins une analyse par jour est obligatoire",
+  "The hosting team requires at least one scan a day for every site": "L'h\xE9bergeur exige au moins une analyse par jour pour chaque site"
 };
 
 // apps/api/src/lib/i18n.ts

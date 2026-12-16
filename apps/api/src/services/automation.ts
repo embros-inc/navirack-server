@@ -232,17 +232,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
       }
     }
   }
-  // Nightly security scan of every running environment (inventory + vulnerabilities + malware): one server-wide
-  // operation, so that ClamAV loads its signatures once per server instead of once per site.
-  if (now.getUTCHours() === res.scanHourUtc && await due(ctx.db, 'scans', 60 * 60_000, now)) {
-    ran.push('scans');
-    const { rows } = await ctx.db.query(
-      `SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping')
-          AND NOT EXISTS (SELECT 1 FROM scheduler_runs r WHERE r.job = 'scan:' || e.id AND r.last_run > $1::timestamptz - interval '20 hours')`, [now.toISOString()]);
-    const pending = (await ctx.db.query(`SELECT 1 FROM operations WHERE kind='scan-server' AND status IN ('queued','running') LIMIT 1`)).rows.length;
-    if (rows.length && !pending) {
-      await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES (NULL,'scan-server',$1)`, [JSON.stringify({ serverId: null, envIds: rows.map((r: any) => r.id) })]);
-    }
+  // Scheduled antivirus scans (inventory + vulnerabilities + malware): the platform's hours, at least one a day, or
+  // each environment's own; the environments due in the same hour share one server-wide operation, so that ClamAV
+  // loads its signatures once per server instead of once per site.
+  if (await due(ctx.db, 'scans-check', min, now)) {
+    const { scheduleScans } = await import('../lib/scan-schedule.js');
+    if (await scheduleScans(ctx.db, now)) ran.push('scans');
   }
   // Grouped security digest (one mail per client).
   if (await due(ctx.db, 'security-digest', 5 * 60_000, now)) {
