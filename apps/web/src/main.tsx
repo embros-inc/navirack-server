@@ -55,6 +55,7 @@ const AnnouncementsPage = page(() => import('./pages/Announcements'), 'Announcem
 const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
 const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
+const SettingsPage = page(() => import('./pages/Settings'), 'SettingsPage');
 const UpdatesPage = page(() => import('./pages/Updates'), 'UpdatesPage');
 const UpdateDialog = page(() => import('./pages/Updates'), 'UpdateDialog');
 const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
@@ -213,6 +214,7 @@ function App() {
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
               <Route path="/updates" element={<StaffOnly><UpdatesPage /></StaffOnly>} />
               <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
+              <Route path="/settings/:section?" element={<StaffOnly><SettingsPage /></StaffOnly>} />
               <Route path="/security" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />
