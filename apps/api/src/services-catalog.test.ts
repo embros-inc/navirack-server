@@ -203,4 +203,54 @@ describe('services from the panel', () => {
     const bad = { containers: [{ name: 'x', image: 'alpine:3.20', volumes: [{ name: 'root', path: '/' }] }] };
     expect((await owner.call('POST', '/api/services', { source: 'image', template: bad })).status).toBe(422);
   });
+
+  it('adds a service from a site: private to it, connected at once, removed with its variables', async () => {
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', connect_environment_id: envId });
+    expect(r.status).toBe(200);
+    expect(r.body.scope).toBe('environment');
+    expect(r.body.connection.variables.length).toBeGreaterThan(0);
+    await waitRunning(owner, r.body.id);
+    expect(agent.services.get(r.body.slug)!.spec.connections).toEqual([{ envSlug, alias: 'valkey', container: expect.any(String) }]);
+    const res = (await owner.call('GET', `/api/environments/${envId}/resources`)).body;
+    expect(res.attached.find((x: any) => x.id === r.body.id)).toMatchObject({ scope: 'environment', here: { alias: 'valkey' } });
+    // Another site of the same client cannot use it until it is shared.
+    const s2 = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'php', mode: 'files' });
+    const env2 = s2.body.environment.id;
+    expect((await owner.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: env2, redeploy: false })).status).toBe(422);
+    expect((await owner.call('GET', `/api/environments/${env2}/resources`)).body.available.some((x: any) => x.id === r.body.id)).toBe(false);
+    expect((await owner.call('PUT', `/api/services/${r.body.id}/scope`, { scope: 'client' })).status).toBe(200);
+    expect((await owner.call('GET', `/api/environments/${env2}/resources`)).body.available.some((x: any) => x.id === r.body.id)).toBe(true);
+    expect((await owner.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: env2, redeploy: false })).status).toBe(200);
+    // Back to private needs exactly one site.
+    expect((await owner.call('PUT', `/api/services/${r.body.id}/scope`, { scope: 'environment' })).status).toBe(409);
+    expect((await owner.call('PUT', `/api/services/${r.body.id}/scope`, { scope: 'server' })).status).toBe(403);
+  });
+
+  it('removes a private service together with its site variables', async () => {
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'meilisearch', connect_environment_id: envId });
+    const done = await waitRunning(owner, r.body.id);
+    const keys = r.body.connection.variables as string[];
+    let vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    for (const k of keys) expect(vars[k]).toBeDefined();
+    expect((await owner.call('DELETE', `/api/services/${r.body.id}`, { confirm: done.name })).status).toBe(200);
+    vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    for (const k of keys) expect(vars[k]).toBeUndefined();
+  });
+
+  it('lets only the team open a service to the whole server; clients connect to it without seeing its secrets', async () => {
+    expect((await owner.call('POST', '/api/services', { catalog_id: 'clamav', scope: 'server' })).status).toBe(403);
+    const r = await admin.call('POST', '/api/services', { catalog_id: 'mailpit', scope: 'server' });
+    expect(r.status).toBe(200);
+    await waitRunning(admin, r.body.id);
+    const seen = (await other.call('GET', `/api/services/${r.body.id}`)).body;
+    expect(seen.can_manage).toBe(false);
+    expect(seen.secrets).toEqual([]);
+    expect((await other.call('POST', `/api/services/${r.body.id}/actions`, { action: 'stop' })).status).toBe(403);
+    expect((await owner.call('GET', `/api/environments/${envId}/resources`)).body.available.some((x: any) => x.id === r.body.id)).toBe(true);
+    const c = await owner.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: envId, redeploy: false });
+    expect(c.status).toBe(200);
+    // Another client sees the service but not the first client's connection.
+    expect((await other.call('GET', `/api/services/${r.body.id}`)).body.connections).toEqual([]);
+    expect((await admin.call('GET', `/api/services/${r.body.id}`)).body.connections.length).toBe(1);
+  });
 });

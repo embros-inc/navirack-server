@@ -15,6 +15,7 @@ import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
+import { EnvironmentServicesTab } from './Services';
 import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
@@ -50,7 +51,7 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['monitoring', t('Monitoring'), 'view'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
+  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ['services', t('Services'), 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['monitoring', t('Monitoring'), 'view'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
   const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
   // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
   const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files', import: 'files' };
@@ -88,6 +89,7 @@ export function EnvironmentPage() {
       {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', t('Runtime settings'), true], ['variables', t('Variables, databases and sleep'), can('settings')]])}
       {sub[0] === 'settings' && <Settings envId={id} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
+      {sub[0] === 'services' && <EnvironmentServicesTab envId={id} canEdit={can('settings')} />}
       {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
       {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}

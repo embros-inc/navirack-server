@@ -1048,7 +1048,13 @@ var fr = {
   "Starting the container {name}\u2026": "D\xE9marrage du conteneur {name}\u2026",
   "Service running.": "Service en marche.",
   "ERROR: the container {name} does not stay running": "ERREUR : le conteneur {name} ne reste pas en marche",
-  "Invalid prefix": "Pr\xE9fixe invalide"
+  "Invalid prefix": "Pr\xE9fixe invalide",
+  "Only the hosting team can open a service to the whole server": "Seule l'\xE9quipe d'h\xE9bergement peut ouvrir un service \xE0 tout le serveur",
+  "Choose the site the service is private to": "Choisissez le site auquel le service est r\xE9serv\xE9",
+  "This service is private to another site: share it first": "Ce service est r\xE9serv\xE9 \xE0 un autre site : partagez-le d'abord",
+  "This service is private to this site: remove it, or share it first": "Ce service est r\xE9serv\xE9 \xE0 ce site : supprimez-le, ou partagez-le d'abord",
+  "Sites of other clients are connected: disconnect them first": "Des sites d'autres clients y sont reli\xE9s : d\xE9tachez-les d'abord",
+  "A private service is connected to exactly one site: keep only one": "Un service priv\xE9 est reli\xE9 \xE0 un seul site : n'en gardez qu'un"
 };
 
 // apps/api/src/lib/i18n.ts
