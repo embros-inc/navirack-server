@@ -20,7 +20,7 @@ export function TeamPage() {
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['team'] });
   const add = useMutation({
     mutationFn: () => post('/team', f),
-    onSuccess: (r: any) => { toast(t('Invitation sent to {email}', { email: r.email })); setOpen(false); setF({ name: '', email: '', role: 'technician' }); refresh(); },
+    onSuccess: (r: any) => { toast(r.existing_account ? t('{email} already had a customer account: they now reach the administration with it', { email: r.email }) : t('Invitation sent to {email}', { email: r.email })); setOpen(false); setF({ name: '', email: '', role: 'technician' }); refresh(); },
   });
   const update = useMutation({
     mutationFn: ({ id, ...b }: { id: number; role?: string; disabled?: boolean }) => api('PATCH', `/team/${id}`, b),
@@ -41,6 +41,7 @@ export function TeamPage() {
             <td className="td">
               <div className="font-medium">{m.name}{m.me && <span className="ml-2 text-xs font-normal text-stone-500">({t('you')})</span>}</div>
               <div className="text-xs text-stone-500">{m.email}{m.invited_by && <> · {t('added by {name}', { name: m.invited_by })}</>}</div>
+              {m.customer_name && <div className="mt-0.5 text-xs text-stone-500">{t('Also a customer: {name}', { name: m.customer_name })}</div>}
             </td>
             <td className="td">
               {canManage && !m.me
@@ -57,9 +58,9 @@ export function TeamPage() {
             <td className="td text-sm text-stone-500">{m.invitation_pending && !m.last_seen_at ? t('Invitation pending') : fmtDate(m.last_seen_at)}</td>
             <td className="td whitespace-nowrap text-right text-xs">
               {canManage && !m.me && <>
-                {m.invitation_pending && !m.disabled && <button className="mr-3 text-brand-700 hover:underline" onClick={() => resend.mutate(m.id)}>{t('Send the invitation again')}</button>}
-                <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (m.disabled || confirm(t('Disable {name}? Their sessions end now.', { name: m.name }))) update.mutate({ id: m.id, disabled: !m.disabled }); }}>{m.disabled ? t('Enable') : t('Disable')}</button>
-                <button className="text-red-700 hover:underline" onClick={() => { if (confirm(t('Remove {name} from the team? Their past actions stay in the audit log.', { name: m.name }))) remove.mutate(m.id); }}>{t('Remove')}</button>
+                {m.invitation_pending && !m.disabled && !m.customer_name && <button className="mr-3 text-brand-700 hover:underline" onClick={() => resend.mutate(m.id)}>{t('Send the invitation again')}</button>}
+                {!m.customer_name && <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (m.disabled || confirm(t('Disable {name}? Their sessions end now.', { name: m.name }))) update.mutate({ id: m.id, disabled: !m.disabled }); }}>{m.disabled ? t('Enable') : t('Disable')}</button>}
+                <button className="text-red-700 hover:underline" onClick={() => { if (confirm(m.customer_name ? t('Remove {name} from the team? Their customer account stays.', { name: m.name }) : t('Remove {name} from the team? Their past actions stay in the audit log.', { name: m.name }))) remove.mutate(m.id); }}>{t('Remove')}</button>
               </>}
             </td>
           </tr>
@@ -81,7 +82,7 @@ export function TeamPage() {
               </label>
             ))}
           </fieldset>
-          <p className="text-xs text-stone-500">{t('They receive an e-mail to choose their password (link valid 48 h). Nobody else ever sees it.')}</p>
+          <p className="text-xs text-stone-500">{t('They receive an e-mail to choose their password (link valid 48 h). Nobody else ever sees it.')} {t('If the address already belongs to a customer, they keep their account and switch between the two spaces from their menu.')}</p>
           <ErrorBox error={add.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={add.isPending}>{t('Send the invitation')}</button></div>
         </form>

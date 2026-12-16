@@ -59,6 +59,8 @@ export interface Actor {
   token?: { id: number; readOnly: boolean; ai?: AiScope };
   /** Service account of a module (API token only, never a panel session). */
   service?: boolean;
+  /** Set for a customer's user who also belongs to the hosting team: both sides it can switch between. */
+  spaces?: { staff: 'superadmin' | 'technician'; clientId: number };
 }
 
 /** What an AI access (api_tokens.kind='ai') narrows its owner's rights to. Empty lists mean « no limit » only for clientIds of a client user. */

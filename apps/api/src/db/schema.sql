@@ -1228,3 +1228,12 @@ ALTER TABLE clients ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FA
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS private_since TIMESTAMPTZ;
 -- Who added a team member (administrator or technician), for the team page.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+-- v42: one person, two spaces. A customer's user can also belong to the hosting team (staff_role): a single account,
+-- a single password and second factor, and a switch between the administration and the customer area. sessions.space
+-- remembers the side a session is on (NULL: the team side when the user has a staff_role, otherwise the customer side).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_role TEXT;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_staff_role;
+ALTER TABLE users ADD CONSTRAINT users_staff_role CHECK (staff_role IS NULL OR (staff_role IN ('superadmin','technician') AND role = 'client'));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS space TEXT;
+ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_space;
+ALTER TABLE sessions ADD CONSTRAINT sessions_space CHECK (space IS NULL OR space IN ('staff','client'));

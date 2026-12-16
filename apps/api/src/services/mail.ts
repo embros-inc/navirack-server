@@ -34,6 +34,7 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'site.up': (v) => ({ subject: t('Site back online: {domain}', { domain: v.domain }), text: t('Hello,\n\n{site} ({environment}) answers again at https://{domain}/.\n', { site: v.site, environment: v.environment, domain: v.domain }) }),
   'cron.failed': (v) => ({ subject: t('Scheduled task failed: {job}', { job: v.job }), text: t('Hello,\n\nThe task “{job}” of {site} ({environment}) failed (code {exitCode}).\nSee its output in the “Scheduled tasks” tab. You will not be reminded while it keeps failing.\n', { job: v.job, site: v.site, environment: v.environment, exitCode: v.exitCode }), critical: false }),
   'account.invitation': (v) => ({ subject: t('Your access to the site manager'), text: t('Hello {name},\n\nAn account was created for you. Set your password with this link (valid for 48 h):\n{link}\n', { name: v.name, link: v.link }), critical: true }),
+  'account.team_added': (v) => ({ subject: t('You joined the team'), text: t('Hello {name},\n\n{by} added you to the team of the site manager. Sign in with your usual account:\n{link}\n\nYou can switch between the team space and your customer space from the menu.\nIf you did not expect this, contact them.\n', { name: v.name, by: v.by, link: v.link }), critical: true }),
   'account.login_code': (v) => ({ subject: t('Your sign-in code'), text: t('Hello {name},\n\nYour sign-in code: {code}\n\nIt is valid for 10 minutes and works only once. Do not share it with anyone: our team will never ask you for it.\nIf you did not ask for this code, ignore this message: without it, nobody can sign in in your place.\n', { name: v.name, code: v.code }), critical: true }),
   'account.passkey_added': (v) => ({ subject: t('New passkey on your account'), text: t('Hello {name},\n\nA passkey “{passkey}” was added to your account from {ip}.\nIf this was not you, delete it from the “My profile” page and change your password.\n', { name: v.name, passkey: v.passkey, ip: v.ip }), critical: true }),
   'account.new_login': (v) => ({ subject: t('New sign-in to your account'), text: t('Sign-in from {ip} on {at}.\nIf this was not you, change your password right away.', { ip: v.ip, at: v.at }), critical: true }),
@@ -133,7 +134,7 @@ export async function operationRecipients(q: Queryable, clientId: number, actorI
     if (a) to.add(a.email);
   }
   if (!to.size) {
-    const { rows } = await q.query(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled`);
+    const { rows } = await q.query(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`);
     rows.forEach((r) => to.add(r.email));
   }
   return [...to];
