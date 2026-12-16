@@ -4,9 +4,11 @@
  * (WordPress forms…), which the mail gateway (mail-gateway.ts) hands over after the panel's checks.
  *
  * Where it comes from, first match wins:
- *  1. the settings saved in the panel (Server page), kept in navirack_meta with the password encrypted by APP_KEY;
- *  2. SMTP_URL and MAIL_FROM of navirack.env (install.sh --smtp-url / --mail-from);
- *  3. nothing: the panel's mail is only written to the outbox (log), and the gateway defers the sites' mail.
+ *  1. for a site's mail only: the override of the server the site runs on (server page, "Customise for this server");
+ *  2. the global settings (Settings > E-mail), kept in navirack_meta with the password encrypted by APP_KEY;
+ *  3. SMTP_URL and MAIL_FROM of navirack.env (install.sh --smtp-url / --mail-from);
+ *  4. nothing: the panel's mail is only written to the outbox (log), and the gateway defers the sites' mail.
+ * The panel's own mail always uses the global relay (2, 3).
  */
 import { z } from 'zod';
 import type { Queryable } from '../db/index.js';
@@ -20,10 +22,15 @@ export type RelaySecurity = 'starttls' | 'tls' | 'none';
 export interface Relay {
   host: string; port: number; security: RelaySecurity; username: string; password: string; from: string;
 }
+export type RelaySource = 'server' | 'settings' | 'env' | 'none';
 export interface RelayView {
-  source: 'panel' | 'env' | 'none';
-  host: string; port: number; security: RelaySecurity; username: string; has_password: boolean; from: string;
+  source: RelaySource;
+  host: string; port: number; security: RelaySecurity; username: string; has_password: boolean;
+  from: string; from_name: string; from_address: string;
 }
+/** Where a relay is saved: the global settings, or the override of one server. */
+export type RelayScope = 'global' | { serverId: number };
+const keyOf = (scope: RelayScope) => scope === 'global' ? RELAY_KEY : `${RELAY_KEY}:server:${scope.serverId}`;
 
 /** Ready-made settings of common providers, offered by the panel's form. */
 export const RELAY_PRESETS = [
@@ -44,8 +51,18 @@ export const relayInput = z.object({
   username: z.string().trim().max(320).default(''),
   /** Empty or absent: keep the saved password. */
   password: z.string().max(1000).optional(),
-  from: z.string().trim().min(3).max(320),
+  /** Either a whole sender ("Name <address>"), or its two parts. */
+  from: z.string().trim().max(320).optional(),
+  from_name: z.string().trim().max(100).optional(),
+  from_address: z.string().trim().max(320).optional(),
 });
+
+/** "Navirack <no-reply@x.ci>" → { name: 'Navirack', address: 'no-reply@x.ci' }. */
+export function splitFrom(from: string): { name: string; address: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from);
+  return m ? { name: m[1].trim(), address: m[2].trim() } : { name: '', address: from.trim() };
+}
+const joinFrom = (name: string, address: string) => name ? `${name.replace(/["<>\r\n]/g, '')} <${address}>` : address;
 
 /** Parses smtp://user:pass@host:port and smtps://… (the SMTP_URL format). */
 export function parseSmtpUrl(url: string, from = ''): Relay | null {
@@ -67,54 +84,74 @@ export function defaultFrom(publicUrl: string): string {
   return `Navirack <no-reply@${host}>`;
 }
 
-let cache: { at: number; relay: Relay | null; source: RelayView['source'] } | null = null;
+const cache = new Map<string, { at: number; relay: Relay | null; source: RelaySource }>();
 const CACHE_MS = 30_000;
-export const forgetRelayCache = () => { cache = null; };
+export const forgetRelayCache = () => { cache.clear(); };
 
 type RelayCfg = { appKey: Buffer; smtpUrl?: string; mailFrom: string; publicUrl: string };
 
-export async function resolveRelay(q: Queryable, cfg: RelayCfg): Promise<{ relay: Relay | null; source: RelayView['source'] }> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache;
-  let relay: Relay | null = null, source: RelayView['source'] = 'none';
-  const row = (await q.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RELAY_KEY])).rows[0];
-  if (row) {
-    try {
-      const v = JSON.parse(row.value);
-      relay = { host: v.host, port: v.port, security: v.security, username: v.username ?? '', password: v.password ? decryptSecret(cfg.appKey, v.password) : '', from: v.from };
-      source = 'panel';
-    } catch { relay = null; }
-  }
+async function readSaved(q: Queryable, cfg: RelayCfg, scope: RelayScope): Promise<Relay | null> {
+  const row = (await q.query(`SELECT value FROM navirack_meta WHERE key=$1`, [keyOf(scope)])).rows[0];
+  if (!row) return null;
+  try {
+    const v = JSON.parse(row.value);
+    return { host: v.host, port: v.port, security: v.security, username: v.username ?? '', password: v.password ? decryptSecret(cfg.appKey, v.password) : '', from: v.from };
+  } catch { return null; }
+}
+
+/**
+ * The relay in force. Without serverId: the global one (the panel's own mail). With serverId: that server's
+ * override when it has one, else the global one (a site's mail).
+ */
+export async function resolveRelay(q: Queryable, cfg: RelayCfg, serverId?: number | null): Promise<{ relay: Relay | null; source: RelaySource }> {
+  const ck = serverId ? `s${serverId}` : 'g';
+  const hit = cache.get(ck);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit;
+  let relay: Relay | null = null, source: RelaySource = 'none';
+  if (serverId) { relay = await readSaved(q, cfg, { serverId }); if (relay) source = 'server'; }
+  if (!relay) { relay = await readSaved(q, cfg, 'global'); if (relay) source = 'settings'; }
   if (!relay && cfg.smtpUrl) {
     relay = parseSmtpUrl(cfg.smtpUrl, cfg.mailFrom || defaultFrom(cfg.publicUrl));
     if (relay) source = 'env';
   }
   if (relay && !relay.from) relay.from = defaultFrom(cfg.publicUrl);
-  cache = { at: Date.now(), relay, source };
-  return cache;
+  const out = { at: Date.now(), relay, source };
+  cache.set(ck, out);
+  return out;
 }
 
-export function relayView(r: { relay: Relay | null; source: RelayView['source'] }): RelayView {
+/** The override saved for one server, if any (null: the server follows the global settings). */
+export async function serverOverride(q: Queryable, cfg: RelayCfg, serverId: number) {
+  const r = await readSaved(q, cfg, { serverId });
+  return r ? relayView({ relay: r, source: 'server' }) : null;
+}
+
+export function relayView(r: { relay: Relay | null; source: RelaySource }): RelayView {
   const x = r.relay;
-  return { source: r.source, host: x?.host ?? '', port: x?.port ?? 587, security: x?.security ?? 'starttls', username: x?.username ?? '', has_password: !!x?.password, from: x?.from ?? '' };
+  const f = splitFrom(x?.from ?? '');
+  return { source: r.source, host: x?.host ?? '', port: x?.port ?? 587, security: x?.security ?? 'starttls', username: x?.username ?? '', has_password: !!x?.password,
+    from: x?.from ?? '', from_name: f.name, from_address: f.address };
 }
 
-export async function saveRelay(q: Queryable, cfg: RelayCfg, input: unknown): Promise<Relay> {
+export async function saveRelay(q: Queryable, cfg: RelayCfg, input: unknown, scope: RelayScope = 'global'): Promise<Relay> {
   const parsed = relayInput.safeParse(input);
   if (!parsed.success) throw new HttpError(422, t('Invalid relay settings'), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
   const b = parsed.data;
-  if (!/@[^@\s>]+\.[^@\s>]+>?$/.test(b.from)) throw new HttpError(422, t('The sender address must be an e-mail address, e.g. Navirack <no-reply@example.com>'));
-  const current = (await resolveRelay(q, cfg)).relay;
-  const password = b.password ? b.password : current && current.host === b.host ? current.password : '';
+  const from = b.from_address !== undefined ? joinFrom(b.from_name ?? '', b.from_address) : b.from ?? '';
+  if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(splitFrom(from).address)) throw new HttpError(422, t('The sender address must be an e-mail address, e.g. Navirack <no-reply@example.com>'));
+  // A password left empty keeps the one saved here, or the one of the relay it starts from (same server).
+  const current = (await readSaved(q, cfg, scope)) ?? (await resolveRelay(q, cfg)).relay;
+  const password = b.password ? b.password : current && current.host === b.host && current.username === b.username ? current.password : '';
   if (b.username && !password) throw new HttpError(422, t('Give the password (or API key) of the relay'));
-  const relay: Relay = { host: b.host, port: b.port, security: b.security, username: b.username, password, from: b.from };
+  const relay: Relay = { host: b.host, port: b.port, security: b.security, username: b.username, password, from };
   await q.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-    [RELAY_KEY, JSON.stringify({ ...relay, password: password ? encryptSecret(cfg.appKey, password) : '' })]);
+    [keyOf(scope), JSON.stringify({ ...relay, password: password ? encryptSecret(cfg.appKey, password) : '' })]);
   forgetRelayCache();
   return relay;
 }
 
-export async function clearRelay(q: Queryable) {
-  await q.query(`DELETE FROM navirack_meta WHERE key=$1`, [RELAY_KEY]);
+export async function clearRelay(q: Queryable, scope: RelayScope = 'global') {
+  await q.query(`DELETE FROM navirack_meta WHERE key=$1`, [keyOf(scope)]);
   forgetRelayCache();
 }
 
@@ -158,8 +195,8 @@ export class RelayMailer implements Mailer {
 }
 
 /** Sends a test e-mail through the relay in force; the error of the provider is given back as it is. */
-export async function sendTestMail(q: Queryable, cfg: RelayCfg, to: string): Promise<{ ok: true; from: string } | { ok: false; error: string }> {
-  const { relay } = await resolveRelay(q, cfg);
+export async function sendTestMail(q: Queryable, cfg: RelayCfg, to: string, serverId?: number): Promise<{ ok: true; from: string; host: string } | { ok: false; error: string }> {
+  const { relay } = await resolveRelay(q, cfg, serverId);
   if (!relay) return { ok: false, error: t('No relay configured') };
   try {
     const nm = await import('nodemailer');
@@ -170,7 +207,7 @@ export async function sendTestMail(q: Queryable, cfg: RelayCfg, to: string): Pro
         text: t('Hello,\n\nThis e-mail confirms that the server sends mail through {host}. The panel\'s alerts and the sites\' e-mails (WordPress forms…) go through this relay.\n', { host: relay.host }),
       });
     } finally { tr.close(); }
-    return { ok: true, from: relay.from };
+    return { ok: true, from: relay.from, host: relay.host };
   } catch (e) {
     return { ok: false, error: String((e as Error).message).slice(0, 500) };
   }

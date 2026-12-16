@@ -958,4 +958,7 @@ export const fr: Record<string, string> = {
   "Certificate renewal failed": "Renouvellement du certificat en échec",
   "Malicious files found": "Fichiers malveillants trouvés",
   "Test notification": "Notification de test",
+  "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement écrits au journal (Paramètres > E-mail)",
+  "Server not found": "Serveur introuvable",
+  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configuré pour l'instant : demandez à l'administrateur (Paramètres > E-mail)",
 };
