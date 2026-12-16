@@ -1063,4 +1063,6 @@ export const fr: Record<string, string> = {
   "The server agent is too old to edit wp-config.php: update Navirack first": "L'agent du serveur est trop ancien pour modifier wp-config.php : mettez d'abord Navirack à jour",
   "wp-config.php was not found at the root of the site": "wp-config.php est introuvable à la racine du site",
   "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus à lire wp-config.php après la modification : rien n'a été changé, l'ancien fichier a été remis. Vérifiez les valeurs PHP.",
+  "At least one scan a day is required": "Au moins une analyse par jour est obligatoire",
+  "The hosting team requires at least one scan a day for every site": "L'hébergeur exige au moins une analyse par jour pour chaque site",
 };

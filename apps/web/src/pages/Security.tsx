@@ -6,6 +6,7 @@ import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToa
 import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
 import { t } from '../i18n';
+import { HourGrid, localHour } from '../components/HourGrid';
 
 const PRIO: Record<string, string> = {
   P0: 'bg-red-700 text-on-status', P1: 'bg-red-50 text-red-800 ring-1 ring-red-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
@@ -33,6 +34,7 @@ export function SecurityPage() {
         ))}
       </div>
       {isStaff(me) && <ServerScan />}
+      {isStaff(me) && <ScanSchedule superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <Intrusions />}
       {isStaff(me) && <HostAccess />}
@@ -83,9 +85,10 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-stone-600">Dernière analyse : {q.data.lastScan ? fmtDate(q.data.lastScan) : 'jamais'}. Une analyse complète a lieu chaque nuit.</p>
+        <p className="text-sm text-stone-600">{t('Last scan: {date}.', { date: q.data.lastScan ? fmtDate(q.data.lastScan) : t('never') })}</p>
         <button className="btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>Analyser maintenant</button>
       </div>
+      <EnvScanSchedule envId={envId} canEdit={can('settings')} />
       <SensitiveFiles envId={envId} canEdit={can('settings')} />
       <section>
         <h3 className="mb-2 text-sm font-semibold">Alertes ouvertes</h3>
@@ -245,7 +248,7 @@ function ServerScan() {
     <section className="card mb-6 flex flex-wrap items-start justify-between gap-3 p-4 text-sm">
       <div className="min-w-0 max-w-prose">
         <h3 className="mb-1 font-semibold">{t('Antivirus on the whole server')}</h3>
-        <p className="text-stone-600">{t('Every site in one pass: the antivirus loads its signatures once instead of once per site. To scan a single site, open its Security tab. The nightly scan already covers every site this way.')}</p>
+        <p className="text-stone-600">{t('Every site in one pass: the antivirus loads its signatures once instead of once per site. To scan a single site, open its Security tab. The scheduled scan below already covers every site this way.')}</p>
         {last && (
           <p className="mt-2 flex flex-wrap items-center gap-2 text-stone-600">
             {t('Last run: {date}', { date: fmtDate(last.finished_at ?? last.created_at) })} <Status task value={last.status} />
@@ -254,6 +257,85 @@ function ServerScan() {
         {last?.status === 'failed' && last.error && <p className="mt-1 text-red-700">{last.error}</p>}
       </div>
       <button className="btn-primary" disabled={start.isPending || busy} onClick={() => start.mutate()}>{busy ? t('Scan in progress…') : t('Scan the whole server')}</button>
+    </section>
+  );
+}
+
+const hoursText = (hours: number[]) => hours.map(localHour).join(', ');
+
+/** Platform hours of the scheduled antivirus scan (at least one a day) and whether clients may switch it off. */
+function ScanSchedule({ superadmin }: { superadmin: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['security', 'scan-schedule'], queryFn: () => get('/security/scan-schedule') });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/security/scan-schedule', { hours: f.hours, clientsMayDisable: f.clientsMayDisable }),
+    onSuccess: (r: any) => {
+      toast(r.reenabled ? t('Scan schedule saved: {n} site(s) scanned again', { n: r.reenabled }) : t('Scan schedule saved'));
+      setF(null); queryClient.invalidateQueries({ queryKey: ['security', 'scan-schedule'] });
+    },
+  });
+  if (!q.data) return null;
+  const v = f ?? q.data;
+  const edit = (patch: any) => setF({ ...v, ...patch });
+  return (
+    <section className="card mb-6 space-y-3 p-4 text-sm" aria-labelledby="scan-schedule-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 id="scan-schedule-title" className="font-semibold">{t('Scheduled antivirus scan')}</h3>
+        <span className="text-xs text-stone-500">{t('{n} scan(s) a day', { n: v.hours.length })} · {hoursText(v.hours)}</span>
+      </div>
+      <p className="max-w-prose text-stone-600">{t('Every site is scanned at these hours, at least once a day, on every server where the antivirus is on. A site can choose its own hours in its Security tab.')}</p>
+      <HourGrid hours={v.hours} disabled={!superadmin} onChange={(hours) => edit({ hours })} />
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" disabled={!superadmin} checked={v.clientsMayDisable} onChange={(e) => edit({ clientsMayDisable: e.target.checked })} />
+        <span>{t('Clients may switch the scheduled scan of their sites off')}
+          <span className="block text-xs text-stone-500">{t('Unticked, the sites where it is off are scanned again at the hours above.')}</span></span>
+      </label>
+      {(q.data.environments.custom > 0 || q.data.environments.off > 0) && (
+        <p className="text-xs text-stone-500">{t('{custom} site(s) with their own hours, {off} with the scheduled scan off.', q.data.environments)}</p>
+      )}
+      <ErrorBox error={save.error} />
+      {superadmin ? (f && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button><button className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
+        : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
+    </section>
+  );
+}
+
+/** Scheduled scan of one site: the platform's hours, its own, or off. */
+function EnvScanSchedule({ envId, canEdit }: { envId: number; canEdit: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['env', envId, 'scan-schedule'], queryFn: () => get(`/environments/${envId}/scan-schedule`) });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', `/environments/${envId}/scan-schedule`, f.mode === 'custom' ? { mode: 'custom', hours: f.hours } : { mode: f.mode }),
+    onSuccess: (r: any) => { toast(t('Scan schedule saved')); setF(null); queryClient.setQueryData(['env', envId, 'scan-schedule'], r); },
+  });
+  if (!q.data) return null;
+  const v = f ?? q.data;
+  const edit = (patch: any) => setF({ ...v, ...patch });
+  const modes: [string, string, string][] = [
+    ['default', t('Platform schedule'), hoursText(v.platform_hours)],
+    ['custom', t('My own hours'), t('At least once a day')],
+    ...(v.may_disable ? [['off', t('No scheduled scan'), t('Scans by hand only')] as [string, string, string]] : []),
+  ];
+  return (
+    <section className="card space-y-3 p-4 text-sm" aria-labelledby="env-scan-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 id="env-scan-title" className="font-semibold">{t('Scheduled antivirus scan')}</h3>
+        <span className="text-xs text-stone-500">{q.data.effective_hours ? `${t('{n} scan(s) a day', { n: q.data.effective_hours.length })} · ${hoursText(q.data.effective_hours)}` : t('Off')}</span>
+      </div>
+      <div role="radiogroup" aria-labelledby="env-scan-title" className="grid gap-2 sm:grid-cols-3">
+        {modes.map(([mode, label, hint]) => (
+          <label key={mode} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 ${v.mode === mode ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
+            <input type="radio" name={`scan-mode-${envId}`} className="mt-1" disabled={!canEdit} checked={v.mode === mode} onChange={() => edit({ mode })} />
+            <span><span className="block font-medium">{label}</span><span className="block text-xs text-stone-500">{hint}</span></span>
+          </label>
+        ))}
+      </div>
+      {v.mode === 'custom' && <HourGrid hours={v.hours} disabled={!canEdit} onChange={(hours) => edit({ hours })} />}
+      {v.mode === 'off' && <p className="text-xs text-amber-800">{t('This site is no longer scanned automatically: a hidden malware could stay unnoticed. You can still scan it by hand.')}</p>}
+      <ErrorBox error={save.error} />
+      {f && canEdit && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button><button className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>}
     </section>
   );
 }

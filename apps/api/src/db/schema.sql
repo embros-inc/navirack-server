@@ -1215,3 +1215,9 @@ ALTER TABLE service_instances ALTER COLUMN client_id DROP NOT NULL;
 ALTER TABLE service_instances DROP CONSTRAINT IF EXISTS service_instances_scope;
 ALTER TABLE service_instances ADD CONSTRAINT service_instances_scope CHECK (scope IN ('environment','client','server'));
 CREATE INDEX IF NOT EXISTS service_instances_env ON service_instances (environment_id);
+-- v40: scheduled antivirus scan per environment. default: the platform's hours (Security page, at least one a
+-- day); custom: the environment's own hours (at least one a day); off: no scheduled scan (scans by hand still work).
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_mode TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_hours INTEGER[];
+ALTER TABLE environments DROP CONSTRAINT IF EXISTS environments_scan_mode;
+ALTER TABLE environments ADD CONSTRAINT environments_scan_mode CHECK (scan_mode IN ('default','custom','off'));
