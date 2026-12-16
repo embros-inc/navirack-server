@@ -12,7 +12,8 @@ export function useNotifications() {
   return useQuery({ queryKey: ['notifications'], queryFn: () => get('/notifications'), refetchInterval: 30_000 });
 }
 
-export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' }) {
+/** `on`: drawn on the indigo shell (menu, phone bar) or on the light top bar; on the latter the panel opens leftwards. */
+export function NotificationBell({ tone = 'dark', on = 'shell' }: { tone?: 'dark' | 'light'; on?: 'shell' | 'surface' }) {
   const q = useNotifications();
   const [open, setOpen] = useState(false);
   const read = useMutation({ mutationFn: () => post('/notifications/read', {}), onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }) });
@@ -27,7 +28,7 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
       const r = btnRef.current?.getBoundingClientRect();
       if (!r) return;
       const width = Math.min(320, window.innerWidth - 32);
-      const left = tone === 'dark' ? r.left : r.right - width;
+      const left = tone === 'dark' && on === 'shell' ? r.left : r.right - width;
       setPos({ top: r.bottom + 8, left: Math.max(16, Math.min(left, window.innerWidth - width - 16)) });
     };
     place();
@@ -36,13 +37,12 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('keydown', esc);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); window.removeEventListener('keydown', esc); };
-  }, [open, tone]);
-  // The bell always sits on the indigo shell (sidebar or mobile top bar); `tone` only chooses where the panel opens.
-  const btn = 'text-shell-muted hover:bg-white/10 hover:text-shell-ink';
+  }, [open, tone, on]);
+  const btn = on === 'shell' ? 'text-shell-muted hover:bg-white/10 hover:text-shell-ink' : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500';
   return (
     <div className="relative">
       <button ref={btnRef} className={`relative rounded-md p-1.5 ${btn}`} aria-label={`Notifications${unread ? ` (${unread} non lues)` : ''}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <Bell className="h-5 w-5" />
+        <Bell className={on === 'shell' ? 'h-5 w-5' : 'h-[18px] w-[18px]'} />
         {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-brand-ink">{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && pos && createPortal(
