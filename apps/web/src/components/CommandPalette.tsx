@@ -31,7 +31,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = [
       [t('Dashboard'), '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], [t('Security'), '/security'], ['Mon profil', '/profile'],
-      ...(isStaff(me) ? [[t('Servers'), '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], [t('Customers'), '/clients'], ['Forfaits', '/plans'], [t('Version catalogue'), '/catalog'], [t('Compliance'), '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
+      ...(isStaff(me) ? [[t('Servers'), '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], [t('Customers'), '/clients'], ['Forfaits', '/plans'], [t('Team'), '/team'], [t('Version catalogue'), '/catalog'], [t('Compliance'), '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
     ].map(([label, to]) => ({ id: `p${to}`, label, to, kind: 'page' as const, keywords: '' }));
     const out: Item[] = [...pages];
     for (const s of sites.data ?? []) {

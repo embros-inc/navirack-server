@@ -271,7 +271,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
     const client = await check(q);
     const staff = isStaff(a);
     const sites = (await db.query(
-      staff ? `SELECT s.id, s.name, s.client_id, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id ORDER BY c.name, s.name LIMIT 500`
+      staff ? `SELECT s.id, s.name, s.client_id, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE NOT c.private ORDER BY c.name, s.name LIMIT 500`
         : `SELECT s.id, s.name, s.client_id FROM sites s WHERE s.client_id=$1 AND ($2 OR EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id=s.id AND sp.user_id=$3)) ORDER BY s.name`,
       staff ? [] : [a.clientId ?? 0, a.clientRole === 'owner', a.id])).rows;
     let redirectHost = q.redirect_uri!;

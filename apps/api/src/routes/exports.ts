@@ -7,7 +7,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { isStaff } from '../app-context.js';
+import { isStaff, notPrivateSql } from '../app-context.js';
 import { audit, forbidden, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 
@@ -16,7 +16,8 @@ const MAX_ROWS = 50_000;
 
 // Each kind: columns and the SQL; $1 = client scope (null for the team), $2/$3 = period, $4 = environment.
 const ENV_JOIN = `JOIN environments e ON e.id = t.environment_id JOIN sites s ON s.id = e.site_id`;
-const SCOPE = (col: string) => `($1::int IS NULL OR ${col} = $1) AND t.$TIME >= $2 AND t.$TIME < $3 AND ($4::int IS NULL OR t.environment_id = $4)`;
+// The team's exports leave out private customers (notPrivateSql).
+const SCOPE = (col: string) => `(($1::int IS NULL AND ${notPrivateSql(col)}) OR ${col} = $1) AND t.$TIME >= $2 AND t.$TIME < $3 AND ($4::int IS NULL OR t.environment_id = $4)`;
 export const EXPORTS: Record<string, { label: string; staffOnly?: boolean; time: string; sql: string }> = {
   audit: { label: 'Journal d\'audit', time: 'at', sql: `SELECT t.id, t.at, u.email AS actor, iu.email AS impersonator, c.name AS client, t.environment_id, t.action, t.details::text AS details, t.ip
       FROM audit_events t LEFT JOIN users u ON u.id=t.actor_id LEFT JOIN users iu ON iu.id=t.impersonator_id LEFT JOIN clients c ON c.id=t.client_id

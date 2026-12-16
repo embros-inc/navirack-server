@@ -56,7 +56,7 @@ export function registerObservability(app: FastifyInstance, ctx: Ctx) {
     return (await db.query(
       `SELECT e.id, e.name AS environment, s.name AS site, c.name AS client, e.domains
          FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-        WHERE e.uptime_state='down' AND ($1::boolean OR (s.client_id=$2 AND ($3::boolean OR EXISTS (SELECT 1 FROM site_permissions p WHERE p.site_id=s.id AND p.user_id=$4))))
+        WHERE e.uptime_state='down' AND (($1::boolean AND NOT c.private) OR (s.client_id=$2 AND ($3::boolean OR EXISTS (SELECT 1 FROM site_permissions p WHERE p.site_id=s.id AND p.user_id=$4))))
         ORDER BY s.name`, [isStaff(a), a.clientId, a.clientRole === 'owner', a.id])).rows;
   });
 }

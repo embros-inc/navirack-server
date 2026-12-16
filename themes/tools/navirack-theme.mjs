@@ -1066,7 +1066,16 @@ var fr = {
   "wp-config.php was not found at the root of the site": "wp-config.php est introuvable \xE0 la racine du site",
   "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus \xE0 lire wp-config.php apr\xE8s la modification : rien n'a \xE9t\xE9 chang\xE9, l'ancien fichier a \xE9t\xE9 remis. V\xE9rifiez les valeurs PHP.",
   "At least one scan a day is required": "Au moins une analyse par jour est obligatoire",
-  "The hosting team requires at least one scan a day for every site": "L'h\xE9bergeur exige au moins une analyse par jour pour chaque site"
+  "The hosting team requires at least one scan a day for every site": "L'h\xE9bergeur exige au moins une analyse par jour pour chaque site",
+  "This customer is private: the hosting team cannot sign in as its users": "Ce client est priv\xE9 : l'\xE9quipe d'h\xE9bergement ne peut pas se connecter \xE0 la place de ses utilisateurs",
+  "This customer is private: only its owners manage its users": "Ce client est priv\xE9 : seuls ses propri\xE9taires g\xE8rent ses utilisateurs",
+  "The receiving customer is private: it must move the site itself": "Le client destinataire est priv\xE9 : c'est \xE0 lui de d\xE9placer le site",
+  "Only an owner can change this": "Seul un propri\xE9taire peut modifier ce r\xE9glage",
+  "Only an owner of the account can turn off private mode": "Seul un propri\xE9taire du compte peut d\xE9sactiver le mode priv\xE9",
+  "Team member": "Membre de l'\xE9quipe",
+  "Limit of {max} team members reached": "Limite de {max} membres de l'\xE9quipe atteinte",
+  "The panel needs at least one active administrator": "Le panneau doit garder au moins un administrateur actif",
+  "Enable this member first": "R\xE9activez d'abord ce membre"
 };
 
 // apps/api/src/lib/i18n.ts

@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
-import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
+import { assertNotPrivateForStaff, assertSitePermission, effectivePermissions, envFor, hiddenFromStaff, isStaff, notPrivateSql, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
@@ -114,6 +114,7 @@ export const siteBody = z.object({
 export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>, extra: { env_vars?: Record<string, string> } = {}) {
   const { db } = ctx;
   if (!isStaff(a) && !(a.clientId === b.client_id && a.clientRole === 'owner')) throw forbidden();
+  await assertNotPrivateForStaff(db, a, b.client_id);
   const pack = ctx.packs.get(b.runtime_pack);
   if (!pack) throw new HttpError(422, 'Technologie inconnue');
   if (b.app && (pack.id !== 'php' || b.mode !== 'files')) throw new HttpError(422, t('WordPress installs on a PHP site in files mode'));
@@ -273,6 +274,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND role='client'`, [parse(id, (req.params as any).userId)])).rows[0];
     if (!target) throw notFound('Utilisateur');
+    // A private customer's account is never opened by the hosting team.
+    if (await hiddenFromStaff(db, a, target.client_id)) throw new HttpError(403, t('This customer is private: the hosting team cannot sign in as its users'));
     await audit(db, { ...auditFor(a), clientId: target.client_id, action: 'auth.impersonate', details: { userId: target.id, email: target.email } });
     setCookie(reply, await createSession(db, target.id, req.ip, 1, a.id), 1);
     return { ok: true };
@@ -296,13 +299,22 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     reply.raw.write(': connected\n\n');
     const allowedEnvs = new Set<number>();
     let loadedAt = 0;
+    // Staff do not receive the events of private customers (refreshed every 10 s).
+    const privateClients = new Set<number>();
+    let privateAt = 0;
+    const refreshPrivate = async () => {
+      if (Date.now() - privateAt < 10_000) return;
+      const { rows } = await db.query(`SELECT id FROM clients WHERE private`);
+      privateClients.clear(); rows.forEach((r) => privateClients.add(r.id)); privateAt = Date.now();
+    };
     const refreshScope = async () => {
       if (isStaff(a) || a.clientRole === 'owner' || Date.now() - loadedAt < 10_000) return;
       const { rows } = await db.query(`SELECT e.id FROM environments e JOIN site_permissions sp ON sp.site_id=e.site_id WHERE sp.user_id=$1`, [a.id]);
       allowedEnvs.clear(); rows.forEach((r) => allowedEnvs.add(r.id)); loadedAt = Date.now();
     };
     const onEvent = async (e: any) => {
-      if (!isStaff(a)) {
+      if (isStaff(a)) { if (e.clientId) { await refreshPrivate(); if (privateClients.has(e.clientId)) return; } }
+      else {
         if (e.clientId !== a.clientId) return;
         if (a.clientRole !== 'owner') { await refreshScope(); if (e.environmentId && !allowedEnvs.has(e.environmentId)) return; }
       }
@@ -316,7 +328,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ dashboard
   app.get('/api/dashboard', async (req) => {
     const a = me(req);
-    const scope = isStaff(a) ? '' : 'WHERE s.client_id = $1';
+    const scope = isStaff(a) ? `WHERE ${notPrivateSql('s.client_id')}` : 'WHERE s.client_id = $1';
     const params = isStaff(a) ? [] : [a.clientId];
     const envs = (await db.query(`SELECT e.status, count(*)::int AS n FROM environments e JOIN sites s ON s.id=e.site_id ${scope} GROUP BY e.status`, params)).rows;
     const deps = (await db.query(
@@ -374,14 +386,17 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/clients', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(), owner: z.object({ name: z.string().min(2), email: z.string().email() }) }), req.body);
+    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(), owner: z.object({ name: z.string().min(2), email: z.string().email() }),
+      private: z.boolean().default(false) }), req.body);
     return db.tx(async (q) => {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
-      const client = (await q.query(`INSERT INTO clients (name, slug, plan_id) VALUES ($1,$2,$3) RETURNING *`, [b.name, slug, b.plan_id])).rows[0];
+      const client = (await q.query(`INSERT INTO clients (name, slug, plan_id, private, private_since) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [b.name, slug, b.plan_id, b.private, b.private ? new Date() : null])).rows[0];
       const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl);
-      await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name } });
-      return { client, owner: { id: user.id, email: user.email }, initialPassword: user.initialPassword };
+      await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name, private: b.private } });
+      // A private customer chooses its own password from the invitation e-mail: the team never holds it.
+      return { client, owner: { id: user.id, email: user.email }, initialPassword: b.private ? undefined : user.initialPassword };
     });
   });
 
@@ -389,7 +404,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const cid = parse(id, (req.params as any).id);
     if (!isStaff(a) && a.clientId !== cid) throw notFound();
-    const client = (await db.query(`SELECT c.*, p.name AS plan_name, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [cid])).rows[0];
+    const client = (await db.query(`SELECT c.*, p.name AS plan_name, p.max_sites, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites_count FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [cid])).rows[0];
     if (!client) throw notFound(t('Customer'));
     const users = (await db.query(`SELECT id, name, email, client_role, disabled, created_at FROM users WHERE client_id=$1 ORDER BY id`, [cid])).rows;
     return { ...client, users };
@@ -407,6 +422,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const cid = parse(id, (req.params as any).id);
     if (!isStaff(a) && !(a.clientId === cid && a.clientRole === 'owner')) throw forbidden();
+    // Adding an owner would hand the team the keys of a private customer.
+    if (await hiddenFromStaff(db, a, cid)) throw new HttpError(403, t('This customer is private: only its owners manage its users'));
     const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']) }), req.body);
     const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role }, ctx.cfg.publicUrl);
     await audit(db, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role } });
@@ -419,6 +436,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const site = (await db.query(`SELECT * FROM sites WHERE id=$1`, [siteId])).rows[0];
     if (!site) throw notFound('Site');
     if (!isStaff(a) && !(a.clientId === site.client_id && a.clientRole === 'owner')) throw forbidden();
+    await assertNotPrivateForStaff(db, a, site.client_id);
     const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2 AND client_role='collaborator'`, [userId, site.client_id])).rows[0];
     if (!target) throw notFound('Collaborateur');
     const b = parse(z.object({ permissions: z.array(z.enum(PERMISSIONS)) }), req.body);
@@ -451,7 +469,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
         COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.name,'slug',e.slug,'status',e.status,'runtime_branch',e.runtime_branch,'domains',e.domains) ORDER BY e.id)
                   FROM environments e WHERE e.site_id=s.id), '[]') AS environments
       FROM sites s JOIN clients c ON c.id=s.client_id`;
-    if (isStaff(a)) return (await db.query(`${base} ORDER BY s.id DESC`)).rows;
+    if (isStaff(a)) return (await db.query(`${base} WHERE NOT c.private ORDER BY s.id DESC`)).rows;
     if (a.clientRole === 'owner') return (await db.query(`${base} WHERE s.client_id=$1 ORDER BY s.id DESC`, [a.clientId])).rows;
     return (await db.query(`${base} JOIN site_permissions sp ON sp.site_id=s.id AND sp.user_id=$1 ORDER BY s.id DESC`, [a.id])).rows;
   });
@@ -757,7 +775,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     requireStaff(me(req));
     return (await db.query(`SELECT ev.*, u.email AS actor_email, imp.email AS impersonator_email, c.name AS client_name
                                FROM audit_events ev LEFT JOIN users u ON u.id=ev.actor_id LEFT JOIN users imp ON imp.id=ev.impersonator_id
-                               LEFT JOIN clients c ON c.id=ev.client_id ORDER BY ev.id DESC LIMIT 500`)).rows;
+                               LEFT JOIN clients c ON c.id=ev.client_id
+                              -- A private customer only shows its account events (creation, status, privacy) to the team.
+                              WHERE c.id IS NULL OR NOT c.private OR (ev.environment_id IS NULL AND ev.action LIKE 'client.%')
+                              ORDER BY ev.id DESC LIMIT 500`)).rows;
   });
 }
 

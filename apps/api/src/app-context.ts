@@ -77,6 +77,28 @@ export const isStaff = (a: Actor) => a.role === 'superadmin' || a.role === 'tech
 export function requireStaff(a: Actor) { if (!isStaff(a)) throw forbidden(); }
 export function requireSuperadmin(a: Actor) { if (a.role !== 'superadmin') throw forbidden(); }
 
+/**
+ * Private customers: the hosting team sees the account itself (name, plan, status, usage) but none of its resources.
+ * SQL condition, true when the customer in `col` is NOT private; staff list queries add it so private resources never
+ * show up. Resources without a customer (server-wide services) stay visible.
+ */
+export const notPrivateSql = (col: string) => `NOT EXISTS (SELECT 1 FROM clients pc_ WHERE pc_.id=${col} AND pc_.private)`;
+
+export async function isPrivateClient(q: Queryable, clientId: number | null | undefined): Promise<boolean> {
+  if (!clientId) return false;
+  return !!(await q.query(`SELECT private FROM clients WHERE id=$1`, [clientId])).rows[0]?.private;
+}
+
+/** Whether the actor is staff looking at a private customer's resources (they must then get a 404, as for a stranger). */
+export async function hiddenFromStaff(q: Queryable, a: Actor, clientId: number | null | undefined): Promise<boolean> {
+  return isStaff(a) && a.clientId !== clientId && await isPrivateClient(q, clientId);
+}
+
+/** Throws 404 when staff reach for a private customer's resources. */
+export async function assertNotPrivateForStaff(q: Queryable, a: Actor, clientId: number | null | undefined) {
+  if (await hiddenFromStaff(q, a, clientId)) throw notFound();
+}
+
 /** Loads an environment the actor may act on with the given permission, or throws 404/403. */
 export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permission) {
   const { rows } = await q.query(
@@ -100,7 +122,7 @@ export async function assertSitePermission(q: Queryable, a: Actor, siteId: numbe
     if ((ai.clientIds.length && !ai.clientIds.includes(clientId)) || (ai.siteIds.length && !ai.siteIds.includes(siteId))) throw notFound();
     if (!ai.permissions.includes(perm) && !(perm === 'view' && ai.permissions.length)) throw forbidden(t('This AI access does not have the permission “{perm}”', { perm }));
   }
-  if (isStaff(a)) return;
+  if (isStaff(a)) { await assertNotPrivateForStaff(q, a, clientId); return; }
   // A client never learns that another client's resource exists.
   if (a.clientId !== clientId) throw notFound();
   if (a.clientRole === 'owner') return;
@@ -117,7 +139,8 @@ export async function effectivePermissions(q: Queryable, a: Actor, siteId: numbe
     const own = await effectivePermissions(q, { ...a, token: { ...a.token!, ai: undefined } }, siteId, clientId);
     return own.filter((p) => ai.permissions.includes(p) || (p === 'view' && ai.permissions.length > 0));
   }
-  if (isStaff(a) || (a.clientId === clientId && a.clientRole === 'owner')) return [...PERMISSIONS];
+  if (isStaff(a)) return (await hiddenFromStaff(q, a, clientId)) ? [] : [...PERMISSIONS];
+  if (a.clientId === clientId && a.clientRole === 'owner') return [...PERMISSIONS];
   if (a.clientId !== clientId) return [];
   const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
   const perms = new Set<Permission>(rows[0]?.permissions ?? []);
