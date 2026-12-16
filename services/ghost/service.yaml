@@ -1,0 +1,46 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: ghost
+name: Ghost
+category: cms
+description: Blog et newsletters payantes, rapide et élégant.
+website: https://ghost.org
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: DB_ROOT_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mysql:8.4.13
+  env:
+    MYSQL_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+    MYSQL_DATABASE: ghost
+    MYSQL_USER: ghost
+    MYSQL_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 512
+  cpu: 0.5
+- name: app
+  image: ghost:6.84.0
+  env:
+    url: '{{url}}'
+    NODE_ENV: production
+    database__client: mysql
+    database__connection__host: db
+    database__connection__user: ghost
+    database__connection__password: '{{DB_PASSWORD}}'
+    database__connection__database: ghost
+  volumes:
+  - name: content
+    path: /var/lib/ghost/content
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 2368
+  domain: required
+notes: Créez le compte propriétaire sur {{url}}/ghost.

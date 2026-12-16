@@ -1,0 +1,21 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: uptime-kuma
+name: Uptime Kuma
+category: monitoring
+description: Surveille la disponibilité de vos sites et services, avec pages de statut et alertes.
+website: https://uptime.kuma.pet
+license: MIT
+containers:
+- name: app
+  image: louislam/uptime-kuma:2.5.13
+  volumes:
+  - name: data
+    path: /app/data
+  memory_mb: 256
+  cpu: 0.5
+web:
+  container: app
+  port: 3001
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.
