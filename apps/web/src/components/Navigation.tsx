@@ -8,11 +8,11 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
-  BadgeCheck, Blocks, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, Layers, LayoutDashboard, LogOut,
+  ArrowLeftRight, BadgeCheck, Blocks, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, Layers, LayoutDashboard, LogOut,
   Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
-import { post, queryClient } from '../api';
+import { api, post, queryClient } from '../api';
 import { hasFeature, isStaff, type Me } from '../me';
 import { NAV_ICONS, type ExtensionNav } from '../extensions';
 import { storedMode, useAppearance, useSetAppearance, type Mode } from '../theme';
@@ -201,6 +201,11 @@ export function AccountMenu({ me, footer }: { me: Me; footer?: ReactNode }) {
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); };
   }, [open]);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
+  // Same account on both sides: the session changes space and the app starts again from its home page.
+  const switchSpace = useMutation({
+    mutationFn: () => api('PUT', '/me/space', { space: isStaff(me) ? 'client' : 'staff' }),
+    onSuccess: () => { queryClient.clear(); window.location.assign('/'); },
+  });
   const initials = (me.name || me.email).split(/[\s@.]+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const sub = isStaff(me) ? roleLabel(me) : me.client?.name ?? roleLabel(me);
   const item = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-stone-700 transition-colors duration-150 hover:bg-stone-100 focus-visible:bg-stone-100 focus-visible:outline-none';
@@ -215,6 +220,12 @@ export function AccountMenu({ me, footer }: { me: Me; footer?: ReactNode }) {
             <div className="mt-1 text-xs text-stone-500">{roleLabel(me)}{!isStaff(me) && me.client ? ` · ${me.client.name}` : ''}</div>
           </div>
           <div className="my-1 h-px bg-stone-100" />
+          {me.spaces && (
+            <button role="menuitem" className={item} disabled={switchSpace.isPending} onClick={() => switchSpace.mutate()}>
+              <ArrowLeftRight aria-hidden className="h-4 w-4 text-stone-500" />
+              {isStaff(me) ? t('Go to my customer area') : t('Go to the administration')}
+            </button>
+          )}
           <NavLink role="menuitem" to="/profile" className={item}><UserCog aria-hidden className="h-4 w-4 text-stone-500" />{t('My profile and security')}</NavLink>
           <ModeChoice />
           <div className="my-1 h-px bg-stone-100" />

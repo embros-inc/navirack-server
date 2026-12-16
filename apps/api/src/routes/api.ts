@@ -274,6 +274,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND role='client'`, [parse(id, (req.params as any).userId)])).rows[0];
     if (!target) throw notFound('Utilisateur');
+    // Never « as » a member of the team, even on their customer side.
+    if (target.staff_role) throw new HttpError(403, t('This user is a member of the team: nobody can sign in as them'));
     // A private customer's account is never opened by the hosting team.
     if (await hiddenFromStaff(db, a, target.client_id)) throw new HttpError(403, t('This customer is private: the hosting team cannot sign in as its users'));
     await audit(db, { ...auditFor(a), clientId: target.client_id, action: 'auth.impersonate', details: { userId: target.id, email: target.email } });
@@ -287,8 +289,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     await destroySession(db, sessionCookie(req.cookies)!);
     await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
     setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
-    const back = (await db.query(`SELECT role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
-    return { ok: true, redirect: back?.role === 'client' ? '/reseller' : '/clients' };
+    const back = (await db.query(`SELECT role, staff_role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
+    return { ok: true, redirect: back?.role === 'client' && !back.staff_role ? '/reseller' : '/clients' };
   });
 
   // ------------------------------------------------------------------ live events (SSE)

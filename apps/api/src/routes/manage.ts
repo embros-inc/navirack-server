@@ -28,6 +28,9 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const u = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2`, [userId, clientId])).rows[0];
     if (!u) throw notFound('Utilisateur');
     if (u.id === a.id) throw new HttpError(422, t('Use “My profile” for your own account'));
+    // A member of the hosting team is managed from the Team page only: neither the customer nor another team member
+    // can reset their password or delete their account from here.
+    if (u.staff_role) throw new HttpError(403, t('This user is a member of the team: manage them from the Team page'));
     return u;
   }
 

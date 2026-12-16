@@ -1798,4 +1798,10 @@ export const fr: Record<string, string> = {
   "For now, only the sites of the main server reach the mail gateway: the sites of this server cannot send e-mail yet, whatever is set here.": "Pour l'instant, seuls les sites du serveur principal joignent la passerelle d'envoi : les sites de ce serveur ne peuvent pas encore envoyer d'e-mails, quel que soit ce réglage.",
   "Settings": "Paramètres",
   "Defaults for the whole platform. A server can override some of them from its own page.": "Réglages par défaut de toute la plateforme. Un serveur peut en personnaliser certains depuis sa propre page.",
+  "Go to my customer area": "Aller à mon espace client",
+  "Go to the administration": "Aller à l’administration",
+  "{email} already had a customer account: they now reach the administration with it": "{email} avait déjà un compte client : il accède maintenant à l’administration avec ce compte",
+  "Also a customer: {name}": "Aussi client : {name}",
+  "Remove {name} from the team? Their customer account stays.": "Retirer {name} de l’équipe ? Son compte client est conservé.",
+  "If the address already belongs to a customer, they keep their account and switch between the two spaces from their menu.": "Si l’adresse appartient déjà à un client, il garde son compte et passe d’un espace à l’autre depuis son menu.",
 };

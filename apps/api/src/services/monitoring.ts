@@ -43,7 +43,7 @@ export async function recordSample(ctx: Ctx, at: Date, s: HostSample) {
     [at.toISOString(), s.cpu_pct, s.load1, s.mem_used_mb, s.mem_total_mb, s.disk_used_gb, s.disk_total_gb, s.panel_rss_mb]);
 }
 
-const staffEmails = async (ctx: Ctx) => (await ctx.db.query(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled`)).rows.map((r: any) => r.email as string);
+const staffEmails = async (ctx: Ctx) => (await ctx.db.query(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`)).rows.map((r: any) => r.email as string);
 
 /** Alerts on sustained processor use, memory or disk pressure; at most one per kind every 6 hours. */
 export async function resourceAlerts(ctx: Ctx, now: Date) {
