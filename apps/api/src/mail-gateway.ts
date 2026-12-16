@@ -71,12 +71,13 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
         const recipients = session.envelope.rcptTo.map((r) => r.address);
         try {
           if ((stream as any).sizeExceeded || size > maxBytes) throw new SmtpError('Message too large', 552);
-          const upstream = await relay();
-          if (!upstream) throw new SmtpError('No outgoing relay configured on this server yet: ask its administrator (Server page, E-mail sending)', 451);
           const p = await hook('/mail/policy', { username: user, sender, recipients, size });
           if (p.action === 'reject') throw new SmtpError(p.message || 'Rejected', 550);
           if (p.action === 'defer') throw new SmtpError(p.message || 'Try again later', 451);
           if (p.action === 'capture') { log(`mail-gateway: ${user} captured (${recipients.length} recipient(s))`); return cb(null, 'Captured: not delivered outside production'); }
+          // The panel gives the relay of the site's server with its answer (older panels: the global one).
+          const upstream: Relay | null = p.relay ?? await relay();
+          if (!upstream) throw new SmtpError('No outgoing relay configured on this server yet: ask its administrator (Settings > E-mail)', 451);
           await (await transportFor(upstream)).sendMail({ envelope: { from: sender, to: recipients }, raw: Buffer.concat(chunks) });
           log(`mail-gateway: ${user} relayed to ${upstream.host} (${recipients.length} recipient(s))`);
           cb(null, 'Queued by the relay');

@@ -10,7 +10,7 @@ import { Bar, InstallState, JoinCommand, ServerAdmin, STATUS } from './Servers';
 import { useMe } from '../me';
 import { t } from '../i18n';
 import { ResourcesSection } from './Resources';
-import { MailRelaySection } from './MailRelay';
+import { ServerMailRelay } from './MailRelay';
 import { DbToolsSection } from './DbTools';
 import { ServerTerminal } from './ServerTerminal';
 import { SecurityTools } from './SecurityTools';
@@ -48,6 +48,7 @@ export function ServerPage() {
       </section>
       {(s.is_local || s.agent_ok) && <SecurityTools serverId={s.id} canEdit={me.role === 'superadmin'} />}
       {(s.is_local || s.agent_ok) && <FirewallSection serverId={s.id} canEdit={me.role === 'superadmin'} />}
+      <ServerMailRelay serverId={s.id} isLocal={s.is_local} />
       {me.role === 'superadmin' && (s.is_local || s.agent_ok) && <ServerTerminal serverId={s.id} />}
       {s.is_local ? <LocalHealth /> : <RemoteHealth d={q.data} />}
     </>
@@ -128,7 +129,6 @@ function LocalHealth() {
       </div>
       <History />
       <ResourcesSection />
-      <MailRelaySection />
       <DbToolsSection />
       <SystemSection system={d.system} />
       <div className="grid gap-4 md:grid-cols-2">

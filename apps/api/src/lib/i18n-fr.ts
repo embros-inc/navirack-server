@@ -1074,4 +1074,7 @@ export const fr: Record<string, string> = {
   "Limit of {max} team members reached": "Limite de {max} membres de l'équipe atteinte",
   "The panel needs at least one active administrator": "Le panneau doit garder au moins un administrateur actif",
   "Enable this member first": "Réactivez d'abord ce membre",
+  "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement écrits au journal (Paramètres > E-mail)",
+  "Server not found": "Serveur introuvable",
+  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configuré pour l'instant : demandez à l'administrateur (Paramètres > E-mail)",
 };
