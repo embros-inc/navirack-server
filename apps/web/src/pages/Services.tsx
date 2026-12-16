@@ -9,7 +9,7 @@ import { t } from '../i18n';
 
 // ---------- vocabulary ----------
 const CATEGORY: Record<string, string> = {
-  database: t('Databases'), search: t('Search'), monitoring: t('Monitoring'), analytics: t('Analytics'), automation: t('Automation'),
+  database: t('Databases'), search: t('Search engines'), monitoring: t('Monitoring'), analytics: t('Analytics'), automation: t('Automation'),
   email: t('E-mail'), cms: t('Websites and blogs'), productivity: t('Productivity'), docs: t('Documents'), devtools: t('Developer tools'),
   security: t('Security'), ai: t('Artificial intelligence'), crm: t('Business'), storage: t('Files'), other: t('Other'),
 };
@@ -563,6 +563,10 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
   const connect = useMutation({ mutationFn: (sid: number) => post(`/services/${sid}/connections`, { environment_id: envId }), onSuccess: (r: any) => { toast(t('Site connected: {vars}. Redeployment started.', { vars: r.variables.join(', ') })); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const disconnect = useMutation({ mutationFn: ({ sid, cid }: { sid: number; cid: number }) => api('DELETE', `/services/${sid}/connections/${cid}`), onSuccess: () => { toast(t('Site disconnected, its variables removed')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const action = useMutation({ mutationFn: ({ sid, a }: { sid: number; a: string }) => post(`/services/${sid}/actions`, { action: a }), onSuccess: refresh, onError: (e: any) => toast(e.message, 'error') });
+  // Databases created by the former "databases and caches next to the site" section: listed here with the rest.
+  const legacy = useQuery({ queryKey: ['env', envId, 'services'], queryFn: () => get(`/environments/${envId}/services`) });
+  const delLegacy = useMutation({ mutationFn: ({ id, confirm }: { id: number; confirm: string }) => api('DELETE', `/environments/${envId}/services/${id}`, { confirm }),
+    onSuccess: () => { toast(t('Removed: the container, its data and the variable are gone, the site is redeployed')); queryClient.invalidateQueries({ queryKey: ['env', envId] }); }, onError: (e: any) => toast(e.message, 'error') });
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data;
   const env: EnvTarget = { id: envId, label: '', client_id: d.client_id, server_id: d.server_id };
@@ -589,7 +593,21 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
             <p className="text-sm text-stone-600">{t('A database, a cache, a search engine… added here is private to this site: only its network reaches it.')}</p></div>
           {canEdit && d.available_engine && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
         </div>
-        {d.attached.length === 0 ? <div className="px-4 py-6 text-sm text-stone-500">{t('No service yet.')}</div> : <ul className="divide-y divide-stone-100">{d.attached.map((s: any) => row(s, true))}</ul>}
+        {d.attached.length === 0 && !legacy.data?.services?.length ? <div className="px-4 py-6 text-sm text-stone-500">{t('No service yet.')}</div> : (
+          <ul className="divide-y divide-stone-100">
+            {d.attached.map((s: any) => row(s, true))}
+            {(legacy.data?.services ?? []).map((l: any) => (
+              <li key={`legacy-${l.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <Monogram name={l.label} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{l.label}</span><ScopeBadge scope="environment" /></div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-stone-500">{t('Added before the catalogue')} · <code className="rounded-sm bg-stone-100 px-1.5 py-px text-[11px] text-stone-700">{l.env_var}</code></div>
+                </div>
+                {canEdit && <button className="btn-ghost text-red-700" onClick={() => { const c = prompt(t('The data will be lost. Type {env_var} to confirm:', { env_var: l.env_var })); if (c) delLegacy.mutate({ id: l.id, confirm: c }); }}><Trash2 className="h-4 w-4" />{t('Remove')}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
       {d.available.length > 0 && (
         <section className="card mt-4">
@@ -608,25 +626,57 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
 function CatalogPicker({ onClose, onPick, onImport }: { onClose: () => void; onPick: (e: any) => void; onImport: (k: 'image' | 'compose') => void }) {
   const catalog = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
   const [search, setSearch] = useState('');
-  const entries: any[] = (catalog.data?.services ?? []).filter((e: any) => !search || `${e.name} ${e.description} ${CATEGORY[e.category] ?? ''}`.toLowerCase().includes(search.toLowerCase()));
+  const [cat, setCat] = useState('all');
+  const all: any[] = catalog.data?.services ?? [];
+  const match = (e: any) => !search || `${e.name} ${e.description} ${CATEGORY[e.category] ?? ''}`.toLowerCase().includes(search.toLowerCase());
+  const found = all.filter(match);
+  // Categories in a fixed, meaningful order (databases first: what a site needs most).
+  const order = Object.keys(CATEGORY);
+  const cats = order.filter((c) => all.some((e) => e.category === c));
+  const groups = (cat === 'all' ? cats : [cat]).map((c) => [c, found.filter((e) => e.category === c)] as const).filter(([, l]) => l.length > 0);
+  const catBtn = (c: string, label: string, n: number) => (
+    <button key={c} type="button" role="tab" aria-selected={cat === c} onClick={() => setCat(c)}
+      className={`flex shrink-0 items-center justify-between gap-3 whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-sm transition-colors duration-150 lg:w-full ${cat === c ? 'bg-inverse font-semibold text-on-inverse' : 'text-stone-700 hover:bg-stone-100'}`}>
+      <span>{label}</span><span className={`text-xs ${cat === c ? 'text-on-inverse/70' : 'text-stone-500'}`}>{n}</span>
+    </button>
+  );
   return (
-    <Modal open onClose={onClose} title={t('Add a service')}>
-      <div className="space-y-3">
+    <Modal open onClose={onClose} title={t('Add a service')} size="full">
+      <div className="flex min-h-0 flex-1 flex-col gap-4">
         <label className="relative block"><span className="sr-only">{t('Search the catalogue')}</span>
-          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-500" />
-          <input className="input pl-8" autoFocus placeholder={t('Redis, PostgreSQL, Meilisearch…')} value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+          <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-500" />
+          <input className="input py-2 pl-9 text-base" autoFocus placeholder={t('Redis, PostgreSQL, Meilisearch…')} value={search} onChange={(e) => setSearch(e.target.value)} /></label>
         {!catalog.data ? <Loading error={catalog.error} /> : (
-          <ul className="max-h-80 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
-            {entries.map((e) => (
-              <li key={e.id}><button type="button" className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-stone-50" onClick={() => onPick(e)}>
-                <Monogram name={e.name} /><span className="min-w-0 flex-1"><span className="block font-semibold">{e.name}</span><span className="block truncate text-xs text-stone-500">{e.description}</span></span>
-                <span className="text-xs text-stone-500">{memLabel(e.memory_mb)}</span></button></li>
-            ))}
-            {entries.length === 0 && <li className="px-3 py-4 text-sm text-stone-500">{t('No service matches this search.')}</li>}
-          </ul>
+          <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+            <nav role="tablist" aria-label={t('Categories')} className="-mx-1 flex shrink-0 gap-1 overflow-x-auto px-1 pb-1 [scrollbar-width:none] lg:w-56 lg:flex-col lg:overflow-y-auto">
+              {catBtn('all', t('All'), found.length)}
+              {cats.map((c) => catBtn(c, CATEGORY[c] ?? c, found.filter((e) => e.category === c).length))}
+            </nav>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              {groups.length === 0 && <Empty>{t('No service matches this search.')}</Empty>}
+              {groups.map(([c, list]) => (
+                <section key={c} className="mb-6 last:mb-0" aria-labelledby={`pick-${c}`}>
+                  <h3 id={`pick-${c}`} className="mb-2 text-[13px] font-semibold text-stone-600">{CATEGORY[c] ?? c} <span className="font-normal text-stone-500">· {list.length}</span></h3>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    {list.map((e) => (
+                      <button key={e.id} type="button" onClick={() => onPick(e)}
+                        className="group flex items-start gap-3 rounded-lg border border-stone-200 bg-surface p-3 text-left transition-[border-color,transform] duration-150 ease-out-quick hover:border-stone-400 active:scale-[.99] focus-visible:outline-2 focus-visible:outline-focus motion-reduce:active:scale-100">
+                        <Monogram name={e.name} />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline justify-between gap-2"><span className="font-semibold">{e.name}</span><span className="shrink-0 text-xs text-stone-500">{memLabel(e.memory_mb)}</span></span>
+                          <span className="mt-0.5 line-clamp-2 block text-xs text-stone-600">{e.description}</span>
+                          <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-stone-500">{e.web ? <><Globe className="h-3 w-3" />{t('Web interface')}</> : <><Lock className="h-3 w-3" />{t('Private network')}</>}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </div>
         )}
         <div className="flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3 text-sm">
-          <span className="text-stone-600">{t('Something else?')}</span>
+          <span className="text-stone-600">{t('Not in the catalogue?')}</span>
           <button type="button" className="btn-ghost" onClick={() => onImport('image')}><Container className="h-4 w-4" />{t('Docker image')}</button>
           <button type="button" className="btn-ghost" onClick={() => onImport('compose')}><FileCode2 className="h-4 w-4" />{t('Compose file')}</button>
         </div>
