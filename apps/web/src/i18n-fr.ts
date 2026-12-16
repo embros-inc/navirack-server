@@ -1519,5 +1519,9 @@ export const fr: Record<string, string> = {
   "Shared services of the customer and those your host offers to the whole server.": "Les services partagés du client et ceux que votre hébergeur ouvre à tout le serveur.",
   "this site": "ce site",
   "Redis, PostgreSQL, Meilisearch…": "Redis, PostgreSQL, Meilisearch…",
-  "Something else?": "Autre chose ?",
+  "Not in the catalogue?": "Pas dans le catalogue ?",
+  "Removed: the container, its data and the variable are gone, the site is redeployed": "Supprimé : le conteneur, ses données et la variable sont retirés, le site est redéployé",
+  "Added before the catalogue": "Ajouté avant le catalogue",
+  "Databases and caches (PostgreSQL, Redis…) are now added in the Services tab, with every other service.": "Les bases de données et les caches (PostgreSQL, Redis…) s'ajoutent maintenant dans l'onglet Services, avec tous les autres services.",
+  "Open the Services tab": "Ouvrir l'onglet Services",
 };
