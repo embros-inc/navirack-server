@@ -192,6 +192,25 @@ func (a *Agent) dbToolStop(tool string) error {
 	return err
 }
 
+// dbToolRemove uninstalls a tool: its container, then its image (the disk space comes back). The image is
+// kept if another container still uses it.
+func (a *Agent) dbToolRemove(tool string) error {
+	s, ok := dbTools[tool]
+	if !ok {
+		return fmt.Errorf("unknown database tool %q", tool)
+	}
+	if err := a.dbToolStop(tool); err != nil {
+		return err
+	}
+	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"ps", "-aq", "--filter", "ancestor=" + s.Image}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 && strings.TrimSpace(string(r.Stdout)) != "" {
+		return nil
+	}
+	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"image", "rm", s.Image}, Timeout: 2 * time.Minute})
+	_ = os.RemoveAll(filepath.Join(a.cfg.DataDir, "dbtools", tool))
+	_ = os.Remove(filepath.Join(a.cfg.DataDir, "dbtools", tool+".env"))
+	return nil
+}
+
 // dbToolPull downloads the tool's image ahead of the first opening (when the tool is turned on).
 func (a *Agent) dbToolPull(tool string) error {
 	s, ok := dbTools[tool]

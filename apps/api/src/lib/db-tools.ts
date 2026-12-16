@@ -19,8 +19,8 @@ import { mix, type Palette } from '../services/themes.js';
 
 export type DbEngine = 'mariadb' | 'postgresql';
 export const DB_TOOLS = {
-  adminer: { label: 'Adminer', engines: ['mariadb', 'postgresql'] as DbEngine[], description: 'Light and quick: tables, data, SQL, import and export.' },
-  phpmyadmin: { label: 'phpMyAdmin', engines: ['mariadb'] as DbEngine[], description: 'The most complete for MariaDB/MySQL: users, charts, advanced export.' },
+  adminer: { label: 'Adminer', sizeMb: 90, engines: ['mariadb', 'postgresql'] as DbEngine[], description: 'Light and quick: tables, data, SQL, import and export.' },
+  phpmyadmin: { label: 'phpMyAdmin', sizeMb: 320, engines: ['mariadb'] as DbEngine[], description: 'The most complete for MariaDB/MySQL: users, charts, advanced export.' },
 } as const;
 export type DbToolId = keyof typeof DB_TOOLS;
 export const DB_TOOL_IDS = Object.keys(DB_TOOLS) as DbToolId[];

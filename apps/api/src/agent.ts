@@ -181,8 +181,10 @@ export interface Agent {
   /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
   dbToolStart(tool: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
   dbToolStop(tool: string): Promise<void>;
-  /** Downloads the tool's image ahead of the first opening. */
+  /** Installs a tool: downloads its image (only the tools the hosting team chose). */
   dbToolPull(tool: string): Promise<void>;
+  /** Uninstalls a tool: removes its container and its image. */
+  dbToolRemove(tool: string): Promise<void>;
   // Host firewall of the server (agent/firewall.go): nftables table inet navirack, change rolled back unless confirmed.
   firewallStatus(): Promise<FirewallStatus>;
   /** Applies the rules for timeoutS seconds (30-900); firewallConfirm with the returned token keeps them. Turning off applies at once. */
@@ -819,7 +821,9 @@ export class FakeAgent implements Agent {
     return { ...target, started };
   }
   async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
-  async dbToolPull(tool: string) { this.dbToolPulled.add(tool); }
+  dbToolPullError: string | null = null;
+  async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
+  async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
   firewall = new FakeFirewall();
   async firewallStatus() { return this.firewall.status(); }
   async firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number) { return this.firewall.apply(config, callerIp, timeoutS); }
