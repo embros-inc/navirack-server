@@ -9,7 +9,7 @@ import { NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
   BadgeCheck, Blocks, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, Layers, LayoutDashboard, LogOut,
-  Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
+  Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { post, queryClient } from '../api';
@@ -77,6 +77,7 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
     if (integrations) g.customize.push(integrations);
     g.customize.push({ to: '/modules', label: t('Modules'), icon: Puzzle });
     if (me.role === 'superadmin') g.customize.push({ to: '/themes', label: t('Themes'), icon: Palette });
+    g.customize.push({ to: '/settings', label: t('Settings'), icon: Settings });
   } else {
     g.account.push(securityItem);
     if (me.clientRole === 'owner') g.account.push({ to: `/clients/${me.clientId}`, label: t('My team'), icon: Users });

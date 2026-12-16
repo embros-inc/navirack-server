@@ -1075,7 +1075,10 @@ var fr = {
   "Team member": "Membre de l'\xE9quipe",
   "Limit of {max} team members reached": "Limite de {max} membres de l'\xE9quipe atteinte",
   "The panel needs at least one active administrator": "Le panneau doit garder au moins un administrateur actif",
-  "Enable this member first": "R\xE9activez d'abord ce membre"
+  "Enable this member first": "R\xE9activez d'abord ce membre",
+  "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement \xE9crits au journal (Param\xE8tres > E-mail)",
+  "Server not found": "Serveur introuvable",
+  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)"
 };
 
 // apps/api/src/lib/i18n.ts
