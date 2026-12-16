@@ -107,6 +107,12 @@ export interface Agent {
   wpAdmins(envSlug: string): Promise<{ login: string; email: string }[]>;
   /** WP-CLI: `wp user update <login> --user_pass=<password> --skip-email`. */
   wpSetPassword(envSlug: string, login: string, password: string): Promise<void>;
+  /** WP-CLI: `wp config list` — constants and variables of wp-config.php; secrets come without their value. */
+  wpConfigList(envSlug: string): Promise<WpConfigEntry[]>;
+  /** WP-CLI: `wp config set|delete` for each change, all or nothing (the file is put back if WordPress can no longer read it). */
+  wpConfigApply(envSlug: string, changes: WpConfigChange[]): Promise<WpConfigEntry[]>;
+  /** WP-CLI: `wp config shuffle-salts` (new keys: everyone is signed out). */
+  wpConfigShuffleSalts(envSlug: string): Promise<void>;
   /** [P-1] One-click install into the empty web root, as the site user, with WP-CLI:
    *  `wp core download --locale=<locale>` · `wp config create --dbhost --dbname --dbuser --dbpass --dbprefix=<random>` ·
    *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
@@ -230,6 +236,7 @@ import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { FakeFirewall, type FirewallApplyResult, type FirewallConfig, type FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
+import { WP_LOCKED, wpConfigProblem, wpConfigSecret, type WpConfigChange, type WpConfigEntry, type WpConfigKind } from './lib/wp-config.js';
 
 export interface SystemStatus {
   os: string; kernel: string; updates: number; security_updates: number;
@@ -377,6 +384,39 @@ export class FakeAgent implements Agent {
   }
   async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
   async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
+  wpConfigs = new Map<string, Map<string, { value: unknown; type: WpConfigKind }>>();
+  saltShuffles: string[] = [];
+  private wpConfigOf(envSlug: string) {
+    let m = this.wpConfigs.get(envSlug);
+    if (!m) {
+      m = new Map<string, { value: unknown; type: WpConfigKind }>([['table_prefix', { value: 'wp_', type: 'variable' }]]);
+      for (const [k, v] of [['DB_NAME', `wp_${envSlug}`.slice(0, 30)], ['DB_USER', `wp_${envSlug}`.slice(0, 30)], ['DB_PASSWORD', 'demo'], ['DB_HOST', 'navirack-mariadb'], ['DB_CHARSET', 'utf8mb4'], ['DB_COLLATE', ''],
+        ['AUTH_KEY', 'k'], ['SECURE_AUTH_KEY', 'k'], ['LOGGED_IN_KEY', 'k'], ['NONCE_KEY', 'k'], ['AUTH_SALT', 's'], ['SECURE_AUTH_SALT', 's'], ['LOGGED_IN_SALT', 's'], ['NONCE_SALT', 's'], ['WP_DEBUG', false]] as [string, unknown][]) m.set(k, { value: v, type: 'constant' });
+      this.wpConfigs.set(envSlug, m);
+    }
+    return m;
+  }
+  async wpConfigList(envSlug: string): Promise<WpConfigEntry[]> {
+    if (!this.inventory.has(envSlug) && !this.vol(envSlug).get('/wp-config.php')) throw new Error('wp-config.php not found at the root of the site');
+    return [...this.wpConfigOf(envSlug)].map(([name, e]) => ({ name, type: e.type, ...(wpConfigSecret(name) ? { value: null, secret: true } : { value: e.value }), ...(WP_LOCKED.has(name) ? { locked: true } : {}) }));
+  }
+  async wpConfigApply(envSlug: string, changes: WpConfigChange[]) {
+    const m = this.wpConfigOf(envSlug);
+    for (const c of changes) { const p = wpConfigProblem(c); if (p) throw new Error(p); }
+    const parse = (c: WpConfigChange): unknown => {
+      if (!c.raw) return c.value;
+      if (c.value === 'true' || c.value === 'false') return c.value === 'true';
+      if (c.value === 'null') return null;
+      if (/^-?\d+(\.\d+)?$/.test(c.value)) return Number(c.value);
+      if (/[+\-*/&|^~]\s*$/.test(c.value)) throw new Error('WordPress could not read wp-config.php after the change, the previous file was put back');
+      return c.value;
+    };
+    const next = new Map(m);
+    for (const c of changes) { if (c.remove) next.delete(c.name); else next.set(c.name, { value: parse(c), type: c.type }); }
+    this.wpConfigs.set(envSlug, next);
+    return this.wpConfigList(envSlug);
+  }
+  async wpConfigShuffleSalts(envSlug: string) { this.saltShuffles.push(envSlug); }
   system: SystemStatus | null = null;
   tools = new Map<string, SecurityTool>(SECURITY_TOOLS.map((id) => [id, { id, installed: false, active: false, version: '', detail: '', ...(id === 'crowdsec-firewall-bouncer' ? { requires: 'crowdsec' } : {}) }]));
   toolActions: string[] = [];
