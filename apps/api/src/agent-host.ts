@@ -172,6 +172,7 @@ export class HostAgent implements Agent {
   dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
   dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
   dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
+  dbToolRemove(tool: string) { return this.call<void>('dbToolRemove', { tool }, 180_000); }
   firewallStatus() { return this.call<FirewallStatus>('firewallStatus', {}, 60_000); }
   firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean) {
     // Installing nftables when missing can take a few minutes.

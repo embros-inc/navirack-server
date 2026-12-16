@@ -272,6 +272,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.dbToolStop(x.Tool)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
+	case "dbToolRemove":
+		return nil, a.dbToolRemove(x.Tool)
 	// Host firewall (firewall.go).
 	case "firewallStatus":
 		return a.firewallStatus()
