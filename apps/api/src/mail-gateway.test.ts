@@ -36,6 +36,7 @@ let prod: any, staging: any, smtp: { user: string; password: string };
 beforeAll(async () => {
   process.env.MAIL_SPF_INCLUDE = 'include:spf.relais.test'; process.env.MAIL_DKIM_SELECTOR = 'navirack';
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer, pollMs: 0, txtResolver }));
+  ctx.cfg.smtpUrl = 'smtp://relais.test:587'; // a relay, so that the policy accepts (no relay: deferred, tested below)
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Essentiel'); // 50/h, 300/day
@@ -131,6 +132,9 @@ describe('SMTP relay of the server and the sites\' gateway', () => {
     .sendMail({ from, to, subject: 'Formulaire', text: 'Bonjour' });
 
   beforeAll(async () => {
+    ctx.cfg.smtpUrl = undefined; forgetRelayCache();
+    await ctx.db.query(`DELETE FROM mail_log WHERE environment_id=$1`, [prod.id]); // quota used up by the tests above
+    await admin.call('POST', `/api/environments/${prod.id}/mail/unblock`);
     catcher = new SMTPServer({
       authOptional: true, disabledCommands: ['STARTTLS'], allowInsecureAuth: true, logger: false,
       onAuth(a, _s, cb) { cb(null, { user: a.username }); },
@@ -147,31 +151,31 @@ describe('SMTP relay of the server and the sites\' gateway', () => {
   afterAll(async () => { await gw.close(); await new Promise<void>((r) => catcher.close(() => r())); });
 
   it('without a relay, the panel says so and the gateway defers the sites\' mail', async () => {
-    const view = (await admin.call('GET', '/api/server/mail-relay')).body;
+    const view = (await admin.call('GET', '/api/settings/mail')).body;
     expect(view.relay.source).toBe('none');
     expect(view.presets.map((p: any) => p.id)).toContain('brevo');
     const svc = (await admin.call('GET', '/api/server')).body.services.find((s: any) => s.driver === 'journal');
     expect(svc.ok).toBe(false);
-    expect((await admin.call('POST', '/api/server/mail-relay/test', { to: 'moi@exemple.test' })).body).toMatchObject({ ok: false });
+    expect((await admin.call('POST', '/api/settings/mail/test', { to: 'moi@exemple.test' })).body).toMatchObject({ ok: false });
     await expect(sendVia(smtp.user, smtp.password, 'contact@boutique.exemple.ci', 'client@gmail.test')).rejects.toMatchObject({ responseCode: 451 });
   });
 
   it('only a super administrator sets the relay; the password never comes back', async () => {
-    expect((await owner.call('PUT', '/api/server/mail-relay', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'cle-secrete', from: 'Navirack <no-reply@navirack.test>' })).status).toBe(403);
-    expect((await admin.call('PUT', '/api/server/mail-relay', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', from: 'Navirack <no-reply@navirack.test>' })).status).toBe(422);
-    expect((await admin.call('PUT', '/api/server/mail-relay', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'x', from: 'pas une adresse' })).status).toBe(422);
-    const r = await admin.call('PUT', '/api/server/mail-relay', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'cle-secrete', from: 'Navirack <no-reply@navirack.test>' });
+    expect((await owner.call('PUT', '/api/settings/mail', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'cle-secrete', from: 'Navirack <no-reply@navirack.test>' })).status).toBe(403);
+    expect((await admin.call('PUT', '/api/settings/mail', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', from: 'Navirack <no-reply@navirack.test>' })).status).toBe(422);
+    expect((await admin.call('PUT', '/api/settings/mail', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'x', from: 'pas une adresse' })).status).toBe(422);
+    const r = await admin.call('PUT', '/api/settings/mail', { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'apikey', password: 'cle-secrete', from: 'Navirack <no-reply@navirack.test>' });
     expect(r.status).toBe(200);
-    expect(r.body.relay).toMatchObject({ source: 'panel', host: '127.0.0.1', username: 'apikey', has_password: true });
+    expect(r.body.relay).toMatchObject({ source: 'settings', host: '127.0.0.1', username: 'apikey', has_password: true });
     expect(JSON.stringify(r.body)).not.toContain('cle-secrete');
     const stored = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key='mail_relay'`)).rows[0].value;
     expect(stored).not.toContain('cle-secrete');
     // Saving again without a password keeps the saved one.
-    expect((await admin.call('PUT', '/api/server/mail-relay', { ...r.body.relay, password: '' })).body.relay.has_password).toBe(true);
+    expect((await admin.call('PUT', '/api/settings/mail', { ...r.body.relay, password: '' })).body.relay.has_password).toBe(true);
   });
 
   it('sends a test e-mail through the relay', async () => {
-    const r = await admin.call('POST', '/api/server/mail-relay/test', { to: 'moi@exemple.test' });
+    const r = await admin.call('POST', '/api/settings/mail/test', { to: 'moi@exemple.test' });
     expect(r.body).toMatchObject({ ok: true });
     const m = received.at(-1)!;
     expect(m).toMatchObject({ from: 'no-reply@navirack.test', to: ['moi@exemple.test'], user: 'apikey' });
@@ -194,11 +198,35 @@ describe('SMTP relay of the server and the sites\' gateway', () => {
     expect(received.length).toBe(before + 1);
   });
 
+  it('a server can have its own relay for its sites; the panel keeps the global one', async () => {
+    const local = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
+    const base = `/api/servers/${local}/mail-relay`;
+    let v = (await admin.call('GET', base)).body;
+    expect(v.override).toBeNull();
+    expect(v.global).toMatchObject({ source: 'settings', username: 'apikey' });
+    expect((await owner.call('PUT', base, { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'serveur', password: 'autre', from_name: 'Serveur 1', from_address: 'no-reply@serveur1.test' })).status).toBe(403);
+    v = (await admin.call('PUT', base, { host: '127.0.0.1', port: catcherPort, security: 'none', username: 'serveur', password: 'autre', from_name: 'Serveur 1', from_address: 'no-reply@serveur1.test' })).body;
+    expect(v.override).toMatchObject({ source: 'server', username: 'serveur', from: 'Serveur 1 <no-reply@serveur1.test>', from_name: 'Serveur 1', from_address: 'no-reply@serveur1.test', has_password: true });
+    expect(JSON.stringify(v)).not.toContain('autre');
+    await ctx.db.query(`DELETE FROM mail_log WHERE environment_id=$1`, [prod.id]);
+    await sendVia(smtp.user, smtp.password, 'contact@boutique.exemple.ci', 'client@gmail.test');
+    expect(received.at(-1)!.user).toBe('serveur');
+    expect((await admin.call('POST', `${base}/test`, { to: 'moi@exemple.test' })).body).toMatchObject({ ok: true });
+    expect(received.at(-1)).toMatchObject({ user: 'serveur', from: 'no-reply@serveur1.test' });
+    expect((await admin.call('POST', '/api/settings/mail/test', { to: 'moi@exemple.test' })).body).toMatchObject({ ok: true });
+    expect(received.at(-1)!.user).toBe('apikey');
+    v = (await admin.call('DELETE', base)).body;
+    expect(v.override).toBeNull();
+    await sendVia(smtp.user, smtp.password, 'contact@boutique.exemple.ci', 'client@gmail.test');
+    expect(received.at(-1)!.user).toBe('apikey');
+    expect((await admin.call('GET', '/api/servers/99999/mail-relay')).status).toBe(404);
+  });
+
   it('falls back on SMTP_URL of navirack.env when nothing is saved in the panel', async () => {
-    expect((await admin.call('DELETE', '/api/server/mail-relay')).body.relay.source).toBe('none');
+    expect((await admin.call('DELETE', '/api/settings/mail')).body.relay.source).toBe('none');
     ctx.cfg.smtpUrl = `smtp://u%40x:p@127.0.0.1:${catcherPort}`;
     forgetRelayCache();
-    const v = (await admin.call('GET', '/api/server/mail-relay')).body.relay;
+    const v = (await admin.call('GET', '/api/settings/mail')).body.relay;
     expect(v).toMatchObject({ source: 'env', host: '127.0.0.1', port: catcherPort, username: 'u@x', has_password: true, security: 'starttls', from: 'Navirack <no-reply@localhost>' });
     ctx.cfg.smtpUrl = undefined; forgetRelayCache();
   });

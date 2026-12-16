@@ -2,7 +2,7 @@
  * Outgoing mail from sites. The SMTP gateway (mail-gateway.ts, service "mail-gateway" on the sites' network) asks the panel:
  *  - /hooks/mail/auth   → are these SMTP credentials valid?
  *  - /hooks/mail/policy → for each message: accept, capture (non-production), defer (hourly quota) or reject.
- *  - /hooks/mail/relay  → the server's SMTP relay, to which accepted mail is handed (services/mail-relay.ts).
+ *  - /hooks/mail/relay  → the SMTP relay for an account's server (also returned with an accepting policy; services/mail-relay.ts).
  * The panel keeps quotas per plan, blocks an account on an abnormal spike (likely compromised site),
  * logs sender / recipient count / first recipient / status — never the content.
  */
@@ -93,7 +93,7 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
 
   async function accountRow(username: string) {
     return (await db.query(
-      `SELECT m.*, e.id AS env_id, e.name AS env_name, e.domains, e.status AS env_status, s.client_id, s.name AS site_name, c.status AS client_status,
+      `SELECT m.*, e.id AS env_id, e.server_id, e.name AS env_name, e.domains, e.status AS env_status, s.client_id, s.name AS site_name, c.status AS client_status,
               p.mail_per_hour, p.mail_per_day
          FROM mail_accounts m JOIN environments e ON e.id=m.environment_id JOIN sites s ON s.id=e.site_id
          JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE m.username=$1`, [username])).rows[0];
@@ -136,13 +136,19 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
       return log('reject', t('Daily quota exceeded: sending blocked, contact support'));
     }
     if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', t('Hourly quota reached ({mail_per_hour}/h): try again later', { mail_per_hour: acc.mail_per_hour }));
-    return log(acc.mode === 'capture' ? 'capture' : 'accept', acc.mode === 'capture' ? t('Captured (non-production environment, not delivered)') : null);
+    if (acc.mode === 'capture') return log('capture', t('Captured (non-production environment, not delivered)'));
+    // The relay of the server the site runs on (its override, else the global settings), handed to the gateway.
+    const { relay } = await resolveRelay(db, ctx.cfg, acc.server_id);
+    if (!relay) return log('defer', t('No outgoing relay configured yet: ask the administrator (Settings > E-mail)'));
+    return { ...(await log('accept', null)), relay };
   });
 
   // The relay the gateway hands accepted mail to (null: none configured, the gateway defers the mail).
   hook('/mail/relay', async (req) => {
     checkHookSecret(req);
-    return { relay: (await resolveRelay(db, ctx.cfg)).relay };
+    const b = z.object({ username: z.string().optional() }).parse(req.body ?? {});
+    const acc = b.username ? await accountRow(b.username) : null;
+    return { relay: (await resolveRelay(db, ctx.cfg, acc?.server_id)).relay };
   });
 
   // ---------------------------------------------------------------- panel

@@ -959,7 +959,10 @@ var fr = {
   "Deploy failed": "D\xE9ploiement en \xE9chec",
   "Certificate renewal failed": "Renouvellement du certificat en \xE9chec",
   "Malicious files found": "Fichiers malveillants trouv\xE9s",
-  "Test notification": "Notification de test"
+  "Test notification": "Notification de test",
+  "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement \xE9crits au journal (Param\xE8tres > E-mail)",
+  "Server not found": "Serveur introuvable",
+  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)"
 };
 
 // apps/api/src/lib/i18n.ts
