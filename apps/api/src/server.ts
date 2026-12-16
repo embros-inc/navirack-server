@@ -54,6 +54,7 @@ import { registerDomains, type Resolver } from './routes/domains.js';
 import { registerCron } from './routes/cron.js';
 import { registerMail } from './routes/mail.js';
 import { registerNotifications } from './routes/notifications.js';
+import { registerActivity } from './routes/activity.js';
 import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
@@ -218,6 +219,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCron(app, ctx);
   registerMail(app, ctx, { txtResolver: opts.txtResolver });
   registerNotifications(app, ctx);
+  registerActivity(app, ctx);
   registerUsage(app, ctx);
   registerDatabase(app, ctx);
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });

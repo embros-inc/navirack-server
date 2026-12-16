@@ -54,6 +54,7 @@ export function useLiveInvalidation() {
     if (e.type === 'deployment.log') return; // handled by the log viewer itself
     qc.invalidateQueries({ queryKey: ['dashboard'] });
     qc.invalidateQueries({ queryKey: ['sites'] });
+    qc.invalidateQueries({ queryKey: ['activity'] });
     if (e.environmentId) qc.invalidateQueries({ queryKey: ['env', e.environmentId] });
     if (e.deploymentId) qc.invalidateQueries({ queryKey: ['deployment', e.deploymentId] });
     // A finished operation may have left a notification (failed deploy, backup…): refresh the bell.

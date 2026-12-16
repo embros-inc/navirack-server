@@ -5,6 +5,7 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { SiteTrail } from '../components/Crumbs';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
 export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -238,6 +239,7 @@ export function SitePage() {
   const canDelete = isStaff(me) || me.clientRole === 'owner';
   return (
     <>
+      <SiteTrail siteId={q.data.id} />
       <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
       <div className="grid gap-3 md:grid-cols-2">
         {q.data.environments.map((e: any) => (
