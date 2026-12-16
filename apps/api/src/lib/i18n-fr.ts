@@ -1065,4 +1065,13 @@ export const fr: Record<string, string> = {
   "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus à lire wp-config.php après la modification : rien n'a été changé, l'ancien fichier a été remis. Vérifiez les valeurs PHP.",
   "At least one scan a day is required": "Au moins une analyse par jour est obligatoire",
   "The hosting team requires at least one scan a day for every site": "L'hébergeur exige au moins une analyse par jour pour chaque site",
+  "This customer is private: the hosting team cannot sign in as its users": "Ce client est privé : l'équipe d'hébergement ne peut pas se connecter à la place de ses utilisateurs",
+  "This customer is private: only its owners manage its users": "Ce client est privé : seuls ses propriétaires gèrent ses utilisateurs",
+  "The receiving customer is private: it must move the site itself": "Le client destinataire est privé : c'est à lui de déplacer le site",
+  "Only an owner can change this": "Seul un propriétaire peut modifier ce réglage",
+  "Only an owner of the account can turn off private mode": "Seul un propriétaire du compte peut désactiver le mode privé",
+  "Team member": "Membre de l'équipe",
+  "Limit of {max} team members reached": "Limite de {max} membres de l'équipe atteinte",
+  "The panel needs at least one active administrator": "Le panneau doit garder au moins un administrateur actif",
+  "Enable this member first": "Réactivez d'abord ce membre",
 };

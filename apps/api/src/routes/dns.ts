@@ -7,7 +7,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { serverTarget } from './certs.js';
 import { CF_SETTINGS, normalizeRecord, type CfSetting, type DnsProvider, type DnsZone } from '../lib/dns.js';
@@ -31,13 +31,13 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
   async function accountFor(a: Actor, accountId: number) {
     const acc = (await db.query(`SELECT * FROM dns_accounts WHERE id=$1`, [accountId])).rows[0];
     const s = scope(a);
-    if (!acc || (s !== null && acc.client_id !== s)) throw notFound('Compte DNS');
+    if (!acc || (s !== null && acc.client_id !== s) || await hiddenFromStaff(db, a, acc.client_id)) throw notFound('Compte DNS');
     return { acc, provider: ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, acc.credentials_enc)) };
   }
   async function zoneFor(a: Actor, zoneId: number): Promise<{ row: any; zone: DnsZone; provider: DnsProvider }> {
     const row = (await db.query(`SELECT z.*, a.credentials_enc FROM dns_zones z LEFT JOIN dns_accounts a ON a.id=z.account_id WHERE z.id=$1`, [zoneId])).rows[0];
     const s = scope(a);
-    if (!row || (s !== null && row.client_id !== s)) throw notFound('Zone DNS');
+    if (!row || (s !== null && row.client_id !== s) || await hiddenFromStaff(db, a, row.client_id)) throw notFound('Zone DNS');
     const provider = row.provider === 'cloudflare' ? ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, row.credentials_enc)) : ctx.dns.local;
     if (!provider) throw new HttpError(503, t('The server DNS is not installed (installer --with-dns option)'));
     return { row, zone: { ref: row.provider_ref, name: row.name, status: 'active', nameServers: [] }, provider };
@@ -48,9 +48,9 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/dns', async (req) => {
     const a = me(req); const s = scope(a);
     const accounts = (await db.query(`SELECT a.id, a.client_id, c.name AS client_name, a.provider, a.label, a.last_check_ok, a.last_check_detail, a.created_at
-                                        FROM dns_accounts a LEFT JOIN clients c ON c.id=a.client_id WHERE $1::int IS NULL OR a.client_id=$1 ORDER BY a.label`, [s])).rows;
+                                        FROM dns_accounts a LEFT JOIN clients c ON c.id=a.client_id WHERE ($1::int IS NULL AND ${notPrivateSql('a.client_id')}) OR a.client_id=$1 ORDER BY a.label`, [s])).rows;
     const zones = (await db.query(`SELECT z.id, z.client_id, c.name AS client_name, z.provider, z.account_id, z.name, z.created_at
-                                     FROM dns_zones z LEFT JOIN clients c ON c.id=z.client_id WHERE $1::int IS NULL OR z.client_id=$1 ORDER BY z.name`, [s])).rows;
+                                     FROM dns_zones z LEFT JOIN clients c ON c.id=z.client_id WHERE ($1::int IS NULL AND ${notPrivateSql('z.client_id')}) OR z.client_id=$1 ORDER BY z.name`, [s])).rows;
     const nameServers = (process.env.NAVIRACK_NAMESERVERS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     return { accounts, zones, local: { available: !!ctx.dns.local, nameServers }, target: ctx.dns.target };
   });
@@ -60,6 +60,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); const s = scope(a);
     const b = z.object({ label: z.string().trim().min(2).max(60), token: z.string().trim().min(20).max(200), client_id: z.number().int().nullable().optional() }).parse(req.body);
     const clientId = s ?? b.client_id ?? null;
+    await assertNotPrivateForStaff(db, a, clientId);
     const check = await ctx.dns.cloudflare(b.token).verify();
     if (!check.ok) throw new HttpError(422, t('Cloudflare token refused: {detail}', { detail: check.detail }));
     const row = (await db.query(`INSERT INTO dns_accounts (client_id, provider, label, credentials_enc, last_check_ok, last_check_detail, created_by) VALUES ($1,'cloudflare',$2,$3,TRUE,$4,$5)
@@ -104,6 +105,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     if (!ctx.dns.local) throw new HttpError(503, t('The server DNS is not installed (installer --with-dns option)'));
     if ((await db.query(`SELECT 1 FROM dns_zones WHERE name=$1`, [b.name])).rows.length) throw new HttpError(409, t('{name} is already managed in the panel', { name: b.name }));
     const clientId = s ?? b.client_id ?? null;
+    await assertNotPrivateForStaff(db, a, clientId);
     const zn = await wrap(() => ctx.dns.local!.createZone!(b.name));
     const row = (await db.query(`INSERT INTO dns_zones (client_id, provider, name, provider_ref, created_by) VALUES ($1,'local',$2,$3,$4) RETURNING *`, [clientId, zn.name, zn.ref, a.id])).rows[0];
     await log(a, clientId, 'dns.zone_created', { zone: zn.name, provider: 'local' });

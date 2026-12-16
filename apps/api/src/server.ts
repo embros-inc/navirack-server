@@ -64,6 +64,7 @@ import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
 import { registerUpdates } from './routes/updates.js';
 import { registerTokens } from './routes/tokens.js';
+import { registerTeam } from './routes/team.js';
 import { registerAiAccess } from './routes/ai-access.js';
 import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
@@ -229,6 +230,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServer(app, ctx);
   registerUpdates(app, ctx);
   registerTokens(app, ctx);
+  registerTeam(app, ctx);
   registerAiAccess(app, ctx);
   registerAnnouncements(app, ctx);
   registerThemes(app, ctx);

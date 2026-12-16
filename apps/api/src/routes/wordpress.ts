@@ -159,7 +159,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
               (SELECT version FROM wp_components w WHERE w.environment_id=e.id AND w.type='core') AS core
          FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
          JOIN wp_components wc ON wc.environment_id=e.id
-        WHERE ($1::boolean OR s.client_id=$2) ORDER BY site, environment`, [isStaff(a), a.clientId])).rows;
+        WHERE (($1::boolean AND NOT c.private) OR s.client_id=$2) ORDER BY site, environment`, [isStaff(a), a.clientId])).rows;
     for (const e of envs) {
       e.updates = (await agent.wpAvailableUpdates(e.slug).catch(() => [])).length;
       e.findings = Number((await db.query(`SELECT count(*)::int AS n FROM findings WHERE environment_id=$1 AND status IN ('open','fixing')`, [e.id])).rows[0].n);
@@ -176,7 +176,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
       `SELECT e.id, e.name AS environment, e.domains, e.status, s.name AS site, c.name AS client,
               EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.kind='app-install' AND o.status IN ('queued','running')) AS installing
          FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-        WHERE ($1::boolean OR s.client_id=$2) AND s.runtime_pack='php' AND s.mode='files' AND c.status='active'
+        WHERE (($1::boolean AND NOT c.private) OR s.client_id=$2) AND s.runtime_pack='php' AND s.mode='files' AND c.status='active'
           AND EXISTS (SELECT 1 FROM databases d WHERE d.environment_id=e.id)
           AND NOT EXISTS (SELECT 1 FROM wp_components w WHERE w.environment_id=e.id)
         ORDER BY s.name, (e.name <> 'production'), e.name`, [isStaff(a), a.clientId])).rows;
@@ -201,7 +201,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/wordpress/update-all', async (req) => {
     const a = me(req);
     if (!isStaff(a)) throw forbidden();
-    const envs = (await db.query(`SELECT DISTINCT e.id, e.slug FROM environments e JOIN wp_components w ON w.environment_id=e.id WHERE e.status='running'`)).rows;
+    const envs = (await db.query(`SELECT DISTINCT e.id, e.slug FROM environments e JOIN wp_components w ON w.environment_id=e.id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.status='running' AND NOT c.private`)).rows;
     let queued = 0;
     for (const e of envs) {
       if (!(await agent.wpAvailableUpdates(e.slug).catch(() => [])).length) continue;
