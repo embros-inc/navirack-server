@@ -25,7 +25,6 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
     { key: 'usageMin', label: t('Resource use per site'), hint: t('Disk and memory of each site, quota alerts.'), unit: 'min', min: 5, max: 1440 },
     { key: 'reconcileMin', label: t('Reconciliation with the engine'), hint: t('Compares the state of each site with its containers.'), unit: 'min', min: 1, max: 60 },
     { key: 'backupsCheckMin', label: t('Scheduled backups check'), hint: t('Looks for backups that are due.'), unit: 'min', min: 1, max: 60 },
-    { key: 'scanHourUtc', label: t('Nightly security scan'), hint: t('Hour, in UTC.'), unit: 'h UTC', min: 0, max: 23 },
     { key: 'wpUpdateHourUtc', label: t('Automatic WordPress updates'), hint: t('Hour, in UTC.'), unit: 'h UTC', min: 0, max: 23 },
   ] },
 ];
