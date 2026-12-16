@@ -1054,7 +1054,17 @@ var fr = {
   "This service is private to another site: share it first": "Ce service est r\xE9serv\xE9 \xE0 un autre site : partagez-le d'abord",
   "This service is private to this site: remove it, or share it first": "Ce service est r\xE9serv\xE9 \xE0 ce site : supprimez-le, ou partagez-le d'abord",
   "Sites of other clients are connected: disconnect them first": "Des sites d'autres clients y sont reli\xE9s : d\xE9tachez-les d'abord",
-  "A private service is connected to exactly one site: keep only one": "Un service priv\xE9 est reli\xE9 \xE0 un seul site : n'en gardez qu'un"
+  "A private service is connected to exactly one site: keep only one": "Un service priv\xE9 est reli\xE9 \xE0 un seul site : n'en gardez qu'un",
+  "Invalid name: letters, digits and _ only, not starting with a digit ({name})": "Nom invalide : lettres, chiffres et _ seulement, sans chiffre au d\xE9but ({name})",
+  "Invalid type for {name}": "Type invalide pour {name}",
+  "{name} is managed by Navirack and cannot be changed here": "{name} est g\xE9r\xE9 par Navirack et ne peut pas \xEAtre modifi\xE9 ici",
+  "Invalid value for {name}: one line, 2000 characters at most": "Valeur invalide pour {name} : une seule ligne, 2000 caract\xE8res au plus",
+  "A value cannot start with -- ({name})": "Une valeur ne peut pas commencer par -- ({name})",
+  "{name}: a PHP value may only hold numbers, true/false/null, constants and operators": "{name} : une valeur PHP ne peut contenir que des nombres, true/false/null, des constantes et des op\xE9rateurs",
+  "{name} appears twice": "{name} appara\xEEt deux fois",
+  "The server agent is too old to edit wp-config.php: update Navirack first": "L'agent du serveur est trop ancien pour modifier wp-config.php : mettez d'abord Navirack \xE0 jour",
+  "wp-config.php was not found at the root of the site": "wp-config.php est introuvable \xE0 la racine du site",
+  "WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.": "WordPress n'arrivait plus \xE0 lire wp-config.php apr\xE8s la modification : rien n'a \xE9t\xE9 chang\xE9, l'ancien fichier a \xE9t\xE9 remis. V\xE9rifiez les valeurs PHP."
 };
 
 // apps/api/src/lib/i18n.ts

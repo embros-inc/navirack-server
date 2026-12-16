@@ -61,6 +61,7 @@ type Args struct {
 	Container   string                       `json:"container"`
 	Connection  svcConnection                `json:"connection"`
 	Connect     bool                         `json:"connect"`
+	Changes     []wpConfigChange             `json:"changes"`
 }
 
 const maxFile = 64 << 20
@@ -188,6 +189,12 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpAdmins(x.EnvSlug)
 	case "wpSetPassword":
 		return nil, a.wpSetPassword(x.EnvSlug, x.Login, x.Password)
+	case "wpConfigList":
+		return a.wpConfigList(x.EnvSlug)
+	case "wpConfigApply":
+		return a.wpConfigApply(x.EnvSlug, x.Changes)
+	case "wpConfigShuffleSalts":
+		return nil, a.wpConfigShuffleSalts(x.EnvSlug)
 	case "snapshotList":
 		return a.snapshotList(x.SnapshotRef, x.Path, x.Target)
 	case "restorePath":

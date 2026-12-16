@@ -91,7 +91,7 @@ export function EnvironmentPage() {
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'services' && <EnvironmentServicesTab envId={id} canEdit={can('settings')} />}
       {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
-      {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
+      {sub[0] === 'wordpress' && <WordPressTab envId={id} view={sub[1]} />}
       {sub[0] === 'cron' && <CronTab envId={id} />}
       {sub[0] === 'mail' && <MailTab envId={id} />}
       {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal' || sub[0] === 'import') && can('files') && subNav([['files', t('File manager'), true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')], ['import', t('Import a site'), canImport]])}

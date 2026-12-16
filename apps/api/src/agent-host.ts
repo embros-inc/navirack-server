@@ -8,6 +8,7 @@ import type { Agent, SecurityTool, SecurityToolAction, SecurityToolId, AppInstal
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
+import type { WpConfigChange, WpConfigEntry } from './lib/wp-config.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
 export interface HostInfo {
@@ -129,6 +130,9 @@ export class HostAgent implements Agent {
   wpSetPluginActive(envSlug: string, slug: string, active: boolean) { return this.call<void>('wpSetPluginActive', { envSlug, slug, active }); }
   wpAdmins(envSlug: string) { return this.call<{ login: string; email: string }[]>('wpAdmins', { envSlug }); }
   wpSetPassword(envSlug: string, login: string, password: string) { return this.call<void>('wpSetPassword', { envSlug, login, password }); }
+  wpConfigList(envSlug: string) { return this.call<WpConfigEntry[]>('wpConfigList', { envSlug }, 180_000); }
+  wpConfigApply(envSlug: string, changes: WpConfigChange[]) { return this.call<WpConfigEntry[]>('wpConfigApply', { envSlug, changes }, 600_000); }
+  wpConfigShuffleSalts(envSlug: string) { return this.call<void>('wpConfigShuffleSalts', { envSlug }, 180_000); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
   importSite(envSlug: string, spec: ImportSpec) {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);

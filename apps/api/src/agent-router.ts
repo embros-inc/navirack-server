@@ -12,7 +12,7 @@ import { t } from './lib/i18n.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
-  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'restorePath',
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'restorePath',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
