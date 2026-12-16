@@ -21,6 +21,7 @@ import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
 import { registerDbTools } from './routes/db-tools.js';
 import { registerServices } from './routes/services.js';
+import { registerServiceInstances } from './routes/service-instances.js';
 import { registerExports } from './routes/exports.js';
 import { registerMcp } from './routes/mcp.js';
 import { AgentHub } from './services/agent-hub.js';
@@ -242,6 +243,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCerts(app, ctx);
   registerServers(app, ctx);
   registerServices(app, ctx);
+  registerServiceInstances(app, ctx);
   registerDbTools(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);

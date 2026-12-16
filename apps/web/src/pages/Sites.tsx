@@ -11,7 +11,9 @@ export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(n
 
 export function SitesPage() {
   const me = useMe();
-  const [open, setOpen] = useState(false);
+  // /sites?new=git: opened from the Services page (an application built from its code is a site).
+  const fromCode = new URLSearchParams(location.search).get('new') === 'git';
+  const [open, setOpen] = useState(fromCode);
   const [filter, setFilter] = useState('');
   const q = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const canCreate = isStaff(me) || me.clientRole === 'owner';
@@ -45,7 +47,7 @@ export function SitesPage() {
           </table>
         </div>
       )}
-      <NewSiteModal open={open} onClose={() => setOpen(false)} />
+      <NewSiteModal open={open} onClose={() => setOpen(false)} git={fromCode} />
     </>
   );
 }
@@ -82,13 +84,13 @@ export function WordPressCreated({ app, after, onDone, done }: { app: any; after
 }
 
 /** New site form. With `wordpress`, the form is narrowed to a WordPress site (PHP, files mode, install ticked). */
-export function NewSiteModal({ open, onClose, wordpress = false }: { open: boolean; onClose: () => void; wordpress?: boolean }) {
+export function NewSiteModal({ open, onClose, wordpress = false, git = false }: { open: boolean; onClose: () => void; wordpress?: boolean; git?: boolean }) {
   const me = useMe();
   const nav = useNavigate();
   const toast = useToast();
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog'), enabled: open });
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
-  const [f, setF] = useState<any>({ name: '', runtime_pack: 'php', mode: 'files', preset: 'wordpress', domain: '', git_repo: '', git_branch: 'main' });
+  const [f, setF] = useState<any>({ name: '', runtime_pack: git ? 'node' : 'php', mode: git ? 'git' : 'files', preset: git ? '' : 'wordpress', domain: '', git_repo: '', git_branch: 'main' });
   const pack = catalog.data?.find((p: any) => p.id === f.runtime_pack);
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));

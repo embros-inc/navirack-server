@@ -1,0 +1,47 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: paperless-ngx
+name: Paperless-ngx
+category: productivity
+description: Numérisez et classez vos documents automatiquement, avec reconnaissance de texte.
+website: https://docs.paperless-ngx.com
+license: GPL-3.0
+variables:
+- key: SECRET_KEY
+  generate: password
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+containers:
+- name: broker
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: broker
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: app
+  image: paperlessngx/paperless-ngx:3.6.1
+  env:
+    PAPERLESS_REDIS: redis://broker:6379
+    PAPERLESS_URL: '{{url}}'
+    PAPERLESS_SECRET_KEY: '{{SECRET_KEY}}'
+    PAPERLESS_ADMIN_USER: admin
+    PAPERLESS_ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    PAPERLESS_OCR_LANGUAGE: fra+eng
+    PAPERLESS_TIME_ZONE: Africa/Abidjan
+  volumes:
+  - name: data
+    path: /usr/src/paperless/data
+  - name: media
+    path: /usr/src/paperless/media
+  - name: consume
+    path: /usr/src/paperless/consume
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 8000
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché.'

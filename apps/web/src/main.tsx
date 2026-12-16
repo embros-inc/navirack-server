@@ -1,5 +1,5 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, Boxes, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
@@ -38,6 +38,8 @@ const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsen
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
+const ServicesPage = page(() => import('./pages/Services'), 'ServicesPage');
+const ServicePage = page(() => import('./pages/Services'), 'ServicePage');
 const ServersPage = page(() => import('./pages/Servers'), 'ServersPage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
 const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
@@ -119,6 +121,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       <nav className="space-y-0.5">
         <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />{t('Dashboard')}</NavLink>
         <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
+        <NavLink to="/services" className={link}><Boxes className={ICON} />{t('Services')}</NavLink>
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
  {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
@@ -247,6 +250,8 @@ function App() {
               <Route path="/" element={<DashboardPage />} />
               <Route path="/sites" element={<SitesPage />} />
               <Route path="/sites/:id" element={<SitePage />} />
+              <Route path="/services" element={<ServicesPage />} />
+              <Route path="/services/:id" element={<ServicePage />} />
               <Route path="/environments/:id/*" element={<EnvironmentPage />} />
               <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
               <Route path="/clients/:id" element={<ClientPage />} />

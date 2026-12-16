@@ -1,0 +1,32 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: open-webui
+name: Open WebUI
+category: ai
+description: Interface de discussion type ChatGPT pour vos modèles locaux ou vos clés d'API.
+website: https://openwebui.com
+license: BSD-3-Clause
+variables:
+- key: SECRET_KEY
+  generate: password
+- key: OLLAMA_URL
+  label: Adresse d'Ollama (facultatif)
+  default: ''
+containers:
+- name: app
+  image: ghcr.io/open-webui/open-webui:v0.9.5
+  env:
+    WEBUI_SECRET_KEY: '{{SECRET_KEY}}'
+    OLLAMA_BASE_URL: '{{OLLAMA_URL}}'
+    WEBUI_URL: '{{url}}'
+    ANONYMIZED_TELEMETRY: 'false'
+  volumes:
+  - name: data
+    path: /app/backend/data
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: Le premier compte créé devient administrateur.

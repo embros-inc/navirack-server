@@ -1,0 +1,23 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: clamav
+name: ClamAV
+category: security
+description: 'Antivirus réseau : vos sites lui font analyser les fichiers envoyés.'
+website: https://www.clamav.net
+license: GPL-2.0
+containers:
+- name: clamd
+  image: clamav/clamav:1.5.5
+  volumes:
+  - name: db
+    path: /var/lib/clamav
+  memory_mb: 1536
+  cpu: 0.5
+provides:
+  container: clamd
+  port: 3310
+  variables:
+    CLAMAV_HOST: '{{host}}'
+    CLAMAV_PORT: '3310'
+notes: Prévoyez 1,5 Go de mémoire pour les signatures.

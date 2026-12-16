@@ -1,0 +1,51 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: bookstack
+name: BookStack
+category: docs
+description: Wiki simple, organisé en livres, chapitres et pages.
+website: https://www.bookstackapp.com
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: APP_KEY
+  generate: laravel-key
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+    MARIADB_DATABASE: bookstack
+    MARIADB_USER: bookstack
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: linuxserver/bookstack:v26.12-ls305
+  env:
+    PUID: '1000'
+    PGID: '1000'
+    TZ: Africa/Abidjan
+    APP_URL: '{{url}}'
+    APP_KEY: '{{APP_KEY}}'
+    DB_HOST: db
+    DB_PORT: '3306'
+    DB_USERNAME: bookstack
+    DB_PASSWORD: '{{DB_PASSWORD}}'
+    DB_DATABASE: bookstack
+  volumes:
+  - name: config
+    path: /config
+  memory_mb: 384
+  cpu: 0.5
+web:
+  container: app
+  port: 80
+  domain: required
+notes: 'Connexion par défaut : admin@admin.com / password. Changez-le tout de suite.'
