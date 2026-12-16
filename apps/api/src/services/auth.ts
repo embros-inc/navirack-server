@@ -168,12 +168,16 @@ export async function loginWithPasskey(q: Queryable, rp: RelyingParty, response:
 export async function actorFromToken(q: Queryable, token: string | undefined, ip: string | null): Promise<Actor | null> {
   if (!token) return null;
   const { rows } = await q.query(
-    `SELECT u.*, s.impersonator_id, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM sessions s JOIN users u ON u.id=s.user_id
+    `SELECT u.*, s.impersonator_id, s.space, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
-  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: u.impersonator_id, ip,
-    totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey };
+  const base = { id: u.id, email: u.email, name: u.name, impersonatorId: u.impersonator_id, ip, totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey };
+  // A customer's user who is also in the hosting team works on one side at a time (never the team side « signed in as »).
+  if (u.staff_role && !u.impersonator_id && u.space !== 'client') {
+    return { ...base, role: u.staff_role, clientId: null, clientRole: null, spaces: { staff: u.staff_role, clientId: u.client_id } };
+  }
+  return { ...base, role: u.role, clientId: u.client_id, clientRole: u.client_role, ...(u.staff_role && !u.impersonator_id ? { spaces: { staff: u.staff_role, clientId: u.client_id } } : {}) };
 }
 
 export async function destroySession(q: Queryable, token: string) {

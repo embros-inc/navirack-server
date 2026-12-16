@@ -130,3 +130,60 @@ describe('administrators', () => {
     expect((await other.call('DELETE', `/api/team/${bintou.id}`)).status).toBe(422);
   });
 });
+
+describe('a customer who joins the team', () => {
+  const ama = client(() => app), yao = client(() => app);
+  let doubleId = 0, yaoId = 0;
+  beforeAll(async () => {
+    // Bintou (`other`) is the administrator left after the previous block.
+    const plan = (await other.call('GET', '/api/plans')).body[1];
+    const c = (await other.call('POST', '/api/clients', { name: 'Double', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@double.test' } })).body;
+    doubleId = c.client.id;
+    expect((await ama.login('ama@double.test', c.initialPassword)).status).toBe(200);
+    const u = (await ama.call('POST', `/api/clients/${doubleId}/users`, { name: 'Yao', email: 'yao@double.test', client_role: 'owner' })).body;
+    yaoId = u.id;
+    await ctx.db.query(`UPDATE users SET password_hash=(SELECT password_hash FROM users WHERE email='bintou@navirack.test') WHERE id=$1`, [yaoId]);
+  });
+
+  it('is added with the same account, and an e-mail tells them', async () => {
+    const r = await other.call('POST', '/api/team', { name: 'Yao', email: 'YAO@double.test', role: 'superadmin' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ id: yaoId, existing_account: true });
+    expect((await other.call('POST', '/api/team', { name: 'Yao', email: 'yao@double.test', role: 'technician' })).status).toBe(409);
+    const team = (await other.call('GET', '/api/team')).body.members;
+    expect(team.find((m: any) => m.id === yaoId)).toMatchObject({ role: 'superadmin', customer_name: 'Double' });
+    const mail = (await ctx.db.query(`SELECT subject FROM mail_outbox WHERE to_address='yao@double.test' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(mail).toBeTruthy();
+  });
+
+  it('signs in on the team side, then switches to their customer area and back', async () => {
+    expect((await yao.login('yao@double.test', 'bintou-strong-password-1')).status).toBe(200);
+    let me = (await yao.call('GET', '/api/me')).body;
+    expect(me).toMatchObject({ role: 'superadmin', clientId: null, spaces: { staff: 'superadmin', clientId: doubleId } });
+    expect((await yao.call('GET', '/api/team')).status).toBe(200);
+    expect((await yao.call('PUT', '/api/me/space', { space: 'client' })).status).toBe(200);
+    me = (await yao.call('GET', '/api/me')).body;
+    expect(me).toMatchObject({ role: 'client', clientId: doubleId, clientRole: 'owner', spaces: { staff: 'superadmin' } });
+    expect((await yao.call('GET', '/api/team')).status).toBe(403);
+    expect((await yao.call('PUT', '/api/me/space', { space: 'staff' })).status).toBe(200);
+    expect((await yao.call('GET', '/api/me')).body.role).toBe('superadmin');
+    // A plain customer has one space only.
+    expect((await ama.call('PUT', '/api/me/space', { space: 'staff' })).status).toBe(403);
+  });
+
+  it('cannot be reset, removed or impersonated through the customer account', async () => {
+    expect((await ama.call('POST', `/api/clients/${doubleId}/users/${yaoId}/reset-password`)).status).toBe(403);
+    expect((await ama.call('DELETE', `/api/clients/${doubleId}/users/${yaoId}`)).status).toBe(403);
+    expect((await other.call('POST', `/api/auth/impersonate/${yaoId}`)).status).toBe(403);
+  });
+
+  it('removing them from the team keeps their customer account', async () => {
+    expect((await other.call('PATCH', `/api/team/${yaoId}`, { disabled: true })).status).toBe(422);
+    expect((await other.call('DELETE', `/api/team/${yaoId}`)).status).toBe(200);
+    expect((await yao.call('GET', '/api/team')).status).toBe(401);
+    expect((await yao.login('yao@double.test', 'bintou-strong-password-1')).status).toBe(200);
+    const me = (await yao.call('GET', '/api/me')).body;
+    expect(me).toMatchObject({ role: 'client', clientId: doubleId });
+    expect(me.spaces).toBeUndefined();
+  });
+});

@@ -12,6 +12,8 @@ export interface Me {
   edition?: 'self-hosted' | 'cloud';
   /** Compliance and abuse reports switched on (staff only). */
   compliance?: boolean;
+  /** A customer's user who is also in the team: they switch between the administration and their customer area. */
+  spaces?: { staff: 'superadmin' | 'technician'; clientId: number };
 }
 export const MeCtx = createContext<Me | null>(null);
 export const useMe = () => useContext(MeCtx)!;
