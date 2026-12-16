@@ -25,8 +25,14 @@ const ALIAS = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const RESERVED_ALIASES = new Set(['site', 'localhost', 'db', 'database']);
 const MAX_PER_CLIENT = 50;
 
-function canManage(a: Actor, clientId: number) { return isStaff(a) || (a.clientId === clientId && a.clientRole === 'owner'); }
-function canView(a: Actor, clientId: number) { return isStaff(a) || a.clientId === clientId; }
+type Scope = 'environment' | 'client' | 'server';
+const canManageClient = (a: Actor, clientId: number | null) => isStaff(a) || (clientId !== null && a.clientId === clientId && a.clientRole === 'owner');
+/** A server-wide service belongs to the hosting team: clients see it and connect their sites to it, never change it. */
+const canManage = (a: Actor, row: { scope: Scope; client_id: number | null }) => isStaff(a) || (row.scope !== 'server' && canManageClient(a, row.client_id));
+const canView = (a: Actor, row: { scope: Scope; client_id: number | null }) => isStaff(a) || (a.clientId !== null && (a.clientId === row.client_id || row.scope === 'server'));
+const SELECT = `SELECT i.*, s.name AS server_name, c.name AS client_name, se.name AS env_name, ss.name AS env_site_name
+  FROM service_instances i JOIN servers s ON s.id=i.server_id LEFT JOIN clients c ON c.id=i.client_id
+  LEFT JOIN environments se ON se.id=i.environment_id LEFT JOIN sites ss ON ss.id=se.site_id`;
 
 const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'service';
 
@@ -37,14 +43,14 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   const values = (row: any): Record<string, string> => JSON.parse(decryptSecret(ctx.cfg.appKey, row.values_enc));
 
   async function load(a: Actor, sid: number, manage: boolean) {
-    const row = (await db.query(`SELECT i.*, s.name AS server_name, c.name AS client_name FROM service_instances i JOIN servers s ON s.id=i.server_id JOIN clients c ON c.id=i.client_id WHERE i.id=$1 AND i.status <> 'removed'`, [sid])).rows[0];
-    if (!row || !canView(a, row.client_id)) throw notFound('Service');
-    if (manage && !canManage(a, row.client_id)) throw forbidden();
+    const row = (await db.query(`${SELECT} WHERE i.id=$1 AND i.status <> 'removed'`, [sid])).rows[0];
+    if (!row || !canView(a, row)) throw notFound('Service');
+    if (manage && !canManage(a, row)) throw forbidden();
     return row;
   }
 
   async function connectionsOf(instanceId: number) {
-    return (await db.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id
+    return (await db.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id, si.client_id
       FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.instance_id=$1 ORDER BY sc.id`, [instanceId])).rows;
   }
 
@@ -77,9 +83,68 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if ((await db.query(`SELECT 1 FROM service_instances WHERE domain=$1 AND status <> 'removed' AND id <> $2`, [domain, exceptId ?? 0])).rows.length) throw new HttpError(409, t('This domain is already used by another service'));
   }
 
+  /** Connects an environment: checks the scope, picks the alias and the variables, writes them, joins the network (live). */
+  async function connectEnvironment(a: Actor, row: any, env: any, o: { alias?: string; prefix?: string; redeploy: boolean; live: boolean }) {
+    if (row.scope === 'environment' && row.environment_id !== env.id) throw new HttpError(422, t('This service is private to another site: share it first'));
+    if (row.scope === 'client' && env.client_id !== row.client_id) throw new HttpError(422, t('This site belongs to another client'));
+    const e2 = (await db.query(`SELECT server_id, env_vars FROM environments WHERE id=$1`, [env.id])).rows[0];
+    if (e2.server_id !== row.server_id) throw new HttpError(422, t('This site is on another server: the private network only links services and sites of the same server'));
+    if ((await db.query(`SELECT 1 FROM service_connections WHERE instance_id=$1 AND environment_id=$2`, [row.id, env.id])).rows.length) throw new HttpError(409, t('This site is already connected to this service'));
+
+    const tpl = row.template as ServiceTemplate;
+    const base = o.alias ?? slugify(row.template_id ?? row.name).slice(0, 30);
+    const taken = new Set<string>((await db.query(`SELECT alias FROM service_connections WHERE environment_id=$1`, [env.id])).rows.map((r: any) => r.alias));
+    let alias = base;
+    for (let i = 2; taken.has(alias) || RESERVED_ALIASES.has(alias) || alias.startsWith('navirack'); i++) {
+      if (o.alias) throw new HttpError(409, t('This name is already used on the site network'));
+      alias = `${base}-${i}`;
+    }
+    const baseVars = connectionVariables(tpl, values(row), row.domain, alias, o.prefix ?? row.template_id ?? row.name);
+    const existing = e2.env_vars ?? {};
+    const prefixed = (prefix: string) => {
+      const p = prefix.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (!/^[A-Z][A-Z0-9_]{0,29}$/.test(p)) throw new HttpError(422, t('Invalid prefix'));
+      return Object.fromEntries(Object.entries(baseVars).map(([k, v]) => [`${p}_${k}`, v]));
+    };
+    const clashes = (v: Record<string, string>) => Object.keys(v).filter((k) => k in existing);
+    // A service that names its own variables (DATABASE_URL, DB_HOST…) next to a site that already has them (the
+    // platform's database of a PHP site, another service): the prefix asked, else the service's kind, else its name.
+    let vars: Record<string, string> = baseVars;
+    if (tpl.provides) {
+      const candidates = o.prefix ? [prefixed(o.prefix)] : [baseVars, ...[row.template_id, row.name].filter(Boolean).map((p: string) => { try { return prefixed(p); } catch { return null; } }).filter((v): v is Record<string, string> => !!v)];
+      vars = candidates.find((v) => clashes(v).length === 0) ?? candidates[0];
+    }
+    const clash = clashes(vars);
+    if (clash.length) throw new HttpError(409, t('The site already has the variables {vars}: remove them or choose another prefix', { vars: clash.join(', ') }));
+
+    if (o.live) {
+      const container = tpl.provides?.container ?? tpl.web?.container ?? tpl.containers.at(-1)!.name;
+      try { await ctx.agent.engineSvcConnect(row.slug, { envSlug: env.slug, container, alias }, true); }
+      catch (e) { throw new HttpError(409, (e as Error).message); }
+    }
+    await db.query(`INSERT INTO service_connections (instance_id, environment_id, alias, env_keys, created_by) VALUES ($1,$2,$3,$4,$5)`, [row.id, env.id, alias, JSON.stringify(Object.keys(vars)), a.id]);
+    await db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify(vars)]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'service_instance.connected', details: { slug: row.slug, alias, variables: Object.keys(vars) } });
+    let deploymentId: number | null = null;
+    if (o.redeploy) deploymentId = (await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id, commitMessage: t('Service {name} connected ({vars})', { name: row.name, vars: Object.keys(vars).join(', ') }) })).id;
+    return { alias, variables: Object.keys(vars), deploymentId };
+  }
+
+  async function disconnect(a: Actor, row: any, c: any, redeploy: boolean) {
+    const tpl = row.template as ServiceTemplate;
+    const container = tpl.provides?.container ?? tpl.web?.container ?? tpl.containers.at(-1)!.name;
+    try { await ctx.agent.engineSvcConnect(row.slug, { envSlug: c.env_slug, container, alias: c.alias }, false); } catch { /* already gone */ }
+    await db.query(`DELETE FROM service_connections WHERE id=$1`, [c.id]);
+    const keys: string[] = c.env_keys ?? [];
+    if (keys.length) await db.query(`UPDATE environments SET env_vars = env_vars - $2::text[] WHERE id=$1`, [c.environment_id, keys]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: c.client_id ?? undefined, environmentId: c.environment_id, action: 'service_instance.disconnected', details: { slug: row.slug, alias: c.alias } });
+    if (!redeploy) return null;
+    return (await createDeployment(ctx, c.environment_id, { trigger: 'config', authorId: a.id, commitMessage: t('Service {name} disconnected', { name: row.name }) })).id;
+  }
+
   const view = (row: any, a: Actor, conns: any[]) => {
     const tpl = row.template as ServiceTemplate;
-    const manage = canManage(a, row.client_id);
+    const manage = canManage(a, row);
     let shown: { key: string; label: string; value: string }[] = [];
     if (manage) {
       const v = values(row);
@@ -88,10 +153,11 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     return {
       id: row.id, slug: row.slug, name: row.name, source: row.source, template_id: row.template_id, status: row.status, last_error: row.last_error,
       domain: row.domain, url: row.domain ? `https://${row.domain}` : null, client_id: row.client_id, client_name: row.client_name,
+      scope: row.scope, environment_id: row.environment_id, environment_label: row.environment_id ? `${row.env_site_name} · ${row.env_name}` : null,
       server_id: row.server_id, server_name: row.server_name, created_at: row.created_at,
       containers: tpl.containers.map((c) => ({ name: c.name, image: c.image, memory_mb: c.memory_mb ?? 256 })),
       memory_mb: memoryOf(tpl), web: tpl.web ?? null, connectable: true, notes: tpl.notes ?? null, can_manage: manage,
-      secrets: shown, connections: conns.map((c) => ({ id: c.id, environment_id: c.environment_id, env_name: c.env_name, site_id: c.site_id, site_name: c.site_name, alias: c.alias, variables: c.env_keys })),
+      secrets: shown, connections: conns.filter((c) => manage || isStaff(a) || c.client_id === a.clientId).map((c) => ({ id: c.id, environment_id: c.environment_id, env_name: c.env_name, site_id: c.site_id, site_name: c.site_name, alias: c.alias, variables: c.env_keys })),
     };
   };
 
@@ -128,9 +194,9 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const q = z.object({ client_id: id.optional() }).parse(req.query ?? {});
     const params: unknown[] = []; let where = `i.status <> 'removed'`;
-    if (!isStaff(a)) { params.push(a.clientId ?? 0); where += ` AND i.client_id=$${params.length}`; }
+    if (!isStaff(a)) { params.push(a.clientId ?? 0); where += ` AND (i.client_id=$${params.length} OR i.scope='server')`; }
     else if (q.client_id) { params.push(q.client_id); where += ` AND i.client_id=$${params.length}`; }
-    const rows = (await db.query(`SELECT i.*, s.name AS server_name, c.name AS client_name FROM service_instances i JOIN servers s ON s.id=i.server_id JOIN clients c ON c.id=i.client_id WHERE ${where} ORDER BY i.id DESC`, params)).rows;
+    const rows = (await db.query(`${SELECT} WHERE ${where} ORDER BY i.id DESC`, params)).rows;
     const out = [];
     for (const r of rows) { const row = await refresh(r); out.push(view(row, a, await connectionsOf(row.id))); }
     return { services: out, available: supported() };
@@ -139,13 +205,16 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   /** Servers a service can go on: any active server for the team, the client's own servers (or the main one) for a client. */
   app.get('/api/services/targets', async (req) => {
     const a = me(req);
-    const q = z.object({ client_id: id.optional() }).parse(req.query ?? {});
+    const q = z.object({ client_id: id.optional(), server_id: id.optional() }).parse(req.query ?? {});
     const clientId = isStaff(a) ? (q.client_id ?? null) : a.clientId;
     const clients = isStaff(a) ? (await db.query(`SELECT id, name FROM clients WHERE status <> 'terminated' ORDER BY name`)).rows : (await db.query(`SELECT id, name FROM clients WHERE id=$1`, [a.clientId ?? 0])).rows;
     const servers = isStaff(a)
       ? (await db.query(`SELECT id, name, is_local FROM servers WHERE status='active' ORDER BY is_local DESC, name`)).rows
       : (await db.query(`SELECT DISTINCT s.id, s.name, s.is_local FROM servers s WHERE s.status='active' AND (s.is_local OR s.id IN (SELECT e.server_id FROM environments e JOIN sites si ON si.id=e.site_id WHERE si.client_id=$1)) ORDER BY s.is_local DESC, s.name`, [clientId ?? 0])).rows;
-    const environments = clientId ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE si.client_id=$1 ORDER BY si.name, e.id`, [clientId])).rows : [];
+    // The team connecting a server-wide service: every site of that server, whoever the client.
+    const environments = clientId
+      ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE si.client_id=$1 ORDER BY si.name, e.id`, [clientId])).rows
+      : isStaff(a) && q.server_id ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE e.server_id=$1 ORDER BY si.name, e.id`, [q.server_id])).rows : [];
     return { clients, servers, environments };
   });
 
@@ -173,15 +242,25 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       client_id: id.optional(), server_id: id.optional(), name: z.string().trim().min(1).max(60).optional(),
       catalog_id: z.string().max(60).optional(), template: z.unknown().optional(), source: z.enum(['image', 'compose']).optional(),
       variables: z.record(z.string(), z.string().max(2000)).default({}), domain: z.string().max(253).nullable().optional(),
-      connect_environment_id: id.optional(),
+      connect_environment_id: id.optional(), scope: z.enum(['environment', 'client', 'server']).optional(),
     }).parse(req.body);
-    const clientId = isStaff(a) ? b.client_id : a.clientId;
-    if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
-    if (!canManage(a, clientId)) throw forbidden();
-    const client = (await db.query(`SELECT id, status FROM clients WHERE id=$1`, [clientId])).rows[0];
-    if (!client) throw notFound('Client');
-    if (client.status !== 'active') throw new HttpError(409, t('This client is suspended: no new service'));
-    if (Number((await db.query(`SELECT count(*) AS n FROM service_instances WHERE client_id=$1 AND status <> 'removed'`, [clientId])).rows[0].n) >= MAX_PER_CLIENT) throw new HttpError(409, t('Limit reached: {n} services per client', { n: MAX_PER_CLIENT }));
+    // Where it lives: added from a site, private to that environment; from the Services page, shared by the
+    // client's sites; open to the whole server, by the hosting team only.
+    const scope: Scope = b.scope ?? (b.connect_environment_id ? 'environment' : 'client');
+    if (scope === 'server' && !isStaff(a)) throw forbidden(t('Only the hosting team can open a service to the whole server'));
+    if (scope === 'environment' && !b.connect_environment_id) throw new HttpError(422, t('Choose the site the service is private to'));
+    let connectEnv: any = null;
+    if (b.connect_environment_id) connectEnv = await envFor(db, a, b.connect_environment_id, 'settings');
+    const clientId: number | null = scope === 'server' ? null : (connectEnv?.client_id ?? (isStaff(a) ? b.client_id : a.clientId) ?? null);
+    if (scope !== 'server') {
+      if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
+      if (!canManageClient(a, clientId)) throw forbidden();
+      if (connectEnv && connectEnv.client_id !== clientId) throw new HttpError(422, t('This site belongs to another client'));
+      const client = (await db.query(`SELECT id, status FROM clients WHERE id=$1`, [clientId])).rows[0];
+      if (!client) throw notFound('Client');
+      if (client.status !== 'active') throw new HttpError(409, t('This client is suspended: no new service'));
+      if (Number((await db.query(`SELECT count(*) AS n FROM service_instances WHERE client_id=$1 AND status <> 'removed'`, [clientId])).rows[0].n) >= MAX_PER_CLIENT) throw new HttpError(409, t('Limit reached: {n} services per client', { n: MAX_PER_CLIENT }));
+    }
 
     let tpl: ServiceTemplate; let source: 'catalog' | 'image' | 'compose'; let templateId: string | null = null; let name = b.name;
     if (b.catalog_id) {
@@ -198,11 +277,10 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
     // Server: the one asked, else the environment to connect to's, else the main one.
     let serverId = b.server_id ?? null;
-    let connectEnv: any = null;
-    if (b.connect_environment_id) {
-      connectEnv = await envFor(db, a, b.connect_environment_id, 'settings');
-      if (connectEnv.client_id !== clientId) throw new HttpError(422, t('This site belongs to another client'));
-      serverId ??= (await db.query(`SELECT server_id FROM environments WHERE id=$1`, [connectEnv.id])).rows[0].server_id;
+    if (connectEnv) {
+      const envServer = (await db.query(`SELECT server_id FROM environments WHERE id=$1`, [connectEnv.id])).rows[0].server_id;
+      if (serverId && serverId !== envServer) throw new HttpError(422, t('This site is on another server: the private network only links services and sites of the same server'));
+      serverId = envServer;
     }
     serverId ??= (await db.query(`SELECT id FROM servers WHERE is_local`)).rows[0]?.id ?? null;
     const server = serverId ? (await db.query(`SELECT id, status FROM servers WHERE id=$1`, [serverId])).rows[0] : null;
@@ -220,15 +298,21 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     let vals: Record<string, string>;
     try { vals = resolveVariables(tpl, b.variables); } catch (e) { throw new HttpError(422, (e as Error).message); }
     const slug = `svc-${slugify(name)}-${randomBytes(3).toString('hex')}`;
-    const row = (await db.query(`INSERT INTO service_instances (slug, client_id, server_id, name, source, template_id, template, values_enc, domain, created_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [slug, clientId, serverId, name, source, templateId, JSON.stringify(tpl), encryptSecret(ctx.cfg.appKey, JSON.stringify(vals)), domain, a.id])).rows[0];
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: 'service_instance.created', details: { slug, source, template: templateId, domain } });
+    const row = (await db.query(`INSERT INTO service_instances (slug, client_id, server_id, name, source, template_id, template, values_enc, domain, created_by, scope, environment_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`, [slug, clientId, serverId, name, source, templateId, JSON.stringify(tpl), encryptSecret(ctx.cfg.appKey, JSON.stringify(vals)), domain, a.id, scope, scope === 'environment' ? connectEnv.id : null])).rows[0];
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: clientId ?? undefined, action: 'service_instance.created', details: { slug, source, template: templateId, domain, scope } });
+    // The site is connected at once: the first apply joins its network, the site is redeployed with the variables.
+    let connection: { alias: string; variables: string[] } | null = null;
+    if (connectEnv) {
+      try { connection = await connectEnvironment(a, row, connectEnv, { live: false, redeploy: true }); }
+      catch (e) { await db.query(`DELETE FROM service_instances WHERE id=$1`, [row.id]); throw e; }
+    }
     try { await apply(row, tpl, vals); }
     catch (e) {
       await db.query(`UPDATE service_instances SET status='failed', last_error=$2 WHERE id=$1`, [row.id, (e as Error).message.slice(0, 500)]);
       throw new HttpError(502, (e as Error).message);
     }
-    return { id: row.id, slug, status: 'deploying', connect_environment_id: connectEnv?.id ?? null };
+    return { id: row.id, slug, status: 'deploying', scope, connection };
   });
 
   app.post('/api/services/:id/actions', async (req) => {
@@ -243,7 +327,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
         await db.query(`UPDATE service_instances SET status=$2, updated_at=now() WHERE id=$1`, [row.id, b.action === 'stop' ? 'stopped' : 'running']);
       }
     } catch (e) { throw new HttpError(502, (e as Error).message); }
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id, action: `service_instance.${b.action}`, details: { slug: row.slug } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: `service_instance.${b.action}`, details: { slug: row.slug } });
     return { ok: true };
   });
 
@@ -268,7 +352,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (!domain && tpl.web?.domain === 'required') throw new HttpError(422, t('This service needs a domain'));
     if (domain) await checkDomain(domain, row.id);
     await db.query(`UPDATE service_instances SET domain=$2, updated_at=now() WHERE id=$1`, [row.id, domain]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id, action: 'service_instance.domain', details: { slug: row.slug, domain } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.domain', details: { slug: row.slug, domain } });
     // The address can be inside the service's own variables ({{url}}): the containers are recreated.
     try { await apply({ ...row, domain }, tpl, values(row)); } catch (e) { throw new HttpError(502, (e as Error).message); }
     return { ok: true, domain };
@@ -277,67 +361,67 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   // ---- connections to a site (private network)
   app.post('/api/services/:id/connections', async (req) => {
     const a = me(req);
-    const row = await refresh(await load(a, id.parse((req.params as any).id), true));
+    const row = await refresh(await load(a, id.parse((req.params as any).id), false));
+    if (row.scope !== 'server' && !canManage(a, row)) throw forbidden();
     const b = z.object({ environment_id: id, alias: z.string().regex(ALIAS).optional(), prefix: z.string().max(30).optional(), redeploy: z.boolean().default(true) }).parse(req.body);
     const env = await envFor(db, a, b.environment_id, 'settings');
-    if (env.client_id !== row.client_id) throw new HttpError(422, t('This site belongs to another client'));
-    const e2 = (await db.query(`SELECT server_id, env_vars FROM environments WHERE id=$1`, [env.id])).rows[0];
-    if (e2.server_id !== row.server_id) throw new HttpError(422, t('This site is on another server: the private network only links services and sites of the same server'));
     if (row.status === 'deploying' || row.status === 'failed') throw new HttpError(409, t('The service must be installed first'));
-    if ((await db.query(`SELECT 1 FROM service_connections WHERE instance_id=$1 AND environment_id=$2`, [row.id, env.id])).rows.length) throw new HttpError(409, t('This site is already connected to this service'));
-
-    const tpl = row.template as ServiceTemplate;
-    const base = b.alias ?? slugify(row.template_id ?? row.name).slice(0, 30);
-    const taken = new Set<string>((await db.query(`SELECT alias FROM service_connections WHERE environment_id=$1`, [env.id])).rows.map((r: any) => r.alias));
-    let alias = base;
-    for (let i = 2; taken.has(alias) || RESERVED_ALIASES.has(alias) || alias.startsWith('navirack'); i++) {
-      if (b.alias) throw new HttpError(409, t('This name is already used on the site network'));
-      alias = `${base}-${i}`;
-    }
-    const baseVars = connectionVariables(tpl, values(row), row.domain, alias, b.prefix ?? row.template_id ?? row.name);
-    const existing = e2.env_vars ?? {};
-    const prefixed = (prefix: string) => {
-      const p = prefix.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      if (!/^[A-Z][A-Z0-9_]{0,29}$/.test(p)) throw new HttpError(422, t('Invalid prefix'));
-      return Object.fromEntries(Object.entries(baseVars).map(([k, v]) => [`${p}_${k}`, v]));
-    };
-    const clashes = (v: Record<string, string>) => Object.keys(v).filter((k) => k in existing);
-    // A service that names its own variables (DATABASE_URL, DB_HOST…) next to a site that already has them (the
-    // platform's database of a PHP site, another service): the prefix asked, else the service's kind, else its name.
-    let vars: Record<string, string> = baseVars;
-    if (tpl.provides) {
-      const candidates = b.prefix ? [prefixed(b.prefix)] : [baseVars, ...[row.template_id, row.name].filter(Boolean).map((p: string) => { try { return prefixed(p); } catch { return null; } }).filter((v): v is Record<string, string> => !!v)];
-      vars = candidates.find((v) => clashes(v).length === 0) ?? candidates[0];
-    }
-    const clash = clashes(vars);
-    if (clash.length) throw new HttpError(409, t('The site already has the variables {vars}: remove them or choose another prefix', { vars: clash.join(', ') }));
-
-    const container = tpl.provides?.container ?? tpl.web?.container ?? tpl.containers.at(-1)!.name;
-    try { await ctx.agent.engineSvcConnect(row.slug, { envSlug: env.slug, container, alias }, true); }
-    catch (e) { throw new HttpError(409, (e as Error).message); }
-    await db.query(`INSERT INTO service_connections (instance_id, environment_id, alias, env_keys, created_by) VALUES ($1,$2,$3,$4,$5)`, [row.id, env.id, alias, JSON.stringify(Object.keys(vars)), a.id]);
-    await db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify(vars)]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id, environmentId: env.id, action: 'service_instance.connected', details: { slug: row.slug, alias, variables: Object.keys(vars) } });
-    let deploymentId: number | null = null;
-    if (b.redeploy) deploymentId = (await createDeployment(ctx, env.id, { trigger: 'config', authorId: a.id, commitMessage: t('Service {name} connected ({vars})', { name: row.name, vars: Object.keys(vars).join(', ') }) })).id;
-    return { alias, variables: Object.keys(vars), deploymentId };
+    return connectEnvironment(a, row, env, { alias: b.alias, prefix: b.prefix, redeploy: b.redeploy, live: true });
   });
 
   app.delete('/api/services/:id/connections/:cid', async (req) => {
     const a = me(req);
-    const row = await load(a, id.parse((req.params as any).id), true);
-    const c = (await db.query(`SELECT sc.*, e.slug AS env_slug FROM service_connections sc JOIN environments e ON e.id=sc.environment_id WHERE sc.id=$1 AND sc.instance_id=$2`, [id.parse((req.params as any).cid), row.id])).rows[0];
+    const row = await load(a, id.parse((req.params as any).id), false);
+    const c = (await db.query(`SELECT sc.*, e.slug AS env_slug, si.client_id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.id=$1 AND sc.instance_id=$2`, [id.parse((req.params as any).cid), row.id])).rows[0];
     if (!c) throw notFound('Connexion');
     await envFor(db, a, c.environment_id, 'settings');
-    const tpl = row.template as ServiceTemplate;
-    const container = tpl.provides?.container ?? tpl.web?.container ?? tpl.containers.at(-1)!.name;
-    try { await ctx.agent.engineSvcConnect(row.slug, { envSlug: c.env_slug, container, alias: c.alias }, false); } catch { /* already gone */ }
-    await db.query(`DELETE FROM service_connections WHERE id=$1`, [c.id]);
-    const keys: string[] = c.env_keys ?? [];
-    if (keys.length) await db.query(`UPDATE environments SET env_vars = env_vars - $2::text[] WHERE id=$1`, [c.environment_id, keys]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id, environmentId: c.environment_id, action: 'service_instance.disconnected', details: { slug: row.slug, alias: c.alias } });
-    const dep = await createDeployment(ctx, c.environment_id, { trigger: 'config', authorId: a.id, commitMessage: t('Service {name} disconnected', { name: row.name }) });
-    return { ok: true, deploymentId: dep.id };
+    if (!canManage(a, row) && row.scope !== 'server') throw forbidden();
+    if (row.scope === 'environment') throw new HttpError(409, t('This service is private to this site: remove it, or share it first'));
+    return { ok: true, deploymentId: await disconnect(a, row, c, true) };
+  });
+
+  /** Private to one site, shared by the client's sites, or open to the whole server (the team only). */
+  app.put('/api/services/:id/scope', async (req) => {
+    const a = me(req);
+    const row = await load(a, id.parse((req.params as any).id), true);
+    const b = z.object({ scope: z.enum(['environment', 'client', 'server']), client_id: id.optional() }).parse(req.body);
+    if (b.scope === row.scope) return { ok: true, scope: row.scope };
+    const conns = await connectionsOf(row.id);
+    let clientId: number | null = row.client_id; let envId: number | null = null;
+    if (b.scope === 'server') { if (!isStaff(a)) throw forbidden(t('Only the hosting team can open a service to the whole server')); clientId = null; }
+    else {
+      if (row.scope === 'server') {
+        clientId = b.client_id ?? null;
+        if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
+        if (conns.some((c: any) => c.client_id !== clientId)) throw new HttpError(409, t('Sites of other clients are connected: disconnect them first'));
+      }
+      if (b.scope === 'environment') {
+        if (conns.length !== 1) throw new HttpError(409, t('A private service is connected to exactly one site: keep only one'));
+        envId = conns[0].environment_id;
+      }
+    }
+    await db.query(`UPDATE service_instances SET scope=$2, client_id=$3, environment_id=$4, updated_at=now() WHERE id=$1`, [row.id, b.scope, clientId, envId]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: clientId ?? row.client_id ?? undefined, action: 'service_instance.scope', details: { slug: row.slug, from: row.scope, to: b.scope } });
+    return { ok: true, scope: b.scope };
+  });
+
+  /** The resources of one environment, as in Coolify: its private ones, the shared ones it uses, and what it could connect. */
+  app.get('/api/environments/:id/resources', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'view');
+    const serverId = (await db.query(`SELECT server_id FROM environments WHERE id=$1`, [env.id])).rows[0].server_id;
+    const rows = (await db.query(`${SELECT} WHERE i.status <> 'removed' AND i.server_id=$1 AND (i.environment_id=$2 OR i.client_id=$3 OR i.scope='server'
+      OR i.id IN (SELECT instance_id FROM service_connections WHERE environment_id=$2)) ORDER BY i.id`, [serverId, env.id, env.client_id])).rows;
+    const attached = []; const available = [];
+    for (const r of rows) {
+      const row = await refresh(r);
+      const conns = await connectionsOf(row.id);
+      const mine = conns.find((c: any) => c.environment_id === env.id);
+      const v = { ...view(row, a, conns), here: mine ? { connection_id: mine.id, alias: mine.alias, variables: mine.env_keys } : null };
+      if (mine || row.environment_id === env.id) attached.push(v);
+      else if (row.scope !== 'environment') available.push(v);
+    }
+    return { available_engine: supported(), server_id: serverId, client_id: env.client_id, attached, available };
   });
 
   app.delete('/api/services/:id', async (req) => {
@@ -345,12 +429,15 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const row = await load(a, id.parse((req.params as any).id), true);
     const b = z.object({ confirm: z.string(), keep_data: z.boolean().default(false) }).parse(req.body ?? {});
     if (b.confirm !== row.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: row.name }));
-    if ((await db.query(`SELECT 1 FROM service_connections WHERE instance_id=$1`, [row.id])).rows.length) throw new HttpError(409, t('Disconnect the sites first: they would lose their variables'));
+    const conns = (await db.query(`SELECT sc.*, e.slug AS env_slug, si.client_id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.instance_id=$1`, [row.id])).rows;
+    // A private service goes with its site's variables; a shared one first needs its sites disconnected.
+    if (conns.length && row.scope !== 'environment') throw new HttpError(409, t('Disconnect the sites first: they would lose their variables'));
+    for (const c of conns) await disconnect(a, row, c, true);
     try { await ctx.agent.engineSvcAction(row.slug, b.keep_data ? 'remove' : 'purge'); } catch (e) { throw new HttpError(502, (e as Error).message); }
     // The slug and the encrypted values stay with "removed" when the data is kept: reinstalling is a team gesture.
     if (b.keep_data) await db.query(`UPDATE service_instances SET status='removed', domain=NULL, updated_at=now() WHERE id=$1`, [row.id]);
     else await db.query(`DELETE FROM service_instances WHERE id=$1`, [row.id]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id, action: 'service_instance.deleted', details: { slug: row.slug, keep_data: b.keep_data } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.deleted', details: { slug: row.slug, keep_data: b.keep_data } });
     return { ok: true };
   });
 }

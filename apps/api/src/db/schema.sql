@@ -1206,3 +1206,12 @@ CREATE TABLE IF NOT EXISTS service_connections (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (instance_id, environment_id)
 );
+-- v39: where a service lives, as in Coolify (team = client, project = site, environment, resource = service).
+-- environment: private to one environment (only its network sees it); client: shared by the client's sites on
+-- that server; server: open to every site of the server, created by the hosting team only (no client).
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'client';
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
+ALTER TABLE service_instances ALTER COLUMN client_id DROP NOT NULL;
+ALTER TABLE service_instances DROP CONSTRAINT IF EXISTS service_instances_scope;
+ALTER TABLE service_instances ADD CONSTRAINT service_instances_scope CHECK (scope IN ('environment','client','server'));
+CREATE INDEX IF NOT EXISTS service_instances_env ON service_instances (environment_id);
