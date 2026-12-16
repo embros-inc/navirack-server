@@ -1047,4 +1047,10 @@ export const fr: Record<string, string> = {
   "Service running.": "Service en marche.",
   "ERROR: the container {name} does not stay running": "ERREUR : le conteneur {name} ne reste pas en marche",
   "Invalid prefix": "Préfixe invalide",
+  "Only the hosting team can open a service to the whole server": "Seule l'équipe d'hébergement peut ouvrir un service à tout le serveur",
+  "Choose the site the service is private to": "Choisissez le site auquel le service est réservé",
+  "This service is private to another site: share it first": "Ce service est réservé à un autre site : partagez-le d'abord",
+  "This service is private to this site: remove it, or share it first": "Ce service est réservé à ce site : supprimez-le, ou partagez-le d'abord",
+  "Sites of other clients are connected: disconnect them first": "Des sites d'autres clients y sont reliés : détachez-les d'abord",
+  "A private service is connected to exactly one site: keep only one": "Un service privé est relié à un seul site : n'en gardez qu'un",
 };

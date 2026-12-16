@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Box, Boxes, Code2, Container, Copy, ExternalLink, Eye, EyeOff, FileCode2, Globe, Link2, Lock, Play, RefreshCw, RotateCw, Search, Square, Trash2, Unlink } from 'lucide-react';
+import { ArrowLeft, Box, Boxes, Plus, Server as ServerIcon, Share2, Code2, Container, Copy, ExternalLink, Eye, EyeOff, FileCode2, Globe, Link2, Lock, RefreshCw, RotateCw, Search, Trash2, Unlink } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
@@ -14,6 +14,12 @@ const CATEGORY: Record<string, string> = {
   security: t('Security'), ai: t('Artificial intelligence'), crm: t('Business'), storage: t('Files'), other: t('Other'),
 };
 const SOURCE: Record<string, string> = { catalog: t('Catalogue'), image: t('Docker image'), compose: t('Compose file') };
+const SCOPE: Record<string, string> = { environment: t('Private to the site'), client: t('Shared'), server: t('Whole server') };
+const SCOPE_ICON = { environment: Lock, client: Share2, server: ServerIcon } as const;
+function ScopeBadge({ scope }: { scope: 'environment' | 'client' | 'server' }) {
+  const I = SCOPE_ICON[scope] ?? Share2;
+  return <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-stone-300 bg-surface py-px pl-1.5 pr-2 text-xs font-semibold text-stone-700"><I aria-hidden className="h-3.5 w-3.5" />{SCOPE[scope]}</span>;
+}
 const SVC_STATUS: Record<string, string> = { deploying: 'deploying', running: 'running', stopped: 'stopped', failed: 'failed' };
 
 const initials = (name: string) => {
@@ -79,9 +85,9 @@ export function ServicesPage() {
               <Link key={s.id} to={`/services/${s.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-focus">
                 <Monogram name={s.name} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{s.name}</span><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{s.name}</span><Status value={SVC_STATUS[s.status] ?? s.status} /><ScopeBadge scope={s.scope} /></div>
                   <div className="mt-0.5 truncate text-xs text-stone-500">
-                    {SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {memLabel(s.memory_mb)} · {s.server_name}{isStaff(me) ? ` · ${s.client_name}` : ''}
+                    {s.environment_label ? `${s.environment_label} · ` : ''}{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {memLabel(s.memory_mb)} · {s.server_name}{isStaff(me) && s.client_name ? ` · ${s.client_name}` : ''}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-stone-600">
@@ -184,12 +190,15 @@ function ImportDialog({ kind, onClose, onDraft }: { kind: 'image' | 'compose'; o
 }
 
 // ---------- installation ----------
-function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 'compose'; entry?: any; draft?: { template: any; warnings: string[] } }; onClose: () => void }) {
+export interface EnvTarget { id: number; label: string; client_id: number; server_id: number }
+export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'catalog' | 'image' | 'compose'; entry?: any; draft?: { template: any; warnings: string[] } }; onClose: () => void;
+  /** Added from a site: private to that environment, connected at once. */ env?: EnvTarget; onDone?: () => void }) {
   const me = useMe();
   const nav = useNavigate();
   const toast = useToast();
   const staff = isStaff(me);
-  const [clientId, setClientId] = useState<number | ''>(staff ? '' : (me.clientId ?? ''));
+  const [scope, setScope] = useState<'client' | 'server'>('client');
+  const [clientId, setClientId] = useState<number | ''>(env ? env.client_id : staff ? '' : (me.clientId ?? ''));
   const targets = useQuery({ queryKey: ['service-targets', clientId], queryFn: () => get(`/services/targets${clientId ? `?client_id=${clientId}` : ''}`) });
   const entry = spec.entry;
   const [templateText, setTemplateText] = useState(() => (spec.draft ? JSON.stringify(spec.draft.template, null, 2) : ''));
@@ -206,15 +215,17 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
   const [connect, setConnect] = useState<number | ''>('');
   const servers: any[] = targets.data?.servers ?? [];
   const envs: any[] = (targets.data?.environments ?? []).filter((e: any) => !serverId || e.server_id === serverId);
-  useEffect(() => { if (!serverId && servers.length) setServerId(servers[0].id); }, [servers, serverId]);
+  useEffect(() => { if (env) setServerId(env.server_id); else if (!serverId && servers.length) setServerId(servers[0].id); }, [servers, serverId, env]);
+  const serverScope = !env && staff && scope === 'server';
   const memory = entry ? entry.memory_mb : (parsed?.containers ?? []).reduce((s: number, c: any) => s + (c.memory_mb ?? 256), 0);
 
   const m = useMutation({
     mutationFn: async () => {
       const r = await post('/services', {
-        ...(staff ? { client_id: clientId || undefined } : {}), server_id: serverId || undefined, name: name || undefined,
+        ...(staff && !serverScope && !env ? { client_id: clientId || undefined } : {}), server_id: serverId || undefined, name: name || undefined,
         ...(entry ? { catalog_id: entry.id } : { source: spec.kind, template: parsed }),
-        variables: vars, domain: domain || null, connect_environment_id: connect || undefined,
+        variables: vars, domain: domain || null,
+        ...(env ? { connect_environment_id: env.id, scope: 'environment' } : { connect_environment_id: (!serverScope && connect) || undefined, scope }),
       });
       return r;
     },
@@ -222,7 +233,7 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
       queryClient.invalidateQueries({ queryKey: ['services'] });
       toast(t('Installation started'));
       onClose();
-      nav(`/services/${r.id}${connect ? `?connect=${connect}` : ''}`);
+      if (onDone) onDone(); else nav(`/services/${r.id}`);
     },
   });
   const web = template?.web;
@@ -243,7 +254,19 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
             ))}</ul>
           </div>
         )}
-        {staff && (
+        {env && <p className="flex items-center gap-2 rounded-lg border border-stone-200 p-2.5 text-sm"><Lock className="h-4 w-4 text-stone-500" />{t('Private to {site}: only this site reaches it, its address is added to its variables.', { site: env.label })}</p>}
+        {!env && staff && (
+          <fieldset><legend className="label">{t('Who can use it')}</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(['client', 'server'] as const).map((k) => (
+                <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm ${scope === k ? 'border-stone-900' : 'border-stone-200'}`}>
+                  <input type="radio" name="ins-scope" className="mt-1" checked={scope === k} onChange={() => setScope(k)} />
+                  <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'client' ? t('The sites of one customer') : t('Every site of the server, whatever the customer')}</span></span>
+                </label>
+              ))}
+            </div></fieldset>
+        )}
+        {staff && !env && !serverScope && (
           <div><label className="label" htmlFor="ins-client">{t('Customer')}</label>
             <select id="ins-client" className="input" required value={clientId} onChange={(e) => { setClientId(e.target.value ? Number(e.target.value) : ''); setConnect(''); }}>
               <option value="">{t('Choose…')}</option>
@@ -253,7 +276,7 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label className="label" htmlFor="ins-name">{t('Name')}</label>
             <input id="ins-name" className="input" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></div>
-          {servers.length > 1 && (
+          {servers.length > 1 && !env && (
             <div><label className="label" htmlFor="ins-server">{t('Server')}</label>
               <select id="ins-server" className="input" value={serverId} onChange={(e) => { setServerId(Number(e.target.value)); setConnect(''); }}>
                 {servers.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -269,7 +292,7 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
           <div key={v.key}><label className="label" htmlFor={`ins-v-${v.key}`}>{v.label}{v.required ? '' : ` (${t('optional')})`}</label>
             <input id={`ins-v-${v.key}`} className="input" required={v.required} placeholder={v.default} autoComplete="off" value={vars[v.key] ?? ''} onChange={(e) => setVars({ ...vars, [v.key]: e.target.value })} /></div>
         ))}
-        {envs.length > 0 && (
+        {!env && !serverScope && envs.length > 0 && (
           <div><label className="label" htmlFor="ins-connect">{t('Connect to a site (optional)')}</label>
             <select id="ins-connect" className="input" value={connect} onChange={(e) => setConnect(e.target.value ? Number(e.target.value) : '')}>
               <option value="">{t('Later')}</option>
@@ -286,7 +309,7 @@ function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 
         )}
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
-          <button className="btn-primary" disabled={m.isPending || (staff && !clientId) || (spec.draft && !parsed)}>{m.isPending ? t('Installing…') : t('Install')}</button></div>
+          <button className="btn-primary" disabled={m.isPending || (staff && !env && !serverScope && !clientId) || (spec.draft && !parsed)}>{m.isPending ? t('Installing…') : t('Install')}</button></div>
       </form>
     </Modal>
   );
@@ -324,13 +347,13 @@ export function ServicePage() {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2"><h1 className="text-[22px] font-semibold leading-tight md:text-[28px]">{s.name}</h1><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
           <div className="mt-0.5 text-sm text-stone-500">{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {s.server_name} · {memLabel(s.memory_mb)}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-2"><ScopeBadge scope={s.scope} />{s.environment_label && <span className="text-xs text-stone-500">{s.environment_label}</span>}</div>
         </div>
         {s.can_manage && (
           <div className="flex flex-wrap gap-2">
             {s.url && running && <a className="btn-primary" href={s.url} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />{t('Open')}</a>}
             {running && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('restart')}><RotateCw className="h-4 w-4" />{t('Restart')}</button>}
-            {running && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('stop')}><Square className="h-4 w-4" />{t('Stop')}</button>}
-            {s.status === 'stopped' && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}><Play className="h-4 w-4" />{t('Start')}</button>}
+            {(running || s.status === 'stopped') && <EnableSwitch on={running} pending={action.isPending} onChange={(v) => action.mutate(v ? 'start' : 'stop')} />}
             {s.status !== 'deploying' && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('redeploy')}><RefreshCw className="h-4 w-4" />{t('Redeploy')}</button>}
           </div>
         )}
@@ -346,6 +369,7 @@ export function ServicePage() {
       <div className="grid gap-4 lg:grid-cols-2">
         {s.web && <AccessPanel s={s} />}
         {s.secrets.length > 0 && <SecretsPanel secrets={s.secrets} />}
+        {s.can_manage && <ScopePanel s={s} />}
         <ConnectionsPanel s={s} />
         <Panel title={t('Containers')}>
           <ul className="divide-y divide-stone-100 text-sm">
@@ -370,8 +394,8 @@ export function ServicePage() {
         <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0"><h3 className="text-sm font-semibold text-red-800">{t('Remove the service')}</h3>
-              <p className="text-sm text-stone-600">{s.connections.length ? t('Disconnect the sites first.') : t('The containers are removed; the data too unless you keep it.')}</p></div>
-            <button className="btn-danger" disabled={s.connections.length > 0} onClick={() => setRemove(true)}><Trash2 className="h-4 w-4" />{t('Remove')}</button>
+              <p className="text-sm text-stone-600">{s.connections.length && s.scope !== 'environment' ? t('Disconnect the sites first.') : s.scope === 'environment' ? t('Its variables are removed from the site, which is redeployed. The data goes too unless you keep it.') : t('The containers are removed; the data too unless you keep it.')}</p></div>
+            <button className="btn-danger" disabled={s.connections.length > 0 && s.scope !== 'environment'} onClick={() => setRemove(true)}><Trash2 className="h-4 w-4" />{t('Remove')}</button>
           </div>
         </section>
       )}
@@ -428,7 +452,9 @@ function ConnectionsPanel({ s }: { s: any }) {
   const [adding, setAdding] = useState<boolean>(!!preset);
   const [envId, setEnvId] = useState<number | ''>(preset);
   const [prefix, setPrefix] = useState('');
-  const targets = useQuery({ queryKey: ['service-targets', s.client_id], queryFn: () => get(`/services/targets?client_id=${s.client_id}`), enabled: s.can_manage && adding });
+  const me = useMe();
+  const canConnect = s.scope !== 'environment' && (s.can_manage || s.scope === 'server');
+  const targets = useQuery({ queryKey: ['service-targets', s.client_id, s.server_id], queryFn: () => get(`/services/targets?${s.client_id ? `client_id=${s.client_id}&` : ''}server_id=${s.server_id}`), enabled: canConnect && adding });
   const envs = (targets.data?.environments ?? []).filter((e: any) => e.server_id === s.server_id && !s.connections.some((c: any) => c.environment_id === e.id));
   const ready = s.status === 'running' || s.status === 'stopped';
   const add = useMutation({
@@ -437,7 +463,9 @@ function ConnectionsPanel({ s }: { s: any }) {
   });
   const del = useMutation({ mutationFn: (cid: number) => api('DELETE', `/services/${s.id}/connections/${cid}`), onSuccess: () => { toast(t('Site disconnected, its variables removed')); queryClient.invalidateQueries({ queryKey: ['services'] }); }, onError: (e: any) => toast(e.message, 'error') });
   return (
-    <Panel title={t('Connected sites')} actions={s.can_manage && !adding ? <button className="btn-ghost" disabled={!ready} title={ready ? undefined : t('Wait for the end of the installation')} onClick={() => setAdding(true)}><Link2 className="h-4 w-4" />{t('Connect a site')}</button> : null}>
+    <Panel title={t('Connected sites')} actions={canConnect && !adding ? <button className="btn-ghost" disabled={!ready} title={ready ? undefined : t('Wait for the end of the installation')} onClick={() => setAdding(true)}><Link2 className="h-4 w-4" />{t('Connect a site')}</button> : null}>
+      {s.scope === 'environment' && <p className="mb-2 text-sm text-stone-600">{t('Private to this site: share it to connect other sites.')}</p>}
+      {s.scope === 'server' && !isStaff(me) && <p className="mb-2 text-sm text-stone-600">{t('Provided by your host for every site of the server.')}</p>}
       {s.connections.length === 0 && !adding && <p className="text-sm text-stone-600">{t('A connected site reaches the service over the private network of the server and receives its address in variables.')}</p>}
       <ul className="space-y-2">
         {s.connections.map((c: any) => (
@@ -445,7 +473,7 @@ function ConnectionsPanel({ s }: { s: any }) {
             <div className="flex flex-wrap items-center gap-2">
               <Link className="font-medium underline-offset-2 hover:underline" to={`/environments/${c.environment_id}`}>{c.site_name} · {c.env_name}</Link>
               <span className="text-xs text-stone-500">{t('reaches it as')} <code>{c.alias}</code></span>
-              {s.can_manage && <button className="ml-auto rounded p-1 text-stone-500 hover:bg-stone-100 hover:text-red-700" aria-label={t('Disconnect')} title={t('Disconnect')}
+              {canConnect && (s.can_manage || c.site_id) && <button className="ml-auto rounded p-1 text-stone-500 hover:bg-stone-100 hover:text-red-700" aria-label={t('Disconnect')} title={t('Disconnect')}
                 onClick={() => { if (confirm(t('Disconnect {site}? Its variables {vars} are removed and it is redeployed.', { site: c.site_name, vars: c.variables.join(', ') }))) del.mutate(c.id); }}><Unlink className="h-4 w-4" /></button>}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1">{c.variables.map((v: string) => <code key={v} className="rounded-sm bg-stone-100 px-1.5 py-px text-[11px] text-stone-700">{v}</code>)}</div>
@@ -485,6 +513,125 @@ function LogsPanel({ s }: { s: any }) {
       </div>
       {q.error ? <ErrorBox error={q.error} /> : <pre className="max-h-96 overflow-auto rounded-xl bg-code p-4 font-mono text-xs leading-relaxed text-code-ink">{q.data?.logs || '…'}</pre>}
     </section>
+  );
+}
+
+/** On / off: stopping keeps the data and the connections; the sites simply cannot reach it until it is on again. */
+function EnableSwitch({ on, pending, onChange }: { on: boolean; pending: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} disabled={pending} onClick={() => onChange(!on)}
+      className="btn-ghost" title={on ? t('Turn off: the data and the connections are kept') : t('Turn on')}>
+      <span aria-hidden className={`relative inline-block h-4 w-7 rounded-full transition-colors duration-150 ${on ? 'bg-emerald-700' : 'bg-stone-300'}`}>
+        <span className={`absolute left-0 top-0.5 h-3 w-3 rounded-full bg-surface transition-transform duration-150 ease-out-quick ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`} /></span>
+      {on ? t('On') : t('Off')}
+    </button>
+  );
+}
+
+function ScopePanel({ s }: { s: any }) {
+  const me = useMe();
+  const toast = useToast();
+  const m = useMutation({ mutationFn: (scope: string) => api('PUT', `/services/${s.id}/scope`, { scope }), onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['services'] }); }, onError: (e: any) => toast(e.message, 'error') });
+  const options = (['environment', 'client', 'server'] as const).filter((k) => k !== 'server' || isStaff(me));
+  return (
+    <Panel title={t('Who can use it')}>
+      <div role="radiogroup" aria-label={t('Who can use it')} className="space-y-2">
+        {options.map((k) => {
+          const I = SCOPE_ICON[k];
+          const blocked = k === 'environment' && s.connections.length !== 1;
+          return (
+            <label key={k} className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-sm ${s.scope === k ? 'border-stone-900' : 'border-stone-200'} ${blocked && s.scope !== k ? 'opacity-55' : 'cursor-pointer'}`}>
+              <input type="radio" className="mt-1" name={`scope-${s.id}`} checked={s.scope === k} disabled={m.isPending || (blocked && s.scope !== k)} onChange={() => m.mutate(k)} />
+              <I aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" />
+              <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'environment' ? t('Only one site reaches it.') : k === 'client' ? t('Several sites of the customer can be connected.') : t('Every site of the server can be connected (hosting team only).')}</span></span>
+            </label>
+          );
+        })}
+      </div>
+    </Panel>
+  );
+}
+
+// ---------- the Services tab of an environment ----------
+export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canEdit: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['services', 'env', envId], queryFn: () => get(`/environments/${envId}/resources`), refetchInterval: (qq) => (qq.state.data?.attached?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
+  const [picker, setPicker] = useState(false);
+  const [install, setInstall] = useState<any>(null);
+  const [importing, setImporting] = useState<'image' | 'compose' | null>(null);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['services'] });
+  const connect = useMutation({ mutationFn: (sid: number) => post(`/services/${sid}/connections`, { environment_id: envId }), onSuccess: (r: any) => { toast(t('Site connected: {vars}. Redeployment started.', { vars: r.variables.join(', ') })); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const disconnect = useMutation({ mutationFn: ({ sid, cid }: { sid: number; cid: number }) => api('DELETE', `/services/${sid}/connections/${cid}`), onSuccess: () => { toast(t('Site disconnected, its variables removed')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const action = useMutation({ mutationFn: ({ sid, a }: { sid: number; a: string }) => post(`/services/${sid}/actions`, { action: a }), onSuccess: refresh, onError: (e: any) => toast(e.message, 'error') });
+  if (!q.data) return <Loading error={q.error} />;
+  const d = q.data;
+  const env: EnvTarget = { id: envId, label: '', client_id: d.client_id, server_id: d.server_id };
+  const row = (s: any, here: boolean) => (
+    <li key={s.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <Monogram name={s.name} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2"><Link to={`/services/${s.id}`} className="font-semibold underline-offset-2 hover:underline">{s.name}</Link><Status value={SVC_STATUS[s.status] ?? s.status} /><ScopeBadge scope={s.scope} /></div>
+        {here && s.here ? (
+          <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-stone-500">{t('reaches it as')} <code className="text-stone-700">{s.here.alias}</code> ·
+            {s.here.variables.map((v: string) => <code key={v} className="rounded-sm bg-stone-100 px-1.5 py-px text-[11px] text-stone-700">{v}</code>)}</div>
+        ) : <div className="mt-0.5 text-xs text-stone-500">{s.template_id ?? SOURCE[s.source]} · {memLabel(s.memory_mb)}{s.domain ? ` · ${s.domain}` : ''}</div>}
+      </div>
+      {canEdit && here && s.can_manage && (s.status === 'running' || s.status === 'stopped') && <EnableSwitch on={s.status === 'running'} pending={action.isPending} onChange={(v) => action.mutate({ sid: s.id, a: v ? 'start' : 'stop' })} />}
+      {canEdit && here && s.here && s.scope !== 'environment' && <button className="btn-ghost" onClick={() => { if (confirm(t('Disconnect {site}? Its variables {vars} are removed and it is redeployed.', { site: s.name, vars: s.here.variables.join(', ') }))) disconnect.mutate({ sid: s.id, cid: s.here.connection_id }); }}><Unlink className="h-4 w-4" />{t('Disconnect')}</button>}
+      {canEdit && !here && <button className="btn-ghost" disabled={connect.isPending || !(s.status === 'running' || s.status === 'stopped')} onClick={() => connect.mutate(s.id)}><Link2 className="h-4 w-4" />{t('Connect')}</button>}
+    </li>
+  );
+  return (
+    <>
+      <section className="card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-4 py-3">
+          <div className="min-w-0"><h2 className="text-sm font-semibold">{t('Services of this site')}</h2>
+            <p className="text-sm text-stone-600">{t('A database, a cache, a search engine… added here is private to this site: only its network reaches it.')}</p></div>
+          {canEdit && d.available_engine && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
+        </div>
+        {d.attached.length === 0 ? <div className="px-4 py-6 text-sm text-stone-500">{t('No service yet.')}</div> : <ul className="divide-y divide-stone-100">{d.attached.map((s: any) => row(s, true))}</ul>}
+      </section>
+      {d.available.length > 0 && (
+        <section className="card mt-4">
+          <div className="border-b border-stone-100 px-4 py-3"><h2 className="text-sm font-semibold">{t('Available to connect')}</h2>
+            <p className="text-sm text-stone-600">{t('Shared services of the customer and those your host offers to the whole server.')}</p></div>
+          <ul className="divide-y divide-stone-100">{d.available.map((s: any) => row(s, false))}</ul>
+        </section>
+      )}
+      {picker && <CatalogPicker onClose={() => setPicker(false)} onPick={(e) => { setPicker(false); setInstall({ kind: 'catalog', entry: e }); }} onImport={(k) => { setPicker(false); setImporting(k); }} />}
+      {importing && <ImportDialog kind={importing} onClose={() => setImporting(null)} onDraft={(dr) => { setImporting(null); setInstall({ kind: importing, draft: dr }); }} />}
+      {install && <InstallDialog spec={install} env={{ ...env, label: t('this site') }} onClose={() => setInstall(null)} onDone={refresh} />}
+    </>
+  );
+}
+
+function CatalogPicker({ onClose, onPick, onImport }: { onClose: () => void; onPick: (e: any) => void; onImport: (k: 'image' | 'compose') => void }) {
+  const catalog = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
+  const [search, setSearch] = useState('');
+  const entries: any[] = (catalog.data?.services ?? []).filter((e: any) => !search || `${e.name} ${e.description} ${CATEGORY[e.category] ?? ''}`.toLowerCase().includes(search.toLowerCase()));
+  return (
+    <Modal open onClose={onClose} title={t('Add a service')}>
+      <div className="space-y-3">
+        <label className="relative block"><span className="sr-only">{t('Search the catalogue')}</span>
+          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-500" />
+          <input className="input pl-8" autoFocus placeholder={t('Redis, PostgreSQL, Meilisearch…')} value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+        {!catalog.data ? <Loading error={catalog.error} /> : (
+          <ul className="max-h-80 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
+            {entries.map((e) => (
+              <li key={e.id}><button type="button" className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-stone-50" onClick={() => onPick(e)}>
+                <Monogram name={e.name} /><span className="min-w-0 flex-1"><span className="block font-semibold">{e.name}</span><span className="block truncate text-xs text-stone-500">{e.description}</span></span>
+                <span className="text-xs text-stone-500">{memLabel(e.memory_mb)}</span></button></li>
+            ))}
+            {entries.length === 0 && <li className="px-3 py-4 text-sm text-stone-500">{t('No service matches this search.')}</li>}
+          </ul>
+        )}
+        <div className="flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3 text-sm">
+          <span className="text-stone-600">{t('Something else?')}</span>
+          <button type="button" className="btn-ghost" onClick={() => onImport('image')}><Container className="h-4 w-4" />{t('Docker image')}</button>
+          <button type="button" className="btn-ghost" onClick={() => onImport('compose')}><FileCode2 className="h-4 w-4" />{t('Compose file')}</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
