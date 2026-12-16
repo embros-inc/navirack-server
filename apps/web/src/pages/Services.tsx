@@ -1,0 +1,491 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Box, Boxes, Code2, Container, Copy, ExternalLink, Eye, EyeOff, FileCode2, Globe, Link2, Lock, Play, RefreshCw, RotateCw, Search, Square, Trash2, Unlink } from 'lucide-react';
+import { api, get, post, queryClient } from '../api';
+import { ConfirmByName, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
+import { isStaff, useMe } from '../me';
+import { t } from '../i18n';
+
+// ---------- vocabulary ----------
+const CATEGORY: Record<string, string> = {
+  database: t('Databases'), search: t('Search'), monitoring: t('Monitoring'), analytics: t('Analytics'), automation: t('Automation'),
+  email: t('E-mail'), cms: t('Websites and blogs'), productivity: t('Productivity'), docs: t('Documents'), devtools: t('Developer tools'),
+  security: t('Security'), ai: t('Artificial intelligence'), crm: t('Business'), storage: t('Files'), other: t('Other'),
+};
+const SOURCE: Record<string, string> = { catalog: t('Catalogue'), image: t('Docker image'), compose: t('Compose file') };
+const SVC_STATUS: Record<string, string> = { deploying: 'deploying', running: 'running', stopped: 'stopped', failed: 'failed' };
+
+const initials = (name: string) => {
+  const w = name.replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/);
+  return (w.length > 1 ? w[0][0] + w[1][0] : name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2)).toUpperCase();
+};
+
+/** The service's mark: its initials on the menu indigo, in the accent colour, so every card follows the installed theme. */
+function Monogram({ name, size = 'md' }: { name: string; size?: 'md' | 'lg' }) {
+  const s = size === 'lg' ? 'h-14 w-14 text-xl' : 'h-11 w-11 text-base';
+  return (
+    <div aria-hidden className={`relative grid shrink-0 place-items-center overflow-hidden rounded-lg bg-shell font-semibold tracking-tight text-brand-500 ${s}`} style={{ fontFamily: 'var(--font-display)' }}>
+      <span className="absolute inset-x-0 bottom-0 h-1 bg-brand-500/80" />
+      {initials(name)}
+    </div>
+  );
+}
+
+const memLabel = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} Go` : `${mb} Mo`);
+
+function CopyButton({ value }: { value: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button type="button" className="rounded p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" aria-label={t('Copy')} title={done ? t('Copied') : t('Copy')}
+      onClick={() => { navigator.clipboard.writeText(value); setDone(true); setTimeout(() => setDone(false), 1500); }}><Copy className="h-3.5 w-3.5" /></button>
+  );
+}
+
+// ---------- list page ----------
+export function ServicesPage() {
+  const me = useMe();
+  const canInstall = isStaff(me) || me.clientRole === 'owner';
+  const catalog = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
+  const list = useQuery({ queryKey: ['services'], queryFn: () => get('/services'), refetchInterval: (q) => (q.state.data?.services?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
+  const [cat, setCat] = useState('all');
+  const [search, setSearch] = useState('');
+  const [install, setInstall] = useState<any>(null);
+  const [importing, setImporting] = useState<'image' | 'compose' | null>(null);
+
+  const entries: any[] = catalog.data?.services ?? [];
+  const cats = useMemo(() => Array.from(new Set(entries.map((e) => e.category))), [entries]);
+  const shown = entries.filter((e) => (cat === 'all' || e.category === cat) && (!search || `${e.name} ${e.description}`.toLowerCase().includes(search.toLowerCase())));
+  if (!catalog.data || !list.data) return <Loading error={catalog.error ?? list.error} />;
+  const installed: any[] = list.data.services;
+
+  return (
+    <>
+      <PageHeader title={t('Services')}
+        subtitle={t('Databases, tools and ready-made applications next to your sites. Each one runs isolated, without an open port, and connects to a site over the private network.')}
+        actions={canInstall && catalog.data.available ? <>
+          <button className="btn-ghost" onClick={() => setImporting('image')}><Container className="h-4 w-4" />{t('Docker image')}</button>
+          <button className="btn-ghost" onClick={() => setImporting('compose')}><FileCode2 className="h-4 w-4" />{t('Compose file')}</button>
+          <Link className="btn-ghost" to="/sites?new=git" title={t('An application built from your code (Dockerfile or Git) is a site: create it, then connect services to it.')}><Code2 className="h-4 w-4" />Dockerfile</Link>
+        </> : null} />
+
+      {!catalog.data.available && <div className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{t('Services need the Navirack engine: they are not available with this orchestrator.')}</div>}
+
+      {installed.length > 0 && (
+        <section className="mb-8" aria-labelledby="installed-h">
+          <h2 id="installed-h" className="mb-3 text-sm font-semibold text-stone-700">{t('Installed')} <span className="font-normal text-stone-500">· {installed.length}</span></h2>
+          <div className="card divide-y divide-stone-100">
+            {installed.map((s) => (
+              <Link key={s.id} to={`/services/${s.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-focus">
+                <Monogram name={s.name} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{s.name}</span><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
+                  <div className="mt-0.5 truncate text-xs text-stone-500">
+                    {SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {memLabel(s.memory_mb)} · {s.server_name}{isStaff(me) ? ` · ${s.client_name}` : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-stone-600">
+                  {s.domain && <span className="inline-flex items-center gap-1"><Globe className="h-3.5 w-3.5" />{s.domain}</span>}
+                  <span className="inline-flex items-center gap-1"><Link2 className="h-3.5 w-3.5" />{s.connections.length ? t('{n} site(s)', { n: s.connections.length }) : t('no site')}</span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section aria-labelledby="catalog-h">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h2 id="catalog-h" className="text-sm font-semibold text-stone-700">{t('Catalogue')} <span className="font-normal text-stone-500">· {entries.length}</span></h2>
+          <label className="relative block w-full sm:w-64">
+            <span className="sr-only">{t('Search the catalogue')}</span>
+            <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-500" />
+            <input className="input pl-8" placeholder={t('Search the catalogue')} value={search} onChange={(e) => setSearch(e.target.value)} />
+          </label>
+        </div>
+        <div role="tablist" aria-label={t('Categories')} className="-mx-4 mb-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:flex-wrap lg:px-0">
+          {['all', ...cats].map((c) => (
+            <button key={c} role="tab" aria-selected={cat === c} onClick={() => setCat(c)}
+              className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[13px] font-semibold transition-colors duration-150 ${cat === c ? 'border-inverse bg-inverse text-on-inverse' : 'border-stone-200 bg-surface text-stone-700 hover:border-stone-400'}`}>
+              {c === 'all' ? t('All') : CATEGORY[c] ?? c}
+            </button>
+          ))}
+        </div>
+        {shown.length === 0 ? <Empty>{t('No service matches this search.')}</Empty> : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {shown.map((e) => (
+              <article key={e.id} className="card flex flex-col p-4">
+                <div className="flex items-start gap-3">
+                  <Monogram name={e.name} />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold leading-tight">{e.name}</h3>
+                    <div className="mt-0.5 text-xs text-stone-500">{CATEGORY[e.category] ?? e.category}</div>
+                  </div>
+                </div>
+                <p className="mt-3 flex-1 text-sm text-stone-600">{e.description}</p>
+                <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-stone-500">
+                  <span>{memLabel(e.memory_mb)}</span>
+                  {e.web ? <span className="inline-flex items-center gap-1"><Globe className="h-3 w-3" />{t('Web interface')}</span> : <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" />{t('Private network')}</span>}
+                  {e.license && <span>{e.license}</span>}
+                </div>
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  {e.website ? <a className="text-xs text-stone-500 underline-offset-2 hover:underline" href={e.website} target="_blank" rel="noreferrer">{t('Website')}</a> : <span />}
+                  {canInstall && catalog.data.available && <button className="btn-primary" onClick={() => setInstall({ kind: 'catalog', entry: e })}>{t('Install')}</button>}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {install && <InstallDialog spec={install} onClose={() => setInstall(null)} />}
+      {importing && <ImportDialog kind={importing} onClose={() => setImporting(null)} onDraft={(d) => { setImporting(null); setInstall({ kind: importing, draft: d }); }} />}
+    </>
+  );
+}
+
+// ---------- import (image or compose) -> draft ----------
+function ImportDialog({ kind, onClose, onDraft }: { kind: 'image' | 'compose'; onClose: () => void; onDraft: (d: any) => void }) {
+  const [image, setImage] = useState('');
+  const [port, setPort] = useState('');
+  const [volume, setVolume] = useState('');
+  const [compose, setCompose] = useState('');
+  const m = useMutation({
+    mutationFn: () => kind === 'image'
+      ? post('/services/import/image', { image, port: port ? Number(port) : null, volume_path: volume || null })
+      : post('/services/import/compose', { compose }),
+    onSuccess: onDraft,
+  });
+  return (
+    <Modal open onClose={onClose} title={kind === 'image' ? t('Add a Docker image') : t('Add a compose file')}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        {kind === 'image' ? <>
+          <div><label className="label" htmlFor="imp-image">{t('Image')}</label>
+            <input id="imp-image" className="input font-mono" placeholder="ghcr.io/owner/app:1.4.2" required value={image} onChange={(e) => setImage(e.target.value)} autoFocus />
+            <p className="mt-1 text-xs text-stone-500">{t('Docker Hub, GitHub (ghcr.io) or any public registry. Give a precise version.')}</p></div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div><label className="label" htmlFor="imp-port">{t('Web port (optional)')}</label>
+              <input id="imp-port" className="input" inputMode="numeric" placeholder="8080" value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))} /></div>
+            <div><label className="label" htmlFor="imp-vol">{t('Data folder (optional)')}</label>
+              <input id="imp-vol" className="input font-mono" placeholder="/data" value={volume} onChange={(e) => setVolume(e.target.value)} /></div>
+          </div>
+        </> : (
+          <div><label className="label" htmlFor="imp-compose">docker-compose.yml</label>
+            <textarea id="imp-compose" className="input h-64 font-mono text-xs" spellCheck={false} required value={compose} onChange={(e) => setCompose(e.target.value)} autoFocus
+              placeholder={'services:\n  app:\n    image: ghcr.io/owner/app:1.4.2\n    ports: ["3000:3000"]\n    environment:\n      - SECRET=${SERVICE_PASSWORD_APP}'} />
+            <p className="mt-1 text-xs text-stone-500">{t('Coolify templates are accepted. Privileged mode, the host network, the Docker socket and host folders are refused or converted.')}</p></div>
+        )}
+        <ErrorBox error={m.error} />
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+          <button className="btn-primary" disabled={m.isPending}>{m.isPending ? t('Reading…') : t('Continue')}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------- installation ----------
+function InstallDialog({ spec, onClose }: { spec: { kind: 'catalog' | 'image' | 'compose'; entry?: any; draft?: { template: any; warnings: string[] } }; onClose: () => void }) {
+  const me = useMe();
+  const nav = useNavigate();
+  const toast = useToast();
+  const staff = isStaff(me);
+  const [clientId, setClientId] = useState<number | ''>(staff ? '' : (me.clientId ?? ''));
+  const targets = useQuery({ queryKey: ['service-targets', clientId], queryFn: () => get(`/services/targets${clientId ? `?client_id=${clientId}` : ''}`) });
+  const entry = spec.entry;
+  const [templateText, setTemplateText] = useState(() => (spec.draft ? JSON.stringify(spec.draft.template, null, 2) : ''));
+  const [advanced, setAdvanced] = useState(false);
+  const parsed = useMemo(() => { if (!spec.draft) return null; try { return JSON.parse(templateText); } catch { return undefined; } }, [templateText, spec.draft]);
+  const template = entry ?? parsed;
+  const asked: { key: string; label: string; default: string; required: boolean }[] = entry
+    ? entry.variables
+    : (parsed?.variables ?? []).filter((v: any) => !v.generate).map((v: any) => ({ key: v.key, label: v.label ?? v.key, default: v.default ?? '', required: !!v.required }));
+  const [name, setName] = useState(entry?.name ?? spec.draft?.template.web?.container ?? spec.draft?.template.containers?.[0]?.name ?? '');
+  const [serverId, setServerId] = useState<number | ''>('');
+  const [domain, setDomain] = useState('');
+  const [vars, setVars] = useState<Record<string, string>>({});
+  const [connect, setConnect] = useState<number | ''>('');
+  const servers: any[] = targets.data?.servers ?? [];
+  const envs: any[] = (targets.data?.environments ?? []).filter((e: any) => !serverId || e.server_id === serverId);
+  useEffect(() => { if (!serverId && servers.length) setServerId(servers[0].id); }, [servers, serverId]);
+  const memory = entry ? entry.memory_mb : (parsed?.containers ?? []).reduce((s: number, c: any) => s + (c.memory_mb ?? 256), 0);
+
+  const m = useMutation({
+    mutationFn: async () => {
+      const r = await post('/services', {
+        ...(staff ? { client_id: clientId || undefined } : {}), server_id: serverId || undefined, name: name || undefined,
+        ...(entry ? { catalog_id: entry.id } : { source: spec.kind, template: parsed }),
+        variables: vars, domain: domain || null, connect_environment_id: connect || undefined,
+      });
+      return r;
+    },
+    onSuccess: (r: any) => {
+      queryClient.invalidateQueries({ queryKey: ['services'] });
+      toast(t('Installation started'));
+      onClose();
+      nav(`/services/${r.id}${connect ? `?connect=${connect}` : ''}`);
+    },
+  });
+  const web = template?.web;
+  return (
+    <Modal open onClose={onClose} title={entry ? t('Install {name}', { name: entry.name }) : t('Review and install')}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        {spec.draft && spec.draft.warnings.length > 0 && (
+          <ul className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            {spec.draft.warnings.map((w, i) => <li key={i}>{w}</li>)}
+          </ul>
+        )}
+        {spec.draft && parsed && (
+          <div className="rounded-lg border border-stone-200 p-3 text-sm">
+            <div className="mb-2 text-[13px] font-semibold text-stone-700">{t('What will run')}</div>
+            <ul className="space-y-1">{parsed.containers.map((c: any) => (
+              <li key={c.name} className="flex flex-wrap items-center gap-2"><Box className="h-3.5 w-3.5 text-stone-500" /><span className="font-medium">{c.name}</span><code className="text-xs text-stone-500">{c.image}</code>
+                {web?.container === c.name && <span className="rounded-sm border border-stone-300 px-1 text-[11px] text-stone-600">web :{web.port}</span>}</li>
+            ))}</ul>
+          </div>
+        )}
+        {staff && (
+          <div><label className="label" htmlFor="ins-client">{t('Customer')}</label>
+            <select id="ins-client" className="input" required value={clientId} onChange={(e) => { setClientId(e.target.value ? Number(e.target.value) : ''); setConnect(''); }}>
+              <option value="">{t('Choose…')}</option>
+              {(targets.data?.clients ?? []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select></div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label className="label" htmlFor="ins-name">{t('Name')}</label>
+            <input id="ins-name" className="input" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></div>
+          {servers.length > 1 && (
+            <div><label className="label" htmlFor="ins-server">{t('Server')}</label>
+              <select id="ins-server" className="input" value={serverId} onChange={(e) => { setServerId(Number(e.target.value)); setConnect(''); }}>
+                {servers.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select></div>
+          )}
+        </div>
+        {web && (
+          <div><label className="label" htmlFor="ins-domain">{web.domain === 'required' ? t('Domain') : t('Domain (optional)')}</label>
+            <input id="ins-domain" className="input" placeholder="app.example.com" required={web.domain === 'required'} value={domain} onChange={(e) => setDomain(e.target.value)} />
+            <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}</p></div>
+        )}
+        {asked.map((v) => (
+          <div key={v.key}><label className="label" htmlFor={`ins-v-${v.key}`}>{v.label}{v.required ? '' : ` (${t('optional')})`}</label>
+            <input id={`ins-v-${v.key}`} className="input" required={v.required} placeholder={v.default} autoComplete="off" value={vars[v.key] ?? ''} onChange={(e) => setVars({ ...vars, [v.key]: e.target.value })} /></div>
+        ))}
+        {envs.length > 0 && (
+          <div><label className="label" htmlFor="ins-connect">{t('Connect to a site (optional)')}</label>
+            <select id="ins-connect" className="input" value={connect} onChange={(e) => setConnect(e.target.value ? Number(e.target.value) : '')}>
+              <option value="">{t('Later')}</option>
+              {envs.map((e: any) => <option key={e.id} value={e.id}>{e.site_name} · {e.name}</option>)}
+            </select></div>
+        )}
+        <p className="text-xs text-stone-500">{t('Passwords and keys are generated and stored encrypted.')} {t('Memory reserved: {mem}.', { mem: memLabel(memory || 0) })}</p>
+        {spec.draft && (
+          <div>
+            <button type="button" className="text-xs font-semibold text-stone-600 underline-offset-2 hover:underline" onClick={() => setAdvanced(!advanced)}>{advanced ? t('Hide the template') : t('Edit the template (developers)')}</button>
+            {advanced && <textarea aria-label={t('Template')} className="input mt-2 h-56 font-mono text-xs" spellCheck={false} value={templateText} onChange={(e) => setTemplateText(e.target.value)} />}
+            {parsed === undefined && <p className="mt-1 text-xs text-red-700">{t('Invalid JSON')}</p>}
+          </div>
+        )}
+        <ErrorBox error={m.error} />
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+          <button className="btn-primary" disabled={m.isPending || (staff && !clientId) || (spec.draft && !parsed)}>{m.isPending ? t('Installing…') : t('Install')}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------- detail page ----------
+function Panel({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <section className="card p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold">{title}</h2>{actions}</div>
+      {children}
+    </section>
+  );
+}
+
+export function ServicePage() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['services', id], queryFn: () => get(`/services/${id}`), refetchInterval: (qq) => (qq.state.data?.status === 'deploying' ? 1500 : false) });
+  const job = useQuery({ queryKey: ['services', id, 'job'], queryFn: () => get(`/services/${id}/job`), enabled: !!q.data && (q.data.status === 'deploying' || q.data.status === 'failed'), refetchInterval: q.data?.status === 'deploying' ? 1500 : false });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['services'] });
+  const action = useMutation({ mutationFn: (a: string) => post(`/services/${id}/actions`, { action: a }), onSuccess: () => refresh(), onError: (e: any) => toast(e.message, 'error') });
+  const [remove, setRemove] = useState(false);
+  const [keepData, setKeepData] = useState(false);
+  const del = useMutation({ mutationFn: () => api('DELETE', `/services/${id}`, { confirm: q.data.name, keep_data: keepData }), onSuccess: () => { refresh(); toast(t('Service removed')); nav('/services'); } });
+  if (!q.data) return <Loading error={q.error} />;
+  const s = q.data;
+  const running = s.status === 'running';
+  return (
+    <>
+      <Link to="/services" className="mb-4 inline-flex items-center gap-1 text-sm text-stone-600 hover:text-stone-900"><ArrowLeft className="h-4 w-4" />{t('Services')}</Link>
+      <div className="mb-6 flex flex-wrap items-center gap-4">
+        <Monogram name={s.name} size="lg" />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2"><h1 className="text-[22px] font-semibold leading-tight md:text-[28px]">{s.name}</h1><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
+          <div className="mt-0.5 text-sm text-stone-500">{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {s.server_name} · {memLabel(s.memory_mb)}</div>
+        </div>
+        {s.can_manage && (
+          <div className="flex flex-wrap gap-2">
+            {s.url && running && <a className="btn-primary" href={s.url} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />{t('Open')}</a>}
+            {running && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('restart')}><RotateCw className="h-4 w-4" />{t('Restart')}</button>}
+            {running && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('stop')}><Square className="h-4 w-4" />{t('Stop')}</button>}
+            {s.status === 'stopped' && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}><Play className="h-4 w-4" />{t('Start')}</button>}
+            {s.status !== 'deploying' && <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('redeploy')}><RefreshCw className="h-4 w-4" />{t('Redeploy')}</button>}
+          </div>
+        )}
+      </div>
+
+      {(s.status === 'deploying' || s.status === 'failed') && job.data && (
+        <section className="mb-6" aria-live="polite">
+          {s.status === 'failed' && s.last_error && <div className="mb-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">{s.last_error}</div>}
+          <pre className="max-h-72 overflow-auto rounded-xl bg-code p-4 font-mono text-xs leading-relaxed text-code-ink">{job.data.logs.join('\n') || t('Waiting for the server…')}</pre>
+        </section>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {s.web && <AccessPanel s={s} />}
+        {s.secrets.length > 0 && <SecretsPanel secrets={s.secrets} />}
+        <ConnectionsPanel s={s} />
+        <Panel title={t('Containers')}>
+          <ul className="divide-y divide-stone-100 text-sm">
+            {s.containers.map((c: any) => {
+              const rt = (s.runtime ?? []).find((r: any) => r.name === c.name);
+              return (
+                <li key={c.name} className="flex flex-wrap items-center gap-2 py-2">
+                  <Box className="h-4 w-4 text-stone-500" /><span className="font-medium">{c.name}</span>
+                  <code className="min-w-0 flex-1 truncate text-xs text-stone-500">{c.image}</code>
+                  <span className="text-xs text-stone-500">{memLabel(c.memory_mb)}</span>
+                  {rt && <Status value={rt.state === 'running' ? 'running' : rt.state === 'exited' ? 'stopped' : rt.state} />}
+                  {rt && rt.restarts > 0 && <span className="text-xs text-amber-800">{t('{n} restart(s)', { n: rt.restarts })}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
+      </div>
+      {s.notes && <p className="mt-4 text-sm text-stone-600">{s.notes}</p>}
+      {s.can_manage && s.status !== 'deploying' && <LogsPanel s={s} />}
+      {s.can_manage && (
+        <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0"><h3 className="text-sm font-semibold text-red-800">{t('Remove the service')}</h3>
+              <p className="text-sm text-stone-600">{s.connections.length ? t('Disconnect the sites first.') : t('The containers are removed; the data too unless you keep it.')}</p></div>
+            <button className="btn-danger" disabled={s.connections.length > 0} onClick={() => setRemove(true)}><Trash2 className="h-4 w-4" />{t('Remove')}</button>
+          </div>
+        </section>
+      )}
+      <ConfirmByName open={remove} onClose={() => setRemove(false)} title={t('Remove {name}', { name: s.name })} name={s.name} action={t('Remove')} pending={del.isPending} error={del.error} onConfirm={() => del.mutate()}
+        description={<label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={keepData} onChange={(e) => setKeepData(e.target.checked)} /><span>{t('Keep the data (volumes) on the server')}</span></label>} />
+    </>
+  );
+}
+
+function AccessPanel({ s }: { s: any }) {
+  const toast = useToast();
+  const [editing, setEditing] = useState(false);
+  const [domain, setDomain] = useState(s.domain ?? '');
+  const m = useMutation({ mutationFn: () => api('PUT', `/services/${s.id}/domain`, { domain: domain || null }), onSuccess: () => { setEditing(false); toast(t('Domain saved, the service restarts')); queryClient.invalidateQueries({ queryKey: ['services'] }); } });
+  return (
+    <Panel title={t('Public access')} actions={s.can_manage && !editing ? <button className="btn-ghost" onClick={() => setEditing(true)}>{s.domain ? t('Change') : t('Add a domain')}</button> : null}>
+      {editing ? (
+        <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+          <input className="input" aria-label={t('Domain')} placeholder="app.example.com" value={domain} onChange={(e) => setDomain(e.target.value)} autoFocus />
+          <ErrorBox error={m.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setEditing(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Save')}</button></div>
+        </form>
+      ) : s.domain ? (
+        <div className="flex items-center gap-2 text-sm"><Globe className="h-4 w-4 text-stone-500" /><a className="font-medium underline-offset-2 hover:underline" href={s.url} target="_blank" rel="noreferrer">{s.domain}</a><span className="text-xs text-stone-500">HTTPS · port {s.web.port}</span></div>
+      ) : <p className="text-sm text-stone-600">{t('No domain: the web interface is reachable only from the connected sites.')}</p>}
+    </Panel>
+  );
+}
+
+function SecretsPanel({ secrets }: { secrets: { key: string; label: string; value: string }[] }) {
+  const [shown, setShown] = useState<Record<string, boolean>>({});
+  return (
+    <Panel title={t('Credentials')}>
+      <dl className="space-y-2 text-sm">
+        {secrets.map((x) => (
+          <div key={x.key} className="flex flex-wrap items-center gap-2">
+            <dt className="w-40 shrink-0 text-stone-600">{x.label}</dt>
+            <dd className="flex min-w-0 flex-1 items-center gap-1">
+              <code className="min-w-0 flex-1 truncate rounded bg-stone-100 px-2 py-0.5 text-xs">{shown[x.key] ? x.value : '•'.repeat(14)}</code>
+              <button type="button" className="rounded p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" aria-label={shown[x.key] ? t('Hide') : t('Show')} onClick={() => setShown({ ...shown, [x.key]: !shown[x.key] })}>
+                {shown[x.key] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}</button>
+              <CopyButton value={x.value} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Panel>
+  );
+}
+
+function ConnectionsPanel({ s }: { s: any }) {
+  const toast = useToast();
+  const preset = Number(new URLSearchParams(location.search).get('connect')) || '';
+  const [adding, setAdding] = useState<boolean>(!!preset);
+  const [envId, setEnvId] = useState<number | ''>(preset);
+  const [prefix, setPrefix] = useState('');
+  const targets = useQuery({ queryKey: ['service-targets', s.client_id], queryFn: () => get(`/services/targets?client_id=${s.client_id}`), enabled: s.can_manage && adding });
+  const envs = (targets.data?.environments ?? []).filter((e: any) => e.server_id === s.server_id && !s.connections.some((c: any) => c.environment_id === e.id));
+  const ready = s.status === 'running' || s.status === 'stopped';
+  const add = useMutation({
+    mutationFn: () => post(`/services/${s.id}/connections`, { environment_id: envId, prefix: prefix || undefined }),
+    onSuccess: (r: any) => { setAdding(false); setEnvId(''); setPrefix(''); history.replaceState(null, '', location.pathname); toast(t('Site connected: {vars}. Redeployment started.', { vars: r.variables.join(', ') })); queryClient.invalidateQueries({ queryKey: ['services'] }); },
+  });
+  const del = useMutation({ mutationFn: (cid: number) => api('DELETE', `/services/${s.id}/connections/${cid}`), onSuccess: () => { toast(t('Site disconnected, its variables removed')); queryClient.invalidateQueries({ queryKey: ['services'] }); }, onError: (e: any) => toast(e.message, 'error') });
+  return (
+    <Panel title={t('Connected sites')} actions={s.can_manage && !adding ? <button className="btn-ghost" disabled={!ready} title={ready ? undefined : t('Wait for the end of the installation')} onClick={() => setAdding(true)}><Link2 className="h-4 w-4" />{t('Connect a site')}</button> : null}>
+      {s.connections.length === 0 && !adding && <p className="text-sm text-stone-600">{t('A connected site reaches the service over the private network of the server and receives its address in variables.')}</p>}
+      <ul className="space-y-2">
+        {s.connections.map((c: any) => (
+          <li key={c.id} className="rounded-lg border border-stone-200 p-2.5 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link className="font-medium underline-offset-2 hover:underline" to={`/environments/${c.environment_id}`}>{c.site_name} · {c.env_name}</Link>
+              <span className="text-xs text-stone-500">{t('reaches it as')} <code>{c.alias}</code></span>
+              {s.can_manage && <button className="ml-auto rounded p-1 text-stone-500 hover:bg-stone-100 hover:text-red-700" aria-label={t('Disconnect')} title={t('Disconnect')}
+                onClick={() => { if (confirm(t('Disconnect {site}? Its variables {vars} are removed and it is redeployed.', { site: c.site_name, vars: c.variables.join(', ') }))) del.mutate(c.id); }}><Unlink className="h-4 w-4" /></button>}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1">{c.variables.map((v: string) => <code key={v} className="rounded-sm bg-stone-100 px-1.5 py-px text-[11px] text-stone-700">{v}</code>)}</div>
+          </li>
+        ))}
+      </ul>
+      {adding && (
+        <form className="mt-3 space-y-2 rounded-lg border border-stone-200 p-3" onSubmit={(e) => { e.preventDefault(); add.mutate(); }}>
+          {targets.data && envs.length === 0 ? <p className="text-sm text-stone-600">{t('No other site of this customer on this server.')}</p> : <>
+            <div><label className="label" htmlFor="con-env">{t('Site')}</label>
+              <select id="con-env" className="input" required value={envId} onChange={(e) => setEnvId(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">{t('Choose…')}</option>
+                {envs.map((e: any) => <option key={e.id} value={e.id}>{e.site_name} · {e.name}</option>)}
+              </select></div>
+            <div><label className="label" htmlFor="con-prefix">{t('Variable prefix (optional)')}</label>
+              <input id="con-prefix" className="input font-mono" placeholder="ANALYTICS" value={prefix} onChange={(e) => setPrefix(e.target.value.toUpperCase())} />
+              <p className="mt-1 text-xs text-stone-500">{t('Only if the site already has variables with the same names. Otherwise the service picks one by itself.')}</p></div>
+          </>}
+          <ErrorBox error={add.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => { setAdding(false); history.replaceState(null, '', location.pathname); }}>{t('Cancel')}</button>
+            <button className="btn-primary" disabled={add.isPending || !envId}>{add.isPending ? t('Connecting…') : t('Connect')}</button></div>
+        </form>
+      )}
+    </Panel>
+  );
+}
+
+function LogsPanel({ s }: { s: any }) {
+  const [container, setContainer] = useState<string>(s.web?.container ?? s.containers[0].name);
+  const q = useQuery({ queryKey: ['services', s.id, 'logs', container], queryFn: () => get(`/services/${s.id}/logs?container=${encodeURIComponent(container)}&lines=200`), retry: false });
+  return (
+    <section className="mt-6">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="flex-1 text-sm font-semibold">{t('Logs')}</h2>
+        {s.containers.length > 1 && <select aria-label={t('Container')} className="input w-auto" value={container} onChange={(e) => setContainer(e.target.value)}>{s.containers.map((c: any) => <option key={c.name}>{c.name}</option>)}</select>}
+        <button className="btn-ghost" onClick={() => q.refetch()}><RefreshCw className="h-4 w-4" />{t('Refresh')}</button>
+      </div>
+      {q.error ? <ErrorBox error={q.error} /> : <pre className="max-h-96 overflow-auto rounded-xl bg-code p-4 font-mono text-xs leading-relaxed text-code-ink">{q.data?.logs || '…'}</pre>}
+    </section>
+  );
+}
+
+export const ServicesNavIcon = Boxes;

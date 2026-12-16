@@ -1,0 +1,39 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mailpit
+name: Mailpit
+category: email
+description: Capture les e-mails envoyés par vos sites de test, sans qu'ils partent vraiment.
+website: https://mailpit.axllent.org
+license: MIT
+variables:
+- key: UI_PASSWORD
+  generate: password
+  label: Mot de passe de l'interface (admin)
+  show: true
+containers:
+- name: mail
+  image: axllent/mailpit:v1.35.1
+  env:
+    MP_DATABASE: /data/mailpit.db
+    MP_UI_AUTH: admin:{{UI_PASSWORD}}
+    MP_SMTP_AUTH_ACCEPT_ANY: 'true'
+    MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 128
+  cpu: 0.25
+web:
+  container: mail
+  port: 8025
+  domain: optional
+provides:
+  container: mail
+  port: 1025
+  variables:
+    SMTP_HOST: '{{host}}'
+    SMTP_PORT: '1025'
+    MAIL_HOST: '{{host}}'
+    MAIL_PORT: '1025'
+notes: 'Reliez-le à un site de préproduction : ses e-mails arrivent dans Mailpit.'

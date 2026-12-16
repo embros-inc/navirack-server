@@ -1,0 +1,206 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './server.js';
+import { seed } from './seed.js';
+import { FakeOrchestrator } from './orchestrator.js';
+import { FakeAgent } from './agent.js';
+import { LogMailer } from './services/mail.js';
+import { buildSpec, connectionVariables, loadCatalog, resolveVariables } from './lib/service-catalog.js';
+import { importCompose, importImage } from './lib/compose-import.js';
+
+describe('service catalogue', () => {
+  it('reads every manifest without error, with pinned images and secrets generated', async () => {
+    const { entries, errors } = await loadCatalog();
+    expect(errors).toEqual([]);
+    expect(entries.length).toBeGreaterThanOrEqual(28);
+    for (const e of entries) {
+      for (const c of e.containers) expect(c.image, `${e.id}/${c.name}`).toMatch(/:[A-Za-z0-9._-]+$/);
+      expect(e.containers.some((c) => /latest$/.test(c.image)), e.id).toBe(false);
+      // Every secret-looking value is a placeholder, never a literal in the manifest.
+      for (const c of e.containers) for (const [k, v] of Object.entries(c.env ?? {})) if (/PASSWORD|SECRET|_KEY$/.test(k) && v) expect(v, `${e.id} ${k}`).toMatch(/\{\{/);
+    }
+    const n8n = entries.find((e) => e.id === 'n8n')!;
+    expect(n8n.resale).toBe(false);
+  });
+
+  it('renders a manifest into the agent specification and the site variables', async () => {
+    const pg = (await loadCatalog()).entries.find((e) => e.id === 'postgresql')!;
+    const vals = resolveVariables(pg, {});
+    expect(vals.PASSWORD).toHaveLength(32);
+    expect(resolveVariables(pg, {}, vals).PASSWORD).toBe(vals.PASSWORD);
+    const spec = buildSpec(pg, vals, null, [{ envSlug: 'blog-prod', alias: 'postgresql' }]);
+    expect(spec.containers[0].env.POSTGRES_PASSWORD).toBe(vals.PASSWORD);
+    expect(spec.web).toBeNull();
+    expect(spec.connections).toEqual([{ envSlug: 'blog-prod', alias: 'postgresql', container: 'db' }]);
+    expect(connectionVariables(pg, vals, null, 'postgresql', 'x').DATABASE_URL).toBe(`postgres://app:${vals.PASSWORD}@postgresql:5432/app`);
+  });
+});
+
+describe('import', () => {
+  it('turns an image into a template, warning about a missing version', () => {
+    const r = importImage({ image: 'ghost', port: 2368, volumePath: '/var/lib/ghost/content' });
+    expect(r.template.web).toEqual({ container: 'ghost', port: 2368, domain: 'optional' });
+    expect(r.template.containers[0].volumes).toEqual([{ name: 'data', path: '/var/lib/ghost/content' }]);
+    expect(r.warnings.length).toBe(1);
+  });
+
+  it('converts a Coolify template: magic variables, bind mounts, dependency order', () => {
+    const r = importCompose(`
+services:
+  app:
+    image: ghcr.io/example/app:1.2.0
+    environment:
+      - SERVICE_FQDN_APP_3000
+      - APP_URL=\${SERVICE_URL_APP}
+      - DB_PASSWORD=\${SERVICE_PASSWORD_DB}
+      - TITLE=\${TITLE:-Mon appli}
+    volumes:
+      - ./data:/data
+    depends_on: [db]
+  db:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_PASSWORD: \${SERVICE_PASSWORD_DB}
+`);
+    expect(r.template.containers.map((c) => c.name)).toEqual(['db', 'app']);
+    expect(r.template.web).toMatchObject({ container: 'app', port: 3000 });
+    const keys = (r.template.variables ?? []).map((v) => v.key);
+    expect(keys).toContain('PASSWORD_DB');
+    expect(r.template.containers[1].env!.APP_URL).toBe('{{url}}');
+    expect(r.template.containers[0].env!.POSTGRES_PASSWORD).toBe('{{PASSWORD_DB}}');
+    expect(r.template.containers[1].volumes![0].path).toBe('/data');
+    expect(r.warnings.join(' ')).toMatch(/\.\/data/);
+  });
+
+  it('refuses what would give away the server', () => {
+    expect(() => importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).toThrow(/privil/i);
+    expect(() => importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).toThrow(/hôte|host/);
+    expect(() => importCompose('services:\n  a:\n    image: x:1\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n')).toThrow(/Docker/);
+    expect(() => importCompose('services:\n  a:\n    build: .\n')).toThrow(/Dockerfile/);
+  });
+});
+
+const agent = new FakeAgent();
+let app: any, ctx: any;
+function actor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown) => {
+    const r = await app.inject({ method, url, payload, headers: { cookie } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body && String(r.headers['content-type'] ?? '').includes('json') ? JSON.parse(r.body) : r.body };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+const admin = actor(), owner = actor(), other = actor();
+let clientId: number, envId: number, envSlug: string;
+
+beforeAll(async () => {
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
+  await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
+  const plan = (await admin.call('GET', '/api/plans')).body[0];
+  const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
+  clientId = c.body.client.id;
+  await owner.login('ama@atelier.test', c.body.initialPassword);
+  const o = await admin.call('POST', '/api/clients', { name: 'Autre', plan_id: plan.id, owner: { name: 'Kofi', email: 'kofi@autre.test' } });
+  await other.login('kofi@autre.test', o.body.initialPassword);
+  const s = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Boutique', runtime_pack: 'php', mode: 'files' });
+  envId = s.body.environment.id;
+  envSlug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
+  agent.engine.set(envSlug, { state: 'running' });
+});
+afterAll(async () => { await app.close(); await ctx.db.close(); });
+
+async function waitRunning(who: ReturnType<typeof actor>, sid: number) {
+  for (let i = 0; i < 10; i++) { const r = await who.call('GET', `/api/services/${sid}`); if (r.body.status !== 'deploying') return r.body; }
+  throw new Error('still deploying');
+}
+
+describe('services from the panel', () => {
+  let sid: number;
+
+  it('lists the catalogue to a client', async () => {
+    const r = await owner.call('GET', '/api/service-catalog');
+    expect(r.status).toBe(200);
+    expect(r.body.available).toBe(true);
+    expect(r.body.services.find((s: any) => s.id === 'postgresql')).toMatchObject({ category: 'database', memory_mb: 256 });
+  });
+
+  it('installs a catalogue service for the owner, secrets encrypted and shown only to managers', async () => {
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'postgresql' });
+    expect(r.status).toBe(200);
+    sid = r.body.id;
+    expect(r.body.slug).toMatch(/^svc-postgresql-[0-9a-f]{6}$/);
+    const row = (await ctx.db.query(`SELECT values_enc FROM service_instances WHERE id=$1`, [sid])).rows[0];
+    expect(row.values_enc).not.toMatch(/PASSWORD/);
+    const done = await waitRunning(owner, sid);
+    expect(done.status).toBe('running');
+    expect(done.runtime).toEqual([{ name: 'db', state: 'running', restarts: 0 }]);
+    expect(agent.services.get(r.body.slug)!.spec.containers[0].image).toBe('postgres:17.12-alpine');
+  });
+
+  it('hides it from another client', async () => {
+    expect((await other.call('GET', `/api/services/${sid}`)).status).toBe(404);
+    expect((await other.call('GET', '/api/services')).body.services).toEqual([]);
+  });
+
+  it('connects it to a site over the private network and injects the variables', async () => {
+    // The PHP site already has the platform's DB_* variables: the service's ones get its kind as prefix.
+    const r = await owner.call('POST', `/api/services/${sid}/connections`, { environment_id: envId, redeploy: false });
+    expect(r.body).toMatchObject({ alias: 'postgresql' });
+    expect(r.body.variables).toContain('POSTGRESQL_DATABASE_URL');
+    const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    expect(vars.POSTGRESQL_DATABASE_URL).toMatch(/^postgres:\/\/app:.+@postgresql:5432\/app$/);
+    const slug = (await ctx.db.query(`SELECT slug FROM service_instances WHERE id=$1`, [sid])).rows[0].slug;
+    expect([...agent.svcConnections.get(slug)!]).toContain(`${envSlug}:db:postgresql`);
+    // A second one falls back to its own name; an explicit prefix that is taken is refused.
+    const s2 = await owner.call('POST', '/api/services', { catalog_id: 'postgresql', name: 'Analytique' });
+    await waitRunning(owner, s2.body.id);
+    expect((await owner.call('POST', `/api/services/${s2.body.id}/connections`, { environment_id: envId, prefix: 'postgresql', redeploy: false })).status).toBe(409);
+    const p = await owner.call('POST', `/api/services/${s2.body.id}/connections`, { environment_id: envId, redeploy: false });
+    expect(p.status).toBe(200);
+    expect(p.body.alias).toBe('postgresql-2');
+    expect(p.body.variables).toContain('ANALYTIQUE_DATABASE_URL');
+  });
+
+  it('refuses to remove a service a site still uses, then removes it after disconnecting', async () => {
+    const detail = (await owner.call('GET', `/api/services/${sid}`)).body;
+    expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: detail.name })).status).toBe(409);
+    const cid = detail.connections[0].id;
+    expect((await owner.call('DELETE', `/api/services/${sid}/connections/${cid}`)).status).toBe(200);
+    const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    expect(vars.POSTGRESQL_DATABASE_URL).toBeUndefined();
+    expect(vars.DB_HOST).toBeDefined();
+    expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'non' })).status).toBe(422);
+    expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: detail.name })).status).toBe(200);
+    expect(agent.services.has(detail.slug)).toBe(false);
+  });
+
+  it('installs an imported compose file with a domain, and refuses a taken domain', async () => {
+    const draft = await owner.call('POST', '/api/services/import/compose', { compose: 'services:\n  web:\n    image: louislam/uptime-kuma:2.5.13\n    ports: ["3001:3001"]\n    volumes: ["kuma:/app/data"]\n' });
+    expect(draft.status).toBe(200);
+    expect(draft.body.template.web).toMatchObject({ container: 'web', port: 3001 });
+    const r = await owner.call('POST', '/api/services', { source: 'compose', template: draft.body.template, name: 'Statut', domain: 'https://statut.atelier.test/' });
+    expect(r.status).toBe(200);
+    const done = await waitRunning(owner, r.body.id);
+    expect(done.domain).toBe('statut.atelier.test');
+    expect(agent.services.get(done.slug)!.spec.web).toEqual({ container: 'web', port: 3001, domains: ['statut.atelier.test'] });
+    expect((await owner.call('POST', '/api/services', { catalog_id: 'uptime-kuma', domain: 'statut.atelier.test' })).status).toBe(409);
+    expect((await owner.call('POST', '/api/services', { catalog_id: 'postgresql', domain: 'pg.atelier.test' })).status).toBe(422);
+  });
+
+  it('reports a failed installation with the error line', async () => {
+    agent.failNextSvcApply = true;
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey' });
+    const done = await waitRunning(owner, r.body.id);
+    expect(done.status).toBe('failed');
+    expect(done.last_error).toMatch(/ERR/);
+    expect((await owner.call('POST', `/api/services/${r.body.id}/actions`, { action: 'redeploy' })).status).toBe(200);
+    expect((await waitRunning(owner, r.body.id)).status).toBe('running');
+  });
+
+  it('refuses a template that escapes the sandbox', async () => {
+    const bad = { containers: [{ name: 'x', image: 'alpine:3.20', volumes: [{ name: 'root', path: '/' }] }] };
+    expect((await owner.call('POST', '/api/services', { source: 'image', template: bad })).status).toBe(422);
+  });
+});

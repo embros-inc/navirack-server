@@ -1,0 +1,54 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: dolibarr
+name: Dolibarr
+category: crm
+description: 'ERP et CRM : devis, factures, stocks, clients et point de vente.'
+website: https://www.dolibarr.org
+license: GPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+    MARIADB_DATABASE: dolibarr
+    MARIADB_USER: dolibarr
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: dolibarr/dolibarr:23.0.4
+  env:
+    DOLI_DB_HOST: db
+    DOLI_DB_NAME: dolibarr
+    DOLI_DB_USER: dolibarr
+    DOLI_DB_PASSWORD: '{{DB_PASSWORD}}'
+    DOLI_URL_ROOT: '{{url}}'
+    DOLI_ADMIN_LOGIN: admin
+    DOLI_ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    DOLI_INIT_DEMO: '0'
+    PHP_INI_DATE_TIMEZONE: Africa/Abidjan
+  volumes:
+  - name: documents
+    path: /var/www/documents
+  - name: custom
+    path: /var/www/html/custom
+  memory_mb: 384
+  cpu: 0.5
+web:
+  container: app
+  port: 80
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché.'
