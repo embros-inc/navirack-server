@@ -69,8 +69,34 @@ namespace {
 		$_SESSION['pwds'][$driver][NAVIRACK_DB['server']][NAVIRACK_DB['username']] = NAVIRACK_DB['password'];
 		// Defined here: Adminer\Plugin only exists once adminer.php is loaded.
 		$login = new class extends \Adminer\Plugin {
+			// The tool's own name: the panel can be white-labelled, so no brand here.
 			function name() {
-				return 'Navirack';
+				return 'Adminer';
+			}
+
+			// The sidebar's table list: the name opens the data (what people look for most), a small
+			// button next to it opens the structure. The current table is marked with aria-current.
+			function tablesPrint($tables) {
+				$fr = defined('Adminer\LANG') && \Adminer\LANG === 'fr';
+				$data = $fr ? 'Afficher les données' : 'Select data';
+				$structure = $fr ? 'Afficher la structure' : 'Show structure';
+				$icon = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18M15 3v18"/></svg>';
+				echo "<ul id='tables'>";
+				foreach ($tables as $table => $status) {
+					$table = (string) $table;
+					$label = \Adminer\adminer()->tableName($status);
+					if ($label == '' || !empty($status['dependent'])) continue;
+					$url = \Adminer\h(\Adminer\ME);
+					$name = \Adminer\url_escape($table);
+					$onData = ($_GET['select'] ?? null) === $table || ($_GET['edit'] ?? null) === $table;
+					$onStructure = in_array($table, [$_GET['table'] ?? null, $_GET['create'] ?? null, $_GET['indexes'] ?? null, $_GET['foreign'] ?? null, $_GET['trigger'] ?? null], true);
+					echo '<li' . ($onData || $onStructure ? " class='nv-current'" : '') . '>'
+						. "<a class='nv-table' href=\"{$url}select={$name}\" title='" . \Adminer\h($data) . "'" . ($onData ? " aria-current='page'" : '') . ">$label</a>"
+						. "<a class='nv-structure' href=\"{$url}table={$name}\" title='" . \Adminer\h($structure) . "' aria-label='" . \Adminer\h("$structure: ") . \Adminer\h($table) . "'" . ($onStructure ? " aria-current='page'" : '') . ">$icon</a>"
+						. "</li>\n";
+				}
+				echo "</ul>\n";
+				return true;
 			}
 
 			function credentials() {

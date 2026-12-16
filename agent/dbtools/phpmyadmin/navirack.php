@@ -41,6 +41,17 @@ $cfg['ZeroConf'] = false;
 $cfg['ThemeDefault'] = 'bootstrap';
 $cfg['ThemeManager'] = false;
 $cfg['NavigationDisplayLogo'] = false;
+// Less chrome: text links instead of icon sprites (they do not follow the theme), no recent or favourite
+// tables, no database grouping (there is only one database).
+$cfg['ActionLinksMode'] = 'text';
+$cfg['TabsMode'] = 'text';
+$cfg['RowActionType'] = 'text';
+$cfg['PropertiesIconic'] = false;
+$cfg['NumRecentTables'] = 0;
+$cfg['NumFavoriteTables'] = 0;
+$cfg['NavigationTreeEnableGrouping'] = false;
+$cfg['NavigationDisplayServers'] = false;
+$cfg['ShowHint'] = false;
 $cfg['CheckConfigurationPermissions'] = false;
 $cfg['blowfish_secret'] = substr(hash('sha256', (string) getenv('NAVIRACK_DBADMIN_KEY'), true), 0, 32);
 // Links are relative to the panel's address of this session (/dbtools/<session>/).
