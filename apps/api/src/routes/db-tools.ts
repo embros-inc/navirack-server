@@ -33,6 +33,7 @@ const id = z.coerce.number().int().positive();
 /** Uploads through the tool (imports): same ceiling as the panel's own import. */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const RUNNING_KEY = 'db_tools_running';
+const STATE_KEY = 'db_tools_state';
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const FONT_RE = /^(gantari|bai-jamjuree|azeret-mono)-latin-[\w-]+\.woff2$/;
 
@@ -123,6 +124,28 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
   /** Containers started (or being started) by this process: tool → where to reach it. */
   const targets = new Map<DbToolId, Promise<{ host: string; port: number }>>();
 
+  /** Installation state of each tool on the server: only the tools chosen by the hosting team are downloaded. */
+  type ToolState = { state: 'installing' | 'installed' | 'failed'; error?: string; at: string };
+  async function states(): Promise<Partial<Record<DbToolId, ToolState>>> {
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [STATE_KEY])).rows[0]?.value;
+    return raw ? JSON.parse(raw) : {};
+  }
+  async function setState(tool: DbToolId, st: Omit<ToolState, 'at'> | null) {
+    const all = await states();
+    if (st) all[tool] = { ...st, at: new Date().toISOString() }; else delete all[tool];
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [STATE_KEY, JSON.stringify(all)]);
+  }
+  /** Enabled and downloaded: what the sites are offered. A tool enabled before states existed counts as installed. */
+  async function installedTools(s: DbToolSettings): Promise<DbToolId[]> {
+    const st = await states();
+    return s.enabled.filter((k) => !st[k] || st[k]!.state === 'installed');
+  }
+  function install(tool: DbToolId) {
+    return setState(tool, { state: 'installing' }).then(() => ctx.agent.dbToolPull(tool))
+      .then(() => setState(tool, { state: 'installed' }))
+      .catch((e) => setState(tool, { state: 'failed', error: String((e as Error).message).slice(0, 300) }).catch(() => {}));
+  }
+
   async function markRunning(tool: DbToolId, on: boolean) {
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
     const set = new Set<string>(raw ? JSON.parse(raw) : []);
@@ -176,9 +199,13 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const s = await getSettings(db);
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
     const open = (await db.query(`SELECT tool, count(*)::int AS n FROM db_tool_sessions WHERE closed_at IS NULL GROUP BY tool`)).rows;
+    const st = await states();
     return {
       settings: s,
       tools: DB_TOOL_IDS.map((k) => ({ id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), engines: DB_TOOLS[k].engines,
+        sizeMb: DB_TOOLS[k].sizeMb,
+        // not_installed: nothing on the server; installing: downloading; installed: offered to the sites.
+        state: !s.enabled.includes(k) ? 'not_installed' : (st[k]?.state ?? 'installed'), error: s.enabled.includes(k) ? st[k]?.error ?? null : null,
         running: (raw ? JSON.parse(raw) : []).includes(k), openSessions: open.find((o: any) => o.tool === k)?.n ?? 0 })),
     };
   });
@@ -192,12 +219,17 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const next: DbToolSettings = { ...b, enabled, default: enabled.includes(b.default) ? b.default : (enabled[0] ?? 'adminer') };
     const before = await getSettings(db);
     await saveSettings(db, next);
+    // Uninstalled: sessions closed, container and image removed from the server.
     for (const tool of before.enabled.filter((x) => !next.enabled.includes(x))) {
       await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='disabled' WHERE tool=$1 AND closed_at IS NULL`, [tool]);
-      await stopTool(tool);
+      targets.delete(tool);
+      try { await ctx.agent.dbToolRemove(tool); } catch { /* no Docker or already gone */ }
+      await markRunning(tool, false);
+      await setState(tool, null);
     }
-    // Downloads the image of a newly enabled tool now, so its first opening is quick.
-    for (const tool of next.enabled.filter((x) => !before.enabled.includes(x))) void ctx.agent.dbToolPull(tool).catch(() => {});
+    // Installed: only the chosen tool is downloaded, in the background (the page shows its progress).
+    const retry = new Set((Object.entries(await states()) as [DbToolId, ToolState][]).filter(([, v]) => v.state === 'failed').map(([k]) => k));
+    for (const tool of next.enabled.filter((x) => !before.enabled.includes(x) || retry.has(x))) void install(tool);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'db_tools.updated', details: next });
     return next;
   });
@@ -209,7 +241,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const d = (await db.query(`SELECT d.engine, sv.is_local FROM databases d JOIN environments e ON e.id=d.environment_id
                                  LEFT JOIN servers sv ON sv.id=e.server_id WHERE d.environment_id=$1`, [envId])).rows[0];
     if (!d) return { s, d: null, tools: [] as DbToolId[] };
-    const tools = s.enabled.filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine));
+    const tools = (await installedTools(s)).filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine));
     return { s, d, tools };
   }
 

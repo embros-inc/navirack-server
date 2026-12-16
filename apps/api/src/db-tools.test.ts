@@ -65,6 +65,43 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); tool.close(); });
 
+/** Waits for the background downloads started by an install to settle. */
+async function installed() {
+  for (let i = 0; i < 50; i++) {
+    const r = await admin.call('GET', '/api/db-tools');
+    if (!r.body.tools.some((x: any) => x.state === 'installing')) return r.body;
+    await new Promise((res) => setTimeout(res, 10));
+  }
+  throw new Error('still installing');
+}
+
+describe('installing a manager', () => {
+  it('downloads only the chosen one, offers it once ready, and uninstalling removes it from the server', async () => {
+    const t0 = await admin.call('GET', '/api/db-tools');
+    expect(t0.body.tools.map((x: any) => x.state)).toEqual(['not_installed', 'not_installed']);
+    expect(agent.dbToolPulled.size).toBe(0);
+    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin'], default: 'phpmyadmin', idleMinutes: 15 });
+    const b = await installed();
+    expect([...agent.dbToolPulled]).toEqual(['phpmyadmin']);
+    expect(b.tools.map((x: any) => [x.id, x.state])).toEqual([['adminer', 'not_installed'], ['phpmyadmin', 'installed']]);
+    // A failed download is shown with its reason, and the site is not offered the tool.
+    agent.dbToolPullError = 'pull access denied';
+    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin', 'adminer'], default: 'phpmyadmin', idleMinutes: 15 });
+    const c = await installed();
+    expect(c.tools[0]).toMatchObject({ id: 'adminer', state: 'failed', error: 'pull access denied' });
+    const g = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
+    expect(g.body.tools.map((x: any) => x.id)).toEqual(['phpmyadmin']);
+    agent.dbToolPullError = null;
+    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin', 'adminer'], default: 'phpmyadmin', idleMinutes: 15 });
+    expect((await installed()).tools[0].state).toBe('installed');
+    // Uninstalling both: nothing left on the server, the sites see the manager as off.
+    await admin.call('PUT', '/api/db-tools', { enabled: [], default: 'adminer', idleMinutes: 15 });
+    expect(agent.dbToolPulled.size).toBe(0);
+    expect((await installed()).tools.map((x: any) => x.state)).toEqual(['not_installed', 'not_installed']);
+    expect((await owner.call('GET', `/api/environments/${prod.id}/database/manager`)).body.available).toBe(false);
+  });
+});
+
 describe('database managers', () => {
   it('are off until the hosting team turns one on', async () => {
     const r = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
@@ -74,6 +111,7 @@ describe('database managers', () => {
     const on = await admin.call('PUT', '/api/db-tools', { enabled: ['adminer', 'phpmyadmin'], default: 'phpmyadmin', idleMinutes: 15 });
     expect(on.status).toBe(200);
     expect([...agent.dbToolPulled].sort()).toEqual(['adminer', 'phpmyadmin']);
+    await installed();
     const g = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
     expect(g.body).toMatchObject({ available: true, default: 'phpmyadmin' });
     expect(g.body.tools.map((x: any) => x.id)).toEqual(['adminer', 'phpmyadmin']);

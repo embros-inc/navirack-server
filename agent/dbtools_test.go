@@ -138,3 +138,42 @@ func TestRealDbTools(t *testing.T) {
 		}
 	}
 }
+
+func TestDbToolRemoveDeletesImageOnlyWhenUnused(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	used := ""
+	fr.docker = func(c Cmd) (Result, bool) {
+		switch c.Args[0] {
+		case "inspect":
+			return Result{Stdout: []byte("true\n")}, true
+		case "rm":
+			return Result{}, true
+		case "ps":
+			return Result{Stdout: []byte(used)}, true
+		case "image":
+			return Result{}, true
+		}
+		return Result{}, false
+	}
+	if err := a.dbToolRemove("adminer"); err != nil {
+		t.Fatal(err)
+	}
+	removed := false
+	for _, c := range fr.calls {
+		if c.Name == "docker" && c.Args[0] == "image" && c.Args[1] == "rm" && c.Args[2] == "adminer:6.3.2" {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatal("image not removed")
+	}
+	fr.calls, used = nil, "abc\n"
+	if err := a.dbToolRemove("adminer"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fr.calls {
+		if c.Name == "docker" && c.Args[0] == "image" {
+			t.Fatal("image in use removed")
+		}
+	}
+}
