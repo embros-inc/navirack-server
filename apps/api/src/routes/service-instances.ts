@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { buildSpec, connectionVariables, loadCatalog, memoryOf, resolveVariables, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
 import { importCompose, importImage } from '../lib/compose-import.js';
@@ -44,14 +44,14 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   async function load(a: Actor, sid: number, manage: boolean) {
     const row = (await db.query(`${SELECT} WHERE i.id=$1 AND i.status <> 'removed'`, [sid])).rows[0];
-    if (!row || !canView(a, row)) throw notFound('Service');
+    if (!row || !canView(a, row) || await hiddenFromStaff(db, a, row.client_id)) throw notFound('Service');
     if (manage && !canManage(a, row)) throw forbidden();
     return row;
   }
 
   async function connectionsOf(instanceId: number) {
-    return (await db.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id, si.client_id
-      FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.instance_id=$1 ORDER BY sc.id`, [instanceId])).rows;
+    return (await db.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id, si.client_id, cl.private AS client_private
+      FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id JOIN clients cl ON cl.id=si.client_id WHERE sc.instance_id=$1 ORDER BY sc.id`, [instanceId])).rows;
   }
 
   /** Follows the running job: the status is brought up to date when someone looks, no background loop. */
@@ -157,7 +157,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       server_id: row.server_id, server_name: row.server_name, created_at: row.created_at,
       containers: tpl.containers.map((c) => ({ name: c.name, image: c.image, memory_mb: c.memory_mb ?? 256 })),
       memory_mb: memoryOf(tpl), web: tpl.web ?? null, connectable: true, notes: tpl.notes ?? null, can_manage: manage,
-      secrets: shown, connections: conns.filter((c) => manage || isStaff(a) || c.client_id === a.clientId).map((c) => ({ id: c.id, environment_id: c.environment_id, env_name: c.env_name, site_id: c.site_id, site_name: c.site_name, alias: c.alias, variables: c.env_keys })),
+      secrets: shown, connections: conns.filter((c) => c.client_id === a.clientId || (isStaff(a) ? !c.client_private : manage)).map((c) => ({ id: c.id, environment_id: c.environment_id, env_name: c.env_name, site_id: c.site_id, site_name: c.site_name, alias: c.alias, variables: c.env_keys })),
     };
   };
 
@@ -195,7 +195,10 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const q = z.object({ client_id: id.optional() }).parse(req.query ?? {});
     const params: unknown[] = []; let where = `i.status <> 'removed'`;
     if (!isStaff(a)) { params.push(a.clientId ?? 0); where += ` AND (i.client_id=$${params.length} OR i.scope='server')`; }
-    else if (q.client_id) { params.push(q.client_id); where += ` AND i.client_id=$${params.length}`; }
+    else {
+      where += ` AND ${notPrivateSql('i.client_id')}`;
+      if (q.client_id) { params.push(q.client_id); where += ` AND i.client_id=$${params.length}`; }
+    }
     const rows = (await db.query(`${SELECT} WHERE ${where} ORDER BY i.id DESC`, params)).rows;
     const out = [];
     for (const r of rows) { const row = await refresh(r); out.push(view(row, a, await connectionsOf(row.id))); }
@@ -207,14 +210,15 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const q = z.object({ client_id: id.optional(), server_id: id.optional() }).parse(req.query ?? {});
     const clientId = isStaff(a) ? (q.client_id ?? null) : a.clientId;
-    const clients = isStaff(a) ? (await db.query(`SELECT id, name FROM clients WHERE status <> 'terminated' ORDER BY name`)).rows : (await db.query(`SELECT id, name FROM clients WHERE id=$1`, [a.clientId ?? 0])).rows;
+    if (isStaff(a)) await assertNotPrivateForStaff(db, a, clientId);
+    const clients = isStaff(a) ? (await db.query(`SELECT id, name FROM clients WHERE status <> 'terminated' AND NOT private ORDER BY name`)).rows : (await db.query(`SELECT id, name FROM clients WHERE id=$1`, [a.clientId ?? 0])).rows;
     const servers = isStaff(a)
       ? (await db.query(`SELECT id, name, is_local FROM servers WHERE status='active' ORDER BY is_local DESC, name`)).rows
       : (await db.query(`SELECT DISTINCT s.id, s.name, s.is_local FROM servers s WHERE s.status='active' AND (s.is_local OR s.id IN (SELECT e.server_id FROM environments e JOIN sites si ON si.id=e.site_id WHERE si.client_id=$1)) ORDER BY s.is_local DESC, s.name`, [clientId ?? 0])).rows;
     // The team connecting a server-wide service: every site of that server, whoever the client.
     const environments = clientId
       ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE si.client_id=$1 ORDER BY si.name, e.id`, [clientId])).rows
-      : isStaff(a) && q.server_id ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE e.server_id=$1 ORDER BY si.name, e.id`, [q.server_id])).rows : [];
+      : isStaff(a) && q.server_id ? (await db.query(`SELECT e.id, e.name, e.slug, e.server_id, si.name AS site_name FROM environments e JOIN sites si ON si.id=e.site_id WHERE e.server_id=$1 AND ${notPrivateSql('si.client_id')} ORDER BY si.name, e.id`, [q.server_id])).rows : [];
     return { clients, servers, environments };
   });
 
@@ -255,6 +259,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (scope !== 'server') {
       if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
       if (!canManageClient(a, clientId)) throw forbidden();
+      await assertNotPrivateForStaff(db, a, clientId);
       if (connectEnv && connectEnv.client_id !== clientId) throw new HttpError(422, t('This site belongs to another client'));
       const client = (await db.query(`SELECT id, status FROM clients WHERE id=$1`, [clientId])).rows[0];
       if (!client) throw notFound('Client');
@@ -393,6 +398,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       if (row.scope === 'server') {
         clientId = b.client_id ?? null;
         if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
+        await assertNotPrivateForStaff(db, a, clientId);
         if (conns.some((c: any) => c.client_id !== clientId)) throw new HttpError(409, t('Sites of other clients are connected: disconnect them first'));
       }
       if (b.scope === 'environment') {

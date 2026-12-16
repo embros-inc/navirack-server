@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Lock } from 'lucide-react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
@@ -30,21 +31,22 @@ export function ClientsPage() {
   const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<any>(null);
-  const [f, setF] = useState({ name: '', plan_id: '', owner_name: '', owner_email: '' });
+  const [f, setF] = useState({ name: '', plan_id: '', owner_name: '', owner_email: '', private: false });
   const m = useMutation({
-    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), owner: { name: f.owner_name, email: f.owner_email } }),
+    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), private: f.private, owner: { name: f.owner_name, email: f.owner_email } }),
     onSuccess: (r) => { setCreated(r); setOpen(false); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
   });
   return (
     <>
       <PageHeader title={t('Customers')} subtitle={t('Each customer only sees their own sites.')} actions={<button className="btn-primary" onClick={() => setOpen(true)}>Nouveau client</button>} />
-      {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div><SecretOnce label={t('Initial password')} value={created.initialPassword} /></div>}
+      {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div>
+        {created.initialPassword ? <SecretOnce label={t('Initial password')} value={created.initialPassword} /> : <p className="text-sm text-stone-600">{t('Private customer: the owner chooses their password from the invitation, the team never sees it.')}</p>}</div>}
       {!q.data ? <Loading error={q.error} /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">{t('Customer')}</th><th className="th">Revendeur</th><th className="th">Forfait</th><th className="th">Sites</th><th className="th">{t('State')}</th><th className="th">{t('Created on')}</th></tr></thead>
           <tbody>{q.data.map((c: any) => (
             <tr key={c.id} className="hover:bg-stone-50">
-              <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/clients/${c.id}`}>{c.name}</Link>{c.is_reseller && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-[11px] text-brand-700">revendeur · {c.sub_clients} client(s)</span>}</td>
+              <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/clients/${c.id}`}>{c.name}</Link>{c.is_reseller && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-[11px] text-brand-700">revendeur · {c.sub_clients} client(s)</span>}{c.private && <PrivateBadge />}</td>
               <td className="td text-stone-600">{c.parent_name ?? '—'}</td>
               <td className="td">{c.plan_name}</td><td className="td tabular-nums">{c.sites}</td>
               <td className="td"><Status value={c.status} /></td><td className="td text-stone-500">{fmtDate(c.created_at)}</td>
@@ -67,6 +69,10 @@ export function ClientsPage() {
             <div><label className="label">{t('Owner: name')}</label><input className="input" value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required /></div>
             <div><label className="label">{t('Owner: e-mail')}</label><input className="input" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required /></div>
           </div>
+          <label className="flex items-start gap-2 rounded-lg border border-stone-200 p-3 text-sm">
+            <input type="checkbox" className="mt-0.5" checked={f.private} onChange={(e) => setF({ ...f, private: e.target.checked })} />
+            <span><span className="font-medium">{t('Private customer')}</span><span className="block text-stone-600">{t('The team keeps the account (plan, state, usage) but never sees its sites, files, logs, databases or backups, and cannot sign in as its users. Only the customer can lift it.')}</span></span>
+          </label>
           <ErrorBox error={m.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Create')}</button></div>
         </form>
@@ -99,20 +105,24 @@ export function ClientPage() {
   if (!q.data) return <Loading error={q.error} />;
   const c = q.data;
   const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
+  // Private customer seen by the team: the account only (plan, state, users' names to reach them), no management.
+  const sealed = isStaff(me) && c.private && me.clientId !== id;
+  const siteCount = sealed ? c.sites_count ?? '—' : clientSites.length;
   return (
     <>
-      <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} /></span>}
+      <PageHeader title={<span className="flex items-center gap-3">{c.name} <Status value={c.status} />{c.private && <PrivateBadge />}</span>}
         subtitle={isStaff(me) && plans.data ? (
           <span className="flex flex-wrap items-center gap-2">Forfait
             <select aria-label="Forfait" className="rounded-md border border-stone-200 bg-surface px-1.5 py-0.5 text-sm" value={c.plan_id} disabled={changePlan.isPending}
               onChange={(e) => { const p = plans.data.find((x: any) => x.id === Number(e.target.value)); if (confirm(t('Move {name} to the {name2} plan?', { name: c.name, name2: p.name }))) changePlan.mutate(p.id); }}>
               {plans.data.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo</option>)}
-            </select> · {clientSites.length}/{c.max_sites} sites</span>
-        ) : `Forfait ${c.plan_name} · ${clientSites.length}/${c.max_sites} sites`}
+            </select> · {siteCount}/{c.max_sites} sites</span>
+        ) : `Forfait ${c.plan_name} · ${siteCount}/${c.max_sites} sites`}
         actions={isStaff(me) && (c.status === 'active'
           ? <button className="btn-danger" onClick={() => { if (confirm(t('Suspend this customer? Their sites will be stopped and their access cut.'))) status.mutate('suspended'); }}>{t('Suspend')}</button>
           : <button className="btn-primary" onClick={() => status.mutate('active')}>{t('Reactivate')}</button>)} />
       {!isStaff(me) && me.clientRole === 'owner' && <ExportsPanel />}
+      <PrivacyCard client={c} sealed={sealed} canLift={!isStaff(me) && me.clientRole === 'owner' && !me.impersonatorId} />
       <h2 className="mb-2 text-sm font-semibold">Utilisateurs</h2>
       <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">{t('Name')}</th><th className="th">E-mail</th><th className="th">{t('Role')}</th><th className="th" /></tr></thead>
@@ -120,25 +130,66 @@ export function ClientPage() {
           <tr key={x.id}>
             <td className="td">{x.name}</td><td className="td">{x.email}</td><td className="td">{x.client_role === 'owner' ? t('Owner') : 'Collaborateur'}</td>
             <td className="td whitespace-nowrap text-right text-xs">
-              {x.client_role === 'collaborator' && <button className="mr-3 text-brand-700 hover:underline" onClick={() => setPermFor(x)}>{t('Rights per site')}</button>}
-              {x.id !== me.id && <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (confirm(t('Generate a new password for {name}? Their open sessions will be closed.', { name: x.name }))) resetPw.mutate(x.id); }}>{t('New password')}</button>}
-              {isStaff(me) && <button className="mr-3 text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>{t('Sign in as')}</button>}
-              {x.id !== me.id && <button className="text-red-700 hover:underline" onClick={() => { if (confirm(t('Remove the access of {name}?', { name: x.name }))) removeUser.mutate(x.id); }}>{t('Remove')}</button>}
+              {!sealed && x.client_role === 'collaborator' && <button className="mr-3 text-brand-700 hover:underline" onClick={() => setPermFor(x)}>{t('Rights per site')}</button>}
+              {!sealed && x.id !== me.id && <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (confirm(t('Generate a new password for {name}? Their open sessions will be closed.', { name: x.name }))) resetPw.mutate(x.id); }}>{t('New password')}</button>}
+              {isStaff(me) && !sealed && <button className="mr-3 text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>{t('Sign in as')}</button>}
+              {!sealed && x.id !== me.id && <button className="text-red-700 hover:underline" onClick={() => { if (confirm(t('Remove the access of {name}?', { name: x.name }))) removeUser.mutate(x.id); }}>{t('Remove')}</button>}
             </td>
           </tr>
         ))}</tbody>
       </table></div>
       {created && <div className="mb-4"><SecretOnce label={t('Password of {email}: send it through a safe channel', { email: created.email })} value={created.initialPassword} /></div>}
-      <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
+      {!sealed && <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
         <div><label className="label">{t('Name')}</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
         <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
         <div><label className="label">{t('Role')}</label><select className="input" value={u.client_role} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
-      </form>
+      </form>}
       <PermissionsModal user={permFor} sites={clientSites} clientId={id} onClose={() => setPermFor(null)} />
       <ExtensionSlot name="client.detail.after" clientId={id} client={c} />
     </>
+  );
+}
+
+function PrivateBadge() {
+  return <span className="ml-2 inline-flex items-center gap-1 rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-medium text-stone-700" title={t('Private customer')}><Lock className="h-3 w-3" aria-hidden />{t('private')}</span>;
+}
+
+/** Private mode: the owner turns it on or off; the team can only turn it on (and then sees the account only). */
+function PrivacyCard({ client, sealed, canLift }: { client: any; sealed: boolean; canLift: boolean }) {
+  const me = useMe();
+  const toast = useToast();
+  const set = useMutation({
+    mutationFn: (enabled: boolean) => api('PUT', `/clients/${client.id}/private`, { enabled }),
+    onSuccess: (r: any) => { toast(r.private ? t('Private mode on') : t('Private mode off')); queryClient.invalidateQueries({ queryKey: ['client', client.id] }); queryClient.invalidateQueries({ queryKey: ['clients'] }); queryClient.invalidateQueries({ queryKey: ['sites'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (sealed) return (
+    <section className="card mb-6 flex gap-3 p-4" aria-labelledby="priv-h">
+      <Lock className="mt-0.5 h-5 w-5 shrink-0 text-stone-500" aria-hidden />
+      <div className="text-sm">
+        <h2 id="priv-h" className="font-semibold">{t('Private customer')}</h2>
+        <p className="mt-1 text-stone-600">{t('Its sites, services, files, logs, databases, mailboxes and backups are not shown to the team, and nobody can sign in as its users. You keep its plan, its state and its usage. Only an owner of the account can lift this mode.')}</p>
+        {client.private_since && <p className="mt-1 text-xs text-stone-500">{t('Private since {date}', { date: fmtDate(client.private_since) })}</p>}
+      </div>
+    </section>
+  );
+  if (isStaff(me) && me.clientId !== client.id) return (
+    <section className="card mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
+      <p className="text-sm text-stone-600">{t('Private mode hides this customer\'s resources from the team. Once on, only the customer can turn it off.')}</p>
+      <button className="btn-ghost" disabled={set.isPending} onClick={() => { if (confirm(t('Make {name} private? You will no longer see its sites, and only the customer can undo it.', { name: client.name }))) set.mutate(true); }}>{t('Make private')}</button>
+    </section>
+  );
+  if (!canLift) return null;
+  return (
+    <section className="card mb-6 space-y-2 p-4" aria-labelledby="priv-h">
+      <h2 id="priv-h" className="flex items-center gap-2 text-sm font-semibold"><Lock className="h-4 w-4" aria-hidden />{t('Privacy')}</h2>
+      <p className="text-sm text-stone-600">{t('In private mode, your host\'s team no longer sees your sites, services, files, logs, databases, mailboxes or backups, and cannot sign in as you. It still sees your account, plan and usage, and can suspend it. You manage everything yourself.')}</p>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!client.private} disabled={set.isPending}
+        onChange={(e) => { if (e.target.checked || confirm(t('Turn off private mode? The team will see your resources again.'))) set.mutate(e.target.checked); }} />{t('Private mode')}</label>
+      <p className="text-xs text-stone-500">{t('A limit to know: whoever runs the server itself can still read its disks. Private mode closes the panel, not the machine.')}</p>
+    </section>
   );
 }
 

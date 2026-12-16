@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { isStaff, PERMISSIONS, type Actor, type Ctx } from '../app-context.js';
+import { isStaff, notPrivateSql, PERMISSIONS, type Actor, type Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { MAX_GRANTABLE_LEVEL, validIpEntry } from '../lib/ai-policy.js';
@@ -54,11 +54,12 @@ export async function createAiAccess(db: Queryable, a: Actor, b: AiAccessInput, 
     // The team never gives an agent write access to the whole platform: it names the clients.
     if (b.max_level >= 1 && !clientIds.length) throw new HttpError(422, t('A team AI access that can act must name the clients concerned'));
     if (clientIds.length) {
-      const found = (await db.query(`SELECT id FROM clients WHERE id = ANY($1::int[])`, [clientIds])).rows.length;
+      // A private customer is out of the team's reach, also through an agent.
+      const found = (await db.query(`SELECT id FROM clients WHERE id = ANY($1::int[]) AND NOT private`, [clientIds])).rows.length;
       if (found !== clientIds.length) throw new HttpError(422, t('Unknown client'));
     }
     if (siteIds.length) {
-      const rows = (await db.query(`SELECT id, client_id FROM sites WHERE id = ANY($1::int[])`, [siteIds])).rows;
+      const rows = (await db.query(`SELECT s.id, s.client_id FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id = ANY($1::int[]) AND NOT c.private`, [siteIds])).rows;
       if (rows.length !== siteIds.length || (clientIds.length && rows.some((r: any) => !clientIds.includes(r.client_id)))) throw new HttpError(422, t('Unknown site or outside the chosen clients'));
       if (!clientIds.length) clientIds = [...new Set(rows.map((r: any) => r.client_id as number))];
     }
@@ -125,7 +126,7 @@ export function registerAiAccess(app: FastifyInstance, ctx: Ctx) {
       `SELECT c.name, p.name AS plan, p.max_sites, p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [a.clientId])).rows[0] : null;
     const onlySites = ai?.siteIds.length ? ai.siteIds : null;
     const sites = (isStaff(a)
-      ? await db.query(`SELECT count(*)::int AS n FROM sites WHERE ($1::int[] IS NULL OR client_id = ANY($1::int[])) AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
+      ? await db.query(`SELECT count(*)::int AS n FROM sites WHERE ${notPrivateSql('client_id')} AND ($1::int[] IS NULL OR client_id = ANY($1::int[])) AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
         [ai?.clientIds.length ? ai.clientIds : null, onlySites])
       : await db.query(`SELECT count(*)::int AS n FROM sites s WHERE s.client_id=$1 AND ($2::int[] IS NULL OR s.id = ANY($2::int[]))
              AND ($3 OR EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id=s.id AND sp.user_id=$4))`,

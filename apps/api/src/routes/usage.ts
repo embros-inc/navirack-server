@@ -37,11 +37,13 @@ export function registerUsage(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/usage/top', async (req) => {
     requireStaff(me(req));
     return (await db.query(
-      `SELECT DISTINCT ON (u.environment_id) u.environment_id, u.cpu_pct, u.mem_mb, u.disk_mb, u.at, e.name AS environment, e.status, s.name AS site, c.name AS client,
+      `SELECT DISTINCT ON (u.environment_id) u.environment_id, u.cpu_pct, u.mem_mb, u.disk_mb, u.at, e.name AS environment, e.status, s.name AS site, c.name AS client, c.private,
               p.memory_mb, p.disk_mb AS disk_limit
          FROM usage_samples u JOIN environments e ON e.id=u.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
         WHERE u.at > now() - interval '1 hour'
         ORDER BY u.environment_id, u.at DESC`)).rows
-      .sort((x: any, y: any) => y.mem_mb - x.mem_mb || y.cpu_pct - x.cpu_pct).slice(0, 10);
+      .sort((x: any, y: any) => y.mem_mb - x.mem_mb || y.cpu_pct - x.cpu_pct).slice(0, 10)
+      // A private customer's load still counts on the server, but without naming its sites.
+      .map((r: any) => (r.private ? { ...r, environment_id: null, environment: null, site: null } : r));
   });
 }

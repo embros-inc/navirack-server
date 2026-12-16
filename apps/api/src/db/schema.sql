@@ -1221,3 +1221,10 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_mode TEXT NOT NULL DEFAUL
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_hours INTEGER[];
 ALTER TABLE environments DROP CONSTRAINT IF EXISTS environments_scan_mode;
 ALTER TABLE environments ADD CONSTRAINT environments_scan_mode CHECK (scan_mode IN ('default','custom','off'));
+-- v41: private customers. The hosting team still sees the account (name, plan, status, usage) and can suspend or
+-- delete it, but never its sites, environments, services, mailboxes, files, logs or backups, and cannot sign in as
+-- one of its users. Only an owner of the customer can turn it off again.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS private_since TIMESTAMPTZ;
+-- Who added a team member (administrator or technician), for the team page.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_by INTEGER REFERENCES users(id) ON DELETE SET NULL;

@@ -102,7 +102,7 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/security', async (req) => {
     const a = me(req);
-    const scope = isStaff(a) ? '' : 'AND s.client_id = $1';
+    const scope = isStaff(a) ? 'AND NOT c.private' : 'AND s.client_id = $1';
     const params = isStaff(a) ? [] : [a.clientId];
     const findings = (await db.query(
       `SELECT f.*, e.slug AS environment, e.name AS environment_name, s.name AS site, c.name AS client
@@ -155,7 +155,8 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/vulnerabilities/fix-all', async (req) => {
     const a = me(req); requireStaff(a);
     const { ref } = z.object({ ref: z.string() }).parse(req.body);
-    const rows = (await db.query(`SELECT id, environment_id FROM findings WHERE kind='vulnerability' AND ref=$1 AND status='open' AND fixed_version IS NOT NULL`, [ref])).rows;
+    const rows = (await db.query(`SELECT id, environment_id FROM findings f WHERE kind='vulnerability' AND ref=$1 AND status='open' AND fixed_version IS NOT NULL
+                                   AND NOT EXISTS (SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.id=f.environment_id AND c.private)`, [ref])).rows;
     for (const r of rows) await enqueue(db, r.environment_id, 'security-fix', { findingId: r.id }, a.id);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'security.fix_all', details: { ref, environments: rows.length } });
     return { queued: rows.length };

@@ -38,6 +38,7 @@ const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage'
 const SetPasswordPage = page(() => import('./pages/SetPassword'), 'SetPasswordPage');
 const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsentPage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
+const TeamPage = page(() => import('./pages/Team'), 'TeamPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
 const ServicesPage = page(() => import('./pages/Services'), 'ServicesPage');
@@ -197,6 +198,7 @@ function App() {
               <Route path="/clients/:id" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
+              <Route path="/team" element={<StaffOnly><TeamPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
               <Route path="/integrations" element={<WebhooksPage />} />
               <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />

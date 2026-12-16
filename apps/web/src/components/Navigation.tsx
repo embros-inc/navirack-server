@@ -72,7 +72,8 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
     );
     g.security.push(securityItem);
     if (me.compliance) g.security.push({ to: '/compliance', label: t('Compliance'), icon: Scale }, { to: '/abuse', label: t('Abuse reports'), icon: Flag });
-    g.security.push({ to: '/audit', label: t('Audit log'), icon: ScrollText });
+    // Who runs the panel, next to what they did.
+    g.security.push({ to: '/team', label: t('Team'), icon: UserCog }, { to: '/audit', label: t('Audit log'), icon: ScrollText });
     if (integrations) g.customize.push(integrations);
     g.customize.push({ to: '/modules', label: t('Modules'), icon: Puzzle });
     if (me.role === 'superadmin') g.customize.push({ to: '/themes', label: t('Themes'), icon: Palette });

@@ -7,7 +7,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { promises as dnsp } from 'node:dns';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
 import { mergeSpf } from './mail.js';
@@ -63,15 +63,15 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
   const log = (a: Actor, clientId: number, action: string, details: Record<string, unknown>, ip: string) =>
     audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip, clientId, action: `mail.${action}`, details });
 
-  const canManage = (a: Actor, clientId: number) => {
-    if (isStaff(a)) return;
+  const canManage = async (a: Actor, clientId: number) => {
+    if (isStaff(a)) { await assertNotPrivateForStaff(db, a, clientId); return; }
     if (a.clientId !== clientId) throw notFound();
     if (a.clientRole !== 'owner') throw forbidden();
   };
   async function domainFor(a: Actor, domainId: number) {
     const d = (await db.query(`SELECT d.*, c.status AS client_status FROM mail_domains d JOIN clients c ON c.id=d.client_id WHERE d.id=$1`, [domainId])).rows[0];
     if (!d) throw notFound('Domaine');
-    canManage(a, d.client_id);
+    await canManage(a, d.client_id);
     return d;
   }
   const planOfClient = async (clientId: number) => (await db.query(`SELECT p.* FROM plans p JOIN clients c ON c.plan_id=p.id WHERE c.id=$1`, [clientId])).rows[0];
@@ -89,7 +89,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
               (SELECT count(*)::int FROM mailboxes m WHERE m.domain_id=d.id) AS mailboxes,
               (SELECT count(*)::int FROM mail_aliases x WHERE x.domain_id=d.id) AS aliases
          FROM mail_domains d JOIN clients c ON c.id=d.client_id
-        WHERE ($1::int IS NULL OR d.client_id=$1) ORDER BY d.domain`, [clientId])).rows;
+        WHERE ($1::int IS NULL OR d.client_id=$1) AND NOT ($2::boolean AND c.private) ORDER BY d.domain`, [clientId, isStaff(a)])).rows;
   });
 
   app.post('/api/mail/domains', async (req) => {
@@ -97,7 +97,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = z.object({ client_id: z.number().int().optional(), domain: z.string().max(253) }).parse(req.body);
     const clientId = isStaff(a) ? b.client_id : a.clientId;
     if (!clientId) throw new HttpError(422, 'Client requis');
-    canManage(a, clientId);
+    await canManage(a, clientId);
     const domain = b.domain.trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN.test(domain)) throw new HttpError(422, 'Domaine invalide');
     if ((await db.query(`SELECT 1 FROM mail_domains WHERE domain=$1`, [domain])).rows.length) throw new HttpError(409, t('This mail domain already exists'));
@@ -193,7 +193,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
   async function mailboxFor(a: Actor, mailboxId: number) {
     const m = (await db.query(`SELECT m.*, d.client_id, d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=$1`, [mailboxId])).rows[0];
     if (!m) throw notFound(t('Mailbox'));
-    canManage(a, m.client_id);
+    await canManage(a, m.client_id);
     return m;
   }
 
@@ -249,7 +249,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const a = me(req);
     const x = (await db.query(`SELECT x.*, d.client_id FROM mail_aliases x JOIN mail_domains d ON d.id=x.domain_id WHERE x.id=$1`, [id.parse((req.params as { id: string }).id)])).rows[0];
     if (!x) throw notFound('Alias');
-    canManage(a, x.client_id);
+    await canManage(a, x.client_id);
     await db.query(`DELETE FROM mail_aliases WHERE id=$1`, [x.id]);
     await log(a, x.client_id, 'alias_deleted', { address: x.address }, req.ip);
     return { ok: true };
