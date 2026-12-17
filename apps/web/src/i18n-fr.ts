@@ -744,6 +744,7 @@ export const fr: Record<string, string> = {
   "Side menu and top bar, and their text.": "Menu latéral et barre du haut, leur texte.",
   "Sign in as": "Se connecter en tant que",
   "Sign in to manage your sites.": "Connectez-vous pour gérer vos sites.",
+  "Your session has ended. Sign in again to continue: the page and what you typed stay as they are.": "Votre session a pris fin. Reconnectez-vous pour continuer : la page et vos saisies restent telles quelles.",
   "Sign in with a passkey": "Se connecter avec une clé d'accès",
   "Sign in with a password": "Se connecter avec un mot de passe",
   "Sign out": "Déconnexion",

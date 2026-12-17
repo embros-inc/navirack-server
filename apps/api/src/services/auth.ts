@@ -180,6 +180,16 @@ export async function actorFromToken(q: Queryable, token: string | undefined, ip
   return { ...base, role: u.role, clientId: u.client_id, clientRole: u.client_role, ...(u.staff_role && !u.impersonator_id ? { spaces: { staff: u.staff_role, clientId: u.client_id } } : {}) };
 }
 
+/**
+ * Sliding expiry: a session in use is pushed back to a full lifetime once half of it has passed, so that someone working
+ * in the panel is never signed out mid-task. Returns true when it was renewed (the cookie must then be set again).
+ */
+export async function renewSession(q: Queryable, token: string, ttlHours: number) {
+  const r = await q.query(`UPDATE sessions SET expires_at = now() + ($2 || ' hours')::interval
+    WHERE token_hash=$1 AND expires_at > now() AND expires_at < now() + ($2 || ' hours')::interval / 2 RETURNING 1`, [sha256(token), String(ttlHours)]);
+  return r.rows.length > 0;
+}
+
 export async function destroySession(q: Queryable, token: string) {
   await q.query(`DELETE FROM sessions WHERE token_hash=$1`, [sha256(token)]);
 }
