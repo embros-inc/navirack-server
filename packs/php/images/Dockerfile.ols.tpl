@@ -6,6 +6,7 @@ FROM litespeedtech/openlitespeed:{{ols_version}}-lsphp{{branch_nodot}}
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       {{lsphp_packages}} msmtp \
     && rm -rf /var/lib/apt/lists/*
+{{tools_all}}
 COPY navirack/ /usr/local/navirack/
 # Our own server and virtual host configuration (listens on $PORT, document root, .htaccess rewrites).
 RUN cp /usr/local/navirack/ols/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf \
