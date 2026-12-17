@@ -116,7 +116,12 @@ function coreApi(ctx: Ctx): CoreApi {
     featureKeys: FEATURE_KEYS,
     createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue,
     config: { publicUrl: ctx.cfg.publicUrl, sessionTtlHours: ctx.cfg.sessionTtlHours },
-    runtimePacks: () => [...ctx.packs.values()].map((p) => ({ id: p.id, name: p.name, modes: [...p.modes] })),
+    runtimePacks: () => [...ctx.packs.values()].map((p) => ({
+      id: p.id, name: p.name, modes: [...p.modes],
+      presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
+      extensions: p.extensions ? { available: [...p.extensions.installed], default: [...p.extensions.default_enabled] } : null,
+      tools: Object.entries(p.tools ?? {}).map(([key, v]) => ({ key, label: v.label })),
+    })),
   };
 }
 

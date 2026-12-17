@@ -47,3 +47,41 @@ presets:
     label: FastAPI
     variant: uvicorn
     settings: { python.app_module: "main:app", python.collectstatic: false, python.healthcheck_path: /docs }
+# Optional tools, installed only in the image of the sites that tick them (Debian bookworm).
+system: { pkg: apt }
+tools:
+  build-tools:
+    label: Compilateurs (gcc, make)
+    help: Pour les paquets pip à compiler. Seulement pendant la construction.
+    apt: [build-essential, pkg-config]
+    stage: build
+  libpq:
+    label: PostgreSQL (libpq)
+    help: Pour psycopg2 compilé depuis les sources.
+    apt: [libpq-dev]
+    stage: both
+  mysqlclient:
+    label: MySQL / MariaDB (mysqlclient)
+    help: Pour le paquet mysqlclient (Django avec MariaDB).
+    apt: [default-libmysqlclient-dev, pkg-config]
+    stage: both
+  git:
+    label: Git
+    help: Dépendances pip installées depuis un dépôt Git.
+    apt: [git]
+    stage: build
+  ffmpeg:
+    label: FFmpeg
+    apt: [ffmpeg]
+  imagemagick:
+    label: ImageMagick
+    apt: [imagemagick]
+  poppler:
+    label: Poppler (pdf2image)
+    apt: [poppler-utils]
+  tesseract:
+    label: Tesseract (reconnaissance de texte)
+    apt: [tesseract-ocr, tesseract-ocr-fra]
+  weasyprint:
+    label: Bibliothèques de WeasyPrint (PDF)
+    apt: [libpango-1.0-0, libpangoft2-1.0-0, libharfbuzz-subset0]
