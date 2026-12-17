@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import './index.css';
-import { ApiError, connectLive, disconnectLive, get, post, queryClient, useLiveInvalidation } from './api';
+import { ApiError, connectLive, disconnectLive, get, post, queryClient, setSessionExpired, useLiveInvalidation, useSessionExpired } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
 import { BrandLogo, useBranding } from './components/Brand';
@@ -230,8 +230,16 @@ function App() {
   useAppearance();
   // Signing in or out changes whose theme applies.
   useEffect(() => { queryClient.invalidateQueries({ queryKey: ['appearance'] }); }, [meQ.data?.id]);
+  const expired = useSessionExpired();
   if (meQ.isLoading) return <Loading />;
   const unauth = meQ.error instanceof ApiError && meQ.error.status === 401;
+  // The session ended while a page was open (expiry, revocation): keep that page, with what was typed in it, and sign in over it.
+  const relogin = !!meQ.data && (unauth || expired);
+  const signedInAgain = (user?: { id: number }) => {
+    if (user && meQ.data && user.id !== meQ.data.id) { queryClient.clear(); window.location.assign('/'); return; } // someone else: start afresh
+    setSessionExpired(false);
+    queryClient.invalidateQueries();
+  };
   return (
     <Routes>
       <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
@@ -239,8 +247,9 @@ function App() {
       <Route path="/set-password" element={<Suspense fallback={null}><SetPasswordPage /></Suspense>} />
       {/* An AI assistant connecting through OAuth: sign in first if needed, then the consent screen. */}
       <Route path="/oauth/authorize" element={meQ.data ? <Suspense fallback={<Loading />}><OAuthConsentPage /></Suspense> : <LoginPage />} />
-      <Route path="*" element={unauth || !meQ.data ? <Navigate to="/login" /> : (
+      <Route path="*" element={!meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
+          {relogin && <LoginPage onSignedIn={signedInAgain} knownEmail={meQ.data.email} />}
           <ExtensionsProvider>
           <Shell me={meQ.data}>
             <Routes>
