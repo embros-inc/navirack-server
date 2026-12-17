@@ -328,12 +328,9 @@ try {
   ok('clé SSH générée par défaut (clé privée téléchargée une fois), terminal web par clé jetable, session journalisée');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
-  { const f = page.locator('form').last();
-    await f.locator('select').first().selectOption({ label: 'Boulangerie Kouadio' });
-    await f.locator('input').first().fill('Blog Kouadio');
-    await f.locator('select').nth(1).selectOption('php');
-    await page.click('button:has-text("Fichiers")');
-    await page.check('text=Installer WordPress');
+  { await page.click('[role=dialog] button:has-text("WordPress")');
+    await page.selectOption('#site-client', { label: 'Boulangerie Kouadio' });
+    await page.fill('#site-name', 'Blog Kouadio');
     if (!(await page.inputValue('#wp-user')).startsWith('gestion-')) throw new Error('no suggested login');
     await page.fill('#wp-user', 'admin'); await page.fill('#wp-email', 'awa@kouadio.ci');
     await page.click('button:has-text("Créer et déployer")');

@@ -86,7 +86,8 @@ Légende : **en place** = utilisé et testé · **P-1** = prévu, interface prê
 | Go | 1.23 (fin de vie), 1.24, 1.25 | Construction `golang:<v>-alpine`, exécution `alpine:3.22` (binaire seul), mode Git |
 | Java | 17, 21, 25 (LTS) | Eclipse Temurin : construction `eclipse-temurin:<v>-jdk` (Maven `maven:3.9` ou Gradle `gradle:9` si le dépôt n'a pas de wrapper), exécution `eclipse-temurin:<v>-jre` ; variantes Spring Boot et jar générique, mode Git |
 | Statique | — | Nginx (`nginx:<v>-alpine`) |
-| Extensions PHP | — | `mlocati/php-extension-installer` |
+| Extensions PHP | — | `mlocati/php-extension-installer`, seules les extensions cochées par le site sont compilées dans son image |
+| Outils à la carte | — | Choisis par site (`build.tools`, `tools:` de chaque pack.yaml) : paquets apt/apk ou binaires copiés d'images officielles (`composer:2`, `node:24-bookworm-slim`, `wordpress:cli`) ; paquets système libres pour les développeurs (`build.system_packages`, noms validés) |
 | Catalogue des versions | en place | endoflife.date (cycle de vie, fins de support) |
 
 ## 7. Services intégrés (pilotes remplaçables)

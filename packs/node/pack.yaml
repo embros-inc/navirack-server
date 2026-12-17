@@ -36,3 +36,30 @@ presets:
   express:
     label: Express
     settings: { node.build_command: "", node.start_command: "node server.js" }
+# Optional tools, installed only in the image of the sites that tick them (Debian bookworm).
+system: { pkg: apt }
+tools:
+  build-tools:
+    label: Compilateurs (python3, make, g++)
+    help: Pour les modules npm natifs (bcrypt, sqlite3…). Seulement pendant la construction.
+    apt: [python3, make, g++]
+    stage: build
+  git:
+    label: Git
+    help: Dépendances npm installées depuis un dépôt Git.
+    apt: [git, ca-certificates]
+    stage: build
+  ffmpeg:
+    label: FFmpeg
+    help: Conversion de vidéos et de sons.
+    apt: [ffmpeg]
+  imagemagick:
+    label: ImageMagick
+    apt: [imagemagick]
+  chromium:
+    label: Chromium (Puppeteer, Playwright)
+    help: Navigateur sans interface pour générer des PDF ou des captures. Lourd (environ 300 Mo).
+    apt: [chromium, fonts-liberation]
+  poppler:
+    label: Poppler (pdftotext, pdftoppm)
+    apt: [poppler-utils]

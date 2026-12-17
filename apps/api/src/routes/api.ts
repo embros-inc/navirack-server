@@ -12,7 +12,7 @@ import { assertAllowedHost } from '../lib/ssrf.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, renewSession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
-import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
+import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, toolOptions, validateSettings, valuesOf } from '../packs.js';
 import { createDeployment, enqueue, SITE_DB_HOST } from '../services/operations.js';
 import { branchUsage } from '../services/automation.js';
 import { queueMail } from '../services/mail.js';
@@ -137,6 +137,8 @@ export const siteBody = z.object({
   build_mode: z.enum(['pack', 'dockerfile']).optional(),
   dockerfile_path: dockerfilePathSchema.optional(),
   app_port: z.number().int().min(1).max(65535).optional(),
+  /** Settings chosen at creation (PHP extensions, tools, system packages…), over the preset's; checked like any change. */
+  settings: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Creates a site and its production environment with every panel check (also offered to extension modules, see extensions/types.ts). */
@@ -157,6 +159,12 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
   // Early answer before the checks below; counted again under lock when the site is written.
   await assertSiteQuotas(db, client);
+  // Checked before anything is written, so a refused choice never leaves a site without environment.
+  if (b.preset && !pack.presets?.[b.preset]) throw new HttpError(422, t('Unknown preset'));
+  if (b.settings && Object.keys(b.settings).length) {
+    const plan = (await db.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
+    validateSettings(pack, planOf(plan), a.role, b.settings);
+  }
   const site = await db.tx(async (q) => {
     // Parallel creations for one customer (or one reseller's customers) queue on these rows, so each one counts the
     // sites the previous ones wrote: a burst of requests cannot go past the plan or reseller quota.
@@ -170,7 +178,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     return s;
   });
   const env = await createEnvironment(ctx, a, site, client, {
-    name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset,
+    name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
     domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null }, env_vars: extra.env_vars,
   });
@@ -476,6 +484,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
         .map((b) => (isStaff(a) ? { ...b, inUse: used(p.id, b.branch) } : b)),
       presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label, variant: v.variant ?? null })),
       extensions: p.extensions ?? null,
+      tools: toolOptions(p),
+      // What a new site gets when nobody customises it: the preset's choice, else the pack's defaults.
+      choices: Object.fromEntries([['', null], ...Object.keys(p.presets ?? {}).map((k) => [k, k])].map(([key, preset]) => {
+        const st = preset ? p.presets[preset].settings : {};
+        const base = preset ? p.extensions?.default_enabled : p.extensions?.essential ?? p.extensions?.default_enabled;
+        return [key, { extensions: (st['php.extensions'] as string[] | undefined) ?? base ?? [], tools: (st['build.tools'] as string[] | undefined) ?? [] }];
+      })),
+      system_pkg: p.system?.pkg ?? null,
     }));
   });
 
@@ -573,7 +589,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       groups: pack.schema.groups,
       settings: pack.schema.settings.map((s) => ({
         ...s, default: defs[s.key],
-        values: typeof s.values === 'string' && s.values.startsWith('@pack.') ? (pack.extensions?.installed ?? []) : s.values,
+        values: typeof s.values === 'string' && s.values.startsWith('@') ? valuesOf(s.values, pack, plan) : s.values,
+        // Labels of a catalogue list (tools): the stored value stays the id.
+        ...(s.values === '@pack.tools' ? { options: toolOptions(pack) } : {}),
         min: resolveRef(s.min, pack, plan),
         max: resolveRef(s.max, pack, plan),
         editable: levelAllows(role, s.level),
@@ -846,6 +864,8 @@ async function saveRevision(ctx: Ctx, a: Actor, env: any, settings: Record<strin
 
 async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: {
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
+  /** Settings picked in the new-site form: validated with the author's rights, over the preset's. */
+  chosen?: Record<string, unknown>;
   domain?: string; git_repo?: string | null; git_branch?: string | null;
   build?: { mode: 'pack' | 'dockerfile'; dockerfile_path: string | null; app_port: number | null }; env_vars?: Record<string, string>;
 }) {
@@ -867,6 +887,9 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     const p = pack.presets?.[o.preset];
     if (!p) throw new HttpError(422, t('Unknown preset'));
     settings = validateSettings(pack, planOf(plan), 'superadmin', p.settings);
+  }
+  if (o.chosen && Object.keys(o.chosen).length) {
+    for (const [k, v] of Object.entries(validateSettings(pack, planOf(plan), a.role, o.chosen))) if (v !== null) settings = { ...settings, [k]: v };
   }
   // A domain given at creation follows the same rules as one added later (routes/domains.ts): free, and never the panel's.
   const domain = o.domain ? normalizeHost(o.domain) : null;

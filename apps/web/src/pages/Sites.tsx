@@ -5,6 +5,7 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { Box, Braces, Coffee, Container, FileCode2, FileText, Globe, Hexagon, Zap } from 'lucide-react';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
 export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -81,125 +82,242 @@ export function WordPressCreated({ app, after, onDone, done }: { app: any; after
   );
 }
 
-/** New site form. With `wordpress`, the form is narrowed to a WordPress site (PHP, files mode, install ticked). */
-export function NewSiteModal({ open, onClose, wordpress = false }: { open: boolean; onClose: () => void; wordpress?: boolean }) {
+/** What a new site is, picked first: WordPress, a technology of the catalogue, or the project's own Dockerfile. */
+type Kind = 'wordpress' | 'dockerfile' | string;
+const KIND_INFO: Record<string, { icon: typeof Globe; hint: string }> = {
+  wordpress: { icon: Globe, hint: 'Blog, showcase site, WooCommerce shop' },
+  php: { icon: FileCode2, hint: 'Laravel, Symfony or your own PHP code' },
+  static: { icon: FileText, hint: 'HTML, CSS and JavaScript files' },
+  node: { icon: Hexagon, hint: 'Next.js, Express, Nuxt…' },
+  python: { icon: Braces, hint: 'Django, Flask, FastAPI' },
+  go: { icon: Zap, hint: 'Compiled from your repository' },
+  java: { icon: Coffee, hint: 'Spring Boot or an executable jar' },
+  dockerfile: { icon: Container, hint: 'Your own image: you install everything' },
+};
+
+/** Order of the cards: the most common needs first, the developer's own image last. */
+const KIND_ORDER = ['wordpress', 'php', 'static', 'node', 'python', 'go', 'java'];
+const kindRank = (k: Kind) => k === 'dockerfile' ? 99 : KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : 50;
+
+/**
+ * New site form. The customer first says what the site is; Navirack then installs what that needs and nothing more.
+ * « Customise » lists the PHP extensions, the optional tools and system packages (developers), version, variant and mode.
+ * With `wordpress`, the form opens on WordPress; with `git`, on the project's own Dockerfile.
+ */
+export function NewSiteModal({ open, onClose, wordpress = false, git = false }: { open: boolean; onClose: () => void; wordpress?: boolean; git?: boolean }) {
   const me = useMe();
   const nav = useNavigate();
   const toast = useToast();
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog'), enabled: open });
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
-  const [f, setF] = useState<any>({ name: '', runtime_pack: 'php', mode: 'files', preset: 'wordpress', domain: '', git_repo: '', git_branch: 'main' });
-  const pack = catalog.data?.find((p: any) => p.id === f.runtime_pack);
-  const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
+  const canGit = hasFeature(me, 'git');
+  const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
+  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '' });
+  // null: follow what the chosen kind and preset need; a list once the customer changes it.
+  const [ext, setExt] = useState<string[] | null>(null);
+  const [tools, setTools] = useState<string[] | null>(null);
+  const [packages, setPackages] = useState('');
+  const [custom, setCustom] = useState(false);
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
-  const [wp, setWp] = useState<WpForm>(() => ({ on: wordpress, title: '', admin_user: wordpress ? suggestLogin() : '', admin_email: wordpress ? (me.email ?? '') : '', locale: 'fr_FR' }));
-  const canWp = f.runtime_pack === 'php' && f.mode === 'files' && hasFeature(me, 'wordpress');
+  const packId = kind === 'wordpress' ? 'php' : kind === 'dockerfile' ? 'node' : kind;
+  const pack = catalog.data?.find((p: any) => p.id === packId);
+  const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
+  const preset = kind === 'wordpress' ? 'wordpress' : f.preset;
+  const modes: string[] = kind === 'wordpress' ? ['files'] : kind === 'dockerfile' ? ['git'] : (pack?.modes ?? []).filter((mo: string) => mo !== 'git' || canGit);
+  const mode = modes.includes(f.mode) ? f.mode : modes[0];
+  const choice = pack?.choices?.[preset ?? ''] ?? pack?.choices?.[''] ?? { extensions: [], tools: [] };
+  const extensions: string[] = ext ?? choice.extensions;
+  const chosenTools: string[] = tools ?? choice.tools;
+  const offeredExt: string[] = (pack?.extensions?.installed ?? []).filter((e: string) => me.role === 'superadmin' || !(pack?.extensions?.admin_only ?? []).includes(e));
+  const [wp, setWp] = useState<WpForm>(() => ({ on: true, title: '', admin_user: suggestLogin(), admin_email: me.email ?? '', locale: 'fr_FR' }));
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
+  const pick = (k: Kind) => { setKind(k); setExt(null); setTools(null); setF((x: any) => ({ ...x, runtime_branch: '', runtime_variant: '', preset: '', mode: '' })); };
+  const kinds: Kind[] = ['wordpress', ...(catalog.data ?? []).map((p: any) => p.id), 'dockerfile'].filter((k) => {
+    if (k === 'wordpress') return hasFeature(me, 'wordpress') && catalog.data?.some((p: any) => p.id === 'php');
+    if (k === 'dockerfile') return canGit;
+    const p = catalog.data?.find((x: any) => x.id === k);
+    return p && (p.modes.includes('files') || canGit);
+  }).sort((a, b) => kindRank(a) - kindRank(b));
   const m = useMutation({
-    mutationFn: () => post('/sites', {
-      client_id: isStaff(me) ? Number(f.client_id) : me.clientId,
-      name: f.name, runtime_pack: f.runtime_pack, mode: f.mode,
-      runtime_branch: f.runtime_branch || undefined, runtime_variant: f.runtime_variant || undefined,
-      preset: f.preset || undefined, domain: f.domain || undefined,
-      git_repo: f.mode === 'git' ? f.git_repo : undefined, git_branch: f.mode === 'git' ? f.git_branch : undefined,
-      app: canWp && wp.on ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
-    }),
+    mutationFn: () => {
+      const settings: Record<string, unknown> = {};
+      if (kind !== 'dockerfile') {
+        if (packId === 'php') settings['php.extensions'] = extensions;
+        if (tools !== null || chosenTools.length) settings['build.tools'] = chosenTools;
+        if (packages.trim()) settings['build.system_packages'] = packages.trim().split(/\s+/).join(' ');
+      }
+      return post('/sites', {
+        client_id: isStaff(me) ? Number(f.client_id) : me.clientId,
+        name: f.name, runtime_pack: packId, mode,
+        runtime_branch: f.runtime_branch || undefined, runtime_variant: f.runtime_variant || undefined,
+        preset: preset || undefined, domain: f.domain || undefined,
+        git_repo: mode === 'git' ? f.git_repo : undefined, git_branch: mode === 'git' ? f.git_branch : undefined,
+        ...(kind === 'dockerfile' ? { build_mode: 'dockerfile', dockerfile_path: f.dockerfile_path || 'Dockerfile', app_port: f.app_port ? Number(f.app_port) : undefined } : {}),
+        settings: Object.keys(settings).length ? settings : undefined,
+        app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
+      });
+    },
     onSuccess: (r: any) => {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       toast(t('Site created: first deploy started'));
       if (r.app) setCreated(r); else goToDeployment(r);
     },
   });
-  const domainField = <div><label className="label" htmlFor="site-domain">Domaine (facultatif)</label><input id="site-domain" className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>;
   if (created) return (
     <Modal open={open} onClose={() => goToDeployment(created)} title="WordPress en cours d'installation">
       <WordPressCreated app={created.app} after={t('The install starts right after the first deployment.')} onDone={() => goToDeployment(created)} done={t('I saved the password — follow the deployment')} />
     </Modal>
   );
+  const nameOf = (k: Kind) => k === 'wordpress' ? 'WordPress' : k === 'dockerfile' ? t('My Dockerfile') : catalog.data?.find((p: any) => p.id === k)?.name ?? k;
+  const toggle = (list: string[], v: string) => list.includes(v) ? list.filter((x) => x !== v) : [...list, v].sort();
+  const toolLabel = (id: string) => pack?.tools?.find((x: any) => x.value === id)?.label ?? id;
+  const summary = [
+    pack && kind !== 'dockerfile' ? `${pack.name} ${f.runtime_branch || branches.find((b: any) => b.isDefault)?.branch || ''}`.trim() : null,
+    packId === 'php' && kind !== 'dockerfile' ? t('{n} PHP extensions', { n: extensions.length }) : null,
+    kind !== 'dockerfile' && (pack?.tools?.length ?? 0) > 0 ? (chosenTools.length ? chosenTools.map(toolLabel).join(', ') : t('no extra tool')) : null,
+  ].filter(Boolean).join(' · ');
   return (
-    <Modal open={open} onClose={onClose} title={wordpress ? t('New WordPress site') : 'Nouveau site'}>
-      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
-        {isStaff(me) && (
-          <div><label className="label">{t('Customer')}</label>
-            <select className="input" value={f.client_id ?? ''} onChange={(e) => set('client_id', e.target.value)} required>
-              <option value="">Choisir…</option>
-              {clients.data?.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-          </div>
-        )}
-        <div><label className="label">{t('Site name')}</label><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} required minLength={2} /></div>
-        {wordpress && domainField}
-        {wordpress ? (
-          <div><label className="label" htmlFor="wp-php">{t('PHP version')}</label>
-            <select id="wp-php" className="input" value={f.runtime_branch ?? ''} onChange={(e) => set('runtime_branch', e.target.value)}>
-              <option value="">Recommandée{branches.find((b: any) => b.isDefault) ? ` (${branches.find((b: any) => b.isDefault).branch})` : ''}</option>
-              {branches.map((b: any) => <option key={b.branch} value={b.branch}>{b.branch}{b.isNew ? ' — nouvelle' : ''}</option>)}
-            </select>
-          </div>
-        ) : <>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className="label">Technologie</label>
-            <select className="input" value={f.runtime_pack} onChange={(e) => { const p = catalog.data?.find((x: any) => x.id === e.target.value); setF((x: any) => ({ ...x, runtime_pack: e.target.value, runtime_branch: '', runtime_variant: '', preset: '', mode: p?.modes.includes(x.mode) ? x.mode : p?.modes[0] })); }}>
-              {catalog.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </div>
-          <div><label className="label">Version</label>
-            <select className="input" value={f.runtime_branch ?? ''} onChange={(e) => set('runtime_branch', e.target.value)}>
-              <option value="">Recommandée{branches.find((b: any) => b.isDefault) ? ` (${branches.find((b: any) => b.isDefault).branch})` : ''}</option>
-              {branches.map((b: any) => <option key={b.branch} value={b.branch}>{b.branch}{b.isNew ? ' — nouvelle' : ''}</option>)}
-            </select>
-          </div>
-          {pack && pack.variants.length > 1 && (
-            <div><label className="label">Variante</label>
-              <select className="input" value={f.runtime_variant ?? ''} onChange={(e) => set('runtime_variant', e.target.value)}>
-                {pack.variants.map((v: any) => <option key={v.key} value={v.default ? '' : v.key}>{v.label}</option>)}
+    <Modal open={open} onClose={onClose} size="lg" title={kind === 'wordpress' && wordpress ? t('New WordPress site') : 'Nouveau site'}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <fieldset>
+          <legend className="label">{t('What do you want to host?')}</legend>
+          {!catalog.data ? <Loading error={catalog.error} /> : (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {kinds.map((k) => {
+                const info = KIND_INFO[k] ?? { icon: Box, hint: '' };
+                const Icon = info.icon;
+                const on = kind === k;
+                return (
+                  <button type="button" key={k} aria-pressed={on} onClick={() => pick(k)}
+                    className={`flex min-h-[5.5rem] flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-out active:scale-[0.98] ${on ? 'border-brand-500 bg-brand-50' : 'border-stone-200 hover:border-stone-300'}`}>
+                    <Icon className={`h-4 w-4 ${on ? 'text-brand-700' : 'text-stone-500'}`} aria-hidden />
+                    <span className="text-sm font-medium">{nameOf(k)}</span>
+                    {info.hint && <span className="text-xs leading-snug text-stone-500">{t(info.hint)}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </fieldset>
+        {kind && <>
+          {isStaff(me) && (
+            <div><label className="label" htmlFor="site-client">{t('Customer')}</label>
+              <select id="site-client" className="input" value={f.client_id ?? ''} onChange={(e) => set('client_id', e.target.value)} required>
+                <option value="">Choisir…</option>
+                {clients.data?.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
           )}
-          {pack && pack.presets.length > 0 && (
-            <div><label className="label">{t('Preset')}</label>
-              <select className="input" value={f.preset} onChange={(e) => {
-                // A preset may name its variant (FastAPI → Uvicorn): select it, '' standing for the default variant.
-                const pr = pack.presets.find((x: any) => x.key === e.target.value);
-                const v = pr?.variant ? pack.variants.find((x: any) => x.key === pr.variant) : null;
-                setF((x: any) => ({ ...x, preset: e.target.value, runtime_variant: v ? (v.default ? '' : v.key) : x.runtime_variant }));
-              }}>
-                <option value="">{t('None')}</option>
-                {pack.presets.map((p: any) => <option key={p.key} value={p.key}>{p.label}</option>)}
-              </select>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div><label className="label" htmlFor="site-name">{t('Site name')}</label><input id="site-name" className="input" value={f.name} onChange={(e) => set('name', e.target.value)} required minLength={2} /></div>
+            <div><label className="label" htmlFor="site-domain">Domaine (facultatif)</label><input id="site-domain" className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>
+          </div>
+          {kind === 'wordpress' && <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} />}
+          {mode === 'git' && (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2"><label className="label" htmlFor="site-repo">{t('Git repository (URL)')}</label><input id="site-repo" className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
+              <div><label className="label" htmlFor="site-branch">Branche</label><input id="site-branch" className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
             </div>
           )}
-        </div>
-        <div><label className="label">Mode</label>
-          <div className="flex gap-2">
-            {pack?.modes.filter((mo: string) => mo !== 'git' || hasFeature(me, 'git')).map((mo: string) => (
-              <button type="button" key={mo} onClick={() => set('mode', mo)} className={`flex-1 rounded-md border px-3 py-2 text-left text-sm ${f.mode === mo ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
-                <div className="font-medium">{mo === 'git' ? 'Git' : 'Fichiers'}</div>
-                <div className="text-xs text-stone-500">{mo === 'git' ? t('Deployed from a repository') : t('Changed through SFTP / file manager')}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-        {f.mode === 'git' && (
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2"><label className="label">{t('Git repository (URL)')}</label><input className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
-            <div><label className="label">Branche</label><input className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
-          </div>
-        )}
+          {kind === 'dockerfile' && (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2"><label className="label" htmlFor="site-dockerfile">{t('Dockerfile path')}</label><input id="site-dockerfile" className="input font-mono text-sm" value={f.dockerfile_path} onChange={(e) => set('dockerfile_path', e.target.value)} /></div>
+              <div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="3000" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div>
+              <p className="col-span-3 text-xs text-stone-500">{t('Your Dockerfile installs exactly what your application needs. It still runs without privileges, behind the panel\'s HTTPS proxy.')}</p>
+            </div>
+          )}
+          {kind !== 'dockerfile' && pack && (
+            <section className="rounded-lg border border-stone-200">
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">{t('Installed on this site')}</div>
+                  <div className="truncate text-xs text-stone-500">{summary}</div>
+                </div>
+                <button type="button" className="btn-ghost shrink-0" aria-expanded={custom} onClick={() => setCustom(!custom)}>{custom ? t('Hide') : t('Customise')}</button>
+              </div>
+              {custom && (
+                <div className="space-y-4 border-t border-stone-200 px-3 py-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div><label className="label" htmlFor="site-version">Version</label>
+                      <select id="site-version" className="input" value={f.runtime_branch} onChange={(e) => set('runtime_branch', e.target.value)}>
+                        <option value="">Recommandée{branches.find((b: any) => b.isDefault) ? ` (${branches.find((b: any) => b.isDefault).branch})` : ''}</option>
+                        {branches.map((b: any) => <option key={b.branch} value={b.branch}>{b.branch}{b.isNew ? ' — nouvelle' : ''}</option>)}
+                      </select>
+                    </div>
+                    {pack.variants.length > 1 && (
+                      <div><label className="label" htmlFor="site-variant">{t('Web server')}</label>
+                        <select id="site-variant" className="input" value={f.runtime_variant} onChange={(e) => set('runtime_variant', e.target.value)}>
+                          {pack.variants.map((v: any) => <option key={v.key} value={v.default ? '' : v.key}>{v.label}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {kind !== 'wordpress' && pack.presets.length > 0 && (
+                      <div><label className="label" htmlFor="site-preset">{t('Preset')}</label>
+                        <select id="site-preset" className="input" value={f.preset} onChange={(e) => {
+                          // A preset may name its variant (FastAPI → Uvicorn): select it, '' standing for the default variant.
+                          const pr = pack.presets.find((x: any) => x.key === e.target.value);
+                          const v = pr?.variant ? pack.variants.find((x: any) => x.key === pr.variant) : null;
+                          setF((x: any) => ({ ...x, preset: e.target.value, runtime_variant: v ? (v.default ? '' : v.key) : x.runtime_variant }));
+                        }}>
+                          <option value="">{t('None')}</option>
+                          {pack.presets.filter((p: any) => p.key !== 'wordpress').map((p: any) => <option key={p.key} value={p.key}>{p.label}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {modes.length > 1 && (
+                      <div><span className="label">Mode</span>
+                        <div className="flex gap-2">
+                          {modes.map((mo) => (
+                            <button type="button" key={mo} aria-pressed={mode === mo} onClick={() => set('mode', mo)} title={mo === 'git' ? t('Deployed from a repository') : t('Changed through SFTP / file manager')}
+                              className={`flex-1 rounded-md border px-3 py-2 text-sm ${mode === mo ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>{mo === 'git' ? 'Git' : 'Fichiers'}</button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {packId === 'php' && (
+                    <div>
+                      <div className="label flex items-baseline justify-between">{t('PHP extensions')}<span className="text-xs font-normal text-stone-500">{t('Only the ticked ones are installed')}</span></div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {offeredExt.map((e) => {
+                          const on = extensions.includes(e);
+                          return <button type="button" key={e} aria-pressed={on} onClick={() => setExt(toggle(extensions, e))}
+                            className={`rounded-full border px-2 py-0.5 font-mono text-xs ${on ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-stone-200 text-stone-500'}`}>{e}</button>;
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {(pack.tools?.length ?? 0) > 0 && (
+                    <div>
+                      <div className="label">{t('Tools')}</div>
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        {pack.tools.map((o: any) => (
+                          <label key={o.value} className="flex items-start gap-2 rounded-md border border-stone-200 px-2.5 py-2 text-sm">
+                            <input type="checkbox" className="mt-0.5" checked={chosenTools.includes(o.value)} onChange={() => setTools(toggle(chosenTools, o.value))} />
+                            <span><span className="font-medium">{o.label}</span>{o.help && <span className="block text-xs text-stone-500">{o.help}</span>}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {pack.system_pkg && (
+                    <div><label className="label" htmlFor="site-packages">{t('Extra system packages (developers)')}</label>
+                      <input id="site-packages" className="input font-mono text-sm" placeholder={t('e.g. {example}', { example: 'poppler-utils ghostscript' })} value={packages}
+                        pattern="\s*[a-z0-9][a-z0-9.+\-]*(\s+[a-z0-9][a-z0-9.+\-]*)*\s*" onChange={(e) => setPackages(e.target.value)} />
+                      <p className="mt-1 text-xs text-stone-500">{t('{os} package names separated by spaces. Installed while the site is built; it always runs without administrator rights.', { os: pack.system_pkg === 'apk' ? 'Alpine' : 'Debian' })}</p>
+                    </div>
+                  )}
+                  <p className="text-xs text-stone-500">{t('All of this can be changed later in the site\'s Settings tab.')}</p>
+                </div>
+              )}
+            </section>
+          )}
         </>}
-        {canWp && wordpress && <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} />}
-        {canWp && !wordpress && (
-          <div className="rounded-md border border-stone-200 p-3">
-            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={wp.on} onChange={(e) => { const on = e.target.checked; setWp((w) => ({ ...w, on, admin_user: on && !w.admin_user ? suggestLogin() : w.admin_user })); }} />{' '}{t('Install WordPress (latest version)')}</label>
-            {wp.on && <div className="mt-3"><WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} /></div>}
-          </div>
-        )}
-        {!wordpress && domainField}
         <ErrorBox error={m.error} />
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
-          <button className="btn-primary" disabled={m.isPending}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
+          <button className="btn-primary" disabled={!kind || m.isPending}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
         </div>
       </form>
     </Modal>
