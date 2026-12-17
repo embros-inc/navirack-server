@@ -29,13 +29,14 @@ export function CodeInput({ id, label, value, onChange, autoFocus }: { id: strin
   );
 }
 
-export function LoginPage() {
+/** Sign-in form. `onSignedIn` set: shown over a page whose session ended (no full-page layout, no navigation). */
+export function LoginPage({ onSignedIn, knownEmail }: { onSignedIn?: (user: { id: number }) => void; knownEmail?: string } = {}) {
   const brand = useBranding();
   const methodsQ = useQuery<Methods>({ queryKey: ['auth-methods'], queryFn: () => get('/auth/methods'), staleTime: 60_000 });
   const methods: Methods = methodsQ.data ?? { password: true, emailCode: false, passkey: false, passkeyOrigin: '' };
   const passkeyAvailable = methods.passkey && methods.passkeyOrigin === location.origin && browserSupportsWebAuthn();
   const [mode, setMode] = useState<'password' | 'email' | 'code'>('password');
-  const [email, setEmail] = useState(() => new URLSearchParams(location.search).get('email') ?? '');
+  const [email, setEmail] = useState(() => knownEmail ?? new URLSearchParams(location.search).get('email') ?? '');
   const passwordJustSet = new URLSearchParams(location.search).has('password-set');
   const [password, setPassword] = useState('');
   const [emailCode, setEmailCode] = useState('');
@@ -46,7 +47,7 @@ export function LoginPage() {
   useEffect(() => { if (methodsQ.data && !methodsQ.data.password && methodsQ.data.emailCode && mode === 'password') setMode('email'); }, [methodsQ.data, mode]);
   useEffect(() => { if (resendIn <= 0) return; const t = setTimeout(() => setResendIn(resendIn - 1), 1000); return () => clearTimeout(t); }, [resendIn]);
 
-  const done = () => queryClient.invalidateQueries({ queryKey: ['me'] });
+  const done = (user?: any) => { if (onSignedIn) onSignedIn(user); else queryClient.invalidateQueries({ queryKey: ['me'] }); };
   const onFactor = (e: any) => { if (e?.details?.secondFactor || e?.details?.totp) setFactor({ totp: !!(e.details.totp ?? true), passkey: !!e.details.passkey, passkeyOptions: e.details.passkeyOptions }); };
 
   /** First factor (password or e-mail code) with the optional second factor. */
@@ -83,13 +84,15 @@ export function LoginPage() {
   const error = sendCode.error ?? passkeyLogin.error ?? secondPasskey.error ?? (waitingForTotp ? null : signIn.error);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-stone-50 p-4">
-      <form className="card w-full max-w-sm space-y-4 p-7" onSubmit={(e) => { e.preventDefault(); if (mode === 'email') sendCode.mutate(); else signIn.mutate(); }}>
+    <div className={onSignedIn ? 'fixed inset-0 z-[60] flex items-center justify-center bg-stone-900/50 p-4 backdrop-blur-sm' : 'flex min-h-screen items-center justify-center bg-stone-50 p-4'}>
+      <form role={onSignedIn ? 'dialog' : undefined} aria-modal={onSignedIn ? true : undefined} aria-labelledby={onSignedIn ? 'relogin-title' : undefined} className="card w-full max-w-sm space-y-4 p-7 shadow-pop" onSubmit={(e) => { e.preventDefault(); if (mode === 'email') sendCode.mutate(); else signIn.mutate(); }}>
         <div>
           {isDefaultBrand(brand)
             ? <h1 className="mb-3"><img src="/brand/navirack-proue-logo-clair.svg" alt={brand.product_name} className="h-10 w-auto" /></h1>
             : <><div className="mb-4"><BrandMark b={brand} size="lg" /></div><h1 className="text-xl font-semibold">{brand.product_name}</h1></>}
-          <p className="text-sm text-stone-500">{t('Sign in to manage your sites.')}</p>
+          {onSignedIn
+            ? <p id="relogin-title" className="text-sm text-stone-600">{t('Your session has ended. Sign in again to continue: the page and what you typed stay as they are.')}</p>
+            : <p className="text-sm text-stone-500">{t('Sign in to manage your sites.')}</p>}
         </div>
 
         {passwordJustSet && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{t('Password saved. Sign in with it.')}</p>}
@@ -97,7 +100,7 @@ export function LoginPage() {
         <div><label className="label" htmlFor="email">Adresse e-mail</label>
           <input id="email" className="input" type="email" autoComplete="username webauthn" value={email} onChange={(e) => { setEmail(e.target.value); if (mode === 'code') switchTo('email'); }} readOnly={!!factor} required /></div>
 
-        {mode === 'password' && <div><label className="label" htmlFor="pw">{t('Password')}</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} readOnly={!!factor} required /></div>}
+        {mode === 'password' && <div><label className="label" htmlFor="pw">{t('Password')}</label><input id="pw" className="input" type="password" autoComplete="current-password" autoFocus={!!onSignedIn} value={password} onChange={(e) => setPassword(e.target.value)} readOnly={!!factor} required /></div>}
 
         {mode === 'code' && (
           <div className="space-y-2">
