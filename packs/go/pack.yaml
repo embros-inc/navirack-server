@@ -33,3 +33,21 @@ detect:
   version_from: ["go.mod#go"]
 ecosystem: go
 presets: {}
+# Optional tools, installed only in the image of the sites that tick them (Alpine).
+system: { pkg: apk }
+tools:
+  git:
+    label: Git
+    help: Modules Go privés ou récupérés directement depuis un dépôt.
+    apk: [git]
+    stage: build
+  ffmpeg:
+    label: FFmpeg
+    apk: [ffmpeg]
+  imagemagick:
+    label: ImageMagick
+    apk: [imagemagick]
+  chromium:
+    label: Chromium (chromedp)
+    help: Navigateur sans interface pour générer des PDF ou des captures. Lourd.
+    apk: [chromium, font-liberation]

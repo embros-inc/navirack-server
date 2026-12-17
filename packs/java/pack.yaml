@@ -39,3 +39,20 @@ presets:
     label: Spring Boot
     variant: spring-boot
     settings: { java.healthcheck_path: /actuator/health, java.heap_percent: 70 }
+# Optional tools, installed only in the image of the sites that tick them (Ubuntu, Eclipse Temurin images).
+system: { pkg: apt }
+tools:
+  git:
+    label: Git
+    help: Dépendances ou plugins de build récupérés depuis un dépôt.
+    apt: [git]
+    stage: build
+  fonts:
+    label: Polices (génération de PDF, Jasper)
+    apt: [fontconfig, fonts-dejavu-core]
+  ffmpeg:
+    label: FFmpeg
+    apt: [ffmpeg]
+  imagemagick:
+    label: ImageMagick
+    apt: [imagemagick]

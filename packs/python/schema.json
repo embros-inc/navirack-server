@@ -1,5 +1,5 @@
 {
-  "groups": ["Construction", "Exécution"],
+  "groups": ["Construction", "Exécution", "Outils"],
   "settings": [
     { "key": "python.requirements_file", "label": "Fichier des dépendances", "help": "Chemin relatif dans le dépôt. S'il est absent et qu'un pyproject.toml existe, le projet est installé avec pip install .", "type": "text", "default": "requirements.txt", "pattern": "(?!/)(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*", "maxLength": 200, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
     { "key": "python.collectstatic", "label": "Collecter les fichiers statiques (Django)", "help": "Lance python manage.py collectstatic --noinput pendant la construction.", "type": "boolean", "default": false, "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
@@ -9,6 +9,8 @@
     { "key": "python.workers", "integer": true, "label": "Processus (workers)", "help": "Plafonné selon le processeur et la mémoire du forfait.", "type": "number", "default": "@plan.workers_default", "min": 1, "max": "@plan.workers_max", "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
     { "key": "python.env", "label": "Environnement (APP_ENV)", "type": "enum", "default": "production", "values": ["production", "development"], "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
     { "key": "python.healthcheck_path", "label": "Chemin du contrôle de santé", "type": "text", "default": "/", "pattern": "/[A-Za-z0-9_./-]*", "maxLength": 200, "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
-    { "key": "python.port", "integer": true, "label": "Port interne", "type": "number", "default": 8080, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" }
+    { "key": "python.port", "integer": true, "label": "Port interne", "type": "number", "default": 8080, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" },
+    { "key": "build.tools", "label": "Outils installés", "help": "Seuls les outils cochés sont ajoutés à l'image du site. Changer la liste reconstruit le site.", "type": "multi", "default": [], "values": "@pack.tools", "group": "Outils", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "build.system_packages", "label": "Paquets système supplémentaires", "help": "Pour les développeurs : noms de paquets Debian séparés par des espaces (ex. « poppler-utils ghostscript »). Ils sont installés pendant la construction ; le site tourne toujours sans droits d'administrateur.", "type": "text", "default": "", "pattern": "([a-z0-9][a-z0-9.+-]{0,62}( [a-z0-9][a-z0-9.+-]{0,62}){0,19})?", "maxLength": 600, "group": "Outils", "level": "client", "apply": "redeploy", "target": "build" }
   ]
 }

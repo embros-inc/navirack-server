@@ -41,10 +41,13 @@ detect:
   files: [composer.json, wp-config.php, index.php]
   version_from: ["composer.json#require.php"]
 ecosystem: packagist
-# Extensions installed in every image of this pack (superset); each environment enables its own subset.
+# Extensions offered by the catalogue. Each environment's image compiles only the ones it enables (php.extensions);
+# default_enabled is what an environment gets when it never chose (all sites created before 2026-12-17).
 extensions:
   installed: [bcmath, bz2, calendar, exif, gd, gmp, imagick, intl, ldap, mbstring, memcached, mysqli, opcache, pdo_mysql, pdo_pgsql, pgsql, redis, soap, sodium, xsl, zip]
   default_enabled: [bcmath, exif, gd, imagick, intl, mbstring, mysqli, opcache, pdo_mysql, redis, sodium, zip]
+  # Pre-ticked for a new PHP site created without a preset: the common base, the rest is added when needed.
+  essential: [intl, mbstring, mysqli, opcache, pdo_mysql, zip]
   admin_only: [ldap]
 presets:
   wordpress:
@@ -60,4 +63,46 @@ presets:
     label: Laravel
     # Only public/ is served: .env, vendor/ and storage/ stay out of reach of the web.
     variant: apache
-    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false, web.document_root: public }
+    settings: { php.memory_limit: 256M, php.opcache.validate_timestamps: false, web.document_root: public, build.tools: [composer, nodejs] }
+# Optional tools, installed only in the image of the sites that tick them (Debian bookworm; Ubuntu for OpenLiteSpeed).
+system: { pkg: apt }
+tools:
+  composer:
+    label: Composer
+    help: Gestionnaire de dépendances PHP (Laravel, Symfony…).
+    apt: [unzip]
+    dockerfile: ["COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer"]
+  nodejs:
+    label: Node.js et npm
+    help: Pour compiler les fichiers CSS et JavaScript (Vite, Tailwind, Mix).
+    dockerfile:
+      - "COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node"
+      - "COPY --from=node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules"
+      - "RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx"
+  wp-cli:
+    label: WP-CLI
+    help: Gérer WordPress en ligne de commande (terminal, tâches planifiées).
+    dockerfile: ["COPY --from=wordpress:cli /usr/local/bin/wp /usr/local/bin/wp"]
+  git:
+    label: Git
+    help: Cloner ou mettre à jour du code depuis le terminal.
+    apt: [git]
+  imagemagick:
+    label: ImageMagick (commande convert)
+    help: Retouche d'images en ligne de commande. L'extension imagick se coche à part.
+    apt: [imagemagick]
+  ghostscript:
+    label: Ghostscript
+    help: Aperçus et conversion des PDF.
+    apt: [ghostscript]
+  ffmpeg:
+    label: FFmpeg
+    help: Conversion de vidéos et de sons.
+    apt: [ffmpeg]
+  mariadb-client:
+    label: Client MariaDB (mysql, mysqldump)
+    help: Importer ou exporter une base depuis le terminal.
+    apt: [mariadb-client]
+  zip:
+    label: zip et unzip
+    apt: [zip, unzip]

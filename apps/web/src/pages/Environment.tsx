@@ -443,6 +443,20 @@ function Field({ st, value, onChange, error, readOnly }: { st: any; value: any; 
   let input;
   if (st.type === 'boolean') input = <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={dis} checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {value ? t('On') : t('Off')}</label>;
   else if (st.type === 'enum') input = <select className="input" disabled={dis} value={value} onChange={(e) => onChange(e.target.value)}>{st.values.map((v: string) => <option key={v}>{v}</option>)}</select>;
+  else if (st.type === 'multi' && st.options) input = (
+    // A list with labels (tools): one checkbox per entry, its explanation under it.
+    <div className="grid gap-1.5 sm:grid-cols-2">
+      {st.options.map((o: any) => {
+        const on = (value ?? []).includes(o.value);
+        return (
+          <label key={o.value} className="flex items-start gap-2 rounded-md border border-stone-200 px-2.5 py-2 text-sm">
+            <input type="checkbox" className="mt-0.5" disabled={dis} checked={on} onChange={() => onChange(on ? value.filter((x: string) => x !== o.value) : [...(value ?? []), o.value].sort())} />
+            <span><span className="font-medium">{o.label}</span>{o.help && <span className="block text-xs text-stone-500">{o.help}</span>}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
   else if (st.type === 'multi') input = (
     <div className="flex flex-wrap gap-1.5">
       {st.values.map((v: string) => {
