@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { HttpError } from './lib/core.js';
 import { t } from './lib/i18n.js';
 
@@ -31,12 +32,23 @@ export interface Pack {
   contract: { port_env: string; default_port: number; user: string; persistent_paths: string[]; git_persistent_paths?: string[]; stop_signal: string; healthcheck: { path: string; expect: number[] } };
   detect: { files: string[]; version_from?: string[] };
   ecosystem: string;
-  extensions?: { installed: string[]; default_enabled: string[]; admin_only?: string[] };
+  /** PHP: extensions offered by the catalogue. Only the ones an environment enables are installed in its image. */
+  extensions?: { installed: string[]; default_enabled: string[]; essential?: string[]; admin_only?: string[] };
+  /** Package manager of the images (system packages and tools chosen per site). */
+  system?: { pkg: 'apt' | 'apk' };
+  /** Optional tools a site can add to its image (Composer, Node.js, ffmpeg…): only the chosen ones are installed. */
+  tools?: Record<string, ToolDef>;
   /** variant: used when a site is created with this preset and no explicit variant. */
   presets: Record<string, { label: string; variant?: string; settings: Record<string, unknown> }>;
   schema: { groups: string[]; settings: SettingDef[] };
   dir: string;
 }
+/**
+ * A tool of the catalogue. apt/apk: system packages; dockerfile: extra lines (written by Navirack in pack.yaml, never by a
+ * customer), e.g. a binary copied from an official image. stage: where it is installed in a two-stage image (build only,
+ * run only or both); one-stage images (PHP, static) get everything.
+ */
+export interface ToolDef { label: string; help?: string; apt?: string[]; apk?: string[]; dockerfile?: string[]; stage?: 'build' | 'run' | 'both' }
 export interface PlanLimits { php_memory_max: string; memory_mb: number; cpu_limit: number; disk_mb: number }
 export type BranchStatus = 'candidate' | 'managed' | 'legacy' | 'eol';
 export interface BranchView extends BranchDef { status: BranchStatus; isDefault: boolean; isNew: boolean }
@@ -49,6 +61,9 @@ export function defaultPacksDir(): string {
   }
   throw new Error('packs directory not found (set PACKS_DIR)');
 }
+
+/** A system package name (Debian or Alpine), as accepted from a customer: no option, no version pin, no path. */
+export const PKG_RE = /^[a-z0-9][a-z0-9.+-]{0,62}$/;
 
 const CONTRACT_KEYS = ['port_env', 'default_port', 'user', 'persistent_paths', 'stop_signal', 'healthcheck'] as const;
 
@@ -75,6 +90,12 @@ export function validatePack(p: Partial<Pack>): string[] {
   for (const [name, pr] of Object.entries(p.presets ?? {})) {
     if (pr.variant && !p.variants?.[pr.variant]) errs.push(t('preset {name}: unknown variant', { name }));
     for (const k of Object.keys(pr.settings ?? {})) if (!keys.has(k)) errs.push(t('preset {name}: unknown setting {k}', { name, k }));
+  }
+  for (const [name, tool] of Object.entries(p.tools ?? {})) {
+    if (!/^[a-z][a-z0-9-]{0,30}$/.test(name)) errs.push(`outil invalide : ${name}`);
+    if (!tool.label) errs.push(`outil sans libellé : ${name}`);
+    for (const pkg of [...(tool.apt ?? []), ...(tool.apk ?? [])]) if (!PKG_RE.test(pkg)) errs.push(`paquet invalide : ${name}/${pkg}`);
+    if ((tool.apt?.length || tool.apk?.length) && !p.system?.pkg) errs.push(`outil ${name} : system.pkg manquant`);
   }
   for (const [name, v] of Object.entries(p.variants ?? {})) {
     if (p.dir && !existsSync(join(p.dir, v.dockerfile))) errs.push(t('template not found for variant {name}', { name }));
@@ -162,6 +183,13 @@ export function resolveRef(v: unknown, pack: Pack, plan: PlanLimits): unknown {
   return cur;
 }
 
+/** Allowed values of a multi/enum setting: a list, or the keys of a catalogue object (@pack.tools). */
+export function valuesOf(v: unknown, pack: Pack, plan: PlanLimits): string[] {
+  const r = resolveRef(v, pack, plan);
+  if (Array.isArray(r)) return r.map(String);
+  return r && typeof r === 'object' ? Object.keys(r) : [];
+}
+
 export function levelAllows(role: 'superadmin' | 'technician' | 'client', level: Level): boolean {
   if (role === 'superadmin') return true;
   if (role === 'technician') return level !== 'admin';
@@ -237,10 +265,10 @@ function normalize(def: SettingDef, raw: unknown, pack: Pack, plan: PlanLimits, 
     }
     case 'multi': {
       if (!Array.isArray(raw)) throw new Error('liste attendue');
-      const values = resolveRef(def.values, pack, plan) as string[];
-      const adminOnly = pack.extensions?.admin_only ?? [];
+      const values = valuesOf(def.values, pack, plan);
+      const adminOnly = def.key === 'php.extensions' ? pack.extensions?.admin_only ?? [] : [];
       for (const v of raw) {
-        if (!values.includes(v)) throw new Error(t('“{v}” is not available in the image (ask the catalogue)', { v }));
+        if (!values.includes(v)) throw new Error(t('“{v}” is not in the catalogue', { v }));
         if (role !== 'superadmin' && adminOnly.includes(v)) throw new Error(t('“{v}” is reserved for the administrator', { v }));
       }
       return [...new Set(raw)].sort();
@@ -273,6 +301,15 @@ const LSPHP_PACKAGE: Record<string, string> = {
 export function lsphpPackages(nodot: string, extensions: string[]): string {
   const names = new Set(['common', ...extensions.map((e) => LSPHP_PACKAGE[e] ?? 'common')]);
   return [...names].map((n) => `lsphp${nodot}-${n}`).join(' ');
+}
+
+/**
+ * PHP extensions installed in the image: the ones the environment enables, and nothing else (before 2026-12-17 every
+ * image compiled the whole catalogue). Checked against the catalogue again since the names reach a RUN line.
+ */
+export function phpExtensions(pack: Pack, s: Record<string, unknown>): string[] {
+  const catalogue = new Set(pack.extensions?.installed ?? []);
+  return [...new Set(((s['php.extensions'] as string[] | undefined) ?? []).filter((e) => catalogue.has(e)))].sort();
 }
 
 function iniValue(v: unknown): string {
@@ -359,6 +396,52 @@ export function sendmailPath(v: Record<string, string>): string | null {
   return `/usr/bin/msmtp -t -i --read-envelope-from --host=${host} --port=${port} --tls=${tls} --auth=plain --user=${user} --passwordeval='echo ${pass}'`;
 }
 
+/** The tools a pack offers, for the forms (id, label, help). */
+export function toolOptions(pack: Pack): { value: string; label: string; help: string | null }[] {
+  return Object.entries(pack.tools ?? {}).map(([value, x]) => ({ value, label: x.label, help: x.help ?? null }));
+}
+
+/** Tools and system packages chosen for an environment, validated again here (they end up in a Dockerfile). */
+export function chosenTools(pack: Pack, s: Record<string, unknown>): { tools: string[]; packages: string[] } {
+  const tools = ((s['build.tools'] as string[] | undefined) ?? []).filter((x) => pack.tools?.[x]);
+  const raw = String(s['build.system_packages'] ?? '').trim();
+  const packages = raw ? [...new Set(raw.split(/\s+/))] : [];
+  if (packages.some((x) => !PKG_RE.test(x))) throw new HttpError(422, t('System package refused: format not allowed'));
+  return { tools, packages };
+}
+
+/**
+ * Dockerfile lines that install the chosen tools and packages, for one stage of the image ('build' or 'run'; a one-stage
+ * image asks for 'all'). Empty when nothing is chosen, so the image stays as small as the pack's own.
+ */
+export function toolLines(pack: Pack, s: Record<string, unknown>, stage: 'build' | 'run' | 'all'): string {
+  const { tools, packages } = chosenTools(pack, s);
+  const pkgs: string[] = [], extra: string[] = [];
+  for (const id of tools) {
+    const tool = pack.tools![id];
+    const where = tool.stage ?? 'run';
+    if (stage !== 'all' && where !== 'both' && where !== stage) continue;
+    pkgs.push(...((pack.system?.pkg === 'apk' ? tool.apk : tool.apt) ?? []));
+    extra.push(...(tool.dockerfile ?? []));
+  }
+  // Packages typed by a developer go where the code is built and where it runs.
+  pkgs.push(...packages);
+  const unique = [...new Set(pkgs)].sort();
+  const lines: string[] = [];
+  if (unique.length) {
+    lines.push(pack.system?.pkg === 'apk'
+      ? `RUN apk add --no-cache ${unique.join(' ')}`
+      : `RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${unique.join(' ')} && rm -rf /var/lib/apt/lists/*`);
+  }
+  lines.push(...extra);
+  return lines.length ? `# Tools chosen for this site\n${lines.join('\n')}` : '# No extra tool chosen for this site';
+}
+
+/** Short fingerprint of what an image installs, so two sites with different choices never share a runtime tag. */
+function choiceHash(parts: unknown): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8);
+}
+
 export function buildArtifacts(
   pack: Pack, plan: PlanLimits, env: { runtime_branch: string; runtime_variant: string; version_policy: string; pinned_patch: string | null; settings: Record<string, unknown>; env_vars: Record<string, string> },
 ): Artifacts {
@@ -372,9 +455,13 @@ export function buildArtifacts(
   const patch = rawPatch.replace(/\+/g, '_');
   const out: Artifacts = { env: { ...env.env_vars }, dockerfile: '', imageTag: `navirack/${pack.id}:${patch}-${env.runtime_variant}` };
   const tpl = () => readFileSync(join(pack.dir, variant.dockerfile), 'utf8');
+  // Only what the site chose is installed: its PHP extensions, its tools, its system packages.
+  const exts = pack.id === 'php' ? phpExtensions(pack, s) : [];
+  const chosen = chosenTools(pack, s);
+  if (exts.length || chosen.tools.length || chosen.packages.length) out.imageTag += `-${choiceHash([exts, chosen.tools, chosen.packages])}`;
+  const toolVars = { tools_build: toolLines(pack, s, 'build'), tools_run: toolLines(pack, s, 'run'), tools_all: toolLines(pack, s, 'all') };
 
   if (pack.id === 'php') {
-    const exts = (s['php.extensions'] as string[]) ?? [];
     const lines = ['; Generated by Navirack — per-environment overrides'];
     // LSPHP builds most extensions in and its packages load the others: listing them again only fills
     // the log with startup warnings, so the OpenLiteSpeed variant gets the directives alone.
@@ -400,7 +487,7 @@ export function buildArtifacts(
     const install = String(s['node.install_command'] || { npm: 'npm ci', pnpm: 'pnpm install --frozen-lockfile', yarn: 'yarn install --frozen-lockfile' }[pm]);
     Object.assign(out.env, { NODE_ENV: String(s['node.env']), PORT: String(s['node.port']), NODE_OPTIONS: `--max-old-space-size=${s['node.max_old_space_mb']}` });
     out.dockerfile = renderTemplate(tpl(), {
-      patch, install_command: install, build_command: s['node.build_command'] || 'true', start_command: s['node.start_command'],
+      ...toolVars, patch, install_command: install, build_command: s['node.build_command'] || 'true', start_command: s['node.start_command'],
       node_env: s['node.env'], port: s['node.port'], max_old_space_mb: s['node.max_old_space_mb'],
     });
     return out;
@@ -418,7 +505,7 @@ export function buildArtifacts(
     Object.assign(out.env, { PORT: String(port), WEB_CONCURRENCY: String(workers), APP_ENV: appEnv, ...(staticRoot ? { STATIC_ROOT: staticRoot } : {}) });
     out.healthcheck = { path: health, port };
     out.dockerfile = renderTemplate(tpl(), {
-      patch, port, workers, app_env: appEnv, healthcheck_path: health, static_root: staticRoot || '""',
+      ...toolVars, patch, port, workers, app_env: appEnv, healthcheck_path: health, static_root: staticRoot || '""',
       requirements_file: safeText(pack, s, 'python.requirements_file'),
       collectstatic_command: collect ? `STATIC_ROOT=${staticRoot} python manage.py collectstatic --noinput` : 'true',
       cmd_json: execForm(start),
@@ -432,7 +519,7 @@ export function buildArtifacts(
     out.env.PORT = String(port);
     out.healthcheck = { path: health, port };
     out.dockerfile = renderTemplate(tpl(), {
-      patch, port, healthcheck_path: health, cgo_enabled: cgo ? '1' : '0', cgo_setup: cgo ? 'apk add --no-cache build-base' : 'true',
+      ...toolVars, patch, port, healthcheck_path: health, cgo_enabled: cgo ? '1' : '0', cgo_setup: cgo ? 'apk add --no-cache build-base' : 'true',
       build_flags: safeText(pack, s, 'go.build_flags'), main_package: safeText(pack, s, 'go.main_package'),
     });
     return out;
@@ -451,7 +538,7 @@ export function buildArtifacts(
     Object.assign(out.env, { PORT: String(port), JAVA_TOOL_OPTIONS: toolOptions, ...(env.runtime_variant === 'spring-boot' ? { SERVER_PORT: String(port) } : {}) });
     out.healthcheck = { path: health, port };
     out.dockerfile = renderTemplate(tpl(), {
-      patch, port, healthcheck_path: health, build_tool: tool, build_tools: tools.join('\n'),
+      ...toolVars, patch, port, healthcheck_path: health, build_tool: tool, build_tools: tools.join('\n'),
       gradle_task: env.runtime_variant === 'spring-boot' ? 'bootJar' : 'assemble',
       jar_path: safeText(pack, s, 'java.jar_path') || '""', java_tool_options: toolOptions,
     });
@@ -459,9 +546,11 @@ export function buildArtifacts(
   }
   if (pack.id === 'static') out.files = [{ path: 'navirack/nginx.conf', content: STATIC_NGINX_CONF }];
   const vars: Record<string, unknown> = {
-    patch, branch: branch.branch, branch_nodot: branch.branch.replace('.', ''), ols_version: '1.8.5',
-    extensions_installed: (pack.extensions?.installed ?? []).join(' '),
-    lsphp_packages: lsphpPackages(branch.branch.replace('.', ''), pack.extensions?.installed ?? []),
+    ...toolVars, patch, branch: branch.branch, branch_nodot: branch.branch.replace('.', ''), ols_version: '1.8.5',
+    php_extensions_install: exts.length
+      ? `COPY --from=ghcr.io/mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/\nRUN install-php-extensions ${exts.join(' ')} \\\n    && for e in ${exts.join(' ')}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done`
+      : '# No PHP extension enabled beyond those built into PHP',
+    lsphp_packages: lsphpPackages(branch.branch.replace('.', ''), exts),
   };
   if (pack.id === 'php') {
     // Public folder (Laravel, Symfony: public/): the rest of the code is never served.

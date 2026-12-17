@@ -1,5 +1,5 @@
 {
-  "groups": ["Construction", "Exécution", "Commun"],
+  "groups": ["Construction", "Exécution", "Commun", "Outils"],
   "settings": [
     { "key": "node.package_manager", "label": "Gestionnaire de paquets", "help": "pnpm et Yarn sont installés dans l'image (Corepack n'est plus livré depuis Node 25).", "type": "enum", "default": "npm", "values": ["npm", "pnpm", "yarn"], "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
     { "key": "node.install_command", "label": "Commande d'installation", "type": "text", "default": "", "help": "Vide = choisie selon le gestionnaire (npm ci, pnpm install --frozen-lockfile…).", "group": "Construction", "level": "client", "apply": "redeploy", "target": "build" },
@@ -8,6 +8,8 @@
     { "key": "node.env", "label": "NODE_ENV", "type": "enum", "default": "production", "values": ["production", "development"], "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
     { "key": "node.max_old_space_mb", "label": "Mémoire V8 maximale (Mo)", "type": "number", "default": 384, "min": 128, "max": "@plan.memory_mb", "group": "Exécution", "level": "client", "apply": "restart", "target": "env" },
     { "key": "node.port", "label": "Port interne", "type": "number", "default": 3000, "min": 1024, "max": 65535, "group": "Exécution", "level": "technician", "apply": "restart", "target": "env" },
-    { "key": "runtime.workers", "label": "Instances", "type": "number", "default": 1, "min": 1, "max": 8, "group": "Commun", "level": "technician", "apply": "restart", "target": "env" }
+    { "key": "runtime.workers", "label": "Instances", "type": "number", "default": 1, "min": 1, "max": 8, "group": "Commun", "level": "technician", "apply": "restart", "target": "env" },
+    { "key": "build.tools", "label": "Outils installés", "help": "Seuls les outils cochés sont ajoutés à l'image du site. Changer la liste reconstruit le site.", "type": "multi", "default": [], "values": "@pack.tools", "group": "Outils", "level": "client", "apply": "redeploy", "target": "build" },
+    { "key": "build.system_packages", "label": "Paquets système supplémentaires", "help": "Pour les développeurs : noms de paquets Debian séparés par des espaces (ex. « poppler-utils ghostscript »). Ils sont installés pendant la construction ; le site tourne toujours sans droits d'administrateur.", "type": "text", "default": "", "pattern": "([a-z0-9][a-z0-9.+-]{0,62}( [a-z0-9][a-z0-9.+-]{0,62}){0,19})?", "maxLength": 600, "group": "Outils", "level": "client", "apply": "redeploy", "target": "build" }
   ]
 }

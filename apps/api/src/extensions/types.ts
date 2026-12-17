@@ -78,7 +78,13 @@ export interface CoreApi {
   enqueue: typeof import('../services/operations.js').enqueue;
   config: { publicUrl: string; sessionTtlHours: number };
   /** Runtime packs of the catalogue (id, display name, site modes). */
-  runtimePacks(): { id: string; name: string; modes: string[] }[];
+  /** Technologies offered to new sites, with what a site may choose to install (presets, PHP extensions, tools). */
+  runtimePacks(): {
+    id: string; name: string; modes: string[];
+    presets: { key: string; label: string }[];
+    extensions: { available: string[]; default: string[] } | null;
+    tools: { key: string; label: string }[];
+  }[];
 }
 
 export interface ExtensionHost {

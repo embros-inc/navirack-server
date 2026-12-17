@@ -266,3 +266,88 @@ describe('static and PHP packs: build context and Git mode', () => {
     expect(packs.get('static')!.contract.git_persistent_paths).toEqual(['/srv/storage']);
   });
 });
+
+describe('only what a site needs is installed', () => {
+  const packs = loadPacks();
+  const php = packs.get('php')!;
+
+  it('a PHP image compiles the enabled extensions only, never the whole catalogue', () => {
+    const lean = render(php, '8.4', 'apache', { 'php.extensions': ['mysqli', 'opcache', 'zip'] });
+    expect(lean.dockerfile).toContain('RUN install-php-extensions mysqli opcache zip ');
+    expect(lean.dockerfile).not.toContain('ldap');
+    expect(lean.dockerfile).not.toContain('imagick');
+    // A site that never chose keeps the defaults it always had loaded.
+    const legacy = render(php, '8.4', 'apache');
+    expect(legacy.dockerfile).toContain(`RUN install-php-extensions ${[...php.extensions!.default_enabled].sort().join(' ')} `);
+    // Two different choices never share a runtime tag.
+    expect(lean.imageTag).not.toBe(legacy.imageTag);
+    expect(lean.imageTag).toMatch(/^navirack\/php:8\.4\.\d+-apache-[0-9a-f]{8}$/);
+    // Nothing enabled: no installer at all.
+    expect(render(php, '8.4', 'fpm', { 'php.extensions': [] }).dockerfile).not.toContain('install-php-extensions');
+    // OpenLiteSpeed: LSPHP packages of the chosen extensions only.
+    const ols = render(php, '8.4', 'ols', { 'php.extensions': ['mysqli', 'intl'] }).dockerfile;
+    expect(ols).toContain('lsphp84-common lsphp84-intl lsphp84-mysql');
+    expect(ols).not.toContain('lsphp84-ldap');
+  });
+
+  it('adds the ticked tools and the system packages, in the right stage', () => {
+    const none = render(php, '8.4', 'apache').dockerfile;
+    expect(none).not.toContain('composer');
+    const withTools = render(php, '8.4', 'apache', { 'build.tools': ['composer', 'nodejs', 'git'], 'build.system_packages': 'poppler-utils ghostscript' }).dockerfile;
+    expect(withTools).toContain('COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer');
+    expect(withTools).toContain('COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node');
+    expect(withTools).toMatch(/apt-get install -y --no-install-recommends ghostscript git poppler-utils unzip/);
+    // Installed as root, before the site's own user takes over.
+    expect(withTools.indexOf('composer:2')).toBeLessThan(withTools.indexOf('USER www-data'));
+
+    const node = packs.get('node')!;
+    const n = render(node, '24', 'slim', { 'build.tools': ['build-tools', 'ffmpeg'] }).dockerfile;
+    const [buildStage, runStage] = n.split(/^FROM .*$/m).slice(1);
+    expect(buildStage).toContain('g++');
+    expect(buildStage).not.toContain('ffmpeg');
+    expect(runStage).toContain('ffmpeg');
+    expect(runStage).not.toContain('g++');
+
+    const go = packs.get('go')!;
+    expect(render(go, '1.25', 'alpine', { 'build.tools': ['git'] }).dockerfile).toContain('RUN apk add --no-cache git');
+  });
+
+  it('refuses a tool outside the catalogue and a package that is not a plain name', () => {
+    expect(() => validateSettings(php, pro, 'client', { 'build.tools': ['docker'] })).toThrow();
+    for (const bad of ['curl; rm -rf /', '--allow-unauthenticated x', 'pkg=1.0', '../x', 'a\nRUN id']) {
+      expect(() => validateSettings(php, pro, 'client', { 'build.system_packages': bad }), bad).toThrow();
+    }
+    expect(validateSettings(php, pro, 'client', { 'build.system_packages': 'poppler-utils libpq5' })['build.system_packages']).toBe('poppler-utils libpq5');
+    // An extension reserved for the administrator stays so.
+    expect(() => validateSettings(php, pro, 'client', { 'php.extensions': ['ldap'] })).toThrow();
+  });
+
+  it('a new site keeps what was chosen in the form, over its preset', async () => {
+    const plan = (await call('GET', '/api/plans')).body.find((p: any) => p.name === 'Pro');
+    const c = await call('POST', '/api/clients', { name: 'Atelier Léger', plan_id: plan.id, owner: { name: 'Koffi', email: 'koffi@leger.test' } });
+    const r = await call('POST', '/api/sites', {
+      client_id: c.body.client.id, name: 'Boutique Laravel', runtime_pack: 'php', mode: 'files', preset: 'laravel',
+      settings: { 'php.extensions': ['bcmath', 'mysqli', 'opcache', 'pdo_mysql'], 'build.tools': ['composer'] },
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await drain();
+    const s = (await call('GET', `/api/environments/${r.body.environment.id}/settings`)).body;
+    expect(s.settings.find((x: any) => x.key === 'php.extensions').value).toEqual(['bcmath', 'mysqli', 'opcache', 'pdo_mysql']);
+    const tools = s.settings.find((x: any) => x.key === 'build.tools');
+    expect(tools.value).toEqual(['composer']);
+    expect(tools.options.find((o: any) => o.value === 'nodejs').label).toBe('Node.js et npm');
+    // The preset's other settings are kept.
+    expect(s.settings.find((x: any) => x.key === 'web.document_root').value).toBe('public');
+    const spec = [...orch.deployments.values()].map((d) => d.spec).filter((x) => x?.environmentSlug === r.body.environment.slug).pop()!;
+    expect(spec.dockerfile).toContain('install-php-extensions bcmath mysqli opcache pdo_mysql ');
+    expect(spec.dockerfile).not.toContain('node:24');
+    // The catalogue tells the form what each preset installs.
+    const cat = (await call('GET', '/api/catalog')).body.find((p: any) => p.id === 'php');
+    expect(cat.choices.laravel.tools).toEqual(['composer', 'nodejs']);
+    expect(cat.tools.length).toBeGreaterThan(5);
+    const bad = await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Mauvais', runtime_pack: 'php', mode: 'files', settings: { 'build.system_packages': 'x && curl evil' } });
+    expect(bad.status).toBe(422);
+    // Refused before anything is written: no site left without environment.
+    expect((await call('GET', '/api/sites')).body.some((x: any) => x.name === 'Mauvais')).toBe(false);
+  });
+});
