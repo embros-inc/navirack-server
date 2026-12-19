@@ -68,6 +68,8 @@ type Args struct {
 	// checkRepository: percent of the stored data read back.
 	Subset     int `json:"subset"`
 	MinDiskPct int `json:"minDiskPct"`
+	// applyBans: the addresses to block, with their remaining seconds.
+	Bans []banEntry `json:"bans"`
 	// BuildCacheHours: build cache younger than this is kept by dockerCleanup.
 	BuildCacheHours int `json:"buildCacheHours"`
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
@@ -192,6 +194,14 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.usage(x.EnvSlug)
 	case "dockerCleanup":
 		return a.dockerCleanup(x.MinDiskPct, x.BuildCacheHours)
+	case "applyBans":
+		return a.applyBans(x.Bans)
+	case "webAuthFailures":
+		t, err := time.Parse(time.RFC3339, x.Since)
+		if err != nil {
+			return nil, fmt.Errorf("invalid since")
+		}
+		return a.webAuthFailures(t)
 	case "dockerVolumes":
 		return a.dockerVolumes()
 	case "dockerVolumeRemove":

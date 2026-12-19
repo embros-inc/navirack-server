@@ -4,36 +4,32 @@
  * Retries: 1 min, 5 min, 30 min, 2 h, 6 h, then failed. Client webhooks may not target private addresses (SSRF).
  */
 import { createHmac } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
 import type { Ctx } from '../app-context.js';
 import { decryptSecret } from '../lib/core.js';
-import { t } from '../lib/i18n.js';
+import { checkTarget, egressFetch, type EgressScope } from '../lib/egress.js';
 
 const BACKOFF_S = [60, 300, 1800, 7200, 21600];
 
-export function isPrivateAddress(ip: string): boolean {
-  if (ip.includes(':')) {
-    const v = ip.toLowerCase();
-    if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-    // loopback, unspecified, unique local, link-local (fe80::/10), multicast, NAT64 (may reach IPv4 internals)
-    return v === '::1' || v === '::' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff') || v.startsWith('64:ff9b:');
-  }
-  const [a, b] = ip.split('.').map(Number);
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-    || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0 && ip.split('.')[2] === '0') || a >= 224;
+export { isPrivateAddress } from '../lib/egress.js';
+
+/**
+ * Refuses an address the panel must not reach (allowed network targets, lib/egress.ts): not HTTPS, a host refused or
+ * outside the allowed list, or one resolving to a private or local address that the platform did not allow.
+ */
+export async function assertPublicHttps(url: string, scope: EgressScope = 'customer') {
+  await checkTarget(url, { scope, httpsOnly: scope === 'customer' });
 }
 
-/** Refuses non-HTTPS URLs and hosts resolving to private, loopback or link-local addresses. */
-export async function assertPublicHttps(url: string) {
-  const u = new URL(url);
-  if (u.protocol !== 'https:') throw new Error(t('only https:// addresses are accepted'));
-  const addrs = await lookup(u.hostname, { all: true });
-  if (!addrs.length || addrs.some((x) => isPrivateAddress(x.address))) throw new Error(t('private or local address refused'));
-}
+/** A fetch() limited to allowed targets and connected to the address that was checked. */
+export const egressFetcher = (scope: EgressScope): typeof fetch => (async (input: any, init: any = {}) => {
+  const headers = init.headers instanceof Headers ? Object.fromEntries(init.headers.entries()) : (init.headers ?? {});
+  // The team's own hooks keep http:// (internal tools); a customer's must use https://.
+  return egressFetch(String(input), { method: init.method, headers, body: init.body, signal: init.signal, scope, httpsOnly: scope === 'customer', timeoutMs: 10_000 });
+}) as typeof fetch;
 
 export const sign = (secret: string, body: string) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 
-export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch = fetch): Promise<number> {
+export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher?: typeof fetch): Promise<number> {
   const { rows } = await ctx.db.query(
     // Claimed by pushing next_at forward (a lease): another panel process skips them, and a crash retries them later.
     `WITH claimed AS (
@@ -46,8 +42,10 @@ export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch 
     const body = JSON.stringify(d.payload);
     let status: number | null = null, error: string | null = null;
     try {
-      if (d.client_id) await assertPublicHttps(d.url);
-      const r = await fetcher(d.url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(10_000),
+      // A customer's webhook only reaches allowed targets; the team's may also reach the networks the platform allows.
+      const scope: EgressScope = d.client_id ? 'customer' : 'team';
+      if (fetcher) await assertPublicHttps(d.url, scope);
+      const r = await (fetcher ?? egressFetcher(scope))(d.url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(10_000),
         headers: { 'content-type': 'application/json', 'user-agent': 'Navirack-webhook/1.0', 'x-navirack-event': d.event, 'x-navirack-delivery': String(d.id), 'x-navirack-signature': sign(decryptSecret(ctx.cfg.appKey, d.secret_enc), body) } });
       await r.body?.cancel();
       status = r.status;

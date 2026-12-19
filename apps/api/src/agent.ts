@@ -45,6 +45,7 @@ export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
 export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
 export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
 export interface DockerCleanup { skipped: boolean; diskPctBefore: number; diskPctAfter: number; reclaimedMb: number; steps: string[] }
+export interface WebAuthFailure { ip: string; count: number; host: string; last: string }
 export interface ManagedVolume { name: string; env: string; role: string; inUse: boolean; created: string }
 
 export interface Agent {
@@ -112,6 +113,10 @@ export interface Agent {
   dockerVolumes(): Promise<ManagedVolume[]>;
   /** Removes one Navirack volume no container mounts. */
   dockerVolumeRemove(name: string): Promise<void>;
+  /** Failed web logins (WordPress) per address since a time, from the proxy's access log. */
+  webAuthFailures(since: Date): Promise<WebAuthFailure[]>;
+  /** Replaces the server's banned addresses (nftables set, each with its seconds left; 0 = until lifted). */
+  applyBans(bans: { ip: string; seconds: number }[]): Promise<{ applied: boolean; count: number; reason?: string }>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
   /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
@@ -665,6 +670,10 @@ export class FakeAgent implements Agent {
     this.dockerDiskPct = Math.max(0, before - 10);
     return { skipped: false, diskPctBefore: before, diskPctAfter: this.dockerDiskPct, reclaimedMb: 1024, steps: ['dangling images: 1024.0 MB', 'build cache: 0.0 MB', 'stopped tool containers: 0.0 MB'] };
   }
+  webFailures: WebAuthFailure[] = [];
+  appliedBans: { ip: string; seconds: number }[] | null = null;
+  async webAuthFailures(since: Date) { return this.webFailures.filter((f) => new Date(f.last) > since); }
+  async applyBans(bans: { ip: string; seconds: number }[]) { this.appliedBans = bans.map((b) => ({ ...b })); return { applied: true, count: bans.length }; }
   async dockerVolumes() { return this.dockerVolumeList.map((v) => ({ ...v })); }
   async dockerVolumeRemove(name: string) {
     const v = this.dockerVolumeList.find((x) => x.name === name);

@@ -22,16 +22,9 @@ const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError
 const id = z.coerce.number().int().positive();
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-/** Addresses an import must not reach (the panel's own network): loopback, private, link-local, CGNAT, ULA. */
-export function isPrivateAddress(ip: string): boolean {
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-  return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff');
-}
+/** Addresses an import must not reach (the panel's own network): the panel-wide list, lib/egress.ts. */
+export { isPrivateAddress } from '../lib/egress.js';
+import { isPrivateAddress } from '../lib/egress.js';
 
 /** What a job looks like to the interface (never a secret, never a server path). */
 function publicJob(j: any, files: any[]) {

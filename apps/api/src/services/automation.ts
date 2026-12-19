@@ -196,6 +196,17 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   const ran: string[] = [];
   const res = await getResources(ctx.db);
   const min = 60_000;
+  // Other panel processes may have changed the allowed network targets or the bans.
+  const { refreshEgressPolicy } = await import('../lib/egress.js');
+  await refreshEgressPolicy(ctx.db);
+  // IP bans: failed sign-ins on each server (SFTP, WordPress) every minute, active bans pushed to the servers.
+  if (await due(ctx.db, 'ip-bans', min, now)) {
+    ran.push('ip-bans');
+    const bans = await import('./ip-bans.js');
+    await bans.ingestServerFailures(ctx, now);
+    await bans.syncBansToServers(ctx);
+    await bans.purgeIpBans(ctx.db, now);
+  }
   // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
   if (await runDueJobs(ctx, now, { await: opts.awaitCron })) ran.push('cron');
   // Scheduled backups: each environment's hours (1 to 24 a day), one per hour slot.
