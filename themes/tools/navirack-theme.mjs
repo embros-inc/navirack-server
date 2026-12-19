@@ -1267,7 +1267,8 @@ var fr = {
   "Too many failed sign-ins: try again in a few minutes": "Trop d'\xE9checs de connexion : r\xE9essayez dans quelques minutes",
   "The end of the maintenance must be in the future": "La fin de la maintenance doit \xEAtre dans le futur",
   "Deploy the site once before putting it in maintenance": "D\xE9ployez le site une premi\xE8re fois avant de le mettre en maintenance",
-  "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes \xE0 chaud) : red\xE9ployez le site, puis r\xE9essayez"
+  "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes \xE0 chaud) : red\xE9ployez le site, puis r\xE9essayez",
+  "The burst must be at least the average": "Les requ\xEAtes autoris\xE9es d'un coup doivent \xEAtre au moins \xE9gales \xE0 la moyenne"
 };
 
 // apps/api/src/lib/i18n.ts

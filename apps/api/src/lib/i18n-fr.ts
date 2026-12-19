@@ -1266,4 +1266,5 @@ export const fr: Record<string, string> = {
   "The end of the maintenance must be in the future": "La fin de la maintenance doit être dans le futur",
   "Deploy the site once before putting it in maintenance": "Déployez le site une première fois avant de le mettre en maintenance",
   "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes à chaud) : redéployez le site, puis réessayez",
+  "The burst must be at least the average": "Les requêtes autorisées d'un coup doivent être au moins égales à la moyenne",
 };

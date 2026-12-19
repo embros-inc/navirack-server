@@ -31,6 +31,16 @@ export const webRulesSchema = z.object({
     enabled: z.boolean().default(false),
     users: z.array(z.object({ user: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/), hash: z.string().startsWith('$2') })).max(50).default([]),
   }).default({ enabled: false, users: [] }),
+  /** Requests per visitor (proxy rate limit, answered 429 beyond it). 'average': requests per second kept up over
+   *  time; 'burst': requests allowed at once (a page and its images, scripts…). Visitor = connecting IP, or the
+   *  CF-Connecting-IP header when the site is behind Cloudflare's proxy (else every visitor would share Cloudflare's IPs). */
+  rate_limit: z.object({
+    enabled: z.boolean().default(false),
+    average: z.number().int().min(1).max(10_000).default(20),
+    burst: z.number().int().min(1).max(20_000).default(100),
+    source: z.enum(['ip', 'cloudflare']).default('ip'),
+  }).refine((r) => r.burst >= r.average, { message: t('The burst must be at least the average'), path: ['burst'] })
+    .default({ enabled: false, average: 20, burst: 100, source: 'ip' }),
   /** Sensitive files (.env, .git, .htaccess, logs, SQL dumps, backups…): 'inherit' follows the server setting
    *  (blocked unless the administrator turned it off), 'block' always blocks, 'allow' serves them. */
   sensitive_files: z.enum(['inherit', 'block', 'allow']).default('inherit'),
@@ -97,6 +107,14 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
   const real = domains.filter((d) => !d.endsWith('.localhost'));
   // The firewall comes first so that blocked requests cost nothing further down the chain.
   if (opts.wafAvailable && wafActive(r, !!opts.wordpress)) chain.push(WAF_MIDDLEWARE);
+  // Then the rate limit: a flood is refused (429) before any redirect, password check or the site itself.
+  if (r.rate_limit.enabled) {
+    mw('ratelimit', {
+      'ratelimit.average': String(r.rate_limit.average), 'ratelimit.burst': String(r.rate_limit.burst), 'ratelimit.period': '1s',
+      // Without a criterion Traefik counts per connecting address.
+      ...(r.rate_limit.source === 'cloudflare' ? { 'ratelimit.sourcecriterion.requestheadername': 'CF-Connecting-IP' } : {}),
+    });
+  }
   // HTTPS first: a password must never be asked for (and sent) over plain HTTP.
   if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
   if (r.ip_allow.length) mw('ipallow', { 'ipallowlist.sourcerange': r.ip_allow.join(',') });
