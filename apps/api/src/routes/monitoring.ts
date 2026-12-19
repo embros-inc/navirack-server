@@ -11,6 +11,7 @@ import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
 import { getResources } from '../lib/resources.js';
 import { t } from '../lib/i18n.js';
 import { CHANNEL_KINDS, checkTarget, newChannelSecret, NOTIFY_EVENTS } from '../services/notifications.js';
+import { throttleIp } from '../services/auth.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -106,6 +107,10 @@ export function registerMonitoring(app: FastifyInstance, ctx: Ctx) {
   /** Sends a test message through the channel (within a few seconds, by the worker). */
   app.post('/api/notifications/:id/test', async (req) => {
     const { c, env } = await owned(req);
+    // A test reaches any address or URL the customer typed: few per channel and per environment, so the platform's relay
+    // and outgoing requests cannot be used to flood someone.
+    await throttleIp(db, 'notification_test', `channel:${c.id}`, 3, 600);
+    await throttleIp(db, 'notification_test_env', `env:${env.id}`, 10, 3600);
     await db.query(`INSERT INTO notification_deliveries (channel_id, event, payload) VALUES ($1,'notification.test',$2)`,
       [c.id, JSON.stringify({ event: 'notification.test', at: new Date().toISOString(), environment_id: env.id, details: {} })]);
     return { ok: true };

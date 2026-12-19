@@ -210,7 +210,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerManage(app, ctx);
   registerDomains(app, ctx, { resolver: opts.resolver });
   registerCron(app, ctx);
-  registerMail(app, ctx, { txtResolver: opts.txtResolver });
+  registerMail(app, ctx, { txtResolver: opts.txtResolver, resolver: opts.resolver });
   registerNotifications(app, ctx);
   registerUsage(app, ctx);
   registerDatabase(app, ctx);

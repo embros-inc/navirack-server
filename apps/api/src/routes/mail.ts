@@ -18,6 +18,8 @@ import { hashPassword, verifyPassword } from '../services/auth.js';
 import { envRecipients, queueMail } from '../services/mail.js';
 import { resolveRelay } from '../services/mail-relay.js';
 import { t } from '../lib/i18n.js';
+import { checkDomain, type Resolver } from './domains.js';
+import { serverTarget } from './certs.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -76,7 +78,30 @@ export async function checkMailDns(domain: string, resolver: TxtResolver = dnsp)
   };
 }
 
-export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver?: TxtResolver } = {}) {
+export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver?: TxtResolver; resolver?: Resolver } = {}) {
+
+  /**
+   * The relay sends as the operator: a site may only send as a domain its owner has proven. With MAIL_SPF_INCLUDE the
+   * domain's SPF record must carry the operator's include (only the domain's owner can publish it); otherwise the domain
+   * must point to this platform. Cached 10 minutes when proven, 1 minute when not.
+   */
+  const proven = new Map<string, { ok: boolean; at: number }>();
+  async function domainProven(envId: number, domain: string) {
+    const key = `${envId}|${domain}`;
+    const hit = proven.get(key);
+    if (hit && Date.now() - hit.at < (hit.ok ? 600_000 : 60_000)) return hit.ok;
+    let ok = false;
+    try {
+      if (process.env.MAIL_SPF_INCLUDE) ok = (await checkMailDns(domain, opts.txtResolver)).spf.ok;
+      else {
+        const target = (await serverTarget(ctx.db, envId, ctx.dns?.target ?? null)) ?? undefined;
+        ok = ['ok', 'cloudflare'].includes((await checkDomain(domain, target, opts.resolver)).status);
+      }
+    } catch { ok = false; }
+    if (proven.size > 5000) proven.clear();
+    proven.set(key, { ok, at: Date.now() });
+    return ok;
+  }
   const { db } = ctx;
 
   const checkHookSecret = (req: FastifyRequest) => {
@@ -121,10 +146,12 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     if (acc.client_status !== 'active') return log('reject', 'Client suspendu');
     if (acc.status === 'blocked') return log('reject', t('Sending blocked: {blocked_reason}', { blocked_reason: acc.blocked_reason }));
     if (acc.mode === 'disabled') return log('reject', t('Sending turned off for this environment'));
-    // Anti-spoofing: the sender must belong to one of the environment's domains.
+    // Anti-spoofing: the sender must belong to one of the environment's domains (or a subdomain of one), never to a parent
+    // domain: a site on shop.example.ci does not own example.ci.
     const senderDomain = b.sender.split('@')[1]?.toLowerCase() ?? '';
     const domains: string[] = acc.domains;
-    if (!domains.some((d) => senderDomain === d || senderDomain.endsWith(`.${d}`) || d.endsWith(`.${senderDomain}`))) {
+    const ownDomain = domains.filter((d) => senderDomain === d || senderDomain.endsWith(`.${d}`)).sort((x, y) => x.length - y.length)[0];
+    if (!ownDomain) {
       return log('reject', t('Sender not allowed: use an address of {value}', { value: domains.filter((d) => !d.endsWith('.localhost')).join(', ') || 'votre domaine' }));
     }
     const u = await usage(acc.env_id);
@@ -137,6 +164,9 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     }
     if (u.hour + b.recipients.length > acc.mail_per_hour) return log('defer', t('Hourly quota reached ({mail_per_hour}/h): try again later', { mail_per_hour: acc.mail_per_hour }));
     if (acc.mode === 'capture') return log('capture', t('Captured (non-production environment, not delivered)'));
+    if (!(await domainProven(acc.env_id, ownDomain))) {
+      return log('defer', t('Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server', { value: ownDomain }));
+    }
     // The relay of the server the site runs on (its override, else the global settings), handed to the gateway.
     const { relay } = await resolveRelay(db, ctx.cfg, acc.server_id);
     if (!relay) return log('defer', t('No outgoing relay configured yet: ask the administrator (Settings > E-mail)'));
