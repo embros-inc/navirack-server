@@ -1199,8 +1199,28 @@ var fr = {
   "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement \xE9crits au journal (Param\xE8tres > E-mail)",
   "Server not found": "Serveur introuvable",
   "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)",
+<<<<<<< HEAD
   "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore v\xE9rifi\xE9 pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
   "Sender header does not match the envelope sender": "L'en-t\xEAte d'exp\xE9diteur ne correspond pas \xE0 l'exp\xE9diteur de l'enveloppe"
+=======
+  "Five approvals of this AI access are already waiting: answer them in the panel first": "Cinq approbations de cet acc\xE8s IA attendent d\xE9j\xE0 : r\xE9pondez-y d'abord dans le panneau",
+  "Approval not found": "Approbation introuvable",
+  "Only the account holder can approve an action of their AI agents": "Seul le titulaire du compte peut approuver une action de ses agents IA",
+  "This request is no longer waiting": "Cette demande n'est plus en attente",
+  "Add a passkey or two-factor authentication to your profile to approve AI actions": "Ajoutez une cl\xE9 d'acc\xE8s ou l'authentification \xE0 deux facteurs \xE0 votre profil pour approuver les actions de l'IA",
+  "Give this link to the user: they type the values in the panel. Then call secret_request_status.": "Donnez ce lien \xE0 l'utilisateur : il saisit les valeurs dans le panneau. Appelez ensuite secret_request_status.",
+  "Request not found": "Demande introuvable",
+  "This AI access read text written by third parties a moment ago: production changes then need an approval, which this access (level N{max}) cannot ask for. Do it from the panel.": "Cet acc\xE8s IA vient de lire du texte \xE9crit par des tiers : les changements en production demandent alors une approbation, que cet acc\xE8s (niveau N{max}) ne peut pas demander. Faites-le depuis le panneau.",
+  "An AI agent cannot upload files: do it from the panel": "Un agent IA ne peut pas envoyer de fichiers : faites-le depuis le panneau",
+  "Waiting for your approval: open {url} in the panel, check the action and approve it with your passkey or two-factor code. Then repeat the same request (within 10 minutes).": "En attente de votre approbation : ouvrez {url} dans le panneau, v\xE9rifiez l'action et approuvez-la avec votre cl\xE9 d'acc\xE8s ou votre code \xE0 deux facteurs. Refaites ensuite la m\xEAme demande (dans les 10 minutes).",
+  "Asks the user for secret values (API keys, passwords) of an environment: returns a link where they type them in the panel. You never see the values.": "Demande \xE0 l'utilisateur des valeurs secr\xE8tes (cl\xE9s d'API, mots de passe) d'un environnement : renvoie un lien o\xF9 il les saisit dans le panneau. Vous ne voyez jamais les valeurs.",
+  "Variable names, e.g. STRIPE_SECRET_KEY": "Noms des variables, par ex. STRIPE_SECRET_KEY",
+  "Which of the requested secrets the user has filled in (names only).": "Lesquels des secrets demand\xE9s l'utilisateur a remplis (noms seulement).",
+  "Use request_secrets to send the user a link where they type them.": "Utilisez request_secrets pour envoyer \xE0 l'utilisateur un lien o\xF9 il les saisit.",
+  "A sensitive action (N3) answers \u201Cwaiting for your approval\u201D with a link: give it to the user, wait until they say they approved, then repeat exactly the same call.": "Une action sensible (N3) r\xE9pond \xAB en attente de votre approbation \xBB avec un lien : donnez-le \xE0 l'utilisateur, attendez qu'il dise avoir approuv\xE9, puis refaites exactement le m\xEAme appel.",
+  "After you read third-party text, production changes also need that approval.": "Apr\xE8s lecture de texte de tiers, les changements en production demandent aussi cette approbation.",
+  "Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first": "Le niveau N3 demande votre approbation de chaque action sensible avec une cl\xE9 d'acc\xE8s ou un code \xE0 deux facteurs : ajoutez-en un \xE0 votre profil d'abord"
+>>>>>>> 1175db4 (Hold sensitive AI actions until the owner approves them in the panel)
 };
 
 // apps/api/src/lib/i18n.ts

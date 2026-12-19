@@ -14,8 +14,9 @@ export type Level = (typeof LEVELS)[number];
 export const LEVEL_LABELS: Record<Level, string> = {
   0: t('N0 — read'), 1: t('N1 — harmless action'), 2: t('N2 — reversible action'), 3: t('N3 — sensitive action'), 4: t('N4 — forbidden to agents'),
 };
-/** Highest level an AI access may be given today. N3 needs the out-of-band approval of phase 2. */
-export const MAX_GRANTABLE_LEVEL: Level = 2;
+/** Highest level an AI access may be given. N3 actions are each held until the owner approves them in the panel
+ *  (passkey or TOTP, routes/ai-approvals.ts); such an access needs an owner with one of those factors. */
+export const MAX_GRANTABLE_LEVEL: Level = 3;
 
 type Rule = [method: string, route: string, level: Level, opts?: { productionLevel?: Level; byAction?: Record<string, Level> }];
 
@@ -39,7 +40,7 @@ export const RULES: Rule[] = [
   ['POST', '/api/mcp', 0], ['GET', '/api/mcp', 0], ['DELETE', '/api/mcp', 0],
   // Autonomous deployment (routes/ai-deploy.ts): analysis, plans and checks have no effect.
   ['POST', '/api/ai/analyze', 0], ['POST', '/api/ai/plans', 0], ['GET', '/api/ai/plans/:id', 0],
-  ['GET', `${ENV}/verify`, 0], ['GET', `${ENV}/diagnose`, 0],
+  ['GET', `${ENV}/verify`, 0], ['GET', `${ENV}/diagnose`, 0], ['GET', '/api/secret-requests/:id', 0],
 
   // ---------------------------------------------------------------- N1: benign actions (a backup, a restart, a run)
   ['POST', `${ENV}/backups`, 1],
@@ -48,6 +49,7 @@ export const RULES: Rule[] = [
   ['POST', `${ENV}/security/scan`, 1],
   ['POST', `${ENV}/deployments`, 1, { productionLevel: 2 }],
   ['POST', '/api/deployments/:id/cancel', 1],
+  ['POST', `${ENV}/secret-requests`, 1],                 // only asks: the owner types the values in the panel
 
   // ---------------------------------------------------------------- N2: reversible, with a safety net already in place
   ['PATCH', `${ENV}/settings`, 2],                      // revisions, restorable
