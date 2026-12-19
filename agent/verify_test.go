@@ -1,0 +1,92 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Real restic: a drill restores aside (the site is not touched), counts the files, checks the dump's end marker,
+// imports it into a scratch database that is dropped afterwards; a truncated dump fails the drill.
+func TestVerifyBackupWithRestic(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not installed")
+	}
+	a, fr, vol := newTestAgent(t)
+	fr.sql["navirack_boutique"] = sampleDump
+	var created, dropped string
+	fr.docker = func(c Cmd) (Result, bool) {
+		args := strings.Join(c.Args, " ")
+		if strings.Contains(args, "information_schema.tables") {
+			return Result{Stdout: []byte("2\n")}, true
+		}
+		if c.Stdin != nil && contains(c.Args, "mariadb") && !contains(c.Args, "mariadb-dump") {
+			b := make([]byte, 256)
+			n, _ := c.Stdin.Read(b)
+			s := string(b[:n])
+			if strings.HasPrefix(s, "CREATE DATABASE `navirack_verify_") {
+				created = strings.Fields(s)[2]
+				return Result{}, true
+			}
+			if strings.HasPrefix(s, "DROP DATABASE IF EXISTS `navirack_verify_") {
+				dropped = strings.TrimSuffix(strings.Fields(s)[4], ";")
+				return Result{}, true
+			}
+			// import: rest of the stream read by nobody, fine for the fake
+			return Result{}, true
+		}
+		return Result{}, false
+	}
+	snap, err := a.backup("boutique", "navirack_boutique", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.AddedBytes <= 0 {
+		t.Fatalf("first backup must report added data: %+v", snap)
+	}
+	again, err := a.backup("boutique", "navirack_boutique", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.AddedBytes >= snap.AddedBytes {
+		t.Fatalf("an unchanged site must add (almost) nothing: first %d, second %d", snap.AddedBytes, again.AddedBytes)
+	}
+	os.WriteFile(filepath.Join(vol, "index.php"), []byte("live"), 0o644)
+	r, err := a.verifyBackup(snap.SnapshotRef, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Files < 2 || r.DumpTables != 2 || !r.Imported || r.Tables != 2 {
+		t.Fatalf("%+v", r)
+	}
+	if created == "" || created != dropped {
+		t.Fatalf("scratch database must be dropped: created %q dropped %q", created, dropped)
+	}
+	if b, _ := os.ReadFile(filepath.Join(vol, "index.php")); string(b) != "live" {
+		t.Fatal("a drill must never touch the site")
+	}
+	if left, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "agent", "verify-*")); len(left) != 0 {
+		t.Fatalf("scratch folder left: %v", left)
+	}
+
+	// A dump cut short (no end marker) fails.
+	fr.sql["navirack_boutique"] = strings.Split(sampleDump, "/*!40103 SET TIME_ZONE")[0]
+	bad, err := a.backup("boutique", "navirack_boutique", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.verifyBackup(bad.SnapshotRef, true, nil); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("truncated dump must fail: %v", err)
+	}
+
+	// Repository check.
+	c, err := a.checkRepository(nil, 10)
+	if err != nil || !c.OK {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := a.checkRepository(nil, 0); err == nil {
+		t.Fatal("subset 0 must be refused")
+	}
+}

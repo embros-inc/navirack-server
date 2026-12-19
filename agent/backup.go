@@ -106,6 +106,9 @@ func (a *Agent) checkTarget(t Target) checkResult {
 type snapshotResult struct {
 	SnapshotRef string `json:"snapshotRef"`
 	SizeBytes   int64  `json:"sizeBytes"`
+	// AddedBytes is what this backup really stored (compressed new data): restic keeps each piece of
+	// data once, so every backup after the first is incremental.
+	AddedBytes int64 `json:"addedBytes"`
 }
 
 func parseSummary(out []byte) (snapshotResult, error) {
@@ -119,7 +122,7 @@ func parseSummary(out []byte) (snapshotResult, error) {
 			DataAddedPacked int64  `json:"data_added_packed"`
 		}
 		if json.Unmarshal(sc.Bytes(), &m) == nil && m.MessageType == "summary" && m.SnapshotID != "" {
-			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes}, nil
+			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes, AddedBytes: m.DataAddedPacked}, nil
 		}
 	}
 	return snapshotResult{}, errors.New("restic did not report a snapshot")

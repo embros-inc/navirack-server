@@ -59,6 +59,7 @@ export function BackupsAdminPage() {
                   <div className="font-medium">{target.name} <span className="font-normal text-stone-500">· {targets.data.providers[target.provider]?.label}</span>{target.is_default && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs text-brand-800">{t('default')}</span>}</div>
                   <div className="truncate font-mono text-xs text-stone-500">{target.repository}</div>
                   <div className="text-xs text-stone-500">{target.backups} sauvegarde(s) · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
+                  {target.integrity_at && <div className={`text-xs ${target.integrity_ok ? 'text-emerald-700' : 'text-red-700'}`}>{target.integrity_ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(target.integrity_at)}{!target.integrity_ok && target.integrity_detail ? ` · ${target.integrity_detail.slice(-200)}` : ''}</div>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-1">
@@ -74,6 +75,7 @@ export function BackupsAdminPage() {
       </section>
 
       <LocalRotation />
+      <RestoreDrills />
 
       <section>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -213,6 +215,56 @@ function LocalRotation() {
         <div className="sm:col-span-3"><ErrorBox error={save.error} /></div>
         {editable ? (f && <div className="flex gap-2 sm:col-span-3"><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
           : <p className="text-xs text-stone-500 sm:col-span-3">{t('Only the platform owner can change these settings.')}</p>}
+      </form>
+    </section>
+  );
+}
+
+/** Restore drills and integrity checks: a backup only counts once it has been restored. */
+function RestoreDrills() {
+  const me = useMe();
+  const toast = useToast();
+  const editable = me?.role === 'superadmin';
+  const q = useQuery<any>({ queryKey: ['backup-verify'], queryFn: () => get('/backup-verify') });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/backup-verify', f),
+    onSuccess: () => { toast(t('Restore tests saved')); setF(null); queryClient.invalidateQueries({ queryKey: ['backup-verify'] }); },
+  });
+  const integrity = useMutation({ mutationFn: () => post('/backup-verify/integrity'), onSuccess: () => toast(t('Integrity check started')) });
+  if (!q.data) return null;
+  const v = f ?? q.data.settings;
+  const env = q.data.environments;
+  const set = (patch: any) => setF({ ...v, ...patch });
+  return (
+    <section className="card mb-6 space-y-3 p-4 text-sm" aria-labelledby="drills-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="drills-title" className="font-semibold">{t('Restore tests')}</h2>
+        <span className="text-xs text-stone-500">{t('{verified} of {total} site(s) restored successfully in the last 8 days', env)}{env.failed ? ` · ${t('{n} failure(s)', { n: env.failed })}` : ''}</span>
+      </div>
+      <p className="max-w-prose text-stone-600">{t('Each night, the latest backup of some sites is restored aside and checked: every file against the storage, and the database loaded into a scratch database. The sites are never touched. A failure is mailed to the team.')}</p>
+      {q.data.failures.length > 0 && (
+        <ul className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-800">
+          {q.data.failures.map((x: any) => <li key={x.id}><b>{x.site} › {x.environment}</b> · {fmtDate(x.verified_at)} · {x.error}</li>)}
+        </ul>
+      )}
+      <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <label className="flex items-center gap-2 sm:col-span-4"><input type="checkbox" disabled={!editable} checked={v.enabled} onChange={(e) => set({ enabled: e.target.checked })} />{t('Test the restores every night')}</label>
+        <label className="block"><span className="text-stone-700">{t('Hour (UTC)')}</span>
+          <input className="input mt-1 w-24" type="number" min={0} max={23} required disabled={!editable || !v.enabled} value={v.hour} onChange={(e) => set({ hour: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
+        <label className="block"><span className="text-stone-700">{t('Sites per night')}</span>
+          <input className="input mt-1 w-24" type="number" min={1} max={500} required disabled={!editable || !v.enabled} value={v.perNight} onChange={(e) => set({ perNight: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
+        <label className="block"><span className="text-stone-700">{t('Weekly integrity check')}</span>
+          <span className="mt-1 flex items-center gap-2"><input className="input w-24" type="number" min={0} max={100} required disabled={!editable || !v.enabled} value={v.integritySubset} onChange={(e) => set({ integritySubset: e.target.value === '' ? '' : Number(e.target.value) })} /><span className="text-xs text-stone-500">{t('% of the data read')}</span></span></label>
+        <label className="flex items-center gap-2 self-end"><input type="checkbox" disabled={!editable || !v.enabled} checked={v.importDatabase} onChange={(e) => set({ importDatabase: e.target.checked })} />{t('Load the database too')}</label>
+        {q.data.builtin_integrity && <p className={`text-xs sm:col-span-4 ${q.data.builtin_integrity.ok ? 'text-stone-500' : 'text-red-700'}`}>{t('Server disk')}: {q.data.builtin_integrity.ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(q.data.builtin_integrity.at)}</p>}
+        <div className="sm:col-span-4"><ErrorBox error={save.error ?? integrity.error} /></div>
+        {editable ? (
+          <div className="flex flex-wrap gap-2 sm:col-span-4">
+            {f && <><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></>}
+            <button type="button" className="btn-ghost" disabled={integrity.isPending} onClick={() => integrity.mutate()}>{t('Check the storages now')}</button>
+          </div>
+        ) : <p className="text-xs text-stone-500 sm:col-span-4">{t('Only the platform owner can change these settings.')}</p>}
       </form>
     </section>
   );

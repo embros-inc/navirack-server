@@ -16,7 +16,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -62,7 +62,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
 /** Advisory lock key serialising the claim of heavy jobs across panel processes. */
 const HEAVY_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity']);
 
 /** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
 export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
@@ -136,6 +136,7 @@ async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 async function runOperation(ctx: Ctx, op: any) {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
+    if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
     // Security tools have a lane of their own: an install does not wait for a long server scan or backup.
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
     if (op.kind === 'scan-server') {
@@ -158,6 +159,7 @@ async function runOperation(ctx: Ctx, op: any) {
       return;
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
+    case 'backup-verify': return (await import('./backup-verify.js')).runBackupVerify(ctx, env, op.payload, op.requested_by);
     case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null, { scope: op.payload.scope ?? 'all', tables: op.payload.tables ?? [] });
     case 'restore-revert': return runRestoreRevert(ctx, env, op.payload.restoreId, op.requested_by);
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
@@ -335,9 +337,9 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
     await ctx.db.query(`UPDATE backups SET target_id=$2 WHERE id=$1`, [backupId, target?.id ?? null]);
     const r = await ctx.agent.backup(env.slug, db?.name ?? null, target);
     await ctx.db.query(
-      `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(),
+      `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(), added_bytes=$5,
               retain_until = COALESCE(retain_until, now() + ($4 || ' days')::interval) WHERE id=$1`,
-      [backupId, r.snapshotRef, r.sizeBytes, String(env.backup_retention_days)]);
+      [backupId, r.snapshotRef, r.sizeBytes, String(env.backup_retention_days), r.addedBytes ?? null]);
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'succeeded' } });
   } catch (e) {
     await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$2 WHERE id=$1`, [backupId, (e as Error).message]);

@@ -1209,7 +1209,15 @@ var fr = {
   "Tables can only be chosen for a database restore": "Les tables ne se choisissent que pour une restauration de la base de donn\xE9es",
   "This site has no database": "Ce site n'a pas de base de donn\xE9es",
   "Give one path or a list of paths": "Indiquez un chemin ou une liste de chemins",
-  "{count} paths": "{count} chemins"
+  "{count} paths": "{count} chemins",
+  "backup not usable": "sauvegarde inutilisable",
+  "restore drill failed: {error}": "le test de restauration a \xE9chou\xE9 : {error}",
+  "Server disk (built-in)": "Disque du serveur (int\xE9gr\xE9)",
+  "integrity check failed": "le contr\xF4le d'int\xE9grit\xE9 a \xE9chou\xE9",
+  "integrity check failed: {value}": "le contr\xF4le d'int\xE9grit\xE9 a \xE9chou\xE9 : {value}",
+  "A check is already running": "Un contr\xF4le est d\xE9j\xE0 en cours",
+  "Backup": "Sauvegarde",
+  "A restore test is already running for this site": "Un test de restauration est d\xE9j\xE0 en cours pour ce site"
 };
 
 // apps/api/src/lib/i18n.ts

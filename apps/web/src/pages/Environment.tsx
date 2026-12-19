@@ -723,6 +723,7 @@ function Backups({ envId }: { envId: number }) {
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast(t('Backup started')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const [browse, setBrowse] = useState<number | null>(null);
   const [restoring, setRestoring] = useState<any>(null);
+  const verify = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/verify`), onSuccess: () => { toast(t('Restore test started: the backup is restored aside, the site is not touched')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const detail = useQuery<any>({ queryKey: ['env', envId, 'detail'], queryFn: () => get(`/environments/${envId}`) });
   const hasDatabase = !!detail.data?.database;
   const decide = useMutation({ mutationFn: ({ id, action }: { id: number; action: 'keep' | 'revert' }) => post(`/restores/${id}/${action}`),
@@ -752,11 +753,15 @@ function Backups({ envId }: { envId: number }) {
       <div className="flex justify-end">{can('backups.read') && <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button>}</div>
       {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
-          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">Type</th><th className="th">{t('Status')}</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
+          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">Type</th><th className="th">{t('Status')}</th><th className="th">Taille</th><th className="th" title={t('What this backup really stored: only the changes since the previous ones')}>{t('Added')}</th><th className="th">{t('Restore test')}</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
           <tbody>{q.data.map((b: any) => (
             <tr key={b.id}>
               <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.status} /></td>
-              <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
+              <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td>
+              <td className="td tabular-nums text-stone-500">{b.added_bytes != null ? `+${fmtBytes(Number(b.added_bytes))}` : '—'}</td>
+              <td className="td text-xs">{b.verify_status === 'ok' ? <span className="text-emerald-700" title={b.verify_detail?.detail}>✓ {fmtDate(b.verified_at)}</span>
+                : b.verify_status === 'failed' ? <span className="text-red-700" title={b.verify_detail?.error}>{t('Failed')} · {fmtDate(b.verified_at)}</span>
+                : can('backups.restore') && b.status === 'succeeded' ? <button className="text-brand-700 hover:underline" disabled={verify.isPending} onClick={() => verify.mutate(b.id)}>{t('Test')}</button> : '—'}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
               <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setRestoring(b)}>Restaurer</button>}</td>
             </tr>
