@@ -1,26 +1,64 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
+import { t } from './i18n';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public details?: any) { super(message); }
 }
 
+const RESTARTING = new Set([502, 503, 504]);   // the proxy answers for the panel while it restarts (update)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-  // Session expired or revoked: ask to sign in again over the current page, so what was being typed stays there.
-  if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/signaler')) {
-    setSessionExpired(true);
+  // A read waits for the panel to come back (about a minute at most); a change is never sent twice.
+  const attempts = method === 'GET' ? 30 : 1;
+  for (let n = 1; ; n++) {
+    let res: Response;
+    try {
+      res = await fetch(`/api${path}`, {
+        method,
+        credentials: 'same-origin',
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      res = new Response(null, { status: 503 });   // network error: same as a restarting panel
+    }
+    if (RESTARTING.has(res.status) && !res.headers.get('x-navirack-version')) {
+      setPanelStatus({ unreachable: true });
+      if (n < attempts) { await sleep(Math.min(500 * n, 3000)); continue; }
+      throw new ApiError(503, t('The panel is restarting (update): try again in a few seconds'));
+    }
+    seenVersion(res.headers.get('x-navirack-version'));
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    // Session expired or revoked: ask to sign in again over the current page, so what was being typed stays there.
+    if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/signaler')) {
+      setSessionExpired(true);
+    }
+    if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);
+    return data as T;
   }
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);
-  return data as T;
 }
+
+/** Panel reachability as an open page sees it: restarting (update in progress), or updated since the page was loaded. */
+export type PanelStatus = { unreachable: boolean; updated: boolean };
+let panelStatus: PanelStatus = { unreachable: false, updated: false };
+let loadedVersion: string | null = null;
+const statusListeners = new Set<() => void>();
+function setPanelStatus(p: Partial<PanelStatus>) {
+  const next = { ...panelStatus, ...p };
+  if (next.unreachable === panelStatus.unreachable && next.updated === panelStatus.updated) return;
+  panelStatus = next; statusListeners.forEach((l) => l());
+}
+/** Every answer of the panel carries its version: a different one than at load means the page runs an older interface. */
+export function seenVersion(v: string | null) {
+  if (!v) return;
+  if (loadedVersion === null) loadedVersion = v;
+  setPanelStatus({ unreachable: false, updated: panelStatus.updated || v !== loadedVersion });
+}
+export const usePanelStatus = () => useSyncExternalStore((l) => { statusListeners.add(l); return () => { statusListeners.delete(l); }; }, () => panelStatus);
 
 let sessionExpired = false;
 const expiredListeners = new Set<() => void>();
