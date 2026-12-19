@@ -107,6 +107,30 @@ wait_healthy() {
   return 1
 }
 
+# Seamless restart of the panel (blue/green): a temporary container of the NEW version answers under the same name
+# ("panel" on the navirack network, so the proxy route, the mail gateway and SFTP keep reaching it) while the panel
+# container is recreated, then it is stopped. Without it the panel is unreachable for the few seconds of the restart.
+# Any failure of the bridge only means the classic restart: it never blocks an update.
+BRIDGE=navirack-panel-bridge
+bridge_health() { docker exec "$BRIDGE" node -e "fetch('http://127.0.0.1:3001/healthz').then(r=>r.text()).then(t=>{process.stdout.write(t);process.exit(0)},()=>process.exit(1))" 2>/dev/null; }
+bridge_stop() { # drains like the panel itself (the operation in progress gets its time), then removed
+  docker inspect "$BRIDGE" >/dev/null 2>&1 || return 0
+  docker stop -t 60 "$BRIDGE" >/dev/null 2>&1 || true
+  docker rm -f "$BRIDGE" >/dev/null 2>&1 || true
+}
+bridge_start() { # bridge_start <version>: 0 when the new version answers under the panel's name
+  [ "$LAYOUT" = current ] && [ "${NAVIRACK_SEAMLESS:-1}" = 1 ] || return 1
+  bridge_stop
+  dc run -d --rm --no-deps --use-aliases --name "$BRIDGE" "$PANEL_SVC" >/dev/null 2>&1 || return 1
+  i=0
+  while [ $i -lt 90 ]; do
+    if bridge_health | grep -q "\"version\":\"$1\""; then return 0; fi
+    docker inspect "$BRIDGE" >/dev/null 2>&1 || return 1
+    i=$((i + 1)); sleep 1
+  done
+  bridge_stop; return 1
+}
+
 confirm() { # confirm "question" — yes/no, default no
   [ "${ASSUME_YES:-0}" = 1 ] && return 0
   printf '%s [o/N] ' "$1"; read -r a || a=
@@ -701,12 +725,18 @@ cmd_update() {
     long_run "Téléchargement de l'image" dc pull "$PANEL_SVC" || warn "Téléchargement impossible ; tentative avec l'image locale."
   fi
   stage restart "Redémarrage du panneau en $target"
+  if [ "$target" != latest ] && bridge_start "$target"; then
+    say "    La nouvelle version répond déjà (conteneur relais) : le panneau reste joignable pendant le redémarrage."
+    bridged=1
+  else bridged=0
+  fi
   long_run "Démarrage des conteneurs" dc up -d || true
   # Until the agent has moved them, the sites on the former network keep reaching MariaDB there.
   if docker network inspect gsm-edge >/dev/null 2>&1; then docker network connect --alias mariadb gsm-edge navirack-mariadb >/dev/null 2>&1 || true; fi
   stage verify "Vérification que le panneau répond (jusqu'à 2 min)"
   if wait_healthy 120 && { [ "$target" = latest ] || health | grep -q "\"version\":\"$target\""; }; then
     say "    Le panneau répond : $(health)"
+    [ "$bridged" = 1 ] && bridge_stop
     stage agent "Mise à jour de l'agent serveur"
     refresh_agent
     [ "$moved" = 1 ] && layout_finish
@@ -716,6 +746,7 @@ cmd_update() {
     progress_done true "Mise à jour terminée : $prev → $target."
     return 0
   fi
+  bridge_stop   # it runs the version being abandoned
   warn "La nouvelle version ne démarre pas : retour à $prev et restauration de la sauvegarde."
   stage revert "Retour automatique à $prev et restauration de la sauvegarde"
   revert_to "$prev" "$LAST_BACKUP" || die "retour à $prev impossible, voir : navirack logs"

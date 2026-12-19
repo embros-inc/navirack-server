@@ -20,6 +20,7 @@ import { BrandLogo, useBranding } from './components/Brand';
 import { bootTheme, useAppearance } from './theme';
 import { ExtensionPage, ExtensionsProvider, useExtensionNav, useExtensions } from './extensions';
 import { t } from './i18n';
+import { PanelStatusBanner } from './components/PanelStatusBanner';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 const DashboardPage = page(() => import('./pages/Dashboard'), 'DashboardPage');
@@ -151,6 +152,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
       <main className="min-w-0 flex-1">
         <Topbar groups={groups} setSlot={setSlot} />
         <AnnouncementBanner />
+        <PanelStatusBanner />
         {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
           <div role="status" className={`px-4 py-2 text-sm lg:px-8 ${lic.state === 'grace' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-900'}`}>{lic.message} <a className="underline" href="/licence">{t('View the licence')}</a></div>
         )}

@@ -186,6 +186,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   const hsts = cfg.publicUrl.startsWith('https://');
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
+    // The version that answered: an open page sees that the panel was updated (offers to reload), like /healthz says.
+    if (req.url.startsWith('/api/')) reply.header('x-navirack-version', APP_VERSION);
     // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
     if (req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');

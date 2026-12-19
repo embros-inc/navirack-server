@@ -18,4 +18,14 @@ describe('browser protections', () => {
     expect(r.headers['referrer-policy']).toBe('same-origin');
     expect(r.headers['strict-transport-security']).toContain('max-age=');
   });
+
+  it('API answers carry the panel version (an open page offers to reload after an update), other paths do not', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/health' });
+    const health = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(r.headers['x-navirack-version']).toBe(health.json().version);
+    expect(health.headers['x-navirack-version']).toBeUndefined();
+    const denied = await app.inject({ method: 'GET', url: '/api/me' });
+    expect(denied.statusCode).toBe(401);
+    expect(denied.headers['x-navirack-version']).toBeTruthy();   // errors too: a 503 of the panel itself is not a restart
+  });
 });

@@ -2016,4 +2016,7 @@ export const fr: Record<string, string> = {
   "Stop all AI agents?": "Arrêter tous les agents IA ?",
   "Every AI access and assistant connection is revoked now. Actions already started keep running.": "Tous les accès IA et toutes les connexions d'assistants sont révoqués maintenant. Les actions déjà lancées continuent.",
   "What your agents did, actions waiting for your approval, emergency stop.": "Ce que vos agents ont fait, les actions qui attendent votre approbation, l'arrêt d'urgence.",
+  "The panel is restarting (update): try again in a few seconds": "Le panneau redémarre (mise à jour) : réessayez dans quelques secondes",
+  "The panel is restarting (update). The page reconnects by itself; what you typed stays here.": "Le panneau redémarre (mise à jour). La page se reconnecte toute seule ; ce que vous avez saisi reste ici.",
+  "A new version of the panel is online.": "Une nouvelle version du panneau est en ligne.",
 };
