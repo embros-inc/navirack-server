@@ -336,6 +336,8 @@ server {
   root /usr/share/nginx/html;
   index index.html;
   server_tokens off;
+  # Relative redirects (/docs -> /docs/): never the internal port 8080.
+  absolute_redirect off;
   gzip on;
   gzip_types text/css application/javascript application/json image/svg+xml text/plain application/xml;
   add_header X-Content-Type-Options nosniff always;
