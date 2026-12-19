@@ -1359,3 +1359,9 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_repo TEXT;
 -- once it serves (a failure is only reported).
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS release_command TEXT;
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS post_deploy_command TEXT;
+-- v51: partial restores. A restore can put back the files only, the database only, or some tables of the database;
+-- reverting it puts back the same part from the safety backup taken just before.
+ALTER TABLE restores ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE restores ADD COLUMN IF NOT EXISTS tables JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE restores DROP CONSTRAINT IF EXISTS restores_scope;
+ALTER TABLE restores ADD CONSTRAINT restores_scope CHECK (scope IN ('all','files','database'));

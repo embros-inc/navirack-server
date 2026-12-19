@@ -36,13 +36,20 @@ export interface SvcConnectionSpec { envSlug: string; container: string; alias: 
 export interface SvcSpec { containers: SvcContainerSpec[]; web: { container: string; port: number; domains: string[] } | null; connections: SvcConnectionSpec[] }
 export interface SvcContainerStatus { name: string; state: string; restarts: number }
 
+/** What a restore puts back (see agent/backup.go restoreOpts). */
+export type RestoreScope = 'all' | 'files' | 'database';
+export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
   /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
+  /** Puts a backup back: everything, the files only, or the database only (optionally some of its tables). */
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, opts?: RestoreOpts): Promise<void>;
+  /** Tables of the database dump kept in a backup (empty when it holds no database). */
+  snapshotTables(envSlug: string, snapshotRef: string, target?: TargetSpec | null): Promise<string[]>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
   forget(snapshotRefs: string[], target?: TargetSpec | null): Promise<void>;
   /** One directory of a backup (direct children): `restic ls --json <ref> <dir>`. */
@@ -363,9 +370,19 @@ export class FakeAgent implements Agent {
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
   restoredRefs: string[] = [];
-  async restore(envSlug: string, snapshotRef: string) {
+  scopedRestores: { env: string; ref: string; scope: RestoreScope; tables: string[] }[] = [];
+  snapshotTableNames = ['wp_options', 'wp_postmeta', 'wp_posts', 'wp_users'];
+  async restore(envSlug: string, snapshotRef: string, _db?: string | null, _t?: TargetSpec | null, opts?: RestoreOpts) {
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    const tables = opts?.tables ?? [];
+    const missing = tables.filter((x) => !this.snapshotTableNames.includes(x));
+    if (missing.length) throw new Error(`not in this backup: ${missing.join(', ')}`);
     this.restoredRefs.push(snapshotRef);
+    this.scopedRestores.push({ env: envSlug, ref: snapshotRef, scope: opts?.scope ?? 'all', tables });
+  }
+  async snapshotTables(envSlug: string, ref: string) {
+    if (this.snapshots.get(ref) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    return [...this.snapshotTableNames];
   }
   async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
   async wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) {

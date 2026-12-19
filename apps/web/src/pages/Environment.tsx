@@ -1,5 +1,6 @@
 import { RegistryAccess } from '../components/RegistryAccess';
 import { AuditChanges, otherDetails } from '../components/AuditChanges';
+import { RestoreDialog } from '../components/RestoreDialog';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DbManagerButton } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
@@ -721,7 +722,9 @@ function Backups({ envId }: { envId: number }) {
   const refresh = () => { invalidateEnv(envId); queryClient.invalidateQueries({ queryKey: ['env', envId, 'restore-open'] }); };
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast(t('Backup started')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const [browse, setBrowse] = useState<number | null>(null);
-  const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast(t('Restore started: the current state is backed up first')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const [restoring, setRestoring] = useState<any>(null);
+  const detail = useQuery<any>({ queryKey: ['env', envId, 'detail'], queryFn: () => get(`/environments/${envId}`) });
+  const hasDatabase = !!detail.data?.database;
   const decide = useMutation({ mutationFn: ({ id, action }: { id: number; action: 'keep' | 'revert' }) => post(`/restores/${id}/${action}`),
     onSuccess: (_r, v) => { toast(v.action === 'keep' ? t('Restore kept') : t('Going back to the previous state')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) refresh(); }, [envId]);
@@ -755,12 +758,13 @@ function Backups({ envId }: { envId: number }) {
               <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.status} /></td>
               <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm(t('Restore this backup? The current state is backed up first, and you can go back to it for 7 days.'))) restore.mutate(b.id); }}>Restaurer</button>}</td>
+              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setRestoring(b)}>Restaurer</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>
       )}
       <BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} />
+      <RestoreDialog backup={restoring} hasDatabase={hasDatabase} onClose={() => setRestoring(null)} onStarted={() => { toast(t('Restore started: the current state is backed up first')); refresh(); }} />
     </div>
   );
 }

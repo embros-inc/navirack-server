@@ -1200,7 +1200,16 @@ var fr = {
   "Server not found": "Serveur introuvable",
   "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)",
   "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore v\xE9rifi\xE9 pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
-  "Sender header does not match the envelope sender": "L'en-t\xEAte d'exp\xE9diteur ne correspond pas \xE0 l'exp\xE9diteur de l'enveloppe"
+  "Sender header does not match the envelope sender": "L'en-t\xEAte d'exp\xE9diteur ne correspond pas \xE0 l'exp\xE9diteur de l'enveloppe",
+  "Before restoring backup #{backupId} ({part})": "Avant la restauration de la sauvegarde n\xB0{backupId} ({part})",
+  "files only": "fichiers seulement",
+  "database only": "base de donn\xE9es seulement",
+  "tables {value}": "tables {value}",
+  "Invalid table name": "Nom de table invalide",
+  "Tables can only be chosen for a database restore": "Les tables ne se choisissent que pour une restauration de la base de donn\xE9es",
+  "This site has no database": "Ce site n'a pas de base de donn\xE9es",
+  "Give one path or a list of paths": "Indiquez un chemin ou une liste de chemins",
+  "{count} paths": "{count} chemins"
 };
 
 // apps/api/src/lib/i18n.ts

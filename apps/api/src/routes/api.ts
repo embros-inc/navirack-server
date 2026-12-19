@@ -821,9 +821,29 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!b) throw notFound('Sauvegarde');
     const env = await envFor(db, a, b.environment_id, 'backups.restore');
     if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
-    const op = await enqueue(db, env.id, 'restore', { backupId: b.id }, a.id);
-    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.restore_requested', details: { id: b.id } });
+    // Whole site by default; or the files only, the database only, some of its tables.
+    const part = parse(z.object({
+      scope: z.enum(['all', 'files', 'database']).default('all'),
+      tables: z.array(z.string().regex(/^[A-Za-z0-9_$]{1,64}$/, t('Invalid table name'))).max(200).default([]),
+    }), req.body ?? {});
+    const tables = [...new Set(part.tables)].sort();
+    if (tables.length && part.scope !== 'database') throw new HttpError(422, t('Tables can only be chosen for a database restore'));
+    if (part.scope === 'database' && !(await db.query(`SELECT 1 FROM databases WHERE environment_id=$1`, [env.id])).rows.length) throw new HttpError(422, t('This site has no database'));
+    const op = await enqueue(db, env.id, 'restore', { backupId: b.id, scope: part.scope, tables }, a.id);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.restore_requested', details: { id: b.id, scope: part.scope, tables } });
     return { operationId: op.id };
+  });
+
+  // Tables of the database kept in a backup, to restore only some of them.
+  app.get('/api/backups/:id/tables', async (req) => {
+    const a = me(req);
+    const b = (await db.query(`SELECT b.*, e.slug FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    if (!b) throw notFound('Sauvegarde');
+    await envFor(db, a, b.environment_id, 'backups.read');
+    if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
+    const { targetSpec } = await import('../services/backups.js');
+    try { return { tables: await ctx.agent.snapshotTables(b.slug, b.snapshot_ref, await targetSpec(ctx, b.target_id)) }; }
+    catch (e) { throw new HttpError(502, t('Cannot read the backup: {value}', { value: (e as Error).message })); }
   });
 
   // Browse a backup and restore one file or folder from it.
@@ -845,9 +865,13 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!b) throw notFound('Sauvegarde');
     const env = await envFor(db, a, b.environment_id, 'backups.restore');
     if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
-    const body = parse(z.object({ path: pathField.refine((p) => p !== '/', t('For the whole site, use the full restore')) }), req.body);
-    const op = await enqueue(db, env.id, 'restore-path', { backupId: b.id, path: body.path }, a.id);
-    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.path_restore_requested', details: { id: b.id, path: body.path } });
+    // One path, or up to 20 at once (one safety backup for all of them).
+    const notRoot = pathField.refine((p) => p !== '/', t('For the whole site, use the full restore'));
+    const body = parse(z.object({ path: notRoot.optional(), paths: z.array(notRoot).min(1).max(20).optional() })
+      .refine((x) => !!x.path !== !!x.paths, t('Give one path or a list of paths')), req.body ?? {});
+    const paths = [...new Set(body.paths ?? [body.path!])];
+    const op = await enqueue(db, env.id, 'restore-path', { backupId: b.id, path: paths[0], paths }, a.id);
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'backup.path_restore_requested', details: { id: b.id, path: paths[0], paths } });
     return { operationId: op.id };
   });
 
