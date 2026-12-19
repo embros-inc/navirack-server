@@ -68,18 +68,36 @@ export async function checkSecondFactor(q: Queryable, rp: RelyingParty, user: an
 /** Failed sign-ins (password or second factor) allowed in LOGIN_LIMIT.windowSeconds, per address and per account. */
 export const LOGIN_LIMIT = { perIp: 20, perAccount: 10, windowSeconds: 900 };
 
-export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
-  // Guessing is capped before any check: a password, then a 6-digit second factor, cannot be tried endlessly.
-  const ipKey = ip ?? 'unknown', accountKey = sha256(`login:${email.trim().toLowerCase()}`);
-  if (await overLimit(q, 'login_fail_ip', ipKey, LOGIN_LIMIT.perIp, LOGIN_LIMIT.windowSeconds)
-      || await overLimit(q, 'login_fail_account', accountKey, LOGIN_LIMIT.perAccount, LOGIN_LIMIT.windowSeconds)) {
-    throw new HttpError(429, t('Too many failed sign-ins: try again in a few minutes'));
+/**
+ * Reserves one guess against limits before the secret is checked, so that a burst of parallel requests cannot all see
+ * an empty counter (each one is ranked by its reservation). Throws 429 past a limit. The caller keeps the reservation
+ * when the guess fails and releases it when it succeeds or did not count.
+ */
+export async function reserveAttempt(q: Queryable, limits: { kind: string; key: string; max: number }[], windowSeconds: number) {
+  const ids: number[] = [];
+  const release = async () => { if (ids.length) await q.query(`DELETE FROM auth_throttle WHERE id = ANY($1::bigint[])`, [ids]); };
+  for (const l of limits) {
+    const id = Number((await q.query(`INSERT INTO auth_throttle (kind, key) VALUES ($1,$2) RETURNING id`, [l.kind, l.key])).rows[0].id);
+    ids.push(id);
+    const rank = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND id <= $3 AND at > now() - ($4 || ' seconds')::interval`,
+      [l.kind, l.key, id, String(windowSeconds)])).rows[0].n);
+    if (rank > l.max) { await release(); throw new HttpError(429, t('Too many failed sign-ins: try again in a few minutes')); }
   }
-  const failed = async () => { await purgeThrottle(q); await hit(q, 'login_fail_ip', ipKey); await hit(q, 'login_fail_account', accountKey); };
+  return { release };
+}
+
+export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
+  // One guess reserved before any check: a password, then a 6-digit second factor, cannot be tried endlessly, even in
+  // parallel bursts. A failure keeps its reservation; a success releases it and clears the account's failures.
+  const accountKey = sha256(`login:${email.trim().toLowerCase()}`);
+  await purgeThrottle(q);
+  const attempt = await reserveAttempt(q, [
+    { kind: 'login_fail_ip', key: ip ?? 'unknown', max: LOGIN_LIMIT.perIp },
+    { kind: 'login_fail_account', key: accountKey, max: LOGIN_LIMIT.perAccount },
+  ], LOGIN_LIMIT.windowSeconds);
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
   const ok = user && !user.disabled && !user.is_service && (await verifyPassword(user.password_hash, password));
   if (!ok) {
-    await failed();
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.login_failed', details: { email }, ip });
     throw new HttpError(401, 'Identifiants invalides');
   }
@@ -87,9 +105,11 @@ export async function login(q: Queryable, rp: RelyingParty, email: string, passw
   try { second = await checkSecondFactor(q, rp, user, factor, ip); }
   catch (e) {
     // A wrong code counts; the first answer asking for the second factor (no code sent yet) does not.
-    if (factor.code || factor.passkey) await failed();
+    if (!factor.code && !factor.passkey) await attempt.release();
     throw e;
   }
+  await attempt.release();
+  await q.query(`DELETE FROM auth_throttle WHERE kind='login_fail_account' AND key=$1`, [accountKey]);
   await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email, method: 'password', totp: second === 'totp', ...(second === 'passkey' ? { passkey: true } : {}) }, ip });
   return { token: await createSession(q, user.id, ip, ttlHours), user };
 }
