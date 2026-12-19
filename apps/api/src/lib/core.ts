@@ -107,7 +107,8 @@ export function encryptSecret(key: Buffer, plain: string): string {
 export function decryptSecret(key: Buffer, blob: string): string {
   const [v, iv, tag, enc] = blob.split(':');
   if (v !== 'v1') throw new Error('unknown secret format');
-  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
+  // A full 16-byte tag only: a truncated tag would make a forged secret far easier to guess.
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'), { authTagLength: 16 });
   d.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8');
 }
