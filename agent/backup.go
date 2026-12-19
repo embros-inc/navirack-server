@@ -290,6 +290,18 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 		}
 		defer f.Close()
 		var r io.Reader = f
+		if len(o.Tables) == 0 {
+			// The whole database: emptied first, so that tables, views and routines created since the backup do
+			// not stay (the restore brings back exactly that moment). Only with a complete dump; the panel has
+			// taken a safety backup of the current state before.
+			if complete, err := dumpIsComplete(f); err != nil {
+				return err
+			} else if complete {
+				if err := a.recreateDatabase(dbName); err != nil {
+					return err
+				}
+			}
+		}
 		if len(o.Tables) > 0 {
 			if err := checkDumpTables(f, o.Tables); err != nil {
 				return err
