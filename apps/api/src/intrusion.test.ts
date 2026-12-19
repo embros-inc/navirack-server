@@ -98,3 +98,15 @@ describe('intrusion probes (release audit)', () => {
     expect(left).toBeLessThan(1300);
   });
 });
+
+describe('sign-in guessing (release audit, live pentest finding)', () => {
+  it('caps failed password sign-ins per account (even the right password waits)', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 12; i++) codes.push((await anon.call('POST', '/api/auth/login', { email: 'b@b.test', password: `wrong-${i}` })).status);
+    expect(codes.slice(0, 10).every((c) => c === 401)).toBe(true);
+    expect(codes[10]).toBe(429);
+    // Even the right password is refused while the account is cooling down.
+    expect((await anon.call('POST', '/api/auth/login', { email: 'b@b.test', password: 'whatever' })).status).toBe(429);
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+  });
+});
