@@ -1,5 +1,14 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "This build mode needs the Navirack engine": "Ce mode de construction demande le moteur Navirack",
+  "Invalid image reference": "Référence d'image invalide",
+  "The Dockerfile must start with FROM": "Le Dockerfile doit commencer par FROM",
+  "Ready-made image {image}": "Image prête à l'emploi {image}",
+  "Build from the Dockerfile written in the panel": "Construction depuis le Dockerfile écrit dans le panneau",
+  "Image reference required": "Référence d'image requise",
+  "A ready-made image needs no Git repository": "Une image prête à l'emploi n'a pas besoin de dépôt Git",
+  "Dockerfile required": "Dockerfile requis",
+  "Choose the matching build mode": "Choisissez le mode de construction correspondant",
   "no SSH host key received from {value}": "aucune clé d'hôte SSH reçue de {value}",
   "host key of {host} does not match the published one ({value}): connection refused": "la clé d'hôte de {host} ne correspond pas à celle publiée ({value}) : connexion refusée",
   "Git access not found": "Accès Git introuvable",

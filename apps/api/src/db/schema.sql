@@ -1314,3 +1314,8 @@ CREATE TABLE IF NOT EXISTS git_credentials (
 );
 CREATE INDEX IF NOT EXISTS git_credentials_client ON git_credentials (client_id);
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS git_credential_id INTEGER REFERENCES git_credentials(id) ON DELETE RESTRICT;
+-- v47: more ways to build a site. build_mode image: run a ready-made image (source_image), nothing to build from code;
+-- build_mode inline: a Dockerfile written in the panel (inline_dockerfile), with or without a Git repository as its
+-- context. Both run without the pack's runtime user and keep /app/storage, like a project Dockerfile.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS source_image TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS inline_dockerfile TEXT;

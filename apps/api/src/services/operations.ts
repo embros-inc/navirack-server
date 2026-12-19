@@ -11,6 +11,7 @@ import { t } from '../lib/i18n.js';
 import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
 import { gitSpecFor } from './git-credentials.js';
+import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
 
@@ -226,6 +227,24 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     const art = buildArtifacts(pack, planOf(env), env);
     // Build mode « dockerfile »: the project's own Dockerfile replaces the pack's (native engine, Git source only).
     const ownDockerfile = env.build_mode === 'dockerfile' ? (env.dockerfile_path || 'Dockerfile') : null;
+    // Build modes « image » (a ready-made image) and « inline » (a Dockerfile written in the panel): the pack only
+    // gives the plan limits; the image decides what runs, as with a project Dockerfile.
+    const custom = env.build_mode === 'image' || env.build_mode === 'inline';
+    if (custom) {
+      if (ctx.cfg.orchestrator !== 'native' && ctx.cfg.orchestrator !== 'fake') return fail(t('This build mode needs the Navirack engine'));
+      if (env.build_mode === 'image') {
+        if (!env.source_image || !isImageRef(env.source_image)) return fail(t('Invalid image reference'));
+        art.dockerfile = `FROM ${env.source_image}\n`;
+      } else {
+        if (!env.inline_dockerfile || !startsWithFrom(env.inline_dockerfile)) return fail(t('The Dockerfile must start with FROM'));
+        art.dockerfile = env.inline_dockerfile;
+      }
+      art.files = [];
+      delete art.iniFile;
+      delete art.healthcheck;
+      if (env.app_port) art.env.PORT = String(env.app_port);
+      art.imageTag = `navirack/${env.build_mode}:${env.slug}`;
+    }
     if (ownDockerfile) {
       if (!env.git_repo) return fail(t('The project Dockerfile mode needs a Git repository'));
       if (ctx.cfg.orchestrator !== 'native' && ctx.cfg.orchestrator !== 'fake') return fail(t('The project Dockerfile mode needs the Navirack engine'));
@@ -237,7 +256,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       art.imageTag = `navirack/dockerfile:${env.slug}`;
     }
     const imageTag = dep.image_tag ?? art.imageTag;
-    await log(ctx, env, depId, 1, ownDockerfile ? t('Build from the project Dockerfile ({path})', { path: ownDockerfile }) : `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
+    await log(ctx, env, depId, 1, env.build_mode === 'image' ? t('Ready-made image {image}', { image: env.source_image }) : env.build_mode === 'inline' ? t('Build from the Dockerfile written in the panel') : ownDockerfile ? t('Build from the project Dockerfile ({path})', { path: ownDockerfile }) : `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
     if (art.iniFile) await log(ctx, env, depId, 1, t('PHP configuration generated ({value} directives)', { value: art.iniFile.content.split('\n').length - 2 }));
     if (env.git_repo) await log(ctx, env, depId, 1, `Source : ${env.git_repo} @ ${dep.git_ref ?? env.git_branch ?? 'main'}`);
     const projectRef = await ctx.orch.ensureProject(env.client_slug, env.project_ref);
@@ -252,13 +271,13 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       : await ctx.orch.deploy({
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, projectDockerfile: ownDockerfile, imageTag,
           env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
-          git: await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
+          git: env.build_mode === 'image' ? null : await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
-          port: (ownDockerfile ? env.app_port : null) || Number(art.env.PORT) || pack.contract?.default_port,
+          port: (ownDockerfile || custom ? env.app_port : null) || Number(art.env.PORT) || pack.contract?.default_port,
           volumePath: volumePathOf(pack, env),
-          runAsUser: ownDockerfile ? undefined : pack.contract?.user,
+          runAsUser: ownDockerfile || custom ? undefined : pack.contract?.user,
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: handle.imageTag ?? imageTag });
