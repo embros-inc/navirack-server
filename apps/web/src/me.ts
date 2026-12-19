@@ -3,6 +3,10 @@ import { createContext, useContext } from 'react';
 export interface Me {
   id: number; name: string; email: string; role: 'superadmin' | 'technician' | 'client';
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null; impersonatorId: number | null;
+  /** Support session: the reason given by the team member, and whether it may change anything. */
+  impersonation?: { reason: string; readOnly: boolean };
+  /** Collaborator allowed to manage the customer's mail. */
+  mailAccess?: boolean;
   client: { id: number; name: string; status: string; is_reseller?: boolean; parent_id?: number | null } | null;
   totp?: boolean; require2fa?: boolean;
   /** Has a second factor: TOTP or a passkey. */

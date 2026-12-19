@@ -55,6 +55,10 @@ export interface Actor {
   id: number; email: string; name: string; role: Role;
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
   impersonatorId: number | null; ip: string | null; totp?: boolean;
+  /** Support session (« sign in as »): the reason given and whether it may change anything. */
+  impersonation?: { reason: string; readOnly: boolean };
+  /** Collaborator allowed to manage the customer's mail domains and mailboxes (sub-account « mail »). */
+  mailAccess?: boolean;
   /** Has a second factor: TOTP or at least one passkey. */
   mfa?: boolean;
   /** Set when the request is authenticated with a personal API token. */

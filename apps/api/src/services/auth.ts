@@ -25,10 +25,12 @@ export function assertStrongPassword(p: string) {
   if (p.length < 12) throw new HttpError(422, t('The password must hold at least 12 characters'));
 }
 
-export async function createSession(q: Queryable, userId: number, ip: string | null, ttlHours: number, impersonatorId: number | null = null) {
+export async function createSession(q: Queryable, userId: number, ip: string | null, ttlHours: number, impersonatorId: number | null = null,
+  support?: { reason: string; readOnly: boolean }) {
   const token = randomBytes(32).toString('base64url');
-  await q.query(`INSERT INTO sessions (token_hash, user_id, impersonator_id, ip, expires_at) VALUES ($1,$2,$3,$4, now() + ($5 || ' hours')::interval)`,
-    [sha256(token), userId, impersonatorId, ip, String(ttlHours)]);
+  await q.query(`INSERT INTO sessions (token_hash, user_id, impersonator_id, ip, expires_at, impersonation_reason, impersonation_read_only)
+                 VALUES ($1,$2,$3,$4, now() + ($5 || ' hours')::interval, $6, $7)`,
+    [sha256(token), userId, impersonatorId, ip, String(ttlHours), impersonatorId ? support?.reason ?? null : null, !!(impersonatorId && support?.readOnly)]);
   return token;
 }
 
@@ -205,11 +207,13 @@ export async function loginWithPasskey(q: Queryable, rp: RelyingParty, response:
 export async function actorFromToken(q: Queryable, token: string | undefined, ip: string | null): Promise<Actor | null> {
   if (!token) return null;
   const { rows } = await q.query(
-    `SELECT u.*, s.impersonator_id, s.space, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM sessions s JOIN users u ON u.id=s.user_id
+    `SELECT u.*, s.impersonator_id, s.impersonation_reason, s.impersonation_read_only, s.space, EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
   if (!u) return null;
-  const base = { id: u.id, email: u.email, name: u.name, impersonatorId: u.impersonator_id, ip, totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey };
+  const base = { id: u.id, email: u.email, name: u.name, impersonatorId: u.impersonator_id, ip, totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey,
+    mailAccess: !!u.mail_access,
+    ...(u.impersonator_id ? { impersonation: { reason: u.impersonation_reason ?? '', readOnly: !!u.impersonation_read_only } } : {}) };
   // A customer's user who is also in the hosting team works on one side at a time (never the team side « signed in as »).
   if (u.staff_role && !u.impersonator_id && u.space !== 'client') {
     return { ...base, role: u.staff_role, clientId: null, clientRole: null, spaces: { staff: u.staff_role, clientId: u.client_id } };
@@ -273,7 +277,7 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
   if (!u.last_used_at || Date.now() - new Date(u.last_used_at).getTime() > 60_000) {
     await q.query(`UPDATE api_tokens SET last_used_at=now(), last_used_ip=$2 WHERE id=$1`, [u.token_id, ip]);
   }
-  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
+  return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip, mailAccess: !!u.mail_access,
     totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey, service: !!u.is_service,
     token: { id: u.token_id, readOnly: u.read_only, ...(ai ? { ai: { maxLevel: u.max_level ?? 0, permissions: u.permissions ?? [], clientIds: u.client_ids ?? [],
       siteIds: u.site_ids ?? [], nonProduction: !!u.non_production, dailyBudget: u.daily_budget ?? 20, name: u.token_name, tainted: !!u.tainted } } : {}) } };

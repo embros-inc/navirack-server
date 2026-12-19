@@ -34,6 +34,7 @@ import { rpFor } from '../services/passkeys.js';
 import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
 import { newDatabaseHost } from '../lib/database-address.js';
+import { applyAccess, grantNewSite, MEMBER_PRESETS, readAccess } from '../lib/members.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -218,6 +219,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [b.client_id, b.name, slug, b.runtime_pack, b.mode])).rows[0];
     await audit(q, { ...auditFor(a), clientId: b.client_id, action: 'site.created', details: { name: b.name, pack: b.runtime_pack } });
+    await grantNewSite(q, s.id, b.client_id);
     return s;
   });
   const env = await createEnvironment(ctx, a, site, client, {
@@ -277,6 +279,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     req.actor = await actorFromToken(db, cookie, req.ip);
     if (req.actor && cookie && req.url.startsWith('/api/') && await renewSession(db, cookie, ctx.cfg.sessionTtlHours)) setCookie(reply, cookie, ctx.cfg.sessionTtlHours);
     await gateFeature(req);
+    // A read-only support session looks but never changes anything (except leaving it and signing out).
+    if (req.actor?.impersonation?.readOnly && req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/')
+        && !/^\/api\/auth\/(stop-impersonation|logout)(\?|$)/.test(req.url)) {
+      throw new HttpError(403, t('Read-only support session: changes are not allowed'));
+    }
     // Staff without a second factor (TOTP or passkey) may only enroll one (compliance control B1).
     const a = req.actor;
     if (a && ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa && !a.impersonatorId && req.url.startsWith('/api/')
@@ -377,6 +384,30 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
   });
 
+  // Support sessions opened on the customer's account: who, when, why, read-only or not, and how many changes were made.
+  // An owner sees every user of the customer; a collaborator the sessions opened as themselves.
+  app.get('/api/me/support-access', async (req) => {
+    const a = me(req);
+    if (!a.clientId || a.role !== 'client') return [];
+    const all = a.clientRole === 'owner';
+    const rows = (await db.query(
+      `SELECT e.id, e.at, e.details, s.name AS staff_name, s.email AS staff_email,
+              (SELECT min(x.at) FROM audit_events x WHERE x.action='auth.impersonate_end' AND x.actor_id=e.actor_id AND x.client_id=e.client_id
+                  AND x.at >= e.at AND x.at <= e.at + interval '1 hour' AND (x.details->>'userId')::int = (e.details->>'userId')::int) AS ended_at
+         FROM audit_events e LEFT JOIN users s ON s.id=e.actor_id
+        WHERE e.client_id=$1 AND e.action='auth.impersonate' AND ($2::boolean OR (e.details->>'userId')::int = $3)
+        ORDER BY e.id DESC LIMIT 100`, [a.clientId, all, a.id])).rows;
+    const out = [];
+    for (const r of rows) {
+      const until = r.ended_at ?? new Date(new Date(r.at).getTime() + 3600_000);
+      const changes = Number((await db.query(`SELECT count(*)::int AS n FROM audit_events WHERE client_id=$1 AND impersonator_id IS NOT NULL AND actor_id=$2 AND at >= $3 AND at <= $4`,
+        [a.clientId, Number(r.details.userId), r.at, until])).rows[0].n);
+      out.push({ id: r.id, at: r.at, ended_at: r.ended_at, staff: r.staff_name ?? r.staff_email ?? null, user: r.details.email ?? null,
+        reason: r.details.reason ?? null, read_only: !!r.details.read_only, changes });
+    }
+    return out;
+  });
+
   // Public: the login page shows the branding of the host name it is served on.
   app.get('/api/branding', async (req) => brandingFor(db, req.actor?.clientId ?? null, req.headers.host));
 
@@ -390,8 +421,12 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (target.staff_role) throw new HttpError(403, t('This user is a member of the team: nobody can sign in as them'));
     // A private customer's account is never opened by the hosting team.
     if (await hiddenFromStaff(db, a, target.client_id)) throw new HttpError(403, t('This customer is private: the hosting team cannot sign in as its users'));
-    await audit(db, { ...auditFor(a), clientId: target.client_id, action: 'auth.impersonate', details: { userId: target.id, email: target.email } });
-    setCookie(reply, await createSession(db, target.id, req.ip, 1, a.id), 1);
+    // Every support session says why it is opened; the customer sees it in their profile (GET /api/me/support-access).
+    const b = parse(z.object({ reason: z.string().trim().min(5).max(300), read_only: z.boolean().default(false) }), req.body ?? {});
+    if (a.impersonatorId) throw new HttpError(403, t('Not possible while signed in “as” someone else'));
+    const token = await createSession(db, target.id, req.ip, 1, a.id, { reason: b.reason, readOnly: b.read_only });
+    await audit(db, { ...auditFor(a), clientId: target.client_id, action: 'auth.impersonate', details: { userId: target.id, email: target.email, reason: b.reason, read_only: b.read_only } });
+    setCookie(reply, token, 1);
     return { ok: true };
   });
 
@@ -399,7 +434,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     if (!a.impersonatorId) throw new HttpError(400, 'Aucune impersonation en cours');
     await destroySession(db, sessionCookie(req.cookies)!);
-    await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id }, ip: req.ip });
+    await audit(db, { actorId: a.impersonatorId, clientId: a.clientId, action: 'auth.impersonate_end', details: { userId: a.id, email: a.email }, ip: req.ip });
     setCookie(reply, await createSession(db, a.impersonatorId, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
     const back = (await db.query(`SELECT role, staff_role FROM users WHERE id=$1`, [a.impersonatorId])).rows[0];
     return { ok: true, redirect: back?.role === 'client' && !back.staff_role ? '/reseller' : '/clients' };
@@ -521,7 +556,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!isStaff(a) && a.clientId !== cid) throw notFound();
     const client = (await db.query(`SELECT c.*, p.name AS plan_name, p.max_sites, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites_count FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [cid])).rows[0];
     if (!client) throw notFound(t('Customer'));
-    const users = (await db.query(`SELECT id, name, email, client_role, disabled, created_at FROM users WHERE client_id=$1 ORDER BY id`, [cid])).rows;
+    const users = (await db.query(`SELECT id, name, email, client_role, member_preset, all_sites, mail_access, disabled, created_at FROM users WHERE client_id=$1 ORDER BY id`, [cid])).rows;
     return { ...client, users };
   });
 
@@ -539,10 +574,33 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!isStaff(a) && !(a.clientId === cid && a.clientRole === 'owner')) throw forbidden();
     // Adding an owner would hand the team the keys of a private customer.
     if (await hiddenFromStaff(db, a, cid)) throw new HttpError(403, t('This customer is private: only its owners manage its users'));
-    const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']) }), req.body);
-    const u = await createUser(db, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role }, ctx.cfg.publicUrl);
-    await audit(db, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role } });
+    const b = parse(z.object({ name: z.string().min(2), email: z.string().email(), client_role: z.enum(['owner', 'collaborator']), access: memberAccessBody.optional() }), req.body);
+    if (b.access && b.client_role !== 'collaborator') throw new HttpError(422, t('An owner has every right: no access to choose'));
+    const u = await db.tx(async (q) => {
+      const row = await createUser(q, { name: b.name, email: b.email, role: 'client', clientId: cid, clientRole: b.client_role }, ctx.cfg.publicUrl);
+      const access = b.access ? await applyAccess(q, row.id, cid, toAccess(b.access)) : null;
+      await audit(q, { ...auditFor(a), clientId: cid, action: 'user.created', details: { email: b.email, role: b.client_role, ...(access ? { access } : {}) } });
+      return row;
+    });
     return { id: u.id, email: u.email, initialPassword: u.initialPassword };
+  });
+
+  // A collaborator's access in one go: a role preset, every site (present and future) or some of them, and mail.
+  app.put('/api/clients/:id/users/:userId/access', async (req) => {
+    const a = me(req);
+    const cid = parse(id, (req.params as any).id), userId = parse(id, (req.params as any).userId);
+    if (!isStaff(a) && a.clientId !== cid) throw notFound();
+    if (!isStaff(a) && a.clientRole !== 'owner') throw forbidden();
+    await assertNotPrivateForStaff(db, a, cid);
+    const target = (await db.query(`SELECT id, email, staff_role FROM users WHERE id=$1 AND client_id=$2 AND client_role='collaborator'`, [userId, cid])).rows[0];
+    if (!target) throw notFound('Collaborateur');
+    const b = parse(memberAccessBody, req.body);
+    return db.tx(async (q) => {
+      const before = await readAccess(q, userId, cid);
+      const after = await applyAccess(q, userId, cid, toAccess(b));
+      await audit(q, { ...auditFor(a), clientId: cid, action: 'user.access_updated', details: { email: target.email, ...auditChanges(flatAccess(before), flatAccess(after)) } });
+      return after;
+    });
   });
 
   app.put('/api/sites/:siteId/permissions/:userId', async (req) => {
@@ -558,6 +616,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const prevPerms: string[] = (await db.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [userId, siteId])).rows[0]?.permissions ?? [];
     await db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3)
                     ON CONFLICT (user_id, site_id) DO UPDATE SET permissions=EXCLUDED.permissions`, [userId, siteId, JSON.stringify(b.permissions)]);
+    // Rights set site by site no longer follow a preset nor « all sites ».
+    await db.query(`UPDATE users SET member_preset='custom', all_sites=FALSE, all_sites_permissions='[]' WHERE id=$1 AND (all_sites OR member_preset IS DISTINCT FROM 'custom')`, [userId]);
     await audit(db, { ...auditFor(a), clientId: site.client_id, action: 'permissions.updated', details: { siteId, userId, permissions: b.permissions, ...auditChanges({ permissions: [...prevPerms].sort() }, { permissions: [...b.permissions].sort() }) } });
     return { ok: true };
   });
@@ -1053,4 +1113,19 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   const deployment = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id });
   const fresh = (await ctx.db.query(`SELECT * FROM environments WHERE id=$1`, [env.id])).rows[0];
   return { ...publicEnv(fresh), firstDeployment: deployment.id };
+}
+
+const memberAccessBody = z.object({
+  preset: z.enum(MEMBER_PRESETS),
+  permissions: z.array(z.enum(PERMISSIONS)).optional(),
+  all_sites: z.boolean(),
+  site_ids: z.array(z.number().int().positive()).max(5000).optional(),
+  mail: z.boolean().optional(),
+});
+function toAccess(b: z.infer<typeof memberAccessBody>) {
+  return { preset: b.preset, permissions: b.permissions, allSites: b.all_sites, siteIds: b.site_ids, mail: b.mail };
+}
+/** Flat view of an access for the audit log's before/after. */
+function flatAccess(x: { preset: string | null; allSites: boolean; mail: boolean; sites: Record<number, string[]> }) {
+  return { preset: x.preset, all_sites: x.allSites, mail: x.mail, sites: Object.entries(x.sites).map(([k, v]) => `${k}:${[...v].sort().join('+')}`).join(' ') };
 }

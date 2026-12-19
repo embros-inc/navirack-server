@@ -1338,7 +1338,9 @@ var fr = {
   "Backup of the panel": "Sauvegarde du panneau",
   "No backup of the panel in the last 48 hours: a lost server would lose the accounts, customers and settings.": "Aucune sauvegarde du panneau depuis 48 heures : un serveur perdu perdrait les comptes, les clients et les r\xE9glages.",
   "The panel is backed up on this server only: choose an S3 destination for the nightly backup and keep the recovery kit elsewhere.": "Le panneau n'est sauvegard\xE9 que sur ce serveur : choisissez une destination S3 pour la sauvegarde de nuit et gardez le kit de reprise ailleurs.",
-  "The panel is backed up every night off this server.": "Le panneau est sauvegard\xE9 chaque nuit hors de ce serveur."
+  "The panel is backed up every night off this server.": "Le panneau est sauvegard\xE9 chaque nuit hors de ce serveur.",
+  "Read-only support session: changes are not allowed": "Session d'assistance en lecture seule : aucune modification n'est possible",
+  "An owner has every right: no access to choose": "Un propri\xE9taire a tous les droits : aucun acc\xE8s \xE0 choisir"
 };
 
 // apps/api/src/lib/i18n.ts
