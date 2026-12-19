@@ -1237,3 +1237,30 @@ ALTER TABLE users ADD CONSTRAINT users_staff_role CHECK (staff_role IS NULL OR (
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS space TEXT;
 ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_space;
 ALTER TABLE sessions ADD CONSTRAINT sessions_space CHECK (space IS NULL OR space IN ('staff','client'));
+-- v43: groundwork for high availability; nothing changes for anyone yet. A server can say where it is (region,
+-- zone, provider, free labels), and where an environment runs becomes a list of placements (server + role) instead
+-- of a single column. Today every environment has exactly one placement, the primary, mirrored from
+-- environments.server_id, which stays the column the code writes until every reader goes through the placements
+-- (migration in two steps: the column is only dropped one release after the last reader moved).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS region TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS zone TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS provider TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS labels JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE TABLE IF NOT EXISTS environment_placements (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  server_id      INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  role           TEXT NOT NULL DEFAULT 'primary' CHECK (role IN ('primary','replica','standby')),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (environment_id, server_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS environment_placements_one_primary ON environment_placements (environment_id) WHERE role = 'primary';
+CREATE INDEX IF NOT EXISTS environment_placements_server ON environment_placements (server_id);
+-- Until every writer goes through setPrimaryPlacement, a write of environments.server_id (an older version after a
+-- rollback, a manual fix) moves the primary placement with it. One line per statement: the migration splits on ";\n".
+CREATE OR REPLACE FUNCTION navirack_sync_primary_placement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM environment_placements WHERE environment_id = NEW.id AND role = 'primary' AND server_id <> NEW.server_id; INSERT INTO environment_placements (environment_id, server_id, role) VALUES (NEW.id, NEW.server_id, 'primary') ON CONFLICT (environment_id, server_id) DO UPDATE SET role = 'primary'; RETURN NULL; END $$;
+DROP TRIGGER IF EXISTS environments_sync_primary_placement ON environments;
+CREATE TRIGGER environments_sync_primary_placement AFTER INSERT OR UPDATE OF server_id ON environments FOR EACH ROW WHEN (NEW.server_id IS NOT NULL) EXECUTE FUNCTION navirack_sync_primary_placement();
+INSERT INTO environment_placements (environment_id, server_id, role)
+  SELECT e.id, e.server_id, 'primary' FROM environments e
+   WHERE e.server_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM environment_placements p WHERE p.environment_id = e.id AND p.role = 'primary')
+  ON CONFLICT DO NOTHING;

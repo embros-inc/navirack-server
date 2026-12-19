@@ -1,5 +1,10 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "Location": "Emplacement",
+  "Location of {name}": "Emplacement de {name}",
+  "Region": "Région",
+  "Zone": "Zone",
+  "Optional. Tells where the server is, to spread a site over several regions later.": "Facultatif. Indique où se trouve le serveur, pour répartir plus tard un site sur plusieurs régions.",
   " (hourly averages appear after the first hour)": " (les moyennes horaires apparaissent après la première heure)",
   " · fixed in {value}": " · corrigé en {value}",
   " · no fix yet": " · pas encore de correctif",

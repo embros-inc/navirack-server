@@ -5,6 +5,7 @@
  * server with fewer environments, then to the local one.
  */
 import { t } from './i18n.js';
+import type { Queryable } from '../db/index.js';
 export interface ServerLoad {
   id: number; name: string; is_local: boolean; status: 'active' | 'draining' | 'disabled';
   capacity_sites: number | null; capacity_memory_mb: number | null;
@@ -24,3 +25,28 @@ export function placeEnvironment(servers: ServerLoad[], needMemoryMb: number, si
   fits.sort((a, b) => free(b) - free(a) || a.sites - b.sites || Number(b.is_local) - Number(a.is_local) || a.id - b.id);
   return { serverId: fits[0].id };
 }
+
+/**
+ * Single way to record where an environment runs. Today an environment has one placement, the primary, and
+ * environments.server_id mirrors it (both are written here, in the caller's transaction). Replicas and standbys
+ * of the high-availability module will be added beside it without changing this call for one-server sites.
+ */
+export async function setPrimaryPlacement(q: Queryable, environmentId: number, serverId: number): Promise<void> {
+  await q.query(`DELETE FROM environment_placements WHERE environment_id=$1 AND role='primary' AND server_id<>$2`, [environmentId, serverId]);
+  await q.query(
+    `INSERT INTO environment_placements (environment_id, server_id, role) VALUES ($1,$2,'primary')
+       ON CONFLICT (environment_id, server_id) DO UPDATE SET role='primary'`, [environmentId, serverId]);
+  await q.query(`UPDATE environments SET server_id=$2 WHERE id=$1 AND server_id IS DISTINCT FROM $2`, [environmentId, serverId]);
+}
+
+/** Single way to read the server an environment runs on (its primary placement, else the legacy column). */
+export async function primaryServerId(q: Queryable, environmentId: number): Promise<number | null> {
+  const r = (await q.query<{ server_id: number | null }>(
+    `SELECT COALESCE(p.server_id, e.server_id) AS server_id FROM environments e
+       LEFT JOIN environment_placements p ON p.environment_id=e.id AND p.role='primary' WHERE e.id=$1`, [environmentId])).rows[0];
+  return r?.server_id ?? null;
+}
+
+/** SQL join giving the server of environment alias `e` as alias `s`, for queries that need server columns. */
+export const PRIMARY_SERVER_JOIN = `LEFT JOIN environment_placements pp ON pp.environment_id=e.id AND pp.role='primary'
+  JOIN servers s ON s.id=COALESCE(pp.server_id, e.server_id)`;

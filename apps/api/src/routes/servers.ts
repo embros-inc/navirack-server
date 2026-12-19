@@ -31,6 +31,8 @@ export async function serverLoads(ctx: Ctx): Promise<(ServerLoad & Record<string
   return rows.map((r: any) => ({ ...r, agent_ok: r.is_local || ctx.hub.online(r.id) }));
 }
 
+const LOCATION_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
+const LABEL_KEY_RE = /^[a-z0-9][a-z0-9._/-]{0,62}$/;
 const publicServer = (s: any) => { const { agent_token_hash, ...rest } = s; return { ...rest, has_token: !!agent_token_hash }; };
 
 export function registerServers(app: FastifyInstance, ctx: Ctx) {
@@ -139,6 +141,13 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     capacity_memory_mb: z.number().int().min(256).max(10_000_000).nullable().optional(),
     // Public address DNS records point to (Cloudflare "point to the server"); empty: DNS_TARGET or the agent's address.
     public_ip: z.union([z.ipv4(), z.ipv6()]).nullable().optional(),
+    // Where the server is (high-availability groundwork): free text such as eu-central / fsn1-dc14 / hetzner,
+    // and labels for later placement rules. Optional, shown only when filled.
+    region: z.string().trim().regex(LOCATION_RE).max(60).nullable().optional(),
+    zone: z.string().trim().regex(LOCATION_RE).max(60).nullable().optional(),
+    provider: z.string().trim().regex(LOCATION_RE).max(60).nullable().optional(),
+    labels: z.record(z.string().regex(LABEL_KEY_RE), z.string().trim().max(100))
+      .refine((l) => Object.keys(l).length <= 20, { message: 'At most 20 labels' }).optional(),
   });
   const newToken = () => SERVER_TOKEN_PREFIX + randomBytes(30).toString('base64url');
   const joinHelp = (token: string) => ({
@@ -153,8 +162,10 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const b = body.parse(req.body);
     const token = newToken();
     try {
-      const s = (await db.query(`INSERT INTO servers (name, orchestrator_ref, destination_ref, capacity_sites, capacity_memory_mb, agent_token_hash, public_ip) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-        [b.name, b.orchestrator_ref ?? null, b.destination_ref ?? null, b.capacity_sites ?? null, b.capacity_memory_mb ?? null, sha256(token), b.public_ip ?? null])).rows[0];
+      const s = (await db.query(`INSERT INTO servers (name, orchestrator_ref, destination_ref, capacity_sites, capacity_memory_mb, agent_token_hash, public_ip, region, zone, provider, labels)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [b.name, b.orchestrator_ref ?? null, b.destination_ref ?? null, b.capacity_sites ?? null, b.capacity_memory_mb ?? null, sha256(token), b.public_ip ?? null,
+          b.region ?? null, b.zone ?? null, b.provider ?? null, JSON.stringify(b.labels ?? {})])).rows[0];
       ctx.hub.onServersChanged();
       await audit(db, { actorId: a.id, ip: a.ip, action: 'server.created', details: { name: b.name, orchestrator_ref: b.orchestrator_ref ?? null } });
       return { server: publicServer(s), join: joinHelp(token) };
@@ -176,7 +187,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     if (!cols.length) return publicServer(cur);
     const sets = cols.map((c, i) => `${c}=$${i + 2}`).join(', ');
     try {
-      const s = (await db.query(`UPDATE servers SET ${sets} WHERE id=$1 RETURNING *`, [sid, ...cols.map((c) => b[c] ?? null)])).rows[0];
+      const s = (await db.query(`UPDATE servers SET ${sets} WHERE id=$1 RETURNING *`, [sid, ...cols.map((c) => (c === 'labels' ? JSON.stringify(b.labels ?? {}) : b[c] ?? null))])).rows[0];
       await audit(db, { actorId: a.id, ip: a.ip, action: 'server.updated', details: { id: sid, ...b } });
       return publicServer(s);
     } catch (e: any) {

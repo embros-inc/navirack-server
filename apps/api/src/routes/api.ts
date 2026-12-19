@@ -17,7 +17,7 @@ import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
-import { placeEnvironment } from '../lib/placement.js';
+import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
 import { t } from '../lib/i18n.js';
@@ -884,6 +884,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
        VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
         o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {})])).rows[0];
+    await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);
     // Primary file account (password shown once, see access routes for reset).
