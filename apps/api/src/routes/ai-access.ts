@@ -117,6 +117,19 @@ export function registerAiAccess(app: FastifyInstance, ctx: Ctx) {
   });
 
   /**
+   * Emergency stop: every AI access of the user (OAuth connections included) is revoked at once; their approvals
+   * go with them. Session only (tokens are refused on /api/me/ai-access, see routes/api.ts).
+   */
+  app.post('/api/me/ai-access/stop-all', async (req) => {
+    const a = me(req);
+    if (a.impersonatorId) throw new HttpError(403, t('Only the account holder can stop their AI agents'));
+    const { rows } = await db.query(`DELETE FROM api_tokens WHERE user_id=$1 AND kind='ai' RETURNING id, name`, [a.id]);
+    for (const r of rows) ctx.tokenGuard.forget(r.id);
+    await audit(db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'ai.stopped', details: { revoked: rows.length, names: rows.map((r: any) => r.name).slice(0, 50) } });
+    return { revoked: rows.length };
+  });
+
+  /**
    * What an agent needs to know before it starts: who it acts for, the plan, what this access allows and what is left
    * of its daily budget. The first call an assistant makes (MCP tool whoami).
    */

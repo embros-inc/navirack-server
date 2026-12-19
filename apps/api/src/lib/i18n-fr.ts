@@ -1253,4 +1253,5 @@ export const fr: Record<string, string> = {
   "A Dockerfile starting with FROM": "Un Dockerfile qui commence par FROM",
   "Registry access from list_sources, for private images": "Accès au registre de list_sources, pour les images privées",
   "For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.": "Pour un dépôt privé, un compte de forge ou une image privée, appelez d'abord list_sources ; si l'accès manque, demandez à l'utilisateur de l'ajouter dans le panneau.",
+  "Only the account holder can stop their AI agents": "Seul le titulaire du compte peut arrêter ses agents IA",
 };
