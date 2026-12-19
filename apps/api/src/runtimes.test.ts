@@ -247,6 +247,19 @@ describe('static and PHP packs: build context and Git mode', () => {
     expect(conf?.content).toContain('listen 8080;');
     expect(conf?.content).toContain('location ~ /\\. { return 404; }');
   });
+  it('never leaks the internal port 8080 in the redirects the web servers build (/wp-admin -> /wp-admin/)', () => {
+    const packs = loadPacks();
+    const st = render(packs.get('static')!, '1.28', 'nginx');
+    expect(st.files?.find((f) => f.path === 'navirack/nginx.conf')?.content).toContain('absolute_redirect off;');
+    const php = packs.get('php')!;
+    const fpm = render(php, '8.4', 'fpm');
+    expect(fpm.files?.find((f) => f.path === 'navirack/fpm/nginx.conf')?.content).toContain('absolute_redirect off;');
+    const apache = render(php, '8.4', 'apache').dockerfile;
+    expect(apache).toContain('ServerName localhost:80');
+    expect(apache).toContain('UseCanonicalName Off');
+    expect(apache).toContain('RewriteRule ^(.*[^/])$ https://%%{HTTP_HOST}$1/ [R=301,L]');
+    expect(apache).toContain('SetEnvIf X-Forwarded-Proto "^https$" HTTPS=on');
+  });
   it('declares a separate persistent folder for Git-mode PHP and static sites', () => {
     const packs = loadPacks();
     expect(packs.get('php')!.contract.git_persistent_paths).toEqual(['/var/www/storage']);
