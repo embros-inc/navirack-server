@@ -7,3 +7,4 @@ apps/web/dist/
 packs/*/pack.json
 services/*/service.json
 e2e/node_modules
+coverage/
