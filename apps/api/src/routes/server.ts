@@ -1,4 +1,5 @@
 /** Server dashboard for staff: host resources, panel internals (database, queue, outbox, scheduler) and connected services. */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
@@ -72,7 +73,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const before = await getResources(db);
     const settings = await saveResources(db, req.body);
     const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
-    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
+    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: { ...changed, ...auditChanges(before, settings) } });
     return { settings, defaults: RESOURCE_DEFAULTS };
   });
   // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
@@ -81,8 +82,10 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/settings/mail', async (req) => { requireStaff(me(req)); return globalView(); });
   app.put('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    const prevRelay = relayView(await resolveRelay(db, ctx.cfg));
     const r = await saveRelay(db, ctx.cfg, req.body);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from,
+      ...auditChanges(prevRelay, { ...prevRelay, host: r.host, port: r.port, security: r.security, username: r.username, from: r.from }, ['host', 'port', 'security', 'username', 'from']) } });
     return globalView();
   });
   app.delete('/api/settings/mail', async (req) => {

@@ -1,4 +1,5 @@
 import { RegistryAccess } from '../components/RegistryAccess';
+import { AuditChanges, otherDetails } from '../components/AuditChanges';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DbManagerButton } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
@@ -865,7 +866,8 @@ function Activity({ envId }: { envId: number }) {
           <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-surface bg-brand-500" />
           <div className="font-medium">{ACTIONS[e.action] ?? e.action}</div>
           <div className="text-xs text-stone-500">{fmtDate(e.at)} · {e.actor ?? t('system')}{e.impersonator && ` (via ${e.impersonator})`}{e.ip && ` · ${e.ip}`}</div>
-          {Object.keys(e.details ?? {}).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{Object.entries(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
+          {otherDetails(e.details).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{otherDetails(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
+          <AuditChanges details={e.details} />
         </li>
       ))}
     </ol>

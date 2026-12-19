@@ -1,4 +1,5 @@
 import { complianceEnabled } from '../services/edition.js';
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -68,8 +69,9 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   });
   app.put('/api/security/scan-schedule', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    const prevSchedule = await getScanSchedule(db);
     const r = await saveScanSchedule(db, req.body ?? {});
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.scan_schedule_updated', details: { ...r.schedule, reenabled: r.reenabled } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.scan_schedule_updated', details: { ...r.schedule, reenabled: r.reenabled, ...auditChanges(prevSchedule, r.schedule) } });
     return { ...r.schedule, reenabled: r.reenabled };
   });
 
@@ -96,7 +98,7 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     }
     const hours = b.mode === 'custom' ? b.hours : null;
     await db.query(`UPDATE environments SET scan_mode=$2, scan_hours=$3 WHERE id=$1`, [env.id, b.mode, hours]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_schedule_updated', details: { mode: b.mode, hours } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_schedule_updated', details: { mode: b.mode, hours, ...auditChanges({ mode: env.scan_mode ?? 'default', hours: env.scan_hours ?? null }, { mode: b.mode, hours }) } });
     return scanSettings({ ...env, scan_mode: b.mode, scan_hours: hours }, a);
   });
 

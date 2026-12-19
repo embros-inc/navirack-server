@@ -1930,4 +1930,9 @@ export const fr: Record<string, string> = {
   "{os} package names separated by spaces. Installed while the site is built; it always runs without administrator rights.": "Noms de paquets {os} séparés par des espaces. Installés pendant la construction ; le site tourne toujours sans droits d'administrateur.",
   "All of this can be changed later in the site's Settings tab.": "Tout cela se change ensuite dans l'onglet Configuration du site.",
   "e.g. {example}": "ex. {example}",
+  "Hide the changes": "Masquer les changements",
+  "See the changes ({n})": "Voir les changements ({n})",
+  "Field": "Champ",
+  "Before": "Avant",
+  "Only the first changes are kept.": "Seuls les premiers changements sont gardés.",
 };

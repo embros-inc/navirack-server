@@ -1,4 +1,5 @@
 import { createPasswordLink } from '../services/password-links.js';
+import { auditChanges } from '../lib/audit-diff.js';
 import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/features.js';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -428,10 +429,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const used = Number((await db.query(`SELECT COALESCE(max(n),0)::int AS n FROM (SELECT count(*) AS n FROM sites s JOIN clients c ON c.id=s.client_id WHERE c.plan_id=$1 GROUP BY c.id) x`, [pid])).rows[0].n);
     if (b.max_sites < used) throw new HttpError(422, t('A customer on this plan already has {used} sites', { used }), { max_sites: t('at least {used}', { used }) });
     if ((await db.query(`SELECT 1 FROM plans WHERE lower(name)=lower($1) AND id<>$2`, [b.name, pid])).rows.length) throw new HttpError(409, t('A plan already has this name'));
+    const prevPlan = (await db.query(`SELECT * FROM plans WHERE id=$1`, [pid])).rows[0];
     const r = (await db.query(`UPDATE plans SET ${PLAN_COLS.map((k, i) => `${k}=$${i + 2}`).join(', ')} WHERE id=$1 RETURNING *`, [pid, ...PLAN_COLS.map((k) => b[k])])).rows[0];
     if (!r) throw notFound('Forfait');
     // Limits are applied by the engine at the next deployment of each environment.
-    await audit(db, { ...auditFor(a), action: 'plan.updated', details: b });
+    await audit(db, { ...auditFor(a), action: 'plan.updated', details: { ...b, ...auditChanges(prevPlan ?? {}, r, PLAN_COLS) } });
     return r;
   });
 
@@ -498,9 +500,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2 AND client_role='collaborator'`, [userId, site.client_id])).rows[0];
     if (!target) throw notFound('Collaborateur');
     const b = parse(z.object({ permissions: z.array(z.enum(PERMISSIONS)) }), req.body);
+    const prevPerms: string[] = (await db.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [userId, siteId])).rows[0]?.permissions ?? [];
     await db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3)
                     ON CONFLICT (user_id, site_id) DO UPDATE SET permissions=EXCLUDED.permissions`, [userId, siteId, JSON.stringify(b.permissions)]);
-    await audit(db, { ...auditFor(a), clientId: site.client_id, action: 'permissions.updated', details: { siteId, userId, permissions: b.permissions } });
+    await audit(db, { ...auditFor(a), clientId: site.client_id, action: 'permissions.updated', details: { siteId, userId, permissions: b.permissions, ...auditChanges({ permissions: [...prevPerms].sort() }, { permissions: [...b.permissions].sort() }) } });
     return { ok: true };
   });
 
@@ -611,7 +614,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     for (const [k, v] of Object.entries(b)) { vals.push((k === 'release_command' || k === 'post_deploy_command') && typeof v === 'string' ? v.trim() || null : v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
     const r = (await db.query(`UPDATE environments SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0];
-    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'environment.updated', details: { fields: Object.keys(b) } });
+    await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'environment.updated', details: { fields: Object.keys(b), ...auditChanges(env, r, Object.keys(b)) } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
     return publicEnv(r);
   });

@@ -2,6 +2,7 @@
  * Lifecycle and account management: team members (remove, reset password), own password,
  * client plan changes, and deletion of environments and sites (with a final backup first).
  */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -104,7 +105,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
       if (sites > plan.max_sites) throw new HttpError(422, t('This plan allows {max_sites} sites; the customer has {sites}.', { max_sites: plan.max_sites, sites }));
     }
     const r = (await db.query(`UPDATE clients SET name=COALESCE($2,name), plan_id=COALESCE($3,plan_id) WHERE id=$1 RETURNING *`, [cid, b.name ?? null, b.plan_id ?? null])).rows[0];
-    await audit(db, { ...auditFor(a, req.ip), clientId: cid, action: 'client.updated', details: b });
+    await audit(db, { ...auditFor(a, req.ip), clientId: cid, action: 'client.updated', details: { ...b, ...auditChanges(client, r, Object.keys(b)) } });
     return r;
   });
 

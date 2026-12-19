@@ -57,7 +57,10 @@ describe('resource settings', () => {
     expect(await getResources(ctx.db)).toMatchObject({ uptimeMin: 15, heavyConcurrency: 2 });
     const audit = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='server.resources_updated'`)).rows;
     expect(audit).toHaveLength(1);
-    expect(audit[0].details).toEqual({ uptimeMin: 15, heavyConcurrency: 2, deferWhenBusy: false });
+    const { changes, ...changed } = audit[0].details;
+    expect(changed).toEqual({ uptimeMin: 15, heavyConcurrency: 2, deferWhenBusy: false });
+    expect(changes.map((c: any) => c.path)).toEqual(['deferWhenBusy', 'heavyConcurrency', 'uptimeMin']);
+    expect(changes.find((c: any) => c.path === 'uptimeMin').after).toBe(15);
   });
 
   it('the scheduler follows the configured intervals', async () => {

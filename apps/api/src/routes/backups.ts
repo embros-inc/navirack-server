@@ -1,4 +1,5 @@
 /** Backup destinations (staff), schedules per environment, keep-or-revert restores, platform-wide backups. */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -42,8 +43,9 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.put('/api/backup-rotation', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    const prevRotation = await getLocalRotation(db);
     const rotation = await saveLocalRotation(db, req.body ?? {});
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.rotation_updated', details: rotation });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.rotation_updated', details: { ...rotation, ...auditChanges(prevRotation, rotation) } });
     return { rotation };
   });
   app.post('/api/backup-targets', async (req) => {
@@ -129,7 +131,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (b.target_id && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [b.target_id])).rows.length) throw notFound('Destination');
     await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END WHERE id=$1`,
       [env.id, b.hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { hours: b.hours, keep_last: b.keep_last } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { hours: b.hours, keep_last: b.keep_last,
+      ...auditChanges({ hours: cur.hours, keep_last: cur.keep_last, target_id: env.backup_target_id }, { hours: b.hours, keep_last: b.keep_last, target_id: b.target_id === undefined ? env.backup_target_id : b.target_id }) } });
     return settings({ ...env, backup_hours: b.hours, backup_keep_last: b.keep_last, backup_target_id: b.target_id ?? env.backup_target_id }, a);
   });
 

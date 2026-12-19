@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { auditChanges } from '../lib/audit-diff.js';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -101,7 +102,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     for (const [k, v] of Object.entries(b)) { vals.push(Array.isArray(v) ? JSON.stringify(v) : v); sets.push(`${k}=$${vals.length}`); }
     if (b.status === 'active') sets.push('failed_logins=0', 'locked_until=NULL');
     const row = sets.length ? (await db.query(`UPDATE access_accounts SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0] : acc;
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b) } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b), ...auditChanges(acc, row, Object.keys(b)) } });
     return publicAccount(row);
   });
 
