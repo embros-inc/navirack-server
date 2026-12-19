@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Box, Boxes, Plus, Server as ServerIcon, Share2, Code2, Container, Copy, ExternalLink, Eye, EyeOff, FileCode2, Globe, Link2, Lock, RefreshCw, RotateCw, Search, Trash2, Unlink } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
@@ -61,6 +61,13 @@ export function ServicesPage() {
   const [importing, setImporting] = useState<'image' | 'compose' | null>(null);
 
   const entries: any[] = catalog.data?.services ?? [];
+  // /services?app=<id> (from Ctrl+K or an application sheet) opens the installer of that application.
+  const loc = useLocation();
+  const wanted = new URLSearchParams(loc.search).get('app');
+  useEffect(() => {
+    const entry = wanted && canInstall ? entries.find((e) => e.id === wanted) : null;
+    if (entry) { setInstall({ kind: 'catalog', entry }); history.replaceState(null, '', location.pathname); }
+  }, [wanted, entries.length, canInstall]);
   const cats = useMemo(() => Array.from(new Set(entries.map((e) => e.category))), [entries]);
   const shown = entries.filter((e) => (cat === 'all' || e.category === cat) && (!search || `${e.name} ${e.description}`.toLowerCase().includes(search.toLowerCase())));
   if (!catalog.data || !list.data) return <Loading error={catalog.error ?? list.error} />;

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
@@ -18,9 +18,12 @@ export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(n
 
 export function SitesPage() {
   const me = useMe();
-  // /sites?new=git: opened from the Services page (an application built from its code is a site).
-  const fromCode = new URLSearchParams(location.search).get('new') === 'git';
-  const [open, setOpen] = useState(fromCode);
+  // /sites?new=git: opened from the Services page (an application built from its code is a site); /sites?new=1 from Ctrl+K.
+  const loc = useLocation();
+  const asked = new URLSearchParams(loc.search).get('new');
+  const fromCode = asked === 'git';
+  const [open, setOpen] = useState(!!asked);
+  useEffect(() => { if (asked) setOpen(true); }, [loc.key]);
   const [filter, setFilter] = useState('');
   const q = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const canCreate = isStaff(me) || me.clientRole === 'owner';

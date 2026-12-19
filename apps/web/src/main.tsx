@@ -159,7 +159,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
           </div>
         </div>
       )}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} groups={groups} />
       <main className="min-w-0 flex-1">
         <Topbar groups={groups} setSlot={setSlot} />
         <AnnouncementBanner />
