@@ -21,6 +21,8 @@ export interface Config {
   sftpHost: string;          // empty: the server's public address (see sftpEndpoint in app-context.ts)
   sftpPort: number;          // port of the SFTP gateway (SFTPGo of deploy/stack.yml), 2022 by default (22 is the server's own SSH)
   sessionTtlHours: number;
+  /** Proxies whose X-Forwarded-For is believed (addresses or CIDR ranges); anyone else's header is ignored. */
+  trustProxy: string[];
   requireStaff2fa: boolean;  // staff must enroll a second factor before using the panel
   /** AUTH_EMAIL_CODE=on|off: passwordless sign-in with a one-time code sent by e-mail (default on). */
   authEmailCode: boolean;
@@ -80,6 +82,7 @@ export function loadConfig(env = process.env): Config {
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
     edition: env.NAVIRACK_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
     wafAvailable: env.NAVIRACK_WAF === 'on',
+    trustProxy: parseTrustProxy(env.NAVIRACK_TRUST_PROXY),
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     authEmailCode: onOff(env.AUTH_EMAIL_CODE, true),
     authPassword: onOff(env.AUTH_PASSWORD, true),
@@ -94,6 +97,18 @@ export function loadConfig(env = process.env): Config {
     terminalSshPort: Number(env.TERMINAL_SSH_PORT ?? 2222),
     terminalHostFingerprint: env.TERMINAL_HOST_FINGERPRINT,
   };
+}
+
+/**
+ * By default only a proxy on the same machine or a private network (the Navirack or Coolify proxy, through Docker)
+ * may say who the client is. A panel published straight on a public port (installed without a domain) then sees
+ * the real address, and nobody can pick theirs with an X-Forwarded-For header to dodge the per-address limits.
+ * NAVIRACK_TRUST_PROXY lists other proxies (comma separated), e.g. an outside load balancer.
+ */
+export const DEFAULT_TRUSTED_PROXIES = ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];
+export function parseTrustProxy(v: string | undefined): string[] {
+  const extra = (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  return [...DEFAULT_TRUSTED_PROXIES, ...extra];
 }
 
 // ---------- secrets ----------
