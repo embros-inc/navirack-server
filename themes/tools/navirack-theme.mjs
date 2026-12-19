@@ -2,6 +2,15 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "A registry access is for an image, inline or project Dockerfile build": "Un acc\xE8s au registre sert \xE0 une image, un Dockerfile \xE9crit ici ou le Dockerfile du projet",
+  "Invalid registry address": "Adresse de registre invalide",
+  "Only the account owner manages registry accesses": "Seul le propri\xE9taire du compte g\xE8re les acc\xE8s aux registres",
+  "Private registries need the Navirack engine": "Les registres priv\xE9s demandent le moteur Navirack",
+  "Registry access not found": "Acc\xE8s au registre introuvable",
+  "The password holds unexpected characters": "Le mot de passe contient des caract\xE8res inattendus",
+  "The user name holds unexpected characters": "Le nom d'utilisateur contient des caract\xE8res inattendus",
+  "This access is for {host}, the image is on {other}": "Cet acc\xE8s est pour {host}, l'image est sur {other}",
+  "Used by {n} site(s): change their registry access first": "Utilis\xE9 par {n} site(s) : changez d'abord leur acc\xE8s au registre",
   "This build mode needs the Navirack engine": "Ce mode de construction demande le moteur Navirack",
   "Invalid image reference": "R\xE9f\xE9rence d'image invalide",
   "The Dockerfile must start with FROM": "Le Dockerfile doit commencer par FROM",

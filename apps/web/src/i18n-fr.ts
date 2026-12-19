@@ -1,5 +1,13 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "Registry access": "Accès au registre",
+  "Public images (no access needed)": "Images publiques (aucun accès nécessaire)",
+  "Add an access for {host}": "Ajouter un accès pour {host}",
+  "Add a registry access": "Ajouter un accès à un registre",
+  "Registry": "Registre",
+  "User name": "Nom d'utilisateur",
+  "Password or token": "Mot de passe ou jeton",
+  "Save the access": "Enregistrer l'accès",
   "This site runs your own container (see Build in the overview): the pack settings below are not used by its build.": "Ce site tourne avec votre propre conteneur (voir Construction dans la vue d'ensemble) : les réglages du pack ci-dessous ne servent pas à sa construction.",
   "A published image, run as is": "Une image publiée, lancée telle quelle",
   "Write the Dockerfile here, with or without a repository": "Écrivez le Dockerfile ici, avec ou sans dépôt",

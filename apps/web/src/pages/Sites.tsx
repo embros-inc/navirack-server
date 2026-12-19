@@ -6,6 +6,7 @@ import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader,
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { GitAccess } from '../components/GitAccess';
+import { RegistryAccess } from '../components/RegistryAccess';
 import { Box, Braces, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, Package, Zap } from 'lucide-react';
 import { SiteTrail } from '../components/Crumbs';
 
@@ -121,7 +122,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
-  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
+  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, registry_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
   // null: follow what the chosen kind and preset need; a list once the customer changes it.
   const [ext, setExt] = useState<string[] | null>(null);
   const [tools, setTools] = useState<string[] | null>(null);
@@ -168,6 +169,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         ...(kind === 'image' ? { build_mode: 'image', source_image: f.source_image.trim() } : {}),
         ...(kind === 'inline' ? { build_mode: 'inline', inline_dockerfile: f.inline_dockerfile } : {}),
         ...(isOwn(kind) && f.app_port ? { app_port: Number(f.app_port) } : {}),
+        ...(isOwn(kind) && f.registry_credential_id ? { registry_credential_id: f.registry_credential_id } : {}),
         settings: Object.keys(settings).length ? settings : undefined,
         app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
       });
@@ -239,6 +241,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2"><label className="label" htmlFor="site-dockerfile">{t('Dockerfile path')}</label><input id="site-dockerfile" className="input font-mono text-sm" value={f.dockerfile_path} onChange={(e) => set('dockerfile_path', e.target.value)} /></div>
               <div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="3000" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div>
+              <RegistryAccess className="col-span-3" clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.registry_credential_id} onChange={(v) => set('registry_credential_id', v)} />
               <p className="col-span-3 text-xs text-stone-500">{t('Your Dockerfile installs exactly what your application needs. It still runs without privileges, behind the panel\'s HTTPS proxy.')}</p>
             </div>
           )}
@@ -246,6 +249,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2"><label className="label" htmlFor="site-image">{t('Image')}</label><input id="site-image" className="input font-mono text-sm" spellCheck={false} placeholder="ghcr.io/organisation/appli:1.4.2" value={f.source_image} onChange={(e) => set('source_image', e.target.value)} required /></div>
               <div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="3000" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div>
+              <RegistryAccess className="col-span-3" image={f.source_image} clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.registry_credential_id} onChange={(v) => set('registry_credential_id', v)} />
               <p className="col-span-3 text-xs text-stone-500">{t('Pin a version (a tag such as 1.4.2, or a digest): latest changes without warning. The image runs without privileges, behind the panel\'s HTTPS proxy.')}</p>
             </div>
           )}
@@ -258,6 +262,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
                 </div>
               )}
               <div><label className="label" htmlFor="site-inline">Dockerfile</label><textarea id="site-inline" className="input min-h-[9rem] font-mono text-sm" spellCheck={false} value={f.inline_dockerfile} onChange={(e) => set('inline_dockerfile', e.target.value)} required /></div>
+              <RegistryAccess clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.registry_credential_id} onChange={(v) => set('registry_credential_id', v)} />
               <div className="grid grid-cols-3 gap-3"><div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="80" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div></div>
             </div>
           )}

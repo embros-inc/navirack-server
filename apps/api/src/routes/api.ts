@@ -17,6 +17,7 @@ import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
+import { assertRegistryUsable } from '../services/registry-credentials.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
 import { parseGitAddress } from '../lib/git-source.js';
 import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
@@ -114,6 +115,8 @@ export const siteBody = z.object({
   git_repo: gitRepoSchema.optional(), git_branch: z.string().optional(),
   /** Private repository: a Git access of the client (deploy key or token), see routes/git-credentials.ts. */
   git_credential_id: z.number().int().positive().optional(),
+  /** Private registry access for the images the build pulls (not with a pack build). */
+  registry_credential_id: z.number().int().positive().optional(),
   app: appBody.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
   build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).optional(),
@@ -146,6 +149,10 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   if (b.build_mode === 'inline' && !b.inline_dockerfile) throw new HttpError(422, t('Dockerfile required'));
   if ((b.source_image && b.build_mode !== 'image') || (b.inline_dockerfile && b.build_mode !== 'inline')) throw new HttpError(422, t('Choose the matching build mode'));
   if (b.git_credential_id) await assertCredentialUsable(db, a, b.git_credential_id, b.client_id, b.git_repo ?? null);
+  if (b.registry_credential_id) {
+    if (!b.build_mode || b.build_mode === 'pack') throw new HttpError(422, t('A registry access is for an image, inline or project Dockerfile build'));
+    await assertRegistryUsable(db, a, b.registry_credential_id, b.client_id, b.build_mode === 'image' ? b.source_image ?? null : null);
+  }
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
@@ -168,7 +175,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   });
   const env = await createEnvironment(ctx, a, site, client, {
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
-    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null,
+    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null, registry_credential_id: b.registry_credential_id ?? null,
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null, source_image: b.source_image ?? null, inline_dockerfile: b.inline_dockerfile ?? null }, env_vars: extra.env_vars,
   });
   if (b.app) {
@@ -536,7 +543,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const src = b.clone_from ? (await db.query(`SELECT * FROM environments WHERE id=$1 AND site_id=$2`, [b.clone_from, site.id])).rows[0] : null;
     const env = await createEnvironment(ctx, a, site, client, {
       name: b.name, branch: src?.runtime_branch, variant: src?.runtime_variant, settings: src?.settings,
-      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch, git_credential_id: src?.git_credential_id ?? null,
+      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch, git_credential_id: src?.git_credential_id ?? null, registry_credential_id: src?.registry_credential_id ?? null,
       // A copy builds the same way as its source (project Dockerfile, ready-made image, Dockerfile written in the panel).
       build: src ? { mode: src.build_mode ?? 'pack', dockerfile_path: src.dockerfile_path ?? null, app_port: src.app_port ?? null, source_image: src.source_image ?? null, inline_dockerfile: src.inline_dockerfile ?? null } : undefined,
     });
@@ -565,6 +572,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const b = parse(z.object({
       git_repo: gitRepoSchema.nullable().optional(), git_branch: z.string().min(1).optional(),
       git_credential_id: z.number().int().positive().nullable().optional(),
+      registry_credential_id: z.number().int().positive().nullable().optional(),
       source_image: z.string().max(300).refine(isImageRef, t('Invalid image reference')).optional(),
       inline_dockerfile: inlineDockerfileSchema.optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
@@ -574,6 +582,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const repoAfter = b.git_repo !== undefined ? b.git_repo : env.git_repo;
     const credAfter = b.git_credential_id !== undefined ? b.git_credential_id : env.git_credential_id;
     if (credAfter) await assertCredentialUsable(db, a, credAfter, env.client_id, repoAfter);
+    const regAfter = b.registry_credential_id !== undefined ? b.registry_credential_id : env.registry_credential_id;
+    if (b.registry_credential_id && (!env.build_mode || env.build_mode === 'pack')) throw new HttpError(422, t('A registry access is for an image, inline or project Dockerfile build'));
+    if (regAfter) await assertRegistryUsable(db, a, regAfter, env.client_id, env.build_mode === 'image' ? (b.source_image ?? env.source_image) : null);
     if (b.source_image !== undefined && env.build_mode !== 'image') throw new HttpError(422, t('Choose the matching build mode'));
     if (b.inline_dockerfile !== undefined && env.build_mode !== 'inline') throw new HttpError(422, t('Choose the matching build mode'));
     const sets: string[] = []; const vals: unknown[] = [env.id];
@@ -880,7 +891,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
   /** Settings picked in the new-site form: validated with the author's rights, over the preset's. */
   chosen?: Record<string, unknown>;
-  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null;
+  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null; registry_credential_id?: number | null;
   build?: { mode: 'pack' | 'dockerfile' | 'image' | 'inline'; dockerfile_path: string | null; app_port: number | null; source_image?: string | null; inline_dockerfile?: string | null }; env_vars?: Record<string, string>;
 }) {
   const pack = ctx.packs.get(site.runtime_pack)!;
@@ -912,10 +923,10 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
-         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
       [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
-        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null])).rows[0];
+        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);
