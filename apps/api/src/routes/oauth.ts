@@ -32,6 +32,7 @@ const PERMISSIONS_BY_LEVEL: Record<number, string[]> = {
   0: ['view', 'logs', 'backups.read'],
   1: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
   2: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
+  3: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
 };
 
 type OAuthError = { error: string; error_description?: string };
@@ -281,7 +282,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
   });
 
   const consentSchema = z.object({
-    level: z.number().int().min(0).max(2),
+    level: z.number().int().min(0).max(3),
     site_ids: z.array(z.number().int().positive()).max(500).default([]),
     client_ids: z.array(z.number().int().positive()).max(200).default([]),
     non_production: z.boolean().default(false),

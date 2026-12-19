@@ -28,6 +28,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
+import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
 import { newDatabaseHost } from '../lib/database-address.js';
 
@@ -221,7 +222,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       req.actor = await actorFromApiToken(db, bearer, req.ip);
       if (!req.actor) throw new HttpError(401, t('Invalid or expired API token'));
       // Tokens never manage the account itself (password, 2FA, tokens, impersonation, sessions).
-      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys|ai-access)|oauth\/|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+      if (/^\/api\/(auth\/|me\/(password|2fa|tokens|passkeys|ai-access|ai-approvals)|ai-approvals|oauth\/|tokens|users\/\d+\/impersonate|impersonation)/.test(req.url)) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
       if (ctx.cfg.requireStaff2fa && isStaff(req.actor) && !req.actor.mfa && !req.actor.service) throw new HttpError(403, t('Turn on two-factor authentication to continue'), { require2fa: true });
       // /api/mcp is a POST endpoint whose tools re-enter the API with the same token (read-only enforced there).
       const path = req.url.split('?')[0];
@@ -271,12 +272,33 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       throw new HttpError(status, message, { aiLevel: level, reason });
     };
     if (level === 4) await refuse('forbidden', t('Action forbidden to AI agents (level N4): do it yourself from the panel'));
-    if (level === 3) await refuse('approval', t('Sensitive action (level N3): it will soon ask for your approval in the panel; until then, do it yourself from the panel'));
     if (level > ai.maxLevel) await refuse('level', t('This AI access is limited to level N{max}; this action is level N{level}', { max: ai.maxLevel, level }));
+    // N3, or a production change (N2) after the access read third-party text: held until the owner approves this exact
+    // request in the panel (routes/ai-approvals.ts). The check needs the body, so it runs before the handler.
+    if (level === 3) (req as any).aiApproval = 'level';
+    else if (level === 2 && ai.tainted && await isProductionTarget(req)) {
+      if (ai.maxLevel < 3) await refuse('tainted', t('This AI access read text written by third parties a moment ago: production changes then need an approval, which this access (level N{max}) cannot ask for. Do it from the panel.', { max: ai.maxLevel }));
+      (req as any).aiApproval = 'tainted';
+    }
     if (level >= 1 && !ctx.tokenGuard.spend(a.token!.id, ai.dailyBudget)) {
       await refuse('budget', t('Daily budget of this AI access reached ({budget} actions a day)', { budget: ai.dailyBudget }), 429);
     }
   }
+
+  const isProductionTarget = async (req: FastifyRequest) => {
+    const params = (req.params ?? {}) as Record<string, string>;
+    if (!req.routeOptions?.url?.startsWith('/api/environments/:id')) return true; // unknown target: treated as production
+    return (await db.query(`SELECT 1 FROM environments WHERE id=$1 AND name='production'`, [Number(params.id) || 0])).rows.length > 0;
+  };
+  app.addHook('preHandler', async (req) => {
+    const reason = (req as any).aiApproval as 'level' | 'tainted' | undefined;
+    if (!reason) return;
+    if (/multipart\//.test(String(req.headers['content-type'] ?? ''))) throw new HttpError(403, t('An AI agent cannot upload files: do it from the panel'));
+    const r = await checkApproval(db, ctx.cfg.publicUrl, req, reason);
+    if (r.ok) { (req as any).aiApprovalId = r.approvalId; return; }
+    throw new HttpError(428, t('Waiting for your approval: open {url} in the panel, check the action and approve it with your passkey or two-factor code. Then repeat the same request (within 10 minutes).', { url: r.url }),
+      { approval_id: r.approvalId, approval_url: r.url, reason: 'approval_pending' });
+  });
 
   app.addHook('onResponse', async (req, reply) => {
     // Every action of an AI access is journaled with its level and outcome (reads are in the MCP server's journal).
@@ -285,7 +307,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       try {
         await audit(db, { actorId: req.actor!.id, ip: req.actor!.ip, clientId: req.actor!.clientId, action: 'ai.action',
           details: { access: ai.name, token: req.actor!.token!.id, method: req.method, route: req.routeOptions?.url ?? null,
-            id: (req.params as any)?.id ?? null, level: lvl, status: reply.statusCode } });
+            id: (req.params as any)?.id ?? null, level: lvl, status: reply.statusCode, approval: (req as any).aiApprovalId ?? null } });
       } catch (e) { req.log.error(e, 'ai audit failed'); }
     }
   });

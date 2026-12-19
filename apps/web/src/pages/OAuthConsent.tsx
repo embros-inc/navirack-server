@@ -14,6 +14,7 @@ interface Request {
 }
 
 const LEVELS = [
+  { level: 3, label: t('Everything, sensitive actions approved by me'), hint: t('Also domains, variables and DNS: each of those actions waits until you approve it here with your passkey or two-factor code.') },
   { level: 2, label: t('Deploy and manage my sites'), hint: t('Recommended to let your assistant put your projects online by itself: deploy (production included), restart, change the configuration, roll back.') },
   { level: 1, label: t('Harmless actions only'), hint: t('Back up, restart, deploy outside production. Nothing that replaces what your visitors see.') },
   { level: 0, label: t('Read only'), hint: t('See the state of your sites, their logs and deploys. No action.') },
