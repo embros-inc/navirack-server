@@ -6,6 +6,7 @@
  * server terminal or team management). Only an administrator adds, changes or removes a member, from a panel
  * session of their own (not an API token, not « signed in as »). The panel always keeps one active administrator.
  */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -105,7 +106,7 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     // A disabled member or a changed role signs in again: their open sessions and API tokens stop now.
     if (b.disabled === true || (b.role && b.role !== u.team_role)) await endTeamSessions(u);
     if (b.disabled === true) await db.query(`UPDATE api_tokens SET suspended_at=now(), suspended_reason='member disabled' WHERE user_id=$1 AND suspended_at IS NULL`, [u.id]);
-    await audit(db, { ...auditFor(a), action: 'team.member_updated', details: { email: u.email, ...b } });
+    await audit(db, { ...auditFor(a), action: 'team.member_updated', details: { email: u.email, ...b, ...auditChanges({ role: u.team_role, disabled: u.disabled, name: u.name }, { role: b.role ?? u.team_role, disabled: b.disabled ?? u.disabled, name: b.name ?? u.name }) } });
     return r;
   });
 

@@ -16,6 +16,7 @@ import { isCloudflareIp } from '../lib/dns.js';
 import { entryTargets } from './certs.js';
 import { declaredStorage } from '../lib/storage.js';
 import bcrypt from 'bcryptjs';
+import { auditChanges, auditListChanges } from '../lib/audit-diff.js';
 import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
 import { t } from '../lib/i18n.js';
@@ -122,7 +123,8 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     const before: string[] = env.domains;
     await db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [env.id, JSON.stringify(domains)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.domains',
-      details: { added: domains.filter((d) => !before.includes(d)), removed: before.filter((d) => !domains.includes(d)) } });
+      details: { added: domains.filter((d) => !before.includes(d)), removed: before.filter((d) => !domains.includes(d)),
+        ...auditListChanges(before.map((d) => ({ d })), domains.map((d) => ({ d })), (x) => x.d, { valueOf: (x) => x.d }) } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
     // Live first: adding a customer's domain or subdomain must not restart the site (SaaS).
     const live = await applyLive(env, domains, webRulesSchema.parse(env.web_rules ?? {}));
@@ -155,7 +157,9 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     if (Object.keys(next).length > 100) throw new HttpError(422, t('100 variables at most'));
     await db.query(`UPDATE environments SET env_vars=$2 WHERE id=$1`, [env.id, JSON.stringify(next)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.variables',
-      details: { set: Object.keys(b.set), removed: b.remove } }); // names only, never values
+      // Names only, never values: a changed value reads "changed" (masked on both sides).
+      details: { set: Object.keys(b.set), removed: b.remove,
+        ...auditListChanges(Object.entries(env.env_vars ?? {}).map(([k, v]) => ({ k, v })), Object.entries(next).map(([k, v]) => ({ k, v })), (x) => x.k, { valueOf: (x) => x.v, maskValues: true }) } });
     const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Variables changed')) : null;
     return { ok: true, deploymentId };
   });
@@ -199,7 +203,8 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, t('Add at least one user to protect the site with a password'));
     await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.web_rules',
-      details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled } });
+      details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled,
+        ...auditChanges(current, rules) } });
     const live = await applyLive(env, env.domains ?? [], rules);
     const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Web rules changed')) : null;
     return { rules: publicRules(rules), deploymentId, live };

@@ -3,6 +3,7 @@
  * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
  */
 import { PREVIEW_DOMAIN_RE, previewDomain, setPreviewDomain } from '../services/deploy-extras.js';
+import { auditChanges } from '../lib/audit-diff.js';
 import type { Readable } from 'node:stream';
 import { panelPublicKey, signCalls } from '../lib/agent-identity.js';
 import { installOverSsh, joinScript } from '../services/server-install.js';
@@ -229,7 +230,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     const sets = cols.map((c, i) => `${c}=$${i + 2}`).join(', ');
     try {
       const s = (await db.query(`UPDATE servers SET ${sets} WHERE id=$1 RETURNING *`, [sid, ...cols.map((c) => (c === 'labels' ? JSON.stringify(b.labels ?? {}) : b[c] ?? null))])).rows[0];
-      await audit(db, { actorId: a.id, ip: a.ip, action: 'server.updated', details: { id: sid, ...b } });
+      await audit(db, { actorId: a.id, ip: a.ip, action: 'server.updated', details: { id: sid, ...b, ...auditChanges(cur, s, cols) } });
       return publicServer(s);
     } catch (e: any) {
       if (e.code === '23505') throw new HttpError(409, t('Name or Coolify server already in use'));
