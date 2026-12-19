@@ -6,3 +6,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | # | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-environment-placements.md) | Where an environment runs is a list of placements | Accepted (schema 43) |
+| [0002](0002-stable-database-address.md) | Sites reach their database through a stable address | Accepted, step 1 |

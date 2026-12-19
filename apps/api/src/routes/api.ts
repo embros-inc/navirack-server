@@ -21,6 +21,7 @@ import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
 import { t } from '../lib/i18n.js';
+import { newDatabaseHost } from '../lib/database-address.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -900,7 +901,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     await ctx.agent.createDatabase(dbName, user, pw);
     await ctx.db.query(`INSERT INTO databases (environment_id, name, username, password_enc) VALUES ($1,$2,$3,$4)`, [env.id, dbName, user, encryptSecret(ctx.cfg.appKey, pw)]);
     await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`,
-      [env.id, JSON.stringify({ DB_HOST: 'mariadb', DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
+      [env.id, JSON.stringify({ DB_HOST: newDatabaseHost(), DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
   }
   await ensureMailAccount(ctx.db, env);
   const deployment = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id });
