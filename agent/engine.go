@@ -614,10 +614,14 @@ func buildArgs(c EngineConfig, slug, image, dir string) (string, []string) {
 
 // gitFetchArgs: shallow fetch of one reference (branch, tag or commit), without storing the address
 // (it may carry a token) in the repository configuration.
-func gitFetchArgs(dir, repo, ref string) [][]string {
+func gitFetchArgs(dir, repo, ref string, hardening []string) [][]string {
+	// hardening (http.followRedirects=false, and for https the pinned address) goes on the fetch, the
+	// only command that reaches the network, so git cannot be redirected or re-resolved to a private host.
+	fetch := append([]string{"-C", dir, "-c", "protocol.file.allow=never"}, hardening...)
+	fetch = append(fetch, "fetch", "-q", "--depth", "1", "--", repo, ref)
 	return [][]string{
 		{"-C", dir, "init", "-q"},
-		{"-C", dir, "-c", "protocol.file.allow=never", "fetch", "-q", "--depth", "1", "--", repo, ref},
+		fetch,
 		{"-C", dir, "checkout", "-q", "FETCH_HEAD"},
 	}
 }
@@ -929,7 +933,22 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 			return err
 		}
 		defer cleanup()
-		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref) {
+		// SSRF guard: a client picks the repository address; refuse private, loopback and link-local
+		// targets (unless an administrator re-permitted the range in AGENT_SSRF_ALLOW). The verified
+		// addresses are pinned on the fetch and redirect-following is disabled, so git cannot be steered
+		// to a private host by a redirect or by re-resolving the name (rebinding) — see gitHTTPSHardening.
+		host, herr := gitRepoHost(s.Git.Repo)
+		if herr != nil {
+			return herr
+		}
+		ips, herr := resolveAllowedHost(host)
+		if herr != nil {
+			return herr
+		}
+		// GIT_LFS_SKIP_SMUDGE: without it, checkout runs the git-lfs smudge filter, which fetches the
+		// URL in the client-controlled .lfsconfig with no SSRF guard. We do not need LFS blobs to build.
+		gitEnv = append(gitEnv, "GIT_LFS_SKIP_SMUDGE=1")
+		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref, gitHTTPSHardening(s.Git.Repo, ips)) {
 			lw := &lineWriter{j: j}
 			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: gitEnv,
 				Stdout: lw, Stderr: lw, Timeout: 10 * time.Minute, Background: true, Cancel: j.cancel})
@@ -938,7 +957,14 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 				return err
 			}
 			if res.ExitCode != 0 {
-				return fmt.Errorf("git %s : code %d (adresse, référence ou accès au dépôt)", args[2], res.ExitCode)
+				op := args[2] // name the git subcommand (init/fetch/checkout), skipping -c hardening flags
+				for _, t := range args {
+					if t == "init" || t == "fetch" || t == "checkout" {
+						op = t
+						break
+					}
+				}
+				return fmt.Errorf("git %s : code %d (adresse, référence ou accès au dépôt)", op, res.ExitCode)
 			}
 		}
 		if out, err := a.must(Cmd{Name: "git", Args: []string{"-C", dir, "log", "-1", "--format=%H%n%s"}, Timeout: 30 * time.Second}); err == nil {
