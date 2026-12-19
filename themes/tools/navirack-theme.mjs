@@ -2,6 +2,7 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "Invalid character in the command": "Caract\xE8re invalide dans la commande",
   "A forge repository needs Git mode, the connection and the repository": "Un d\xE9p\xF4t de forge demande le mode Git, la connexion et le d\xE9p\xF4t",
   "Bitbucket needs the account user name with the token": "Bitbucket demande le nom d'utilisateur du compte avec le jeton",
   "Forge connection not found": "Connexion \xE0 la forge introuvable",

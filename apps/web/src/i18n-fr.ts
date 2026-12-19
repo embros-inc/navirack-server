@@ -1,5 +1,16 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "Saved: applies to new environments": "Enregistré : s'applique aux nouveaux environnements",
+  "Provisional address": "Adresse provisoire",
+  "Point a wildcard DNS record (*.your-domain) to your servers and enter the domain here: each new environment answers at once on its own address, with a certificate, before its real domain is ready.": "Faites pointer un enregistrement DNS générique (*.votre-domaine) vers vos serveurs et saisissez le domaine ici : chaque nouvel environnement répond tout de suite sur sa propre adresse, avec un certificat, avant que son vrai domaine soit prêt.",
+  "Wildcard domain": "Domaine générique",
+  "Example: boutique-production.{domain}": "Exemple : boutique-production.{domain}",
+  "Empty: new environments get a local address until you add their domain.": "Vide : les nouveaux environnements reçoivent une adresse locale jusqu'à l'ajout de leur domaine.",
+  "Deploy commands": "Commandes de déploiement",
+  "Optional. They run with the site's variables and storage.": "Facultatif. Elles tournent avec les variables et le stockage du site.",
+  "Before traffic moves": "Avant la bascule du trafic",
+  "If it fails, the deployment stops and the current version stays online.": "Si elle échoue, le déploiement s'arrête et la version actuelle reste en ligne.",
+  "After the new version is online": "Une fois la nouvelle version en ligne",
   "Connect an account to pick your repositories when you create a site: Navirack adds the read-only deploy key and the push webhook itself.": "Connectez un compte pour choisir vos dépôts en créant un site : Navirack pose lui-même la clé de déploiement en lecture seule et le webhook de push.",
   "Forges": "Forges",
   "Forge": "Forge",

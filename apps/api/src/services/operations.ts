@@ -13,6 +13,7 @@ import { volumePathOf } from '../lib/storage.js';
 import { gitSpecFor } from './git-credentials.js';
 import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
+import { magicVariables, withMagic } from './deploy-extras.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
 
@@ -271,9 +272,10 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       ? await ctx.orch.rollback(env.orchestrator_ref, imageTag)
       : await ctx.orch.deploy({
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, projectDockerfile: ownDockerfile, imageTag,
-          env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
+          env: withMagic(art.env, magicVariables(env, dep.commit_sha ?? null)), files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
           git: env.build_mode === 'image' ? null : await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
           registries: await registriesFor(ctx, env),
+          releaseCommand: env.release_command ?? null, postDeployCommand: env.post_deploy_command ?? null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,

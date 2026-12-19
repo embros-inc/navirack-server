@@ -180,6 +180,9 @@ type fakeDocker struct {
 	containers map[string]map[string]string // name -> fields (managed, env, status)
 	images     []string
 	healthy    bool
+	// releaseExit: exit code of `docker start -a` (the release command); execs: commands run with `docker exec`.
+	releaseExit int
+	execs       []string
 }
 
 func (d *fakeDocker) handle(c Cmd) (Result, bool) {
@@ -227,8 +230,17 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["navirack.managed"], "env": labels["navirack.env"], "status": "created",
 			"httprule": labels["traefik.http.routers.navirack-"+labels["navirack.env"]+"-http.rule"]}
 		return ok, true
+	case a[0] == "start" && a[1] == "-a":
+		if c.Stdout != nil {
+			c.Stdout.Write([]byte("Migrating: 2026_12_19_create_orders\n"))
+		}
+		d.containers[a[2]]["status"] = "exited"
+		return Result{ExitCode: d.releaseExit}, true
 	case a[0] == "start":
 		d.containers[a[1]]["status"] = "running"
+		return ok, true
+	case a[0] == "exec" && contains(a, "sh"):
+		d.execs = append(d.execs, a[1]+": "+a[len(a)-1])
 		return ok, true
 	case a[0] == "stop":
 		d.containers[a[len(a)-1]]["status"] = "exited"
@@ -550,5 +562,71 @@ func TestGitSSHEnvWritesPrivateFilesAndCleansUp(t *testing.T) {
 	}
 	if env, _, _ := gitSSHEnv(&gitSource{Repo: "https://x/y", Ref: "main"}); len(env) != 2 {
 		t.Fatalf("https env: %v", env)
+	}
+}
+
+func TestReleaseCommandRunsBeforeTrafficMovesAndStopsAFailedDeploy(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"},
+	}}
+	fr.docker = d.handle
+	a.engine().probe = func(url, host string) (int, error) { return 200, nil }
+	a.engine().sleep = func(time.Duration) {}
+	spec := validSpec()
+	spec.ReleaseCommand = "php artisan migrate --force"
+	spec.PostDeployCommand = "php artisan cache:clear"
+	res, err := a.engineDeploy("boutique", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t, a, "boutique", res.JobID)
+	logs := strings.Join(v.Logs, "\n")
+	if v.Status != "succeeded" || !strings.Contains(logs, "Migrating: 2026_12_19_create_orders") {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	var release []string
+	for _, c := range fr.calls {
+		if c.Name == "docker" && c.Args[0] == "create" && contains(c.Args, "navirack-boutique-release") {
+			release = c.Args
+		}
+	}
+	if release == nil || contains(release, "--label-file") || contains(release, "--network-alias") || !contains(release, "no-new-privileges") || release[len(release)-1] != "php artisan migrate --force" {
+		t.Fatalf("release container: %v", release)
+	}
+	if d.containers["navirack-boutique-release"] != nil {
+		t.Fatal("release container left behind")
+	}
+	if len(d.execs) != 1 || d.execs[0] != "navirack-boutique: php artisan cache:clear" {
+		t.Fatalf("post-deploy: %v", d.execs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "engine", "boutique", "spec.json")); strings.Contains(string(b), "migrate") {
+		t.Fatalf("deploy commands kept in spec.json: %s", b)
+	}
+
+	// A failing release command: the deployment fails, the running version is untouched.
+	d.releaseExit = 1
+	d.execs = nil
+	res, err = a.engineDeploy("boutique", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := waitJob(t, a, "boutique", res.JobID); v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "la version en ligne reste en place") {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	if ct := d.containers["navirack-boutique"]; ct == nil || ct["status"] != "running" || d.containers["navirack-boutique-next"] != nil || len(d.execs) != 0 {
+		t.Fatalf("after failed release: %v %v", d.containers, d.execs)
+	}
+}
+
+func TestDeployCommandsAreChecked(t *testing.T) {
+	s := validSpec()
+	s.ReleaseCommand = "echo a\r\nrm -rf /"
+	if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+		t.Fatal("carriage return accepted")
+	}
+	s.ReleaseCommand = strings.Repeat("x", maxDeployCommand+1)
+	if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+		t.Fatal("too long accepted")
 	}
 }

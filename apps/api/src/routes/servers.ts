@@ -2,6 +2,7 @@
  * Servers: the panel's own host ("local") and secondary servers. A secondary server runs the agent (navirack-agent) in
  * join mode with a token shown once here (stored hashed); its sites are placed on it by lib/placement.ts.
  */
+import { PREVIEW_DOMAIN_RE, previewDomain, setPreviewDomain } from '../services/deploy-extras.js';
 import type { Readable } from 'node:stream';
 import { panelPublicKey, signCalls } from '../lib/agent-identity.js';
 import { installOverSsh, joinScript } from '../services/server-install.js';
@@ -117,6 +118,19 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     await setHaEnabled(ctx.db, b.enabled);
     await audit(ctx.db, { actorId: a.id, ip: a.ip, action: b.enabled ? 'ha.enabled' : 'ha.disabled' });
     return { enabled: b.enabled };
+  });
+  /** Provisional address of new environments: <slug>.<domain>, the domain being a wildcard pointing to the servers. */
+  app.get('/api/settings/preview-domain', async (req) => {
+    requireStaff(me(req));
+    return { domain: await previewDomain(ctx.db) };
+  });
+  app.put('/api/settings/preview-domain', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const b = z.object({ domain: z.string().trim().toLowerCase().refine((v) => v === '' || PREVIEW_DOMAIN_RE.test(v), t('Invalid domain name')).nullable() }).parse(req.body);
+    const domain = b.domain || null;
+    await setPreviewDomain(ctx.db, domain);
+    await audit(ctx.db, { actorId: a.id, ip: a.ip, action: 'settings.preview_domain', details: { domain } });
+    return { domain };
   });
   /** Where an environment runs: its placements, primary first. Read-only until the module ships. */
   app.get('/api/environments/:id/placements', async (req) => {

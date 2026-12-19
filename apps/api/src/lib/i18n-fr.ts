@@ -1,5 +1,6 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "Invalid character in the command": "Caractère invalide dans la commande",
   "A forge repository needs Git mode, the connection and the repository": "Un dépôt de forge demande le mode Git, la connexion et le dépôt",
   "Bitbucket needs the account user name with the token": "Bitbucket demande le nom d'utilisateur du compte avec le jeton",
   "Forge connection not found": "Connexion à la forge introuvable",

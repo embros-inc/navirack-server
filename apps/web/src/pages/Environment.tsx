@@ -191,6 +191,33 @@ function OwnContainerCard({ env }: { env: any }) {
   );
 }
 
+/** Commands around a deployment: one before traffic moves (migrations; a failure keeps the live version), one after. */
+function DeployCommandsCard({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const [f, setF] = useState({ release_command: env.release_command ?? '', post_deploy_command: env.post_deploy_command ?? '' });
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${env.id}`, { release_command: f.release_command, post_deploy_command: f.post_deploy_command }),
+    onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const editable = can('settings');
+  return (
+    <div className="card p-4">
+      <h3 className="mb-1 text-sm font-semibold">{t('Deploy commands')}</h3>
+      <p className="mb-3 text-xs text-stone-500">{t('Optional. They run with the site\'s variables and storage.')}</p>
+      <div className="grid gap-3 text-sm">
+        <div><label className="label" htmlFor="release-cmd">{t('Before traffic moves')}</label>
+          <input id="release-cmd" className="input font-mono text-xs" spellCheck={false} disabled={!editable} placeholder="php artisan migrate --force" value={f.release_command} onChange={(e) => setF({ ...f, release_command: e.target.value })} />
+          <p className="mt-1 text-xs text-stone-500">{t('If it fails, the deployment stops and the current version stays online.')}</p></div>
+        <div><label className="label" htmlFor="post-cmd">{t('After the new version is online')}</label>
+          <input id="post-cmd" className="input font-mono text-xs" spellCheck={false} disabled={!editable} placeholder="php artisan cache:clear" value={f.post_deploy_command} onChange={(e) => setF({ ...f, post_deploy_command: e.target.value })} /></div>
+        {editable && <div><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button></div>}
+      </div>
+    </div>
+  );
+}
+
 function Overview({ env }: { env: any }) {
   const can = useCan();
   const toast = useToast();
@@ -259,6 +286,7 @@ function Overview({ env }: { env: any }) {
         </div>
       )}
       {env.mode === 'git' && <WebhookCard envId={env.id} />}
+      {env.runtime_pack !== 'wordpress' && <DeployCommandsCard env={env} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">{t('Connection')}</h3>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 [&_dd]:break-words [&_dd]:min-w-0 gap-y-2 text-sm">
