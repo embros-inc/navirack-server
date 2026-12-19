@@ -1245,7 +1245,8 @@ var fr = {
   "Ready-made image, e.g. ghcr.io/owner/app:1.2 (give overrides.app_port)": "Image pr\xEAte \xE0 l'emploi, par ex. ghcr.io/proprietaire/app:1.2 (donnez overrides.app_port)",
   "A Dockerfile starting with FROM": "Un Dockerfile qui commence par FROM",
   "Registry access from list_sources, for private images": "Acc\xE8s au registre de list_sources, pour les images priv\xE9es",
-  "For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.": "Pour un d\xE9p\xF4t priv\xE9, un compte de forge ou une image priv\xE9e, appelez d'abord list_sources ; si l'acc\xE8s manque, demandez \xE0 l'utilisateur de l'ajouter dans le panneau."
+  "For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.": "Pour un d\xE9p\xF4t priv\xE9, un compte de forge ou une image priv\xE9e, appelez d'abord list_sources ; si l'acc\xE8s manque, demandez \xE0 l'utilisateur de l'ajouter dans le panneau.",
+  "Only the account holder can stop their AI agents": "Seul le titulaire du compte peut arr\xEAter ses agents IA"
 };
 
 // apps/api/src/lib/i18n.ts
