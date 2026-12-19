@@ -41,6 +41,7 @@ var fr = {
   "Git access not found": "Acc\xE8s Git introuvable",
   "A Git access needs a repository address": "Un acc\xE8s Git demande l'adresse d'un d\xE9p\xF4t",
   "Invalid Git repository address": "Adresse de d\xE9p\xF4t Git invalide",
+  "Local or private Git server address refused": "Adresse de serveur Git locale ou priv\xE9e refus\xE9e",
   "This access is for {host}, the repository is on {other}": "Cet acc\xE8s est pour {host}, le d\xE9p\xF4t est sur {other}",
   "A deploy key needs an SSH address (git@{host}:owner/repo.git)": "Une cl\xE9 de d\xE9ploiement demande une adresse SSH (git@{host}:proprietaire/depot.git)",
   "An access token needs an HTTPS address": "Un jeton d'acc\xE8s demande une adresse HTTPS",
