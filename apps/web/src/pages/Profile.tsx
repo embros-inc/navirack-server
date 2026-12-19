@@ -256,6 +256,7 @@ const AI_LEVELS = [
   { level: 0, label: t('N0 · Read only'), hint: t('Read the state, logs and activity. No action.') },
   { level: 1, label: t('N1 · Harmless actions'), hint: t('Back up, restart, run a cron job or a scan, deploy outside production.') },
   { level: 2, label: t('N2 · Reversible actions'), hint: t('Deploy to production, roll back, change the configuration, stop.') },
+  { level: 3, label: t('N3 · Sensitive actions, each approved by you'), hint: t('Domains, variables, cron jobs, DNS… Each action waits until you approve it in the panel with your passkey or two-factor code.') },
 ];
 
 /** AI accesses: tokens for an AI agent, narrowed to a level, sites, permissions, IPs and a daily budget. */

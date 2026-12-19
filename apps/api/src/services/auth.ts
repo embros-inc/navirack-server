@@ -213,7 +213,7 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
   if (!ai && !token.startsWith(API_TOKEN_PREFIX) && !token.startsWith(LEGACY_API_TOKEN_PREFIX)) return null;
   const { rows } = await q.query(
     `SELECT u.*, t.id AS token_id, t.name AS token_name, t.kind, t.read_only, t.last_used_at, t.suspended_at, t.max_level, t.permissions, t.client_ids, t.site_ids,
-            t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips, t.oauth_client_id,
+            t.non_production, t.allowed_ips, t.daily_budget, t.seen_ips, t.oauth_client_id, (t.tainted_until > now()) AS tainted,
             EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) AS has_passkey FROM api_tokens t JOIN users u ON u.id=t.user_id
       WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND (t.access_expires_at IS NULL OR t.access_expires_at > now()) AND NOT u.disabled`, [sha256(token)]);
   const u = rows[0];
@@ -239,5 +239,5 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
   return { id: u.id, email: u.email, name: u.name, role: u.role, clientId: u.client_id, clientRole: u.client_role, impersonatorId: null, ip,
     totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey, service: !!u.is_service,
     token: { id: u.token_id, readOnly: u.read_only, ...(ai ? { ai: { maxLevel: u.max_level ?? 0, permissions: u.permissions ?? [], clientIds: u.client_ids ?? [],
-      siteIds: u.site_ids ?? [], nonProduction: !!u.non_production, dailyBudget: u.daily_budget ?? 20, name: u.token_name } } : {}) } };
+      siteIds: u.site_ids ?? [], nonProduction: !!u.non_production, dailyBudget: u.daily_budget ?? 20, name: u.token_name, tainted: !!u.tainted } } : {}) } };
 }

@@ -1365,3 +1365,36 @@ ALTER TABLE restores ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
 ALTER TABLE restores ADD COLUMN IF NOT EXISTS tables JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE restores DROP CONSTRAINT IF EXISTS restores_scope;
 ALTER TABLE restores ADD CONSTRAINT restores_scope CHECK (scope IN ('all','files','database'));
+-- v52: human approval of sensitive (N3) actions of AI agents, given in the panel with a passkey or a TOTP code and bound
+-- to the exact request (fingerprint of method, path and body); secret values asked by an agent, typed by the owner.
+CREATE TABLE IF NOT EXISTS ai_approvals (
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_id       INTEGER NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+  fingerprint    TEXT NOT NULL,
+  method         TEXT NOT NULL,
+  path           TEXT NOT NULL,
+  route          TEXT,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  summary        JSONB NOT NULL DEFAULT '{}',
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','denied','used')),
+  factor         TEXT,
+  decided_at     TIMESTAMPTZ,
+  used_at        TIMESTAMPTZ,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_approvals_lookup ON ai_approvals (token_id, fingerprint, status);
+CREATE INDEX IF NOT EXISTS ai_approvals_user ON ai_approvals (user_id, created_at DESC);
+-- Until then, the access has read text written by third parties: its production changes need an approval (N2 → N3).
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS tainted_until TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS ai_secret_requests (
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_id       INTEGER REFERENCES api_tokens(id) ON DELETE SET NULL,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  names          TEXT[] NOT NULL,
+  note           TEXT,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
