@@ -216,3 +216,18 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
     req.end();
   });
 }
+
+/**
+ * Whether a customer may have a server reach this host by other means than the panel's own requests (git clone,
+ * ssh-keyscan, archive download, all run by the agent): every address the name resolves to must be allowed. A name
+ * that does not resolve now passes (the agent refuses private addresses itself when it connects).
+ */
+export async function customerHostAllowed(host: string, resolver: Resolver = hostResolver): Promise<boolean> {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (isIP(h)) return addressAllowed(h, 'customer');
+  const addrs = await resolver(h).catch(() => []);
+  return addrs.every((a) => addressAllowed(a.address, 'customer'));
+}
+let hostResolver: Resolver = systemResolver;
+/** Tests replace the resolver used by customerHostAllowed. */
+export function setHostResolver(r: Resolver | null) { hostResolver = r ?? systemResolver; }

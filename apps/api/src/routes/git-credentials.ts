@@ -10,6 +10,7 @@ import { hiddenFromStaff, isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError } from '../lib/core.js';
 import { checkHostKeys, parseGitAddress } from '../lib/git-source.js';
 import { isLocalHost } from '../lib/local-host.js';
+import { customerHostAllowed } from '../lib/egress.js';
 import { generateSshKeyPair } from '../lib/sshkeys.js';
 import { t } from '../lib/i18n.js';
 import { publicCredential, type GitCredentialRow } from '../services/git-credentials.js';
@@ -56,7 +57,7 @@ export function registerGitCredentials(app: FastifyInstance, ctx: Ctx) {
     const owner = await ownerOf(a, b.client_id, true);
     const addr = parseGitAddress(b.repo);
     if (!addr) throw new HttpError(422, t('Invalid Git repository address'));
-    if (!isStaff(a) && isLocalHost(addr.host)) throw new HttpError(422, t('Local or private Git server address refused'));
+    if (!isStaff(a) && (isLocalHost(addr.host) || !(await customerHostAllowed(addr.host)))) throw new HttpError(422, t('Local or private Git server address refused'));
     let row: GitCredentialRow;
     if (b.kind === 'https_token') {
       if (addr.protocol !== 'https') throw new HttpError(422, t('An access token needs an HTTPS address'));

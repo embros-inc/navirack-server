@@ -6,7 +6,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertSitePermission, envFor } from '../app-context.js';
+import { assertSitePermission, envFor, isStaff } from '../app-context.js';
+import { customerHostAllowed } from '../lib/egress.js';
+import { isLocalHost } from '../lib/local-host.js';
 import { audit, encryptSecret, HttpError } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
@@ -48,6 +50,8 @@ export function registerImports(app: FastifyInstance, ctx: Ctx) {
       let u: URL;
       try { u = new URL(b.source); } catch { throw new HttpError(422, 'Lien invalide'); }
       if (u.username || u.password) throw new HttpError(422, t('No credentials in the link: use a temporary download link'));
+      // The server downloads the archive itself: a customer's link cannot point at its machine or private network.
+      if (!isStaff(a) && (isLocalHost(u.hostname) || !(await customerHostAllowed(u.hostname)))) throw new HttpError(422, t('private or local address refused'));
       pathPart = u.pathname;
     } else if (/(^|\/)\.\.(\/|$)/.test(b.source)) throw new HttpError(422, 'Chemin invalide');
     if (!ARCHIVE.test(pathPart)) throw new HttpError(422, t('Archive expected: .tar, .tar.gz, .tgz or .zip (full cPanel backup accepted)'));
