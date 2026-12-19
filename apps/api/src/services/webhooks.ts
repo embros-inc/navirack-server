@@ -4,32 +4,14 @@
  * Retries: 1 min, 5 min, 30 min, 2 h, 6 h, then failed. Client webhooks may not target private addresses (SSRF).
  */
 import { createHmac } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
 import type { Ctx } from '../app-context.js';
 import { decryptSecret } from '../lib/core.js';
-import { t } from '../lib/i18n.js';
+// The SSRF guard (private-address detection and the HTTPS check) lives in lib/ssrf.ts, shared with
+// the Git-deployment and archive-import guards; re-exported here for the existing callers.
+import { assertPublicHttps, isPrivateAddress } from '../lib/ssrf.js';
+export { assertPublicHttps, isPrivateAddress };
 
 const BACKOFF_S = [60, 300, 1800, 7200, 21600];
-
-export function isPrivateAddress(ip: string): boolean {
-  if (ip.includes(':')) {
-    const v = ip.toLowerCase();
-    if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-    // loopback, unspecified, unique local, link-local (fe80::/10), multicast, NAT64 (may reach IPv4 internals)
-    return v === '::1' || v === '::' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff') || v.startsWith('64:ff9b:');
-  }
-  const [a, b] = ip.split('.').map(Number);
-  return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-    || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0 && ip.split('.')[2] === '0') || a >= 224;
-}
-
-/** Refuses non-HTTPS URLs and hosts resolving to private, loopback or link-local addresses. */
-export async function assertPublicHttps(url: string) {
-  const u = new URL(url);
-  if (u.protocol !== 'https:') throw new Error(t('only https:// addresses are accepted'));
-  const addrs = await lookup(u.hostname, { all: true });
-  if (!addrs.length || addrs.some((x) => isPrivateAddress(x.address))) throw new Error(t('private or local address refused'));
-}
 
 export const sign = (secret: string, body: string) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 

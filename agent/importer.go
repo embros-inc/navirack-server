@@ -334,8 +334,10 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		if strings.ContainsAny(s.Source, " \n\x00") {
 			return rep, errors.New("invalid URL")
 		}
-		if _, err := a.must(Cmd{Name: "curl", Args: []string{"-fsSL", "--proto", "=https", "--max-filesize", fmt.Sprint(int64(importMaxBytes)), "-o", archive, "--", s.Source}, Timeout: 2 * time.Hour}); err != nil {
-			return rep, fmt.Errorf("download failed: %w", err)
+		// SSRF guard: the download target is client-chosen; downloadHTTPS refuses private addresses
+		// at every connection (redirects and DNS rebinding included) unless AGENT_SSRF_ALLOW permits.
+		if err := a.downloadHTTPS(s.Source, archive, importMaxBytes); err != nil {
+			return rep, err
 		}
 	} else {
 		p, err := resolve(vol, s.Source)
