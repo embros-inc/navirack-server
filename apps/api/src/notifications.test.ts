@@ -180,6 +180,24 @@ describe('SFTP connection details', () => {
     const r = await app.inject({ method: 'POST', url: '/hooks/sftpgo/auth', headers: { 'x-navirack-hook-secret': ctx.cfg.hookSecret },
       payload: { username: c.account.username, password: c.password, ip: '198.51.100.7', protocol: 'SSH', public_key: '', keyboard_interactive: '', tls_cert: '' } });
     expect(r.statusCode).toBe(200);
-    expect(JSON.parse(r.body)).toMatchObject({ username: c.account.username, home_dir: `/srv/volumes/navirack_vol_${env.slug}/_data/wp-content`, uid: 33, gid: 33 });
+    const user = JSON.parse(r.body);
+    expect(user).toMatchObject({ username: c.account.username, home_dir: `/srv/volumes/navirack_vol_${env.slug}/_data/wp-content`, uid: 33, gid: 33 });
+    // Never symlinks: a link planted in one volume must not lead into another one.
+    expect(user.permissions['/']).not.toContain('create_symlinks');
+    expect(user.permissions['/']).not.toContain('*');
+  });
+
+  it('the SFTP gateway refuses a site that runs on another server (its files are not on this host)', async () => {
+    const c = (await owner.call('POST', `/api/environments/${env.id}/access`, { kind: 'sftp', auth: 'password' })).body;
+    const before = (await ctx.db.query(`SELECT server_id FROM environments WHERE id=$1`, [env.id])).rows[0].server_id;
+    const srv = (await ctx.db.query(`INSERT INTO servers (name) VALUES ('sftp-remote') RETURNING id`)).rows[0];
+    await ctx.db.query(`UPDATE environments SET server_id=$2 WHERE id=$1`, [env.id, srv.id]);
+    try {
+      const r = await app.inject({ method: 'POST', url: '/hooks/sftpgo/auth', headers: { 'x-navirack-hook-secret': ctx.cfg.hookSecret },
+        payload: { username: c.account.username, password: c.password, ip: '198.51.100.7', protocol: 'SSH' } });
+      expect(r.statusCode).toBe(401);
+    } finally {
+      await ctx.db.query(`UPDATE environments SET server_id=$2 WHERE id=$1`, [env.id, before]);
+    }
   });
 });

@@ -71,6 +71,10 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
         const recipients = session.envelope.rcptTo.map((r) => r.address);
         try {
           if ((stream as any).sizeExceeded || size > maxBytes) throw new SmtpError('Message too large', 552);
+          // The policy checks the envelope sender; recipients read the From: header. Both must name the same domain,
+          // otherwise a site allowed to send as its own domain could still show anyone's address.
+          const bad = headerSenderMismatch(Buffer.concat(chunks), sender);
+          if (bad) throw new SmtpError(`Sender header does not match the envelope sender (${bad})`, 550);
           const p = await hook('/mail/policy', { username: user, sender, recipients, size });
           if (p.action === 'reject') throw new SmtpError(p.message || 'Rejected', 550);
           if (p.action === 'defer') throw new SmtpError(p.message || 'Try again later', 451);
@@ -97,6 +101,30 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.port ?? 587, o.host ?? '0.0.0.0', () => resolve()); });
   const addr = (server as any).server.address();
   return { port: typeof addr === 'object' && addr ? addr.port : (o.port ?? 587), close: () => new Promise((r) => server.close(() => r())) };
+}
+
+/** Domain part of an address, lower-cased ('' when there is none). */
+const domainOf = (addr: string) => (addr.split('@').pop() ?? '').trim().toLowerCase().replace(/[>\s]+$/, '');
+
+/**
+ * Returns the offending header (From or Sender) when one of its addresses is not in the envelope sender's domain,
+ * or null when they agree. A message without a From: header is left to the relay.
+ */
+export function headerSenderMismatch(raw: Buffer, envelopeSender: string): string | null {
+  const text = raw.subarray(0, Math.min(raw.length, 256 * 1024)).toString('latin1');
+  const end = text.search(/\r?\n\r?\n/);
+  const head = (end < 0 ? text : text.slice(0, end)).replace(/\r?\n[ \t]+/g, ' '); // unfold continuation lines
+  const want = domainOf(envelopeSender);
+  for (const line of head.split(/\r?\n/)) {
+    const m = /^(from|sender)\s*:(.*)$/i.exec(line);
+    if (!m) continue;
+    // Quoted display names may contain "@": drop them, then take every address token.
+    const value = m[2].replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\([^)]*\)/g, '');
+    const addrs = value.match(/[^\s<>,;:]+@[^\s<>,;]+/g) ?? [];
+    if (!addrs.length || !want) return m[1];
+    if (addrs.some((a) => domainOf(a) !== want)) return m[1];
+  }
+  return null;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

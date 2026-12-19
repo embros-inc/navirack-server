@@ -961,4 +961,6 @@ export const fr: Record<string, string> = {
   "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement écrits au journal (Paramètres > E-mail)",
   "Server not found": "Serveur introuvable",
   "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configuré pour l'instant : demandez à l'administrateur (Paramètres > E-mail)",
+  "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore vérifié pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
+  "Sender header does not match the envelope sender": "L'en-tête d'expéditeur ne correspond pas à l'expéditeur de l'enveloppe",
 };
