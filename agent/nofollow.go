@@ -11,19 +11,31 @@ import (
 // overwrite a host file. These helpers refuse a final path component that is a symbolic link,
 // and anything that is not a regular file (O_NONBLOCK keeps a named pipe from blocking the agent).
 
-func readFileNoFollow(path string) ([]byte, error) {
+// openRegularNoFollow opens a regular file for reading, never through a symbolic link. The checks are
+// made on the open descriptor, so the file cannot be swapped between the check and the read.
+func openRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, &os.PathError{Op: "open", Path: path, Err: syscall.EINVAL}
+	}
+	return f, st, nil
+}
+
+func readFileNoFollow(path string) ([]byte, error) {
+	f, _, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
-		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EINVAL}
-	}
 	return io.ReadAll(f)
 }
 
