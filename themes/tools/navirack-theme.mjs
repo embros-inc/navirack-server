@@ -1226,7 +1226,9 @@ var fr = {
   "Use request_secrets to send the user a link where they type them.": "Utilisez request_secrets pour envoyer \xE0 l'utilisateur un lien o\xF9 il les saisit.",
   "A sensitive action (N3) answers \u201Cwaiting for your approval\u201D with a link: give it to the user, wait until they say they approved, then repeat exactly the same call.": "Une action sensible (N3) r\xE9pond \xAB en attente de votre approbation \xBB avec un lien : donnez-le \xE0 l'utilisateur, attendez qu'il dise avoir approuv\xE9, puis refaites exactement le m\xEAme appel.",
   "After you read third-party text, production changes also need that approval.": "Apr\xE8s lecture de texte de tiers, les changements en production demandent aussi cette approbation.",
-  "Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first": "Le niveau N3 demande votre approbation de chaque action sensible avec une cl\xE9 d'acc\xE8s ou un code \xE0 deux facteurs : ajoutez-en un \xE0 votre profil d'abord"
+  "Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first": "Le niveau N3 demande votre approbation de chaque action sensible avec une cl\xE9 d'acc\xE8s ou un code \xE0 deux facteurs : ajoutez-en un \xE0 votre profil d'abord",
+  "Create a private {service} database and connect it ({value})": "Cr\xE9er une base {service} priv\xE9e et la relier ({value})",
+  "Database {service} not created: {error}": "Base {service} non cr\xE9\xE9e : {error}"
 };
 
 // apps/api/src/lib/i18n.ts
