@@ -1,5 +1,6 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "The branch was rewritten on the repository: the update realigns the sources on it and keeps their former position.": "La branche a été réécrite sur le dépôt : la mise à jour réaligne les sources sur elle et garde leur position précédente.",
   " (hourly averages appear after the first hour)": " (les moyennes horaires apparaissent après la première heure)",
   " · fixed in {value}": " · corrigé en {value}",
   " · no fix yet": " · pas encore de correctif",
