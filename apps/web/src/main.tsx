@@ -37,6 +37,7 @@ const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
 const SetPasswordPage = page(() => import('./pages/SetPassword'), 'SetPasswordPage');
 const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsentPage');
+const AiApprovalPage = page(() => import('./pages/AiApproval'), 'AiApprovalPage');
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const TeamPage = page(() => import('./pages/Team'), 'TeamPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
@@ -215,6 +216,7 @@ function App() {
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/ai-approvals/:id" element={<Suspense fallback={<Loading />}><AiApprovalPage /></Suspense>} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
               <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />

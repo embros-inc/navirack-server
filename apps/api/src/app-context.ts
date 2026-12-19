@@ -66,6 +66,8 @@ export interface Actor {
 /** What an AI access (api_tokens.kind='ai') narrows its owner's rights to. Empty lists mean « no limit » only for clientIds of a client user. */
 export interface AiScope {
   maxLevel: number; permissions: string[]; clientIds: number[]; siteIds: number[]; nonProduction: boolean; dailyBudget: number; name: string;
+  /** Has read third-party text recently (MCP untrusted content): production changes then need a human approval. */
+  tainted?: boolean;
 }
 
 export const PERMISSIONS = [

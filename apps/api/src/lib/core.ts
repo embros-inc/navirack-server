@@ -130,7 +130,7 @@ export function maskSecrets(line: string, secrets: string[] = []): string {
   let out = line;
   for (const s of secrets) if (s && s.length >= 4) out = out.split(s).join('••••');
   return out
-    .replace(/(password|passwd|secret|token|api[_-]?key)(["'\s:=]+)([^\s"',]+)/gi, '$1$2••••')
+    .replace(/(password|passwd|secret|token|api[_-]?key)(["'\s:=]+)([^\s"',\]}]+)/gi, '$1$2••••')
     .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/g, '$1$2:••••@');
 }
 
