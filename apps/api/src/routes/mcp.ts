@@ -71,13 +71,30 @@ export const TOOLS: Record<string, Tool> = {
     untrusted: t('arguments passed by agents'), call: (a) => ({ method: 'GET', url: `/api/me/ai-activity?limit=${Number(a.limit ?? 50)}` }) },
   analyze_project: { description: t('Analyses a project from the user\'s folder: technology, Dockerfile or not, port, variables, databases. Send the list of file paths and the content of manifest files only (package.json, Dockerfile, .env.example…), never .env or secrets.'),
     input: obj(manifest, ['files']), call: (a) => ({ method: 'POST', url: '/api/ai/analyze', body: { files: a.files, contents: a.contents } }) },
-  plan_deployment: { description: t('Computes a deployment plan, without any effect: a new site on a domain the user owns (new_site), or a redeploy of an environment. The code comes from a public HTTPS Git repository. Show the plan to the user, then call apply_plan with its plan_id and fingerprint.'),
-    input: obj({ ...manifest, git_repo: { type: 'string', description: t('Public HTTPS Git address') }, git_branch: { type: 'string' }, environment_id: envId.environment_id,
+  list_sources: { description: t('Git accesses (private repositories), registry accesses (private images) and forge accounts (GitHub, GitLab, Gitea, Bitbucket) the user set up in the panel: their ids go in plan_deployment. Never a secret.'),
+    input: obj({ client_id: { type: 'integer' } }),
+    untrusted: t('names chosen by users'),
+    call: (a) => ({ method: 'GET', url: `/api/ai/sources${a.client_id ? `?client_id=${Number(a.client_id)}` : ''}` }) },
+  list_forge_repos: { description: t('Repositories of a forge account from list_sources (search by name), to deploy one with plan_deployment (forge).'),
+    input: obj({ connection_id: { type: 'integer' }, q: { type: 'string', maxLength: 100 }, page: { type: 'integer' } }, ['connection_id']),
+    untrusted: t('repository names'),
+    call: (a) => ({ method: 'GET', url: `/api/forge-connections/${Number(a.connection_id)}/repos?${new URLSearchParams({ q: String(a.q ?? ''), page: String(a.page ?? 1) })}` }) },
+  plan_deployment: { description: t('Computes a deployment plan, without any effect: a new site on a domain the user owns (new_site), or a redeploy of an environment. Give one source: git_repo (public, or private with git_credential_id), forge (a repository of a connected account), image (ready-made) or inline_dockerfile (a Dockerfile you write, git_repo as context if needed). Show the plan to the user, then call apply_plan with its plan_id and fingerprint.'),
+    input: obj({ ...manifest, git_repo: { type: 'string', description: t('Git address: https://host/owner/repo, or git@host:owner/repo.git with a Git access') }, git_branch: { type: 'string' },
+      git_credential_id: { type: 'integer', description: t('Git access from list_sources, for a private repository') },
+      forge: { type: 'object', properties: { connection_id: { type: 'integer' }, repo: { type: 'string', description: 'owner/name' } }, required: ['connection_id', 'repo'] },
+      image: { type: 'string', description: t('Ready-made image, e.g. ghcr.io/owner/app:1.2 (give overrides.app_port)') },
+      inline_dockerfile: { type: 'string', maxLength: 65536, description: t('A Dockerfile starting with FROM') },
+      registry_credential_id: { type: 'integer', description: t('Registry access from list_sources, for private images') },
+      environment_id: envId.environment_id,
       new_site: { type: 'object', properties: { name: { type: 'string' }, domain: { type: 'string' }, client_id: { type: 'integer' } }, required: ['name', 'domain'] },
       overrides: { type: 'object', properties: { build_mode: { type: 'string', enum: ['pack', 'dockerfile'] }, pack: { type: 'string' }, dockerfile_path: { type: 'string' }, app_port: { type: 'integer' }, runtime_branch: { type: 'string' } } } },
-    ['files', 'git_repo']),
+    []),
     untrusted: t('names and paths taken from the project'),
-    call: (a) => ({ method: 'POST', url: '/api/ai/plans', body: { manifest: { files: a.files, contents: a.contents }, git_repo: a.git_repo, git_branch: a.git_branch, environment_id: a.environment_id, new_site: a.new_site, overrides: a.overrides } }) },
+    call: (a) => ({ method: 'POST', url: '/api/ai/plans', body: {
+      manifest: a.files ? { files: a.files, contents: a.contents } : undefined, git_repo: a.git_repo, git_branch: a.git_branch, git_credential_id: a.git_credential_id,
+      forge: a.forge, image: a.image, inline_dockerfile: a.inline_dockerfile, registry_credential_id: a.registry_credential_id,
+      environment_id: a.environment_id, new_site: a.new_site, overrides: a.overrides } }) },
   apply_plan: { description: t('Applies a plan from plan_deployment, once: creates the site or redeploys. Ask the user\'s consent first, above all for production.'), write: true, destructive: true,
     input: obj({ plan_id: { type: 'integer' }, fingerprint: { type: 'string' } }, ['plan_id', 'fingerprint']),
     call: (a) => ({ method: 'POST', url: `/api/ai/plans/${a.plan_id}/apply`, body: { fingerprint: a.fingerprint } }) },
@@ -112,6 +129,7 @@ export const TOOLS: Record<string, Tool> = {
 
 export const INSTRUCTIONS = t('Navirack hosting platform. Start with whoami, then list_sites.')
   + t('To put a project online: analyze_project, then plan_deployment (no effect), show the plan to the user, apply_plan, follow deployment_status, then verify_site; on failure, diagnose.')
+  + t('For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.')
   + t('Never ask for, read or send secret values: the user fills in missing variables in the panel.')
   + t('Use request_secrets to send the user a link where they type them.')
   + t('A sensitive action (N3) answers “waiting for your approval” with a link: give it to the user, wait until they say they approved, then repeat exactly the same call.')
