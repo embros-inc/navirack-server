@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,9 +126,13 @@ func TestBuildAndGitArgs(t *testing.T) {
 	if strings.Join(args[:5], " ") != "buildx build --builder navirack-builder --load" {
 		t.Fatalf("%v", args)
 	}
-	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2")
-	if strings.Join(g[1], " ") != "-C /ctx -c protocol.file.allow=never fetch -q --depth 1 -- https://token@github.com/a/b.git v1.2" {
+	hard := gitHTTPSHardening("https://token@github.com/a/b.git", []net.IP{net.ParseIP("140.82.114.4")})
+	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2", hard)
+	if strings.Join(g[1], " ") != "-C /ctx -c protocol.file.allow=never -c http.followRedirects=false -c http.curloptResolve=github.com:443:140.82.114.4 fetch -q --depth 1 -- https://token@github.com/a/b.git v1.2" {
 		t.Fatalf("%v", g[1])
+	}
+	if ssh := gitHTTPSHardening("git@github.com:a/b.git", nil); strings.Join(ssh, " ") != "-c http.followRedirects=false" {
+		t.Fatalf("%v", ssh)
 	}
 }
 

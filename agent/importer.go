@@ -331,11 +331,11 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 	defer os.RemoveAll(stage)
 	archive := filepath.Join(stage, "archive")
 	if strings.HasPrefix(s.Source, "https://") {
-		if strings.ContainsAny(s.Source, " \n\x00") {
-			return rep, errors.New("invalid URL")
-		}
-		if _, err := a.must(Cmd{Name: "curl", Args: []string{"-fsSL", "--proto", "=https", "--max-filesize", fmt.Sprint(int64(importMaxBytes)), "-o", archive, "--", s.Source}, Timeout: 2 * time.Hour}); err != nil {
-			return rep, fmt.Errorf("download failed: %w", err)
+		// A client picks this URL, so guard it against SSRF: https only, private/local addresses
+		// refused (re-checked on the connected IP, so redirects and DNS rebinding are covered too),
+		// size-capped. Replaces curl -fsSL, which followed redirects to any address unguarded.
+		if err := a.downloadHTTPS(s.Source, archive, int64(importMaxBytes)); err != nil {
+			return rep, err
 		}
 	} else {
 		p, err := resolve(vol, s.Source)
