@@ -109,4 +109,17 @@ describe('sign-in guessing (release audit, live pentest finding)', () => {
     expect((await anon.call('POST', '/api/auth/login', { email: 'b@b.test', password: 'whatever' })).status).toBe(429);
     await ctx.db.query(`DELETE FROM auth_throttle`);
   });
+
+  it('holds against a parallel burst: at most ten guesses reach the password check', async () => {
+    const codes = await Promise.all(Array.from({ length: 40 }, (_, i) =>
+      app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'b@b.test', password: `burst-${i}` }, remoteAddress: `198.51.100.${i + 1}` }).then((r: any) => r.statusCode)));
+    expect(codes.filter((c) => c === 401).length).toBeLessThanOrEqual(10);
+    expect(codes.filter((c) => c === 429).length).toBeGreaterThanOrEqual(30);
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+  });
+
+  it('a successful sign-in does not count against the account', async () => {
+    for (let i = 0; i < 15; i++) expect((await actor().login('admin@navirack.test', 'admin-password-123')).status).toBe(200);
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+  });
 });
