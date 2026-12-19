@@ -99,17 +99,20 @@ func fsRead(root, p string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Lstat(full)
-	if err != nil {
+	if fi, err := os.Lstat(full); err != nil {
 		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
+	} else if !fi.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
+	f, fi, err := openRegularNoFollow(full)
+	if err != nil {
+		return nil, errors.New("not a regular file")
+	}
+	defer f.Close()
 	if fi.Size() > max {
 		return nil, fmt.Errorf("file larger than %d MB", max>>20)
 	}
-	return os.ReadFile(full)
+	return io.ReadAll(io.LimitReader(f, max+1))
 }
 
 // fsWrite writes atomically (temporary file + rename) and gives the file to the site user.
