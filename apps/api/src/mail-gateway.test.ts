@@ -210,6 +210,19 @@ describe('SMTP relay of the server and the sites\' gateway', () => {
     expect(received.length).toBe(before + 1);
   });
 
+  it('over a real SMTP connection: a forged From: header or a parent domain is refused and nothing reaches the relay', async () => {
+    await ctx.db.query(`DELETE FROM mail_log WHERE environment_id=$1`, [prod.id]);
+    const before = received.length;
+    const t = createTransport({ host: '127.0.0.1', port: gw.port, secure: false, ignoreTLS: true, auth: { user: smtp.user, pass: smtp.password } });
+    // Envelope from the site's own domain, but the header recipients read shows a bank.
+    await expect(t.sendMail({ envelope: { from: 'contact@boutique.exemple.ci', to: ['victim@gmail.test'] }, from: '"Ma Banque" <alerte@banque.test>', to: 'victim@gmail.test', subject: 'x', text: 'x' }))
+      .rejects.toMatchObject({ responseCode: 550 });
+    await expect(t.sendMail({ envelope: { from: 'contact@boutique.exemple.ci', to: ['victim@gmail.test'] }, from: 'contact@boutique.exemple.ci', sender: 'x@banque.test', to: 'victim@gmail.test', subject: 'x', text: 'x' }))
+      .rejects.toMatchObject({ responseCode: 550 });
+    await expect(sendVia(smtp.user, smtp.password, 'pdg@exemple.ci', 'victim@gmail.test')).rejects.toMatchObject({ responseCode: 550 });
+    expect(received.length).toBe(before);
+  });
+
   it('a server can have its own relay for its sites; the panel keeps the global one', async () => {
     const local = (await ctx.db.query(`SELECT id FROM servers WHERE is_local`)).rows[0].id;
     const base = `/api/servers/${local}/mail-relay`;
