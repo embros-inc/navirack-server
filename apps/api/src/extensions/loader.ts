@@ -20,6 +20,7 @@ import { FEATURE_KEYS } from '../lib/features.js';
 import { createSite, createUser, setClientStatus, setCookie } from '../routes/api.js';
 import { createSession } from '../services/auth.js';
 import { setBrandingResolver } from '../services/branding.js';
+import { panelLinksSchema, setPanelLinksResolver } from '../lib/panel-links.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
@@ -116,6 +117,7 @@ function coreApi(ctx: Ctx): CoreApi {
     featureKeys: FEATURE_KEYS,
     createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue,
     config: { publicUrl: ctx.cfg.publicUrl, sessionTtlHours: ctx.cfg.sessionTtlHours },
+    panelLinksSchema,
     runtimePacks: () => [...ctx.packs.values()].map((p) => ({
       id: p.id, name: p.name, modes: [...p.modes],
       presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
@@ -191,6 +193,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
           },
           hooks: {
             branding: (fn) => { setBrandingResolver(fn); app.addHook('onClose', async () => setBrandingResolver(null)); },
+            panelLinks: (fn) => { setPanelLinksResolver(fn); app.addHook('onClose', async () => setPanelLinksResolver(null)); },
             onClose: (fn) => { app.addHook('onClose', async () => { await fn(); }); },
           },
           settings: {

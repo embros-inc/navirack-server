@@ -1487,3 +1487,5 @@ ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_read_only BOOLEAN NO
 ALTER TABLE users ADD COLUMN IF NOT EXISTS view_mode TEXT;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_view_mode;
 ALTER TABLE users ADD CONSTRAINT users_view_mode CHECK (view_mode IS NULL OR view_mode IN ('simple','full'));
+-- A reseller's own help links and buttons (hosting providers module), same shape as « panel-links ».
+ALTER TABLE brandings ADD COLUMN IF NOT EXISTS links JSONB;
