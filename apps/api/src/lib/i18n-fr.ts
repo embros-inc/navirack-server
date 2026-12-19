@@ -1208,4 +1208,12 @@ export const fr: Record<string, string> = {
   "This site has no database": "Ce site n'a pas de base de données",
   "Give one path or a list of paths": "Indiquez un chemin ou une liste de chemins",
   "{count} paths": "{count} chemins",
+  "backup not usable": "sauvegarde inutilisable",
+  "restore drill failed: {error}": "le test de restauration a échoué : {error}",
+  "Server disk (built-in)": "Disque du serveur (intégré)",
+  "integrity check failed": "le contrôle d'intégrité a échoué",
+  "integrity check failed: {value}": "le contrôle d'intégrité a échoué : {value}",
+  "A check is already running": "Un contrôle est déjà en cours",
+  "Backup": "Sauvegarde",
+  "A restore test is already running for this site": "Un test de restauration est déjà en cours pour ce site",
 };

@@ -38,6 +38,8 @@ export interface SvcContainerStatus { name: string; state: string; restarts: num
 
 /** What a restore puts back (see agent/backup.go restoreOpts). */
 export type RestoreScope = 'all' | 'files' | 'database';
+/** Result of a restore drill (agent/verify.go). */
+export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
 export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
 
 export interface Agent {
@@ -45,7 +47,11 @@ export interface Agent {
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
   /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
-  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
+  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
+  /** Restore drill: restores the backup aside (the site is not touched), checks it, optionally imports its dump into a scratch database. */
+  verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null): Promise<VerifyResult>;
+  /** `restic check` of a destination, reading `subset` percent of its data. */
+  checkRepository(target: TargetSpec | null, subset: number): Promise<{ ok: boolean; detail: string; durationMs?: number }>;
   /** Puts a backup back: everything, the files only, or the database only (optionally some of its tables). */
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, opts?: RestoreOpts): Promise<void>;
   /** Tables of the database dump kept in a backup (empty when it holds no database). */
@@ -338,8 +344,23 @@ export class FakeAgent implements Agent {
   async backup(envSlug: string) {
     if (this.failNextBackup) { this.failNextBackup = false; throw new Error(t('backup repository unreachable')); }
     const ref = `snap-${envSlug}-${Date.now().toString(36)}-${this.snapshots.size}`;
+    const first = ![...this.snapshots.values()].includes(envSlug);
     this.snapshots.set(ref, envSlug);
-    return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024 };
+    return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024, addedBytes: first ? 20_000_000 : 120_000 };
+  }
+  verified: { env: string; ref: string; importDatabase: boolean }[] = [];
+  failVerify: string | null = null;
+  async verifyBackup(envSlug: string, ref: string, importDatabase: boolean) {
+    if (this.snapshots.get(ref) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    this.verified.push({ env: envSlug, ref, importDatabase });
+    if (this.failVerify) { const m = this.failVerify; this.failVerify = null; throw new Error(m); }
+    return { files: 1200, bytes: 48_000_000, dumpBytes: importDatabase ? 2_000_000 : 0, dumpTables: importDatabase ? 12 : 0, imported: importDatabase, tables: importDatabase ? 12 : 0, durationMs: 4200, detail: 'simulation' };
+  }
+  repoChecks: { target: TargetSpec | null; subset: number }[] = [];
+  failRepoCheck = false;
+  async checkRepository(target: TargetSpec | null, subset: number) {
+    this.repoChecks.push({ target, subset });
+    return this.failRepoCheck ? { ok: false, detail: 'pack 3f2a… is damaged' } : { ok: true, detail: `Structure et ${subset} % des données vérifiées` };
   }
   forgotten: string[] = [];
   targetsChecked: TargetSpec[] = [];

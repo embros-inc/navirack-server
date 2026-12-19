@@ -65,6 +65,8 @@ type Args struct {
 	// restore: what to put back (all, files, database) and, for the database, which tables.
 	Scope  string   `json:"scope"`
 	Tables []string `json:"tables"`
+	// checkRepository: percent of the stored data read back.
+	Subset int `json:"subset"`
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
 	GitHost string `json:"gitHost"`
 	GitPort int    `json:"gitPort"`
@@ -100,6 +102,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
 		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables})
+	case "verifyBackup":
+		return a.verifyBackup(x.SnapshotRef, x.Database, x.Target)
+	case "checkRepository":
+		return a.checkRepository(x.Target, x.Subset)
 	case "snapshotTables":
 		return a.snapshotTables(x.SnapshotRef, x.Target)
 	case "forget":

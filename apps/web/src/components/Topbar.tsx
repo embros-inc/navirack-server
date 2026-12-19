@@ -71,7 +71,7 @@ export interface ActivityItem {
 
 const KIND: Record<string, string> = {
   deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: t('Backup'), restore: t('Restore'),
-  'restore-path': t('Folder restore'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
+  'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
   import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'),
 };
@@ -84,7 +84,7 @@ export function activityHref(i: ActivityItem): string {
   if (!e) return i.kind === 'platform-backup' ? '/backups' : '/security';
   switch (i.kind) {
     case 'deploy': return i.deployment_id ? `${e}/deployments/${i.deployment_id}` : `${e}/deployments`;
-    case 'backup': case 'restore': case 'restore-path': case 'restore-revert': return `${e}/backups`;
+    case 'backup': case 'restore': case 'restore-path': case 'restore-revert': case 'backup-verify': return `${e}/backups`;
     case 'scan': case 'security-fix': return `${e}/security`;
     case 'wp-update': case 'app-install': return `${e}/wordpress`;
     case 'import': return `${e}/import`;
