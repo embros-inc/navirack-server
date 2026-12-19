@@ -18,6 +18,8 @@ import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
 import { assertRegistryUsable } from '../services/registry-credentials.js';
+import { attachForgeWebhook, usableForge } from '../services/forges.js';
+import { isRepoFullName } from '../lib/forges.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
 import { parseGitAddress } from '../lib/git-source.js';
 import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
@@ -117,6 +119,9 @@ export const siteBody = z.object({
   git_credential_id: z.number().int().positive().optional(),
   /** Private registry access for the images the build pulls (not with a pack build). */
   registry_credential_id: z.number().int().positive().optional(),
+  /** Repository picked in a forge connection (see routes/forges.ts): the panel adds the push webhook once the site exists. */
+  forge_connection_id: z.number().int().positive().optional(),
+  forge_repo: z.string().refine(isRepoFullName, t('Invalid repository name')).optional(),
   app: appBody.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
   build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).optional(),
@@ -149,6 +154,10 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   if (b.build_mode === 'inline' && !b.inline_dockerfile) throw new HttpError(422, t('Dockerfile required'));
   if ((b.source_image && b.build_mode !== 'image') || (b.inline_dockerfile && b.build_mode !== 'inline')) throw new HttpError(422, t('Choose the matching build mode'));
   if (b.git_credential_id) await assertCredentialUsable(db, a, b.git_credential_id, b.client_id, b.git_repo ?? null);
+  if (b.forge_connection_id || b.forge_repo) {
+    if (!b.forge_connection_id || !b.forge_repo || b.mode !== 'git') throw new HttpError(422, t('A forge repository needs Git mode, the connection and the repository'));
+    await usableForge(db, a, b.forge_connection_id, b.client_id);
+  }
   if (b.registry_credential_id) {
     if (!b.build_mode || b.build_mode === 'pack') throw new HttpError(422, t('A registry access is for an image, inline or project Dockerfile build'));
     await assertRegistryUsable(db, a, b.registry_credential_id, b.client_id, b.build_mode === 'image' ? b.source_image ?? null : null);
@@ -175,14 +184,16 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   });
   const env = await createEnvironment(ctx, a, site, client, {
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
-    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null, registry_credential_id: b.registry_credential_id ?? null,
+    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null, registry_credential_id: b.registry_credential_id ?? null, forge_connection_id: b.forge_connection_id ?? null, forge_repo: b.forge_repo ?? null,
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null, source_image: b.source_image ?? null, inline_dockerfile: b.inline_dockerfile ?? null }, env_vars: extra.env_vars,
   });
+  // Push-to-deploy set up on the forge; a refusal there does not undo the site, it is reported.
+  const webhook_warning = b.forge_connection_id ? await attachForgeWebhook(ctx, env) : null;
   if (b.app) {
     const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
-    return { site, environment: env, app };
+    return { site, environment: env, app, ...(webhook_warning ? { webhook_warning } : {}) };
   }
-  return { site, environment: env };
+  return { site, environment: env, ...(webhook_warning ? { webhook_warning } : {}) };
 }
 
 export function registerApi(app: FastifyInstance, ctx: Ctx) {
@@ -891,7 +902,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
   /** Settings picked in the new-site form: validated with the author's rights, over the preset's. */
   chosen?: Record<string, unknown>;
-  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null; registry_credential_id?: number | null;
+  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null; registry_credential_id?: number | null; forge_connection_id?: number | null; forge_repo?: string | null;
   build?: { mode: 'pack' | 'dockerfile' | 'image' | 'inline'; dockerfile_path: string | null; app_port: number | null; source_image?: string | null; inline_dockerfile?: string | null }; env_vars?: Record<string, string>;
 }) {
   const pack = ctx.packs.get(site.runtime_pack)!;
@@ -923,10 +934,10 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
-         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id, forge_connection_id, forge_repo)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
       [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
-        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null])).rows[0];
+        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null, o.forge_connection_id ?? null, o.forge_repo ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);

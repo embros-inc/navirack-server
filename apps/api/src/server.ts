@@ -22,6 +22,7 @@ import { registerServers } from './routes/servers.js';
 import { registerSoftware } from './routes/software.js';
 import { registerGitCredentials } from './routes/git-credentials.js';
 import { registerRegistryCredentials } from './routes/registry-credentials.js';
+import { registerForges } from './routes/forges.js';
 import { registerDbTools } from './routes/db-tools.js';
 import { registerServices } from './routes/services.js';
 import { registerServiceInstances } from './routes/service-instances.js';
@@ -107,6 +108,7 @@ export interface BuildOptions {
   mailImport?: Ctx['mailImport'];
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  forgeFetch?: import('./lib/forges.js').ForgeFetch;
   originProbe?: import('./routes/certs.js').OriginProbe;
   acme?: Ctx['acme'];
   moduleFetch?: typeof fetch;
@@ -155,6 +157,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
     httpChecker: opts.httpChecker,
+    forgeFetch: opts.forgeFetch,
     originProbe: opts.originProbe,
     acme: opts.acme ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
@@ -252,6 +255,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerSoftware(app, ctx);
   registerGitCredentials(app, ctx);
   registerRegistryCredentials(app, ctx);
+  registerForges(app, ctx);
   registerServices(app, ctx);
   registerServiceInstances(app, ctx);
   registerDbTools(app, ctx);

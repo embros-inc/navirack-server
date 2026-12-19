@@ -7,6 +7,7 @@ import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { GitAccess } from '../components/GitAccess';
 import { RegistryAccess } from '../components/RegistryAccess';
+import { ForgeRepoPicker, type PreparedRepo } from '../components/ForgeRepoPicker';
 import { Box, Braces, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, Package, Zap } from 'lucide-react';
 import { SiteTrail } from '../components/Crumbs';
 
@@ -122,7 +123,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
-  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, registry_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
+  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, registry_credential_id: null, forge: null as PreparedRepo | null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
   // null: follow what the chosen kind and preset need; a list once the customer changes it.
   const [ext, setExt] = useState<string[] | null>(null);
   const [tools, setTools] = useState<string[] | null>(null);
@@ -165,6 +166,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         preset: preset || undefined, domain: f.domain || undefined,
         git_repo: mode === 'git' ? f.git_repo : undefined, git_branch: mode === 'git' ? f.git_branch : undefined,
         git_credential_id: mode === 'git' && f.git_credential_id ? f.git_credential_id : undefined,
+        ...(mode === 'git' && f.forge ? { forge_connection_id: f.forge.forge_connection_id, forge_repo: f.forge.forge_repo } : {}),
         ...(kind === 'dockerfile' ? { build_mode: 'dockerfile', dockerfile_path: f.dockerfile_path || 'Dockerfile' } : {}),
         ...(kind === 'image' ? { build_mode: 'image', source_image: f.source_image.trim() } : {}),
         ...(kind === 'inline' ? { build_mode: 'inline', inline_dockerfile: f.inline_dockerfile } : {}),
@@ -177,6 +179,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
     onSuccess: (r: any) => {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       toast(t('Site created: first deploy started'));
+      if (r.webhook_warning) toast(t('Push webhook not added on the forge: {value}. Copy it from the overview of the environment.', { value: r.webhook_warning }), 'error');
       if (r.app) setCreated(r); else goToDeployment(r);
     },
   });
@@ -230,6 +233,11 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
             <div><label className="label" htmlFor="site-domain">Domaine (facultatif)</label><input id="site-domain" className="input" placeholder="exemple.ci" value={f.domain} onChange={(e) => set('domain', e.target.value)} /></div>
           </div>
           {kind === 'wordpress' && <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} />}
+          {mode === 'git' && (
+            <ForgeRepoPicker clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.forge}
+              onPick={(r) => setF((x: any) => ({ ...x, forge: r, git_repo: r.git_repo, git_branch: r.git_branch, git_credential_id: r.git_credential_id }))}
+              onClear={() => setF((x: any) => ({ ...x, forge: null, git_repo: '', git_credential_id: null }))} />
+          )}
           {mode === 'git' && (
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2"><label className="label" htmlFor="site-repo">{t('Git repository (URL)')}</label><input id="site-repo" className="input" type="text" inputMode="url" spellCheck={false} placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>

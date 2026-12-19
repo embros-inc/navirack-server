@@ -1335,3 +1335,22 @@ CREATE TABLE IF NOT EXISTS registry_credentials (
 );
 CREATE INDEX IF NOT EXISTS registry_credentials_client ON registry_credentials (client_id);
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS registry_credential_id INTEGER REFERENCES registry_credentials(id) ON DELETE RESTRICT;
+-- v49: forge connections. An account on GitHub, GitLab, Gitea/Forgejo or Bitbucket reached with a personal access
+-- token (encrypted): lists its repositories and, for a site made from one, adds the deploy key and push webhook.
+-- Owned by a client or by the team (client_id NULL). environments.forge_connection_id / forge_repo remember where
+-- the code comes from (webhook set up by the panel).
+CREATE TABLE IF NOT EXISTS forge_connections (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  provider     TEXT NOT NULL CHECK (provider IN ('github','gitlab','gitea','bitbucket')),
+  url          TEXT NOT NULL,
+  account      TEXT NOT NULL,
+  username     TEXT,
+  token_enc    TEXT NOT NULL,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS forge_connections_client ON forge_connections (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_connection_id INTEGER REFERENCES forge_connections(id) ON DELETE SET NULL;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_repo TEXT;
