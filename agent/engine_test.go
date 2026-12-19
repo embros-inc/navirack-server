@@ -77,8 +77,8 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 		"invalid domain":      func(s *engineSpec) { s.Domains = []string{"boutique.ci`) || Host(`banque.ci"} },
 		"invalid env key":     func(s *engineSpec) { s.Env = map[string]string{"BAD KEY": "x"} },
 		"multi-line value":    func(s *engineSpec) { s.Env = map[string]string{"K": "a\nOTHER=b"} },
-		"git option":          func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"--upload-pack=touch /tmp/x", "main"} },
-		"git ref option":      func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"https://github.com/a/b.git", "--output=/x"} },
+		"git option":          func(s *engineSpec) { s.Git = &gitSource{Repo: "--upload-pack=touch /tmp/x", Ref: "main"} },
+		"git ref option":      func(s *engineSpec) { s.Git = &gitSource{Repo: "https://github.com/a/b.git", Ref: "--output=/x"} },
 		"file escaping":       func(s *engineSpec) { s.Files = []engineFile{{Path: "../../etc/cron.d/x", Content: "x"}} },
 		"volume on root":      func(s *engineSpec) { s.VolumePath = "/" },
 		"volume traversal":    func(s *engineSpec) { s.VolumePath = "/var/../etc" },
@@ -495,5 +495,60 @@ func TestProjectDockerfile(t *testing.T) {
 	s := engineSpec{ProjectDockerfile: "Dockerfile", Port: 8080, CPU: 1, MemoryMb: 256}
 	if _, err := s.validate(EngineConfig{}.withDefaults(), "app", ""); err == nil || !strings.Contains(err.Error(), "git") {
 		t.Fatalf("project Dockerfile without git: %v", err)
+	}
+}
+
+func TestGitDeployKeyValidation(t *testing.T) {
+	base := func() engineSpec {
+		s := validSpec()
+		s.Git = &gitSource{Repo: "git@github.com:a/b.git", Ref: "main",
+			SSHKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----", KnownHosts: "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}
+		return s
+	}
+	if s := base(); true {
+		if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err != nil {
+			t.Fatalf("valid deploy key refused: %v", err)
+		}
+	}
+	cases := map[string]func(s *engineSpec){
+		"https with key":     func(s *engineSpec) { s.Git.Repo = "https://github.com/a/b.git" },
+		"not an ssh key":     func(s *engineSpec) { s.Git.SSHKey = "-----BEGIN RSA PRIVATE KEY-----\nx" },
+		"no known hosts":     func(s *engineSpec) { s.Git.KnownHosts = " " },
+		"control characters": func(s *engineSpec) { s.Git.KnownHosts = "github.com ssh-ed25519 AAAA\r\x00" },
+	}
+	for name, mutate := range cases {
+		s := base()
+		mutate(&s)
+		if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestGitSSHEnvWritesPrivateFilesAndCleansUp(t *testing.T) {
+	env, cleanup, err := gitSSHEnv(&gitSource{Repo: "git@github.com:a/b.git", Ref: "main", SSHKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----", KnownHosts: "github.com ssh-ed25519 AAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cmd string
+	for _, e := range env {
+		if strings.HasPrefix(e, "GIT_SSH_COMMAND=") {
+			cmd = e
+		}
+	}
+	if !strings.Contains(cmd, "StrictHostKeyChecking=yes") || !strings.Contains(cmd, "IdentitiesOnly=yes") {
+		t.Fatalf("ssh command: %q", cmd)
+	}
+	key := strings.Fields(strings.SplitN(cmd, "-i ", 2)[1])[0]
+	st, err := os.Stat(key)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("key file: %v %v", st, err)
+	}
+	cleanup()
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Fatal("key left on disk")
+	}
+	if env, _, _ := gitSSHEnv(&gitSource{Repo: "https://x/y", Ref: "main"}); len(env) != 2 {
+		t.Fatalf("https env: %v", env)
 	}
 }

@@ -17,6 +17,8 @@ import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
 import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
+import { assertCredentialUsable } from '../services/git-credentials.js';
+import { parseGitAddress } from '../lib/git-source.js';
 import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
@@ -99,11 +101,16 @@ export async function queueAppInstall(ctx: Ctx, a: Actor, env: { id: number; dom
 export const dockerfilePathSchema = z.string().max(200).regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9._-]+){0,9}$/)
   .refine((p) => !p.split('/').includes('..') && p !== 'Dockerfile.navirack', t('Invalid Dockerfile path'));
 
+/** A repository address: https://…, ssh://… or git@host:owner/repo.git (lib/git-source.ts). */
+export const gitRepoSchema = z.string().max(500).refine((v) => parseGitAddress(v) !== null, t('Invalid Git repository address'));
+
 export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
   domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
-  git_repo: z.string().url().optional(), git_branch: z.string().optional(),
+  git_repo: gitRepoSchema.optional(), git_branch: z.string().optional(),
+  /** Private repository: a Git access of the client (deploy key or token), see routes/git-credentials.ts. */
+  git_credential_id: z.number().int().positive().optional(),
   app: appBody.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
   build_mode: z.enum(['pack', 'dockerfile']).optional(),
@@ -126,6 +133,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   if (!pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
   if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
+  if (b.git_credential_id) await assertCredentialUsable(db, a, b.git_credential_id, b.client_id, b.git_repo ?? null);
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
@@ -148,7 +156,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   });
   const env = await createEnvironment(ctx, a, site, client, {
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
-    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
+    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null,
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null }, env_vars: extra.env_vars,
   });
   if (b.app) {
@@ -516,7 +524,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const src = b.clone_from ? (await db.query(`SELECT * FROM environments WHERE id=$1 AND site_id=$2`, [b.clone_from, site.id])).rows[0] : null;
     const env = await createEnvironment(ctx, a, site, client, {
       name: b.name, branch: src?.runtime_branch, variant: src?.runtime_variant, settings: src?.settings,
-      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch,
+      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch, git_credential_id: src?.git_credential_id ?? null,
     });
     return env;
   });
@@ -541,10 +549,15 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
     const b = parse(z.object({
-      git_repo: z.string().url().nullable().optional(), git_branch: z.string().min(1).optional(),
+      git_repo: gitRepoSchema.nullable().optional(), git_branch: z.string().min(1).optional(),
+      git_credential_id: z.number().int().positive().nullable().optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));
+    // A Git access must belong to the site's client and fit the repository address (host, SSH or HTTPS).
+    const repoAfter = b.git_repo !== undefined ? b.git_repo : env.git_repo;
+    const credAfter = b.git_credential_id !== undefined ? b.git_credential_id : env.git_credential_id;
+    if (credAfter) await assertCredentialUsable(db, a, credAfter, env.client_id, repoAfter);
     const sets: string[] = []; const vals: unknown[] = [env.id];
     for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
@@ -849,7 +862,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
   /** Settings picked in the new-site form: validated with the author's rights, over the preset's. */
   chosen?: Record<string, unknown>;
-  domain?: string; git_repo?: string | null; git_branch?: string | null;
+  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null;
   build?: { mode: 'pack' | 'dockerfile'; dockerfile_path: string | null; app_port: number | null }; env_vars?: Record<string, string>;
 }) {
   const pack = ctx.packs.get(site.runtime_pack)!;
@@ -881,10 +894,10 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
-         build_mode, dockerfile_path, app_port, env_vars)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+         build_mode, dockerfile_path, app_port, env_vars, git_credential_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
       [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
-        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {})])).rows[0];
+        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);

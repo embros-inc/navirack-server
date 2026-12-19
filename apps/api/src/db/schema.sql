@@ -1290,3 +1290,27 @@ CREATE TABLE IF NOT EXISTS software_installations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS software_installations_unique ON software_installations (server_id, name, version, scope, COALESCE(client_id, 0), COALESCE(environment_id, 0));
 CREATE INDEX IF NOT EXISTS software_installations_client ON software_installations (client_id);
+-- v46: private Git repositories. An access is a deploy key (SSH, generated here, the public half shown once to add to
+-- the repository) or an access token over HTTPS. It belongs to a client (their sites only) or to the team (client_id
+-- NULL, staff only). Secrets are encrypted with the panel key; the host keys of an SSH host are stored with it and
+-- checked at every fetch. A site points to the access it uses; an access in use cannot be removed.
+CREATE TABLE IF NOT EXISTS git_credentials (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('ssh_key','https_token')),
+  host         TEXT NOT NULL,
+  port         INTEGER NOT NULL DEFAULT 22,
+  username     TEXT,
+  secret_enc   TEXT NOT NULL,
+  public_key   TEXT,
+  known_hosts  TEXT,
+  fingerprints JSONB NOT NULL DEFAULT '[]'::jsonb,
+  pinned       BOOLEAN NOT NULL DEFAULT false,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  CONSTRAINT git_credentials_ssh_hosts CHECK (kind <> 'ssh_key' OR (public_key IS NOT NULL AND known_hosts IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS git_credentials_client ON git_credentials (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS git_credential_id INTEGER REFERENCES git_credentials(id) ON DELETE RESTRICT;

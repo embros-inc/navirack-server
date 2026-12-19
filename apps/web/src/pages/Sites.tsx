@@ -5,6 +5,7 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { GitAccess } from '../components/GitAccess';
 import { Box, Braces, Coffee, Container, FileCode2, FileText, Globe, Hexagon, Zap } from 'lucide-react';
 import { SiteTrail } from '../components/Crumbs';
 
@@ -115,7 +116,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
-  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '' });
+  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '' });
   // null: follow what the chosen kind and preset need; a list once the customer changes it.
   const [ext, setExt] = useState<string[] | null>(null);
   const [tools, setTools] = useState<string[] | null>(null);
@@ -156,6 +157,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         runtime_branch: f.runtime_branch || undefined, runtime_variant: f.runtime_variant || undefined,
         preset: preset || undefined, domain: f.domain || undefined,
         git_repo: mode === 'git' ? f.git_repo : undefined, git_branch: mode === 'git' ? f.git_branch : undefined,
+        git_credential_id: mode === 'git' && f.git_credential_id ? f.git_credential_id : undefined,
         ...(kind === 'dockerfile' ? { build_mode: 'dockerfile', dockerfile_path: f.dockerfile_path || 'Dockerfile', app_port: f.app_port ? Number(f.app_port) : undefined } : {}),
         settings: Object.keys(settings).length ? settings : undefined,
         app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
@@ -219,8 +221,9 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
           {kind === 'wordpress' && <WordPressFields wp={wp} setWp={setWp} titlePlaceholder={f.name} />}
           {mode === 'git' && (
             <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2"><label className="label" htmlFor="site-repo">{t('Git repository (URL)')}</label><input id="site-repo" className="input" type="url" placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
+              <div className="col-span-2"><label className="label" htmlFor="site-repo">{t('Git repository (URL)')}</label><input id="site-repo" className="input" type="text" inputMode="url" spellCheck={false} placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
               <div><label className="label" htmlFor="site-branch">Branche</label><input id="site-branch" className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
+              <GitAccess repo={f.git_repo} clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.git_credential_id} onChange={(v) => set('git_credential_id', v)} />
             </div>
           )}
           {kind === 'dockerfile' && (

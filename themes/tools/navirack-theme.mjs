@@ -2,6 +2,22 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "no SSH host key received from {value}": "aucune cl\xE9 d'h\xF4te SSH re\xE7ue de {value}",
+  "host key of {host} does not match the published one ({value}): connection refused": "la cl\xE9 d'h\xF4te de {host} ne correspond pas \xE0 celle publi\xE9e ({value}) : connexion refus\xE9e",
+  "Git access not found": "Acc\xE8s Git introuvable",
+  "A Git access needs a repository address": "Un acc\xE8s Git demande l'adresse d'un d\xE9p\xF4t",
+  "Invalid Git repository address": "Adresse de d\xE9p\xF4t Git invalide",
+  "This access is for {host}, the repository is on {other}": "Cet acc\xE8s est pour {host}, le d\xE9p\xF4t est sur {other}",
+  "A deploy key needs an SSH address (git@{host}:owner/repo.git)": "Une cl\xE9 de d\xE9ploiement demande une adresse SSH (git@{host}:proprietaire/depot.git)",
+  "An access token needs an HTTPS address": "Un jeton d'acc\xE8s demande une adresse HTTPS",
+  "This access is for port {port}": "Cet acc\xE8s est pour le port {port}",
+  "Deploy keys need the Navirack engine": "Les cl\xE9s de d\xE9ploiement demandent le moteur Navirack",
+  "Only the account owner manages Git accesses": "Seul le titulaire du compte g\xE8re les acc\xE8s Git",
+  "The token holds unexpected characters": "Le jeton contient des caract\xE8res inattendus",
+  "Access token required": "Jeton d'acc\xE8s requis",
+  "A deploy key is generated here: no token to give": "La cl\xE9 de d\xE9ploiement est g\xE9n\xE9r\xE9e ici : aucun jeton \xE0 fournir",
+  "Git server {host}: {value}": "Serveur Git {host} : {value}",
+  "Used by {n} site(s): change their Git access first": "Utilis\xE9 par {n} site(s) : changez d'abord leur acc\xE8s Git",
   "{what}, got {value}": "{what}, re\xE7u {value}",
   "size expected (e.g. 256M, 2G)": "taille attendue (ex. 256M, 2G)",
   "duration expected (e.g. 30s, 5m, 2h)": "dur\xE9e attendue (ex. 30s, 5m, 2h)",
