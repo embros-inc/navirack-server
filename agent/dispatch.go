@@ -66,7 +66,10 @@ type Args struct {
 	Scope  string   `json:"scope"`
 	Tables []string `json:"tables"`
 	// checkRepository: percent of the stored data read back.
-	Subset int `json:"subset"`
+	Subset     int `json:"subset"`
+	MinDiskPct int `json:"minDiskPct"`
+	// BuildCacheHours: build cache younger than this is kept by dockerCleanup.
+	BuildCacheHours int `json:"buildCacheHours"`
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
 	GitHost string `json:"gitHost"`
 	GitPort int    `json:"gitPort"`
@@ -187,6 +190,12 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpSearchReplace(x.EnvSlug, x.From, x.To)
 	case "usage":
 		return a.usage(x.EnvSlug)
+	case "dockerCleanup":
+		return a.dockerCleanup(x.MinDiskPct, x.BuildCacheHours)
+	case "dockerVolumes":
+		return a.dockerVolumes()
+	case "dockerVolumeRemove":
+		return nil, a.dockerVolumeRemove(x.Name)
 	case "dumpDatabase":
 		return a.dumpDatabase(x.DBName)
 	case "importDatabase":

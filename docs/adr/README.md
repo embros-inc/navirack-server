@@ -14,3 +14,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0007](0007-private-registries.md) | Private container registries | Accepted (schema 48) |
 | [0008](0008-forge-connections.md) | Forge connections (GitHub, GitLab, Gitea/Forgejo, Bitbucket) | Accepted (schema 49) |
 | [0009](0009-deploy-commands-and-provisional-address.md) | Deploy commands, magic variables and the provisional address | Accepted (schema 50) |
+| [0010](0010-running-sites-upkeep.md) | Running sites: metrics, builds per server, Docker cleanup, health monitor | Accepted (schema 54) |

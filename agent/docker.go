@@ -90,20 +90,34 @@ func (a *Agent) wp(slug string, timeout time.Duration, args ...string) ([]byte, 
 }
 
 type usageResult struct {
-	CPUPct float64 `json:"cpuPct"`
-	MemMb  float64 `json:"memMb"`
-	DiskMb float64 `json:"diskMb"`
+	CPUPct  float64 `json:"cpuPct"`
+	MemMb   float64 `json:"memMb"`
+	DiskMb  float64 `json:"diskMb"`
+	NetRxMb float64 `json:"netRxMb"`
+	NetTxMb float64 `json:"netTxMb"`
+	// Containers is the detail per container (site, workers, databases); the figures above are their sum.
+	Containers []containerUsage `json:"containers"`
 }
 
 func (a *Agent) usage(slug string) (usageResult, error) {
-	var u usageResult
-	if cid, err := a.container(slug); err == nil {
+	u := usageResult{Containers: []containerUsage{}}
+	if list, err := a.envContainers(slug); err == nil && len(list) > 0 {
+		u.Containers = list
+		for _, c := range list {
+			u.CPUPct += c.CPUPct
+			u.MemMb += c.MemMb
+			u.NetRxMb += c.NetRxMb
+			u.NetTxMb += c.NetTxMb
+		}
+		u.CPUPct, u.MemMb, u.NetRxMb, u.NetTxMb = round1(u.CPUPct), round1(u.MemMb), round1(u.NetRxMb), round1(u.NetTxMb)
+	} else if cid, err := a.container(slug); err == nil {
 		out, err := a.must(Cmd{Name: "docker", Args: []string{"stats", "--no-stream", "--format", "{{json .}}", cid}, Timeout: 30 * time.Second})
 		if err == nil {
-			var s struct{ CPUPerc, MemUsage string }
+			var s struct{ CPUPerc, MemUsage, NetIO string }
 			if json.Unmarshal([]byte(strings.TrimSpace(string(out))), &s) == nil {
 				u.CPUPct = parsePercent(s.CPUPerc)
 				u.MemMb = parseMem(strings.TrimSpace(strings.Split(s.MemUsage, "/")[0]))
+				u.NetRxMb, u.NetTxMb = splitPair(s.NetIO)
 			}
 		}
 	}

@@ -1268,7 +1268,25 @@ var fr = {
   "The end of the maintenance must be in the future": "La fin de la maintenance doit \xEAtre dans le futur",
   "Deploy the site once before putting it in maintenance": "D\xE9ployez le site une premi\xE8re fois avant de le mettre en maintenance",
   "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes \xE0 chaud) : red\xE9ployez le site, puis r\xE9essayez",
-  "The burst must be at least the average": "Les requ\xEAtes autoris\xE9es d'un coup doivent \xEAtre au moins \xE9gales \xE0 la moyenne"
+  "The burst must be at least the average": "Les requ\xEAtes autoris\xE9es d'un coup doivent \xEAtre au moins \xE9gales \xE0 la moyenne",
+  "Nothing to change": "Rien \xE0 modifier",
+  "A cleanup is already under way on this server": "Un nettoyage est d\xE9j\xE0 en cours sur ce serveur",
+  "Type the name of the volume to confirm": "Tapez le nom du volume pour confirmer",
+  "Volume": "Volume",
+  "This volume still belongs to an environment or is mounted: it cannot be removed here": "Ce volume appartient encore \xE0 un environnement ou il est mont\xE9 : il ne peut pas \xEAtre supprim\xE9 ici",
+  "No recent measurement": "Aucune mesure r\xE9cente",
+  "CPU at {value} % on average for {minutes} minutes.": "Processeur \xE0 {value} % en moyenne pendant {minutes} minutes.",
+  "Load {value} per processor ({load1} for {cpus} processors).": "Charge de {value} par processeur ({load1} pour {cpus} processeurs).",
+  "The disk is not filling up.": "Le disque ne se remplit pas.",
+  "At the pace of the last 7 days, the disk will be full in {days} days.": "Au rythme des 7 derniers jours, le disque sera plein dans {days} jours.",
+  "CPU saturated": "processeur satur\xE9",
+  "load too high": "charge trop \xE9lev\xE9e",
+  "memory almost full": "m\xE9moire presque pleine",
+  "disk almost full": "disque presque plein",
+  "disk full soon": "disque bient\xF4t plein",
+  "Server back to normal: {value}": "Serveur revenu \xE0 la normale : {value}",
+  "Hello,\n\nThe problem that started on {since} UTC is over.\n{text}\n": "Bonjour,\n\nLe probl\xE8me commenc\xE9 le {since} UTC est termin\xE9.\n{text}\n",
+  "Timed out ({value} min)": "D\xE9lai d\xE9pass\xE9 ({value} min)"
 };
 
 // apps/api/src/lib/i18n.ts

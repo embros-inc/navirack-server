@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, RestoreOpts, VerifyResult, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
+import type { Agent, RestoreOpts, VerifyResult, DockerCleanup, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
@@ -124,7 +124,10 @@ export class HostAgent implements Agent {
     return this.call<void>('syncEnvironment', { syncFrom: { slug: from.slug, db: from.db ?? '' }, syncTo: { slug: to.slug, db: to.db ?? '' }, files: what.files, database: what.database });
   }
   wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
-  usage(envSlug: string) { return this.call<{ cpuPct: number; memMb: number; diskMb: number }>('usage', { envSlug }, 180_000); }
+  usage(envSlug: string) { return this.call<EnvUsage>('usage', { envSlug }, 180_000); }
+  dockerCleanup(minDiskPct: number, buildCacheHours: number) { return this.call<DockerCleanup>('dockerCleanup', { minDiskPct, buildCacheHours }, 50 * 60_000); }
+  dockerVolumes() { return this.call<ManagedVolume[]>('dockerVolumes', {}, 120_000); }
+  dockerVolumeRemove(name: string) { return this.call<void>('dockerVolumeRemove', { name }, 6 * 60_000); }
   async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }

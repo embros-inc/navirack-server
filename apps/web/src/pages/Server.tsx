@@ -15,6 +15,7 @@ import { DbToolsSection } from './DbTools';
 import { ServerTerminal } from './ServerTerminal';
 import { SecurityTools } from './SecurityTools';
 import { FirewallSection } from './Firewall';
+import { HealthMonitor, ServerUpkeep } from './ServerUpkeep';
 
 const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks') };
 
@@ -48,6 +49,7 @@ export function ServerPage() {
       </section>
       {(s.is_local || s.agent_ok) && <SecurityTools serverId={s.id} canEdit={me.role === 'superadmin'} />}
       {(s.is_local || s.agent_ok) && <FirewallSection serverId={s.id} canEdit={me.role === 'superadmin'} />}
+      {(s.is_local || s.agent_ok) && <ServerUpkeep serverId={s.id} canEdit={me.role === 'superadmin'} />}
       <ServerMailRelay serverId={s.id} isLocal={s.is_local} />
       {me.role === 'superadmin' && (s.is_local || s.agent_ok) && <ServerTerminal serverId={s.id} />}
       {s.is_local ? <LocalHealth /> : <RemoteHealth d={q.data} />}
@@ -103,6 +105,7 @@ function RemoteHealth({ d }: { d: any }) {
 
 /** The panel's own host: machine, panel internals, history, services and scheduled jobs. */
 function LocalHealth() {
+  const me = useMe();
   const q = useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data;
@@ -127,6 +130,7 @@ function LocalHealth() {
           </dl>
         </section>
       </div>
+      <HealthMonitor canEdit={me.role === 'superadmin'} />
       <History />
       <ResourcesSection />
       <DbToolsSection />
