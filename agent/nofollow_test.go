@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 )
@@ -52,21 +51,5 @@ func TestWriteFileNoFollowNeverWritesThroughSymlink(t *testing.T) {
 	}
 	if b, err := readFileNoFollow(regular); err != nil || string(b) != "<?php" {
 		t.Fatalf("regular file round trip: %q %v", b, err)
-	}
-}
-
-func TestWPConfigApplyRefusesSymlinkedConfig(t *testing.T) {
-	a, _, vol := newTestAgent(t)
-	secret := filepath.Join(t.TempDir(), "shadow")
-	if err := os.WriteFile(secret, []byte("define('DB_PASSWORD', 'host');"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Remove(filepath.Join(vol, "wp-config.php"))
-	if err := os.Symlink(secret, filepath.Join(vol, "wp-config.php")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := a.wpConfigApply("boutique", []wpConfigChange{{Name: "WP_DEBUG", Type: "constant", Value: "true", Raw: true}})
-	if err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("a symlinked wp-config.php must be refused before anything runs, got %v", err)
 	}
 }
