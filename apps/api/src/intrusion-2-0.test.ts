@@ -4,7 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { isLocalHost } from './lib/git-source.js';
+import { isLocalHost } from './lib/local-host.js';
 
 // Intrusion probes of the 2.0 campaign on what dev-env added since the release (schemas 43-50): Git and registry
 // accesses, deploy commands, HA switch, software catalogue, and Git addresses that point the server at itself.
