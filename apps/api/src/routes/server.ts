@@ -10,7 +10,7 @@ import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
-import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail } from '../services/mail-relay.js';
+import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
 import { z } from 'zod';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -56,7 +56,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
         { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
         relay.relay
           ? { name: t('Panel e-mail sending'), driver: 'smtp', ok: Number(outbox.failed) === 0, detail: t('{host} · {failed} failure(s)', { host: relay.relay.host, failed: outbox.failed }) }
-          : { name: t('Panel e-mail sending'), driver: 'journal', ok: false, detail: t('No SMTP relay: e-mails are only written to the log (E-mail sending section below)') },
+          : { name: t('Panel e-mail sending'), driver: 'journal', ok: false, detail: t('No SMTP relay: e-mails are only written to the log (Settings > E-mail)') },
       ],
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
     };
@@ -75,28 +75,63 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
     return { settings, defaults: RESOURCE_DEFAULTS };
   });
-  // Outgoing SMTP relay (panel mail and sites' mail), with a test e-mail.
-  app.get('/api/server/mail-relay', async (req) => {
-    requireStaff(me(req));
-    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
-  });
-  app.put('/api/server/mail-relay', async (req) => {
+  // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
+  const globalView = async () => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS });
+  const testBody = z.object({ to: z.string().trim().email().max(320) });
+  app.get('/api/settings/mail', async (req) => { requireStaff(me(req)); return globalView(); });
+  app.put('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const r = await saveRelay(db, ctx.cfg, req.body);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
-    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
+    return globalView();
   });
-  app.delete('/api/server/mail-relay', async (req) => {
+  app.delete('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
     await clearRelay(db);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_removed', details: {} });
-    return { relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS };
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_removed', details: {} });
+    return globalView();
   });
-  app.post('/api/server/mail-relay/test', async (req) => {
+  app.post('/api/settings/mail/test', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    const { to } = z.object({ to: z.string().trim().email().max(320) }).parse(req.body ?? {});
+    const { to } = testBody.parse(req.body ?? {});
     const r = await sendTestMail(db, ctx.cfg, to);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_tested', details: { to, ok: r.ok } });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_tested', details: { to, ok: r.ok } });
+    return r;
+  });
+
+  // ...unless a server has its own (optional override, for the sites placed on that server).
+  const serverOf = async (req: FastifyRequest) => {
+    const sid = z.coerce.number().int().positive().parse((req.params as { id: string }).id);
+    const s = (await db.query(`SELECT id, name FROM servers WHERE id=$1`, [sid])).rows[0];
+    if (!s) throw new HttpError(404, t('Server not found'));
+    return s as { id: number; name: string };
+  };
+  const serverView = async (sid: number) => ({
+    override: await serverOverride(db, ctx.cfg, sid),
+    global: relayView(await resolveRelay(db, ctx.cfg)),
+    presets: RELAY_PRESETS,
+  });
+  app.get('/api/servers/:id/mail-relay', async (req) => { requireStaff(me(req)); return serverView((await serverOf(req)).id); });
+  app.put('/api/servers/:id/mail-relay', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const s = await serverOf(req);
+    const r = await saveRelay(db, ctx.cfg, req.body, { serverId: s.id });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_updated', details: { server: s.name, host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
+    return serverView(s.id);
+  });
+  app.delete('/api/servers/:id/mail-relay', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const s = await serverOf(req);
+    await clearRelay(db, { serverId: s.id });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_removed', details: { server: s.name } });
+    return serverView(s.id);
+  });
+  app.post('/api/servers/:id/mail-relay/test', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const s = await serverOf(req);
+    const { to } = testBody.parse(req.body ?? {});
+    const r = await sendTestMail(db, ctx.cfg, to, s.id);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.mail_relay_tested', details: { server: s.name, to, ok: r.ok } });
     return r;
   });
   // Link to Navirack Cloud (heartbeat state and the last orders received), for the administrators.

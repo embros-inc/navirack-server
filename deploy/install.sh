@@ -15,7 +15,7 @@
 #                      [--no-mariadb] (no shared MariaDB database for sites)  [--with-antivirus] (ClamAV on the host)
 #                      [--with-dns --nameservers ns1.exemple.ci,ns2.exemple.ci [--dns-ip <public IP>]]   (authoritative DNS on this server)
 #                      [--security-updates]
-#                      [--smtp-url smtp://login:key@smtp-relay.brevo.com:587 [--mail-from "Navirack <no-reply@exemple.ci>"]]   (SMTP relay for the panel's and the sites' e-mail; or NAVIRACK_SMTP_URL; later: Server page)
+#                      [--smtp-url smtp://login:key@smtp-relay.brevo.com:587 [--mail-from "Navirack <no-reply@exemple.ci>"]]   (SMTP relay for the panel's and the sites' e-mail; or NAVIRACK_SMTP_URL; later: Settings > E-mail)
 #                      [--pro <navirack-pro-x.y.z.tar.gz|directory> [--licence <file>]]   (licensed hosting providers module: resellers,
 #                       white label, WHMCS provisioning; optional, the panel works without it)
 #   Secondary server (agent only, joined to the panel): NAVIRACK_JOIN_TOKEN='nvk_srv_…' sh install.sh --join https://panel.exemple.ci [--panel-key <key>] [--no-mariadb] [--no-proxy] [--acme-email …]
@@ -654,7 +654,7 @@ if [ "$WITH_WEBMAIL" = 1 ]; then
 fi
 
 # Optional SMTP relay, asked on a first installation run from a terminal (never through curl … | bash, which has no
-# terminal: there, pass --smtp-url, or set the relay later in the panel, Server page > E-mail sending).
+# terminal: there, pass --smtp-url, or set the relay later in the panel, Settings > E-mail).
 if [ "$EXISTING" = 0 ] && [ -z "$SMTP_URL" ] && [ -t 0 ] && [ "$ASSUME_YES" = 0 ] && [ -z "$JOIN_URL" ]; then
   say "Relais SMTP (facultatif) : sans lui, aucun e-mail ne part (alertes, invitations, formulaires des sites)."
   say "  Brevo : smtp://<identifiant>:<clé SMTP>@smtp-relay.brevo.com:587 · Mailgun : smtp://<login>:<mot de passe>@smtp.mailgun.org:587"
@@ -1014,9 +1014,9 @@ if [ "$WITH_MAIL" = 1 ]; then
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
 if grep -q '^SMTP_URL=.' "$NAVIRACK_HOME/navirack.env"; then
-  say "  E-mails      : relais $(sed -n 's/^SMTP_URL=//p' "$NAVIRACK_HOME/navirack.env" | sed -E 's#^(smtps?://).*@#\1#') (panneau et sites ; e-mail de test : page Serveur > Envoi des e-mails)"
+  say "  E-mails      : relais $(sed -n 's/^SMTP_URL=//p' "$NAVIRACK_HOME/navirack.env" | sed -E 's#^(smtps?://).*@#\1#') (panneau et sites ; e-mail de test : Paramètres > E-mail)"
 elif [ "$EXISTING" = 0 ]; then
-  warn "  E-mails      : aucun relais SMTP pour l'instant, rien ne part. Réglez-le dans le panneau (page Serveur > Envoi des e-mails)"
+  warn "  E-mails      : aucun relais SMTP pour l'instant, rien ne part. Réglez-le dans le panneau (Paramètres > E-mail)"
   warn "                 ou relancez avec --smtp-url smtp://identifiant:clé@smtp-relay.brevo.com:587."
 fi
 if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($NAVIRACK_PRO_HOST_DIR) — état de la licence : navirack licence status"; fi
