@@ -22,6 +22,9 @@ import type { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import type { Db, Queryable } from '../db/index.js';
 import type { Branding } from '../services/branding.js';
+import type { PanelLinks } from '../lib/panel-links.js';
+/** Help links and custom buttons of one customer (null: the platform's apply). */
+export type PanelLinksResolver = (q: import('../db/index.js').Queryable, clientId: number) => Promise<Partial<PanelLinks> | null>;
 import type { LicencePayload, LicenceState } from './licence.js';
 
 export const EXTENSION_API_VERSION = 1;
@@ -82,6 +85,8 @@ export interface CoreApi {
   createDeployment: typeof import('../services/operations.js').createDeployment;
   enqueue: typeof import('../services/operations.js').enqueue;
   config: { publicUrl: string; sessionTtlHours: number };
+  /** Validation of help links and custom buttons (same rules as Settings > Links and buttons). */
+  panelLinksSchema: typeof import('../lib/panel-links.js').panelLinksSchema;
   /** Runtime packs of the catalogue (id, display name, site modes). */
   /** Technologies offered to new sites, with what a site may choose to install (presets, PHP extensions, tools). */
   runtimePacks(): {
@@ -108,6 +113,8 @@ export interface ExtensionHost {
   hooks: {
     /** Replaces the default brand (interface, login page, passkeys, e-mail footer). One resolver per panel. */
     branding(resolver: BrandingResolver): void;
+    /** A customer's own help links and buttons (a reseller's), replacing the platform's for that customer. */
+    panelLinks(resolver: PanelLinksResolver): void;
     onClose(fn: () => void | Promise<void>): void;
   };
   /** Settings of the module, namespaced in navirack_meta as ext:<name>:<key> (JSON values). */
