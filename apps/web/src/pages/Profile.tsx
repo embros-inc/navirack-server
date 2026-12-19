@@ -12,6 +12,7 @@ import { Monitor, Moon, Sun } from 'lucide-react';
 import { ThemePreview } from '../components/ThemePreview';
 import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
 import { t } from '../i18n';
+import { useView, type UiMode } from '../view';
 
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
   const me = useMe();
@@ -28,6 +29,7 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       <PageHeader title="Mon profil" subtitle={`${me.name} · ${me.email}`} />
       {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification (application d'authentification ou clé d'accès) est obligatoire avant de continuer.</p>}
       {!forced && <AppearanceSection />}
+      {!forced && <ViewSection />}
       <section className={`card max-w-xl p-5 ${forced ? '' : 'mt-4'}`}>
         <h2 className="mb-1 font-semibold">Double authentification</h2>
         {me.totp ? <p className="text-sm text-emerald-700">Active. Un code (ou une clé d'accès) vous est demandé à chaque connexion par mot de passe ou par code e-mail.</p> : !setup ? (
@@ -405,6 +407,28 @@ function AiJournal() {
         <p className="text-sm text-stone-600">{t('What your agents did, actions waiting for your approval, emergency stop.')}</p>
       </div>
       <Link className="btn-ghost shrink-0" to="/ai-activity">{t('Open')}</Link>
+    </section>
+  );
+}
+
+/** Simple or full view: the same panel with fewer or more details. */
+function ViewSection() {
+  const view = useView();
+  const me = useMe();
+  const opts: [UiMode, string, string][] = [
+    ['simple', t('Simple view'), t('The essentials: sites, domains, mail, backups. Variables, scheduled tasks, SFTP accounts, the terminal and integrations are folded away.')],
+    ['full', t('Full view'), t('Every page and every advanced setting, for developers.')],
+  ];
+  return (
+    <section className="card mt-4 max-w-xl p-5" aria-labelledby="view-h">
+      <h2 id="view-h" className="mb-1 font-semibold">{t('Level of detail')}</h2>
+      {me.impersonatorId && <p className="mb-2 text-xs text-stone-500">{t('In a support session the choice applies to you only, for this session.')}</p>}
+      <div className="mt-2 space-y-2">{opts.map(([k, label, hint]) => (
+        <label key={k} className={`flex cursor-pointer gap-2.5 rounded-lg border p-3 text-sm ${view.mode === k ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
+          <input type="radio" name="ui-mode" className="mt-0.5" checked={view.mode === k} onChange={() => view.setMode(k)} />
+          <span><span className="font-medium">{label}</span><span className="block text-stone-600">{hint}</span></span>
+        </label>
+      ))}</div>
     </section>
   );
 }

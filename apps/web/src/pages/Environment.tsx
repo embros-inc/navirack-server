@@ -27,6 +27,7 @@ import { SiteTrail } from '../components/Crumbs';
 import { Activity as ActivityIcon, Blocks, Boxes, DatabaseBackup, FolderOpen, Globe, LayoutGrid, Rocket, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { PlaceButtons, useView } from '../view';
 import { HourGrid } from '../components/HourGrid';
 
 /** Statuses during which the page polls the server (see the environment query). */
@@ -55,6 +56,8 @@ export function EnvironmentPage() {
   const loc = useLocation();
   const base = `/environments/${id}`;
   const me = useMe();
+  const view = useView();
+  const simple = view.mode === 'simple';
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
@@ -70,9 +73,9 @@ export function EnvironmentPage() {
     { key: 'services', label: t('Services'), to: `${base}/services`, icon: Boxes, perm: 'view' },
     ...(e.wordpress && hasFeature(me, 'wordpress') ? [{ key: 'wordpress', label: 'WordPress', to: `${base}/wordpress`, icon: Blocks, perm: 'view' }] : []),
     { key: 'settings', label: t('Configuration'), to: `${base}/settings`, icon: SlidersHorizontal, perm: 'view',
-      children: kids(sub_('settings', t('Runtime')), sub_('variables', t('Variables and sleep'), can('settings')), sub_('cron', t('Scheduled tasks'), hasFeature(me, 'cron')), sub_('mail', t('E-mails'), hasFeature(me, 'site_mail'))) },
+      children: kids(sub_('settings', t('Runtime')), sub_('variables', t('Variables and sleep'), can('settings') && !simple), sub_('cron', t('Scheduled tasks'), hasFeature(me, 'cron') && !simple), sub_('mail', t('E-mails'), hasFeature(me, 'site_mail'))) },
     { key: 'files', label: t('Files'), to: `${base}/files`, icon: FolderOpen, perm: 'files',
-      children: kids(sub_('files', t('File manager')), sub_('access', t('SFTP / SSH accounts')), sub_('terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')), sub_('import', t('Import a site'), canImport)) },
+      children: kids(sub_('files', t('File manager')), sub_('access', t('SFTP / SSH accounts'), !simple), sub_('terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh') && !simple), sub_('import', t('Import a site'), canImport)) },
     { key: 'backups', label: t('Backups'), to: `${base}/backups`, icon: DatabaseBackup, perm: 'backups.read' },
     { key: 'monitoring', label: t('Monitoring'), to: `${base}/monitoring`, icon: ActivityIcon, perm: 'view',
       children: kids(sub_('monitoring', t('Availability and alerts')), sub_('journal', t('Activity log'))) },
@@ -95,10 +98,13 @@ export function EnvironmentPage() {
             ? <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}>{t('Start')}</button>
             : <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('stop')}>{t('Stop')}</button>)}
           {can('control') && <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('restart')}>{t('Restart')}</button>}
+          <PlaceButtons place="environment" values={{ site: e.site_slug ?? e.site_name, site_id: e.site_id, environment: e.slug, environment_id: e.id, domain: e.domains[0], client: e.client_slug, client_id: e.client_id }} />
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
       <SectionTabs tabs={TABS} active={active} activeSub={sub[0]} />
+      {simple && <p className="-mt-2 mb-4 text-xs text-stone-500">{t('Simple view: variables, scheduled tasks, SFTP accounts and the terminal are folded away.')}{' '}
+        <button type="button" className="text-brand-700 underline" onClick={() => view.setMode('full')}>{t('Show everything')}</button></p>}
       <CanCtx.Provider value={can}>
       {!TABS.some((x) => x.key === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
