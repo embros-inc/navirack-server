@@ -13,7 +13,8 @@ import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
 import { isCloudflareIp } from '../lib/dns.js';
-import { serverTarget } from './certs.js';
+import { entryTargets } from './certs.js';
+import { declaredStorage } from '../lib/storage.js';
 import bcrypt from 'bcryptjs';
 import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
@@ -34,7 +35,8 @@ export function normalizeDomain(input: string): string {
 }
 
 export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]> };
-export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[] }
+/** stray: addresses found that serve nothing of this environment (part of the visitors would land elsewhere). */
+export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[]; stray?: string[] }
 
 /** The name does not exist, or has no record of this type: a real answer, unlike a timeout or an unreachable resolver. */
 const NO_RECORD = new Set(['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENONAME']);
@@ -53,8 +55,12 @@ export function publicResolver(servers = ['1.1.1.1', '8.8.8.8', '9.9.9.9']): Res
 }
 const defaultResolver = publicResolver();
 
-/** Compares the domain's A/CNAME records with the platform target (an IP or a host name). */
-export async function checkDomain(domain: string, target: string | undefined, resolver: Resolver = defaultResolver, timeoutMs = 4000): Promise<DnsStatus> {
+/**
+ * Compares the domain's A/CNAME records with the platform target: an IP or a host name, or the list of every address
+ * that serves the environment (several servers). Pointed at any of them is "ok"; addresses outside the list are
+ * reported as stray.
+ */
+export async function checkDomain(domain: string, target: string | string[] | undefined, resolver: Resolver = defaultResolver, timeoutMs = 4000): Promise<DnsStatus> {
   if (domain.endsWith('.localhost') || domain.endsWith('.preview.localhost')) return { domain, status: 'preview', found: [] };
   const withTimeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
   const found: string[] = [];
@@ -66,15 +72,17 @@ export async function checkDomain(domain: string, target: string | undefined, re
   if (!found.length) return { domain, status: answered ? 'unresolved' : 'unknown', found };
   // Behind Cloudflare's proxy the name resolves to the edge: where it really points is shown by the Cloudflare widget.
   if (found.every(isCloudflareIp)) return { domain, status: 'cloudflare', found };
-  if (!target) return { domain, status: 'mismatch', found };
-  return { domain, status: found.includes(target.toLowerCase()) ? 'ok' : 'mismatch', found };
+  const targets = (Array.isArray(target) ? target : target ? [target] : []).map((x) => x.toLowerCase());
+  if (!targets.length) return { domain, status: 'mismatch', found };
+  if (!found.some((f) => targets.includes(f))) return { domain, status: 'mismatch', found };
+  const stray = found.filter((f) => !targets.includes(f) && !isCloudflareIp(f));
+  return stray.length ? { domain, status: 'ok', found, stray } : { domain, status: 'ok', found };
 }
 
 export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver?: Resolver } = {}) {
   const { db } = ctx;
-  // Several servers: each environment is compared with the address of its own server. The panel's own host:
-  // DNS_TARGET, or the public address detected at start-up (ctx.dns.target, server.ts).
-  const targetOf = async (envId: number) => (await serverTarget(db, envId, ctx.dns.target ?? null)) ?? undefined;
+  // Several servers: each environment is compared with the addresses of the servers that serve it (entryTargets). The
+  // panel's own host: DNS_TARGET, or the public address detected at start-up (ctx.dns.target, server.ts).
 
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;
@@ -85,9 +93,18 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
   app.get('/api/environments/:id/domains', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
-    const target = await targetOf(env.id);
-    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, target, opts.resolver)));
-    return { domains: env.domains, checks, target: target ?? null, max: MAX_DOMAINS };
+    const targets = await entryTargets(db, env.id, ctx.dns.target ?? null);
+    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, targets, opts.resolver)));
+    return { domains: env.domains, checks, target: targets[0] ?? null, targets, max: MAX_DOMAINS };
+  });
+
+  // ---------------------------------------------------------------- declared storage (read-only)
+  /** Folders the environment keeps across deploys and how they are kept (all "local" until the high-availability module). */
+  app.get('/api/environments/:id/storage', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    const pack = ctx.packs.get(env.runtime_pack);
+    return { storage: declaredStorage(pack, env), shared_paths: pack?.contract.ha?.shared_paths ?? [], sessions: pack?.contract.ha?.sessions ?? null };
   });
 
   app.put('/api/environments/:id/domains', async (req) => {

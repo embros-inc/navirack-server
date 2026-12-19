@@ -29,7 +29,9 @@ export interface Pack {
   branches: BranchDef[];
   variants: Record<string, { label: string; dockerfile: string; default?: boolean; ini_path?: string }>;
   modes: ('files' | 'git')[];
-  contract: { port_env: string; default_port: number; user: string; persistent_paths: string[]; git_persistent_paths?: string[]; stop_signal: string; healthcheck: { path: string; expect: number[] } };
+  contract: { port_env: string; default_port: number; user: string; persistent_paths: string[]; git_persistent_paths?: string[]; stop_signal: string; healthcheck: { path: string; expect: number[] };
+    /** How a site of this pack behaves on several servers. Read by the high-availability module; changes nothing on one server. */
+    ha?: HaContract };
   detect: { files: string[]; version_from?: string[] };
   ecosystem: string;
   /** PHP: extensions offered by the catalogue. Only the ones an environment enables are installed in its image. */
@@ -48,6 +50,15 @@ export interface Pack {
  * customer), e.g. a binary copied from an official image. stage: where it is installed in a two-stage image (build only,
  * run only or both); one-stage images (PHP, static) get everything.
  */
+/**
+ * What the high-availability module must know before running a site on several servers (docs/adr/0003-ha-ready-contracts.md).
+ * sessions: none (no user session), local (kept on the container: needs sticky sessions or a shared store), shared (already
+ * in a store every server reaches), app (decided by the project's framework, declared by the project).
+ * shared_paths: kept folders every server must see the same (uploads); each one is a persistent path of the pack.
+ * run_once: commands to run on one server only at each deploy (database migrations), never on every replica.
+ */
+export interface HaContract { sessions: 'none' | 'local' | 'shared' | 'app'; shared_paths: string[]; run_once: string[] }
+export const HA_SESSIONS = ['none', 'local', 'shared', 'app'] as const;
 export interface ToolDef { label: string; help?: string; apt?: string[]; apk?: string[]; dockerfile?: string[]; stage?: 'build' | 'run' | 'both' }
 export interface PlanLimits { php_memory_max: string; memory_mb: number; cpu_limit: number; disk_mb: number }
 export type BranchStatus = 'candidate' | 'managed' | 'legacy' | 'eol';
@@ -77,6 +88,16 @@ export function validatePack(p: Partial<Pack>): string[] {
   if (p.variants && !Object.values(p.variants).some((v) => v.default)) errs.push(t('no default variant'));
   for (const k of CONTRACT_KEYS) if (p.contract?.[k] === undefined) errs.push(`contrat incomplet : ${k}`);
   if (p.contract && p.contract.user === 'root') errs.push(t('contract: the process must not run as root'));
+  if (p.contract?.healthcheck && (typeof p.contract.healthcheck.path !== 'string' || !p.contract.healthcheck.path.startsWith('/') || !p.contract.healthcheck.expect?.length)) {
+    errs.push('contract: invalid health check (path starting with / and expected codes)');
+  }
+  const ha = p.contract?.ha;
+  if (ha) {
+    if (!(HA_SESSIONS as readonly string[]).includes(ha.sessions)) errs.push('contract ha: invalid sessions');
+    const kept = new Set([...(p.contract?.persistent_paths ?? []), ...(p.contract?.git_persistent_paths ?? [])]);
+    for (const sp of ha.shared_paths ?? []) if (!kept.has(sp)) errs.push(`contract ha: ${sp} is not a persistent path`);
+    if (!Array.isArray(ha.run_once) || ha.run_once.some((c) => typeof c !== 'string' || !c.trim())) errs.push('contract ha: invalid run_once');
+  }
   if (!p.modes?.length) errs.push('modes manquants');
   const keys = new Set<string>();
   for (const s of p.schema?.settings ?? []) {

@@ -1,5 +1,9 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "High availability is turned off on this server": "La haute disponibilité est désactivée sur ce serveur",
+  "This server already runs the environment as its primary": "Ce serveur héberge déjà l'environnement comme serveur principal",
+  "Remove the replicas and standbys first": "Retirez d'abord les répliques et les serveurs de secours",
+  "Environment": "Environnement",
   "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, dernière sauvegarde globale)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",

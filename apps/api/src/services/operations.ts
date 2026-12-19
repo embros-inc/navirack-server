@@ -9,6 +9,7 @@ import { buildArtifacts } from '../packs.js';
 import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 import { databaseHostOf } from '../lib/database-address.js';
+import { volumePathOf } from '../lib/storage.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
 
@@ -255,7 +256,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
           port: (ownDockerfile ? env.app_port : null) || Number(art.env.PORT) || pack.contract?.default_port,
-          volumePath: ownDockerfile ? '/app/storage' : (env.git_repo && pack.contract?.git_persistent_paths?.[0]) || pack.contract?.persistent_paths?.[0],
+          volumePath: volumePathOf(pack, env),
           runAsUser: ownDockerfile ? undefined : pack.contract?.user,
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
