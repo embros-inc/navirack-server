@@ -156,12 +156,21 @@ describe('plans', () => {
     expect(p.status).toBe(200);
     expect(p.body.plan.build).toMatchObject({ mode: 'pack', pack: 'node', runtime_branch: '22', preset: 'express' });
     expect(p.body.plan.secrets_generated).toEqual(['SESSION_SECRET']);
-    expect(p.body.plan.variables_missing).toEqual(['DATABASE_URL', 'STRIPE_KEY']);
+    // pg in package.json: a private PostgreSQL is planned, so DATABASE_URL is no longer the owner's to fill.
+    expect(p.body.plan.databases).toEqual([expect.objectContaining({ kind: 'postgresql', service: 'postgresql' })]);
+    expect(p.body.plan.variables_missing).toEqual(['STRIPE_KEY']);
+    expect(p.body.plan.warnings.join(' ')).not.toMatch(/postgresql\)/);
     const r = await bearer(token, 'POST', `/api/ai/plans/${p.body.plan_id}/apply`, { fingerprint: p.body.fingerprint });
     expect(r.status).toBe(200);
     const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [r.body.environment_id])).rows[0].env_vars;
     expect(vars.SESSION_SECRET).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(vars.STRIPE_KEY).toBeUndefined();
+    expect(r.body.warnings).toBeUndefined();
+    expect(vars.DATABASE_URL).toMatch(/^postgres:\/\/app:/);
+    const svc = (await ctx.db.query(`SELECT template_id, scope, environment_id FROM service_instances WHERE environment_id=$1`, [r.body.environment_id])).rows;
+    expect(svc).toEqual([{ template_id: 'postgresql', scope: 'environment', environment_id: r.body.environment_id }]);
+    // The services route itself stays closed to agents outside a plan.
+    expect((await bearer(token, 'POST', '/api/services', { catalog_id: 'postgresql', connect_environment_id: r.body.environment_id })).status).toBe(403);
     // Values never come back through the API.
     expect(JSON.stringify((await bearer(token, 'GET', `/api/environments/${r.body.environment_id}`)).body)).not.toContain(vars.SESSION_SECRET);
   });
