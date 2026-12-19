@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
-import { assertStrongPassword, hashPassword, sessionCookie, verifyPassword } from '../services/auth.js';
+import { assertStrongPassword, hashPassword, LOGIN_LIMIT, reserveAttempt, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
@@ -73,7 +73,10 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (a.impersonatorId) throw new HttpError(403, t('Not possible while signed in “as” someone else'));
     const b = z.object({ current: z.string(), next: z.string().max(200) }).parse(req.body);
     const u = (await db.query(`SELECT password_hash FROM users WHERE id=$1`, [a.id])).rows[0];
+    // A stolen session must not become a way to guess the password: same limit as signing in, per account.
+    const attempt = await reserveAttempt(db, [{ kind: 'reauth_user', key: String(a.id), max: LOGIN_LIMIT.perAccount }], LOGIN_LIMIT.windowSeconds);
     if (!(await verifyPassword(u.password_hash, b.current))) throw new HttpError(422, t('Incorrect current password'), { current: 'incorrect' });
+    await attempt.release();
     assertStrongPassword(b.next);
     if (b.next === b.current) throw new HttpError(422, t('The new password must be different'));
     await db.query(`UPDATE users SET password_hash=$2 WHERE id=$1`, [a.id, await hashPassword(b.next)]);

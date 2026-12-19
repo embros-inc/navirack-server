@@ -1,3 +1,4 @@
+import { gitAddressHost, isLocalHost } from '../lib/local-host.js';
 import { createPasswordLink } from '../services/password-links.js';
 import { FEATURE_KEYS, FEATURES, featureFor, type Feature } from '../lib/features.js';
 import { randomBytes } from 'node:crypto';
@@ -45,6 +46,12 @@ async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) 
   if (!rid) return;
   const r = (await q.query(`SELECT reseller_max_sites AS max, (SELECT count(*)::int FROM sites s JOIN clients k ON k.id=s.client_id WHERE k.id=$1 OR k.parent_id=$1) AS n FROM clients WHERE id=$1`, [rid])).rows[0];
   if (r?.max != null && r.n >= r.max) throw new HttpError(409, t('Reseller site quota reached ({max})', { max: r.max }));
+}
+
+/** Customers cannot have the server fetch code from its own machine or private network (see isLocalHost). */
+function assertCustomerGitHost(a: Actor, repo: string | null | undefined) {
+  const host = repo ? gitAddressHost(repo) : null;
+  if (host && !isStaff(a) && isLocalHost(host)) throw new HttpError(422, t('Local or private Git server address refused'));
 }
 
 async function assertSiteQuotas(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, client: { id: number; max_sites: number; parent_id: number | null; is_reseller: boolean }) {
@@ -127,6 +134,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
   if (!pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
+  assertCustomerGitHost(a, b.git_repo);
   if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
@@ -517,6 +525,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));
+    assertCustomerGitHost(a, b.git_repo);
     const sets: string[] = []; const vals: unknown[] = [env.id];
     for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
