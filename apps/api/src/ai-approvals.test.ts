@@ -142,4 +142,17 @@ describe('secrets typed by the owner', () => {
     expect(after.content[0].text).not.toContain('sk_live');
     expect((await bearer(n2, 'POST', `/api/environments/${envId}/secret-requests`, { names: ['bad name'] })).status).toBe(422);
   });
+
+  it('the emergency stop revokes every AI access at once, and an agent cannot press it', async () => {
+    expect((await bearer(n2, 'POST', '/api/me/ai-access/stop-all')).status).toBe(403);
+    const before = (await owner.call('GET', '/api/me/ai-access')).body.accesses.length;
+    expect(before).toBeGreaterThan(0);
+    const r = await owner.call('POST', '/api/me/ai-access/stop-all');
+    expect(r).toMatchObject({ status: 200, body: { revoked: before } });
+    expect((await owner.call('GET', '/api/me/ai-access')).body.accesses).toEqual([]);
+    expect((await bearer(n2, 'GET', '/api/me/ai-context')).status).toBe(401);
+    const journal = (await owner.call('GET', '/api/me/ai-journal')).body;
+    expect(journal.entries[0]).toMatchObject({ action: 'ai.stopped', details: { revoked: before } });
+    expect(journal.integrity.ok).toBe(true);
+  });
 });
