@@ -57,6 +57,12 @@ async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) 
   if (r?.max != null && r.n >= r.max) throw new HttpError(409, t('Reseller site quota reached ({max})', { max: r.max }));
 }
 
+async function assertSiteQuotas(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, client: { id: number; max_sites: number; parent_id: number | null; is_reseller: boolean }) {
+  const count = (await q.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [client.id])).rows[0].n;
+  if (count >= client.max_sites) throw new HttpError(409, t('Plan limit reached ({max_sites} sites)', { max_sites: client.max_sites }));
+  await assertResellerSiteQuota(q, client);
+}
+
 const WEAK_LOGINS = new Set(['admin', 'administrator', 'administrateur', 'root', 'test', 'user', 'wordpress', 'wp', 'webmaster', 'demo', 'guest', 'manager', 'support', 'info', 'contact']);
 
 /**
@@ -174,9 +180,8 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
   if (client.status !== 'active') throw new HttpError(409, 'Client suspendu');
-  const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [b.client_id])).rows[0].n;
-  if (count >= client.max_sites) throw new HttpError(409, t('Plan limit reached ({max_sites} sites)', { max_sites: client.max_sites }));
-  await assertResellerSiteQuota(db, client);
+  // Early answer before the checks below; counted again under lock when the site is written.
+  await assertSiteQuotas(db, client);
   // Checked before anything is written, so a refused choice never leaves a site without environment.
   if (b.preset && !pack.presets?.[b.preset]) throw new HttpError(422, t('Unknown preset'));
   if (b.settings && Object.keys(b.settings).length) {
@@ -184,6 +189,10 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     validateSettings(pack, planOf(plan), a.role, b.settings);
   }
   const site = await db.tx(async (q) => {
+    // Parallel creations for one customer (or one reseller's customers) queue on these rows, so each one counts the
+    // sites the previous ones wrote: a burst of requests cannot go past the plan or reseller quota.
+    await q.query(`SELECT id FROM clients WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [[client.id, client.is_reseller ? client.id : client.parent_id].filter(Boolean)]);
+    await assertSiteQuotas(q, client);
     const slug = slugify(b.name);
     if ((await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [b.client_id, slug])).rows.length) throw new HttpError(409, t('A site already has this name'));
     const s = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
