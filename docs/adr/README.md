@@ -17,3 +17,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0010](0010-running-sites-upkeep.md) | Running sites: metrics, builds per server, Docker cleanup, health monitor | Accepted (schema 54) |
 | [0011](0011-network-security.md) | Network security: allowed outgoing targets, IP bans, security advisor | Accepted (schema 55) |
 | [0012](0012-panel-backup-and-host-services.md) | Nightly panel backup, site restore after a lost server, system services, validation | Accepted (schema 56) |
+| [0013](0013-new-site-in-two-questions.md) | New site in two questions: repository analysis and migration at creation | Accepted (no schema change) |

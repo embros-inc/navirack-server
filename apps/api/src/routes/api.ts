@@ -22,6 +22,7 @@ import { assertRegistryUsable } from '../services/registry-credentials.js';
 import { attachForgeWebhook, usableForge } from '../services/forges.js';
 import { provisionalAddress } from '../services/deploy-extras.js';
 import { isRepoFullName } from '../lib/forges.js';
+import { canImportInto, checkImportSource, importSourceSchema, queueImport } from './imports.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
 import { parseGitAddress } from '../lib/git-source.js';
 import { isLocalHost } from '../lib/local-host.js';
@@ -150,6 +151,8 @@ export const siteBody = z.object({
   post_deploy_command: deployCommandSchema.optional(),
   forge_repo: z.string().refine(isRepoFullName, t('Invalid repository name')).optional(),
   app: appBody.optional(),
+  /** Migration: archive (cPanel backup, WordPress or static site) imported right after the first deploy, see routes/imports.ts. */
+  import_source: importSourceSchema.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
   build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).optional(),
   /** « image »: a ready-made image to run (registry/name:tag or @sha256 digest). */
@@ -175,6 +178,10 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   // A ready-made image brings its own runtime: the pack only labels the site, its modes do not apply.
   if (b.build_mode !== 'image' && !pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
+  if (b.import_source) {
+    if (b.app || b.mode !== 'files' || (b.build_mode && b.build_mode !== 'pack') || !canImportInto(pack.id)) throw new HttpError(422, t('Import available for PHP sites (WordPress included) and static sites'));
+    await checkImportSource(a, b.import_source);
+  }
   await assertCustomerGitHost(a, b.git_repo);
   if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
   if (b.build_mode === 'image' && !b.source_image) throw new HttpError(422, t('Image reference required'));
@@ -224,7 +231,9 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
     return { site, environment: env, app, ...(webhook_warning ? { webhook_warning } : {}) };
   }
-  return { site, environment: env, ...(webhook_warning ? { webhook_warning } : {}) };
+  // The import waits behind the first deploy (one operation at a time per environment).
+  const imported = b.import_source ? await queueImport(ctx, a, { id: env.id, client_id: b.client_id }, b.import_source) : null;
+  return { site, environment: env, ...(imported ? { import: imported.import } : {}), ...(webhook_warning ? { webhook_warning } : {}) };
 }
 
 export function registerApi(app: FastifyInstance, ctx: Ctx) {

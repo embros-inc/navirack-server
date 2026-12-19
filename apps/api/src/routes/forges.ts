@@ -8,7 +8,12 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { hiddenFromStaff, isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError } from '../lib/core.js';
-import { FORGE_DEFAULT_URL, FORGE_PROVIDERS, forgeAccount, forgeRepos, isRepoFullName, normalizeForgeUrl } from '../lib/forges.js';
+import { FORGE_DEFAULT_URL, FORGE_PROVIDERS, forgeAccount, forgeProjectFiles, forgeRepos, isGitRef, isRepoFullName, normalizeForgeUrl, repoOnPublicForge, type ForgeAccess } from '../lib/forges.js';
+import { analyzeProject, MANIFEST_FILES, MAX_LISTED_FILES, MAX_MANIFEST_FILE, MAX_MANIFEST_TOTAL } from '../lib/project-analysis.js';
+import { checkContract, type Check } from '../lib/software.js';
+import { offersFor } from '../services/software-inventory.js';
+import { parse as parseYaml } from 'yaml';
+import { requireFeature } from './api.js';
 import { t } from '../lib/i18n.js';
 import { accessOf, forgeFetchOf, prepareForgeRepo, publicForgeConnection, usableForge, type ForgeConnectionRow } from '../services/forges.js';
 
@@ -94,4 +99,53 @@ export function registerForges(app: FastifyInstance, ctx: Ctx) {
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: b.client_id, action: 'forge_connection.repo_prepared', details: { connection: c.id, repo: r.forge_repo, git_credential_id: r.git_credential_id } });
     return r;
   });
+
+  /**
+   * Analysis of a repository before a new site: which technology, port, variables and databases it seems to need, and,
+   * when it carries a navirack-software.yaml, its requirements checked against what the server offers. Reads a public
+   * repository of GitHub, GitLab.com, Bitbucket or Codeberg anonymously, any other through a forge connection.
+   */
+  app.post('/api/repo-analysis', async (req) => {
+    const a = me(req);
+    const b = z.object({
+      git_repo: z.string().trim().max(500).optional(), git_branch: z.string().trim().default('main'),
+      forge_connection_id: id.optional(), forge_repo: z.string().refine(isRepoFullName).optional(), client_id: id.optional(),
+    }).parse(req.body ?? {});
+    if (!isGitRef(b.git_branch)) throw new HttpError(422, t('Invalid branch'));
+    const clientId = isStaff(a) ? b.client_id ?? null : a.clientId;
+    if (!isStaff(a) && (!clientId || (b.client_id != null && b.client_id !== clientId))) throw new HttpError(404, t('Client'));
+    if (!isStaff(a)) await requireFeature(db, clientId!, 'git');
+    let access: ForgeAccess, fullName: string;
+    if (b.forge_connection_id) {
+      if (!b.forge_repo) throw new HttpError(422, t('Invalid repository name'));
+      const c = await usableForge(db, a, b.forge_connection_id, clientId);
+      access = accessOf(ctx, c); fullName = b.forge_repo;
+    } else {
+      const pub = b.git_repo ? repoOnPublicForge(b.git_repo) : null;
+      if (!pub) throw new HttpError(422, t('Automatic analysis reads public repositories of GitHub, GitLab.com, Bitbucket and Codeberg, or a repository of a connected forge'));
+      ({ access, fullName } = pub);
+    }
+    let read: { files: string[]; contents: Record<string, string> };
+    try {
+      read = await forgeProjectFiles(forgeFetchOf(ctx), access, fullName, b.git_branch, [...MANIFEST_FILES, CONTRACT_FILE], MAX_MANIFEST_FILE, MAX_MANIFEST_TOTAL, MAX_LISTED_FILES);
+    } catch (e) {
+      throw new HttpError(422, t('Repository not readable: {value}', { value: (e as Error).message }));
+    }
+    const analysis = analyzeProject(ctx.packs, read);
+    let checks: Check[] | null = null;
+    const contract = read.contents[CONTRACT_FILE];
+    if (contract !== undefined) {
+      let requires: unknown = {};
+      try { requires = (parseYaml(contract, { maxAliasCount: 20 }) as any)?.requires ?? {}; } catch { requires = null; }
+      if (requires === null) checks = [{ status: 'fail', subject: CONTRACT_FILE, message: t('Unreadable YAML') }];
+      else {
+        const serverId = (await db.query(`SELECT id FROM servers WHERE is_local ORDER BY id LIMIT 1`)).rows[0]?.id ?? null;
+        checks = serverId == null ? [] : checkContract(requires as any, await offersFor(db, ctx.packs, serverId, { clientId }));
+      }
+    }
+    return { analysis, checks, source: { provider: access.provider, repository: fullName, branch: b.git_branch, files: read.files.length } };
+  });
 }
+
+/** An application's contract in its repository (requires: software, extensions, memory, disk), see lib/software.ts. */
+const CONTRACT_FILE = 'navirack-software.yaml';
