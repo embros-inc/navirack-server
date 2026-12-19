@@ -115,12 +115,15 @@ func (a *Agent) wpConfigApply(slug string, changes []wpConfigChange) ([]wpConfig
 		return nil, err
 	}
 	path := filepath.Join(vol, "wp-config.php")
-	before, err := os.ReadFile(path)
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("wp-config.php not found at the root of the site")
+	}
+	before, err := readFileNoFollow(path)
 	if err != nil {
 		return nil, errors.New("wp-config.php not found at the root of the site")
 	}
-	st, _ := os.Stat(path)
-	restore := func() { os.WriteFile(path, before, st.Mode().Perm()) }
+	restore := func() { _ = writeFileNoFollow(path, before, st.Mode().Perm()) }
 	for _, c := range changes {
 		if err := a.wpConfigOne(slug, c); err != nil {
 			restore()
