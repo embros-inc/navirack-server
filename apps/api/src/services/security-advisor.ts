@@ -70,6 +70,17 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
   add('backups-offsite', local ? 'warn' : 'ok', t('Backups off the server'),
     local ? t('{count} environment(s) keep their backups only on the server disk: a lost server loses them too.', { count: local }) : t('Every running site sends its backups to another place.'), '/backups');
 
+  // The panel itself: a recent backup of its database and secrets, kept off the server.
+  const panel = (await db.query(
+    `SELECT p.created_at, t.provider FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id
+      WHERE p.panel_ref IS NOT NULL ORDER BY p.id DESC LIMIT 1`)).rows[0];
+  const fresh = panel && Date.now() - new Date(panel.created_at).getTime() < 48 * 3600_000;
+  const offsite = panel && panel.provider && panel.provider !== 'local';
+  add('panel-backup', !fresh ? 'fail' : !offsite ? 'warn' : 'ok', t('Backup of the panel'),
+    !fresh ? t('No backup of the panel in the last 48 hours: a lost server would lose the accounts, customers and settings.')
+      : !offsite ? t('The panel is backed up on this server only: choose an S3 destination for the nightly backup and keep the recovery kit elsewhere.')
+        : t('The panel is backed up every night off this server.'), '/backups');
+
   const score = Math.max(0, 100 - checks.filter((c) => c.status === 'fail').length * 20 - checks.filter((c) => c.status === 'warn').length * 7);
   return { score, checks };
 }

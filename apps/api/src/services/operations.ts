@@ -446,6 +446,11 @@ async function runPlatformBackup(ctx: Ctx, id: number, by: number | null) {
     const { targetSpec } = await import('./backups.js');
     const panel = await ctx.agent.backupPanel(await targetSpec(ctx, p.target_id));
     await ctx.db.query(`UPDATE platform_backups SET panel_ref=$2, panel_bytes=$3 WHERE id=$1`, [id, panel.snapshotRef, panel.sizeBytes]);
+    // A backup of the panel only (the nightly one) is done once the panel is stored.
+    if (p.scope === 'panel') {
+      await ctx.db.query(`UPDATE platform_backups SET status='succeeded', finished_at=now() WHERE id=$1`, [id]);
+      return;
+    }
     const envs = (await ctx.db.query(`SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL ORDER BY e.id`)).rows;
     for (const e of envs) {
       const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id, platform_backup_id) VALUES ($1,'platform',$2,$3,$4,$5) RETURNING id`,

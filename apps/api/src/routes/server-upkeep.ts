@@ -105,4 +105,38 @@ export function registerServerUpkeep(app: FastifyInstance, ctx: Ctx) {
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'server.volume_removed', details: { server: s.name, volume: name, env: v.env } });
     return { ok: true };
   });
+
+  // ---------------------------------------------------------------- system services and validation of the server
+  const agentCall = async <T>(fn: () => Promise<T>) => {
+    try { return await fn(); } catch (e) {
+      const msg = (e as Error).message;
+      if (/unknown method/.test(msg)) throw new HttpError(501, t("This server's agent is too old for this: update it first"));
+      throw new HttpError(422, msg.replace(/^agent : /, '').slice(0, 300));
+    }
+  };
+
+  app.get('/api/servers/:id/services', async (req) => {
+    requireStaff(me(req));
+    const s = await serverOf(req);
+    if (!online(s)) throw new HttpError(409, t("This server's agent is not connected"));
+    return { services: await agentCall(() => agentOfServer(ctx, s).hostServices()) };
+  });
+
+  app.post('/api/servers/:id/services/:unit/:action', async (req) => {
+    const a = me(req); owner(a);
+    const s = await serverOf(req);
+    const { unit, action } = z.object({ unit: z.string().regex(/^[a-z0-9@._-]{1,80}\.service$/), action: z.enum(['start', 'stop', 'restart', 'enable', 'disable']) }).parse(req.params);
+    if (!online(s)) throw new HttpError(409, t("This server's agent is not connected"));
+    const r = await agentCall(() => agentOfServer(ctx, s).hostServiceAction(unit, action));
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'server.service_' + action, details: { server: s.name, unit } });
+    return { service: r };
+  });
+
+  app.get('/api/servers/:id/validation', async (req) => {
+    requireStaff(me(req));
+    const s = await serverOf(req);
+    if (!online(s)) throw new HttpError(409, t("This server's agent is not connected"));
+    const checks = await agentCall(() => agentOfServer(ctx, s).validateHost());
+    return { checks, at: new Date().toISOString() };
+  });
 }

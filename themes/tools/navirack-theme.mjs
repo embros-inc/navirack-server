@@ -1327,7 +1327,13 @@ var fr = {
   "Backups off the server": "Sauvegardes hors du serveur",
   "{count} environment(s) keep their backups only on the server disk: a lost server loses them too.": "{count} environnement(s) gardent leurs sauvegardes seulement sur le disque du serveur : un serveur perdu les perd aussi.",
   "Every running site sends its backups to another place.": "Chaque site en ligne envoie ses sauvegardes ailleurs.",
-  "CPU, memory, disk and network of an environment against its plan limits, per container, over 24 h, 7 or 30 days: to tell a slow or crashing site from one that lacks resources.": "Processeur, m\xE9moire, disque et r\xE9seau d'un environnement face aux limites du forfait, par conteneur, sur 24 h, 7 ou 30 jours : pour distinguer un site lent ou qui plante d'un site qui manque de ressources."
+  "CPU, memory, disk and network of an environment against its plan limits, per container, over 24 h, 7 or 30 days: to tell a slow or crashing site from one that lacks resources.": "Processeur, m\xE9moire, disque et r\xE9seau d'un environnement face aux limites du forfait, par conteneur, sur 24 h, 7 ou 30 jours : pour distinguer un site lent ou qui plante d'un site qui manque de ressources.",
+  "This server's agent is too old for this: update it first": "L'agent de ce serveur est trop ancien pour cela : mettez-le \xE0 jour d'abord",
+  "Backup destination": "Destination de sauvegarde",
+  "Backup of the panel": "Sauvegarde du panneau",
+  "No backup of the panel in the last 48 hours: a lost server would lose the accounts, customers and settings.": "Aucune sauvegarde du panneau depuis 48 heures : un serveur perdu perdrait les comptes, les clients et les r\xE9glages.",
+  "The panel is backed up on this server only: choose an S3 destination for the nightly backup and keep the recovery kit elsewhere.": "Le panneau n'est sauvegard\xE9 que sur ce serveur : choisissez une destination S3 pour la sauvegarde de nuit et gardez le kit de reprise ailleurs.",
+  "The panel is backed up every night off this server.": "Le panneau est sauvegard\xE9 chaque nuit hors de ce serveur."
 };
 
 // apps/api/src/lib/i18n.ts

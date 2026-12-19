@@ -45,6 +45,9 @@ export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
 export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
 export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
 export interface DockerCleanup { skipped: boolean; diskPctBefore: number; diskPctAfter: number; reclaimedMb: number; steps: string[] }
+export interface HostService { unit: string; description: string; active: string; sub: string; enabled: string; protected: boolean }
+export type HostServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
+export interface ValidationCheck { id: string; status: 'ok' | 'warn' | 'fail'; detail: string }
 export interface WebAuthFailure { ip: string; count: number; host: string; last: string }
 export interface ManagedVolume { name: string; env: string; role: string; inUse: boolean; created: string }
 
@@ -117,6 +120,12 @@ export interface Agent {
   webAuthFailures(since: Date): Promise<WebAuthFailure[]>;
   /** Replaces the server's banned addresses (nftables set, each with its seconds left; 0 = until lifted). */
   applyBans(bans: { ip: string; seconds: number }[]): Promise<{ applied: boolean; count: number; reason?: string }>;
+  /** systemd services of the host that matter to Navirack (listed units only). */
+  hostServices(): Promise<HostService[]>;
+  /** start, stop, restart, enable or disable a listed unit (Docker, SSH and the agent are never stopped or disabled). */
+  hostServiceAction(unit: string, action: HostServiceAction): Promise<HostService>;
+  /** What a Navirack server needs, checked on the server itself. */
+  validateHost(): Promise<ValidationCheck[]>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
   /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
@@ -673,6 +682,22 @@ export class FakeAgent implements Agent {
   webFailures: WebAuthFailure[] = [];
   appliedBans: { ip: string; seconds: number }[] | null = null;
   async webAuthFailures(since: Date) { return this.webFailures.filter((f) => new Date(f.last) > since); }
+  hostUnits: HostService[] = [
+    { unit: 'docker.service', description: 'Docker', active: 'active', sub: 'running', enabled: 'enabled', protected: true },
+    { unit: 'ssh.service', description: 'OpenSSH', active: 'active', sub: 'running', enabled: 'enabled', protected: true },
+    { unit: 'fail2ban.service', description: 'Fail2Ban', active: 'active', sub: 'running', enabled: 'enabled', protected: false },
+  ];
+  validation: ValidationCheck[] = [{ id: 'docker', status: 'ok', detail: '27.3.1' }, { id: 'swap', status: 'warn', detail: 'no swap' }];
+  async hostServices() { return this.hostUnits.map((s) => ({ ...s })); }
+  async hostServiceAction(unit: string, action: HostServiceAction) {
+    const s = this.hostUnits.find((x) => x.unit === unit);
+    if (!s) throw new Error(`unknown service "${unit}"`);
+    if (s.protected && (action === 'stop' || action === 'disable')) throw new Error(`${unit} cannot be stopped or disabled from the panel: the server would be cut off`);
+    if (action === 'stop') { s.active = 'inactive'; s.sub = 'dead'; } else if (action === 'start' || action === 'restart') { s.active = 'active'; s.sub = 'running'; }
+    else if (action === 'disable') { s.enabled = 'disabled'; s.active = 'inactive'; s.sub = 'dead'; } else { s.enabled = 'enabled'; s.active = 'active'; s.sub = 'running'; }
+    return { ...s };
+  }
+  async validateHost() { return this.validation.map((c) => ({ ...c })); }
   async applyBans(bans: { ip: string; seconds: number }[]) { this.appliedBans = bans.map((b) => ({ ...b })); return { applied: true, count: bans.length }; }
   async dockerVolumes() { return this.dockerVolumeList.map((v) => ({ ...v })); }
   async dockerVolumeRemove(name: string) {

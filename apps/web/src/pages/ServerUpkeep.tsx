@@ -153,3 +153,76 @@ export function HealthMonitor({ canEdit }: { canEdit: boolean }) {
     </section>
   );
 }
+
+const CHECK_TONE: Record<string, string> = { ok: 'text-emerald-700', warn: 'text-amber-700', fail: 'text-red-700' };
+const CHECK_LABEL: Record<string, string> = {
+  docker: 'Docker', compose: 'Docker Compose', nftables: 'nftables', restic: 'restic', disk: t('Disk used'), memory: t('Memory'), swap: t('Swap'),
+  time: t('Clock'), 'port-80': t('Port 80 (HTTP)'), 'port-443': t('Port 443 (HTTPS)'),
+};
+
+/** systemd services of the server and a validation run on the server itself. */
+export function HostServices({ serverId, canEdit }: { serverId: number; canEdit: boolean }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const key = ['servers', serverId, 'services'];
+  const q = useQuery({ queryKey: key, queryFn: () => get(`/servers/${serverId}/services`), enabled: open, retry: false });
+  const v = useMutation({ mutationFn: () => get(`/servers/${serverId}/validation`), onError: (e: any) => toast(e.message, 'error') });
+  const act = useMutation({
+    mutationFn: ({ unit, action }: { unit: string; action: string }) => post(`/servers/${serverId}/services/${encodeURIComponent(unit)}/${action}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: key }),
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const btn = (unit: string, action: string, label: string) => (
+    <button type="button" className="btn-ghost px-2 py-1 text-xs" disabled={act.isPending} onClick={() => {
+      if ((action === 'stop' || action === 'disable') && !confirm(t('{action} {unit}?', { action: label, unit }))) return;
+      act.mutate({ unit, action });
+    }}>{label}</button>
+  );
+  return (
+    <section className="card mb-6 p-4 text-sm" aria-labelledby="host-services">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 id="host-services" className="font-semibold">{t('System and validation')}</h3>
+          <p className="mt-0.5 text-stone-600">{t('The services of the server and a check of what Navirack needs on it.')}</p>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" className="btn-ghost" disabled={v.isPending} onClick={() => { setOpen(true); v.mutate(); }}>{v.isPending ? t('Checking…') : t('Check the server')}</button>
+          {!open && <button type="button" className="btn-ghost" onClick={() => setOpen(true)}>{t('Show the services')}</button>}
+        </div>
+      </div>
+      {v.data && (
+        <ul className="mt-3 grid gap-1 sm:grid-cols-2" aria-label={t('Validation')}>
+          {v.data.checks.map((c: any) => (
+            <li key={c.id}><span className={`mr-2 text-xs font-semibold uppercase ${CHECK_TONE[c.status]}`}>{c.status === 'ok' ? 'OK' : c.status === 'warn' ? t('Warning') : t('Problem')}</span>
+              {CHECK_LABEL[c.id] ?? c.id} <span className="text-stone-500">· {c.detail}</span></li>
+          ))}
+        </ul>
+      )}
+      {open && q.error && <p className="mt-3 text-red-700">{(q.error as Error).message}</p>}
+      {open && q.data && (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="text-xs text-stone-500"><tr><th className="py-1 pr-3">{t('Service')}</th><th className="pr-3">{t('State')}</th><th className="pr-3">{t('At start-up')}</th><th /></tr></thead>
+            <tbody className="divide-y divide-stone-100">
+              {q.data.services.map((s: any) => (
+                <tr key={s.unit}>
+                  <td className="py-1.5 pr-3"><span className="font-mono">{s.unit.replace(/\.service$/, '')}</span>{s.description && <div className="text-xs text-stone-500">{s.description}</div>}</td>
+                  <td className={`pr-3 ${s.active === 'active' ? 'text-emerald-700' : s.active === 'failed' ? 'text-red-700' : 'text-stone-600'}`}>{s.active}{s.sub && s.sub !== s.active ? ` (${s.sub})` : ''}</td>
+                  <td className="pr-3 text-stone-600">{s.enabled || '—'}</td>
+                  <td className="whitespace-nowrap text-right">
+                    {canEdit && (<>
+                      {s.active === 'active' ? btn(s.unit, 'restart', t('Restart')) : btn(s.unit, 'start', t('Start'))}
+                      {!s.protected && s.active === 'active' && btn(s.unit, 'stop', t('Stop'))}
+                      {!s.protected && (s.enabled === 'enabled' ? btn(s.unit, 'disable', t('Disable')) : s.enabled === 'disabled' && btn(s.unit, 'enable', t('Enable')))}
+                    </>)}
+                    {s.protected && <span className="ml-1 text-xs text-stone-500" title={t('Needed by the server: never stopped from the panel')}>{t('essential')}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1464,3 +1464,9 @@ CREATE TABLE IF NOT EXISTS ip_failures (
 );
 CREATE INDEX IF NOT EXISTS ip_failures_ip ON ip_failures (ip, source, at);
 CREATE INDEX IF NOT EXISTS audit_login_ip ON audit_events (ip, at) WHERE action = 'auth.login';
+-- v56: scheduled panel backups (plan 2.0, lane 2B, lot 3). A platform backup can hold the panel only (database and
+-- secrets, a few MB, every night by default) or the panel and every site (by hand, as before).
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
+ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;
