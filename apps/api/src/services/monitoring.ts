@@ -186,6 +186,11 @@ export async function ingestHostAuth(ctx: Ctx, now: Date) {
        ON CONFLICT (day, ip, kind) DO UPDATE SET count = host_access_daily.count + 1, last_at = GREATEST(host_access_daily.last_at, EXCLUDED.last_at),
          users = CASE WHEN $4 = ANY(host_access_daily.users) OR cardinality(host_access_daily.users) >= 5 THEN host_access_daily.users ELSE host_access_daily.users || $4::text END`,
       [day, e.ip, e.kind, e.user.slice(0, 64), e.at]);
+    // Failed SSH logins to the host count towards banning the address (services/ip-bans.ts).
+    if (e.kind === 'failure' || e.kind === 'invalid_user') {
+      const { recordFailure } = await import('./ip-bans.js');
+      await recordFailure(ctx.db, 'host-ssh', e.ip, 1, e.user.slice(0, 64));
+    }
     if (e.kind === 'success') {
       const seen = (await ctx.db.query(`SELECT 1 FROM host_logins WHERE ip=$1 LIMIT 1`, [e.ip])).rows.length > 0;
       const first = (await ctx.db.query(`SELECT 1 FROM host_logins LIMIT 1`)).rows.length === 0;

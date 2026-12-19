@@ -7,12 +7,14 @@ import type { Ctx } from '../app-context.js';
 import { audit } from '../lib/core.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
+import { egressFetch } from '../lib/egress.js';
 
 export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: number; ms: number }>;
 
 export const defaultProbe: HttpProbe = async (url, timeoutMs) => {
   const t = Date.now();
-  const r = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Navirack-uptime/1.0' } });
+  // A site's domain is typed by its owner: it may only point to an allowed target (never the panel's own network).
+  const r = await egressFetch(url, { method: 'GET', timeoutMs, headers: { 'user-agent': 'Navirack-uptime/1.0' }, scope: 'customer' });
   await r.body?.cancel();
   return { status: r.status, ms: Date.now() - t };
 };

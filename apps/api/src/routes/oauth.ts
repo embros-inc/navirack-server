@@ -17,7 +17,7 @@ import { isStaff, type Actor, type Ctx } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { AI_TOKEN_PREFIX } from '../services/auth.js';
-import { assertPublicHttps } from '../services/webhooks.js';
+import { assertPublicHttps, egressFetcher } from '../services/webhooks.js';
 import { aiAccessSchema, createAiAccess } from './ai-access.js';
 
 export const REFRESH_PREFIX = 'nvk_rt_';
@@ -63,7 +63,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
   const resourceMetadataUrl = `${issuer}/.well-known/oauth-protected-resource/api/mcp`;
   const enabled = () => cfg.aiOAuth && cfg.aiAccess;
   const registrations = new Map<string, number[]>();
-  const fetchMetadata = opts.fetchMetadata ?? fetch;
+  const fetchMetadata = opts.fetchMetadata ?? egressFetcher('customer');
 
   // ---------------------------------------------------------------- CORS for the endpoints browsers and inspectors call
   const CORS_PATHS = /^\/(\.well-known\/oauth-(protected-resource|authorization-server)(\/.*)?|oauth\/(token|register|revoke)|api\/mcp)$/;

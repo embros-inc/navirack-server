@@ -10,7 +10,7 @@ import { forgeAddDeployKey, forgeAddWebhook, forgeRepos, type ForgeAccess, type 
 import { checkHostKeys, parseGitAddress } from '../lib/git-source.js';
 import { generateSshKeyPair } from '../lib/sshkeys.js';
 import { t } from '../lib/i18n.js';
-import { assertPublicHttps } from './webhooks.js';
+import { egressFetcher } from './webhooks.js';
 import { newWebhookSecret } from './automation.js';
 
 export interface ForgeConnectionRow {
@@ -24,8 +24,7 @@ export function publicForgeConnection(r: ForgeConnectionRow & { used_by?: number
 
 /** Real HTTP client: every address is checked (HTTPS, public host) and redirects are refused. */
 export const publicForgeFetch: ForgeFetch = async (url, init) => {
-  await assertPublicHttps(url);
-  return fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+  return egressFetcher('customer')(url, { ...init, signal: AbortSignal.timeout(20_000) });
 };
 
 export const forgeFetchOf = (ctx: Ctx): ForgeFetch => ctx.forgeFetch ?? publicForgeFetch;

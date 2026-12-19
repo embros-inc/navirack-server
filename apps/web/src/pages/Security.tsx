@@ -7,6 +7,7 @@ import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
 import { t } from '../i18n';
 import { HourGrid, localHour } from '../components/HourGrid';
+import { EgressPolicy, IpBans, SecurityAdvisor } from './NetworkSecurity';
 
 const PRIO: Record<string, string> = {
   P0: 'bg-red-700 text-on-status', P1: 'bg-red-50 text-red-800 ring-1 ring-red-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
@@ -33,11 +34,14 @@ export function SecurityPage() {
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
+      {isStaff(me) && <SecurityAdvisor />}
       {isStaff(me) && <ServerScan />}
       {isStaff(me) && <ScanSchedule superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
       {isStaff(me) && <Intrusions />}
       {isStaff(me) && <HostAccess />}
+      {isStaff(me) && <IpBans owner={me?.role === 'superadmin'} />}
+      {isStaff(me) && <EgressPolicy owner={me?.role === 'superadmin'} />}
       {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
         <div className="space-y-3">
           {[...groups.entries()].map(([ref, list]) => (

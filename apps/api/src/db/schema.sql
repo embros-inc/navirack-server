@@ -1437,3 +1437,30 @@ ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_enabled BOOLEAN NOT NULL DE
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_disk_pct INTEGER NOT NULL DEFAULT 80;
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_build_cache_hours INTEGER NOT NULL DEFAULT 72;
 ALTER TABLE servers ADD COLUMN IF NOT EXISTS last_cleanup JSONB;
+-- v55: network security (plan 2.0, lane 2B). ip_bans: addresses refused by the panel and dropped by every server
+-- (nftables set inet navirack_bans), banned by hand or after repeated failed sign-ins; until NULL = until lifted.
+-- ip_failures: failed sign-ins per address and source, kept a day, counted over each source's window.
+CREATE TABLE IF NOT EXISTS ip_bans (
+  id          SERIAL PRIMARY KEY,
+  ip          TEXT NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('panel','sftp','ssh','host-ssh','wordpress','manual')),
+  reason      TEXT,
+  hits        INTEGER NOT NULL DEFAULT 0,
+  until       TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  lifted_at   TIMESTAMPTZ,
+  lifted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS ip_bans_ip ON ip_bans (ip, created_at);
+CREATE INDEX IF NOT EXISTS ip_bans_active ON ip_bans (lifted_at, until);
+CREATE TABLE IF NOT EXISTS ip_failures (
+  id      BIGSERIAL PRIMARY KEY,
+  ip      TEXT NOT NULL,
+  source  TEXT NOT NULL,
+  at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  count   INTEGER NOT NULL DEFAULT 1,
+  detail  TEXT
+);
+CREATE INDEX IF NOT EXISTS ip_failures_ip ON ip_failures (ip, source, at);
+CREATE INDEX IF NOT EXISTS audit_login_ip ON audit_events (ip, at) WHERE action = 'auth.login';

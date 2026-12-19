@@ -81,6 +81,9 @@ import { registerTerminal } from './routes/terminal.js';
 import { registerServerTerminal } from './routes/server-terminal.js';
 import { registerSecurityTools } from './routes/security-tools.js';
 import { registerServerUpkeep } from './routes/server-upkeep.js';
+import { registerNetworkSecurity } from './routes/network-security.js';
+import { loadEgressPolicy } from './lib/egress.js';
+import { isBanned, loadIpBans } from './services/ip-bans.js';
 import { registerFirewall } from './routes/firewall.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
@@ -136,6 +139,9 @@ export async function buildApp(opts: BuildOptions = {}) {
   configureAiJournal(cfg.appKey);
   const db = await openDb(cfg.databaseUrl);
   const mig = await migrate(db);
+  // Allowed network targets (SSRF protection) and IP bans apply from the first request.
+  await loadEgressPolicy(db);
+  await loadIpBans(db);
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
   const hub = new AgentHub();
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
@@ -185,6 +191,11 @@ export async function buildApp(opts: BuildOptions = {}) {
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
   const hsts = cfg.publicUrl.startsWith('https://');
+  // Banned addresses (services/ip-bans.ts) get nothing from the panel but its health check and the servers' agents.
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url === '/healthz' || req.url.startsWith('/api/agent/') || req.url.startsWith('/hooks/')) return;
+    if (await isBanned(ctx.db, req.ip)) return reply.code(403).header('cache-control', 'no-store').send({ error: t('This address is blocked after too many failed sign-ins. Try again later or ask the platform to lift it.') });
+  });
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
     // The version that answered: an open page sees that the panel was updated (offers to reload), like /healthz says.
@@ -251,6 +262,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServerTerminal(app, ctx);
   registerSecurityTools(app, ctx);
   registerServerUpkeep(app, ctx);
+  registerNetworkSecurity(app, ctx);
   registerFirewall(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
