@@ -1264,3 +1264,7 @@ INSERT INTO environment_placements (environment_id, server_id, role)
   SELECT e.id, e.server_id, 'primary' FROM environments e
    WHERE e.server_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM environment_placements p WHERE p.environment_id = e.id AND p.role = 'primary')
   ON CONFLICT DO NOTHING;
+-- v44: still groundwork for high availability. A scheduled task records the server it ran on: with several servers it
+-- runs on the primary only, once (the claim in runDueJobs and cron_runs_one_running already prevent a double run).
+-- The high-availability module stays off until an administrator turns it on (navirack_meta key ha_enabled).
+ALTER TABLE cron_runs ADD COLUMN IF NOT EXISTS server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL;

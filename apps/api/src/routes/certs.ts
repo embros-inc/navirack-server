@@ -27,6 +27,7 @@ import { AcmeClient, LETSENCRYPT } from '../lib/acme.js';
 import type { KeyObject } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
 import { t } from '../lib/i18n.js';
+import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -48,9 +49,24 @@ export const defaultOriginProbe: OriginProbe = (address, servername) => new Prom
  * DNS_TARGET for the panel's own host and the address its agent connects from for the others.
  */
 export async function serverTarget(db: Queryable, envId: number, fallback: string | null): Promise<string | null> {
-  const s = (await db.query(`SELECT s.public_ip, s.is_local, s.agent_ip FROM environments e JOIN servers s ON s.id=e.server_id WHERE e.id=$1`, [envId])).rows[0];
+  const s = (await db.query(`SELECT s.public_ip, s.is_local, s.agent_ip FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=$1`, [envId])).rows[0];
   if (!s) return fallback;
-  return s.public_ip ?? (s.is_local ? fallback : s.agent_ip ?? null);
+  return addressOf(s, fallback);
+}
+const addressOf = (s: { public_ip: string | null; is_local: boolean; agent_ip: string | null }, fallback: string | null) =>
+  s.public_ip ?? (s.is_local ? fallback : s.agent_ip ?? null);
+
+/**
+ * Every address that serves an environment's traffic: its primary server first, then the replicas (a standby takes no
+ * traffic until it is promoted). A one-server environment gets one address, the same as serverTarget. A domain is
+ * well pointed when it resolves to any of them (docs/adr/0003-ha-ready-contracts.md).
+ */
+export async function entryTargets(db: Queryable, envId: number, fallback: string | null): Promise<string[]> {
+  const rows = (await db.query(
+    `SELECT s.public_ip, s.is_local, s.agent_ip FROM environment_placements p JOIN servers s ON s.id=p.server_id
+      WHERE p.environment_id=$1 AND p.role IN ('primary','replica') ORDER BY (p.role='primary') DESC, s.id`, [envId])).rows;
+  if (!rows.length) { const one = await serverTarget(db, envId, fallback); return one ? [one] : []; }
+  return [...new Set(rows.map((r: any) => addressOf(r, fallback)).filter((a: string | null): a is string => !!a))];
 }
 
 /**

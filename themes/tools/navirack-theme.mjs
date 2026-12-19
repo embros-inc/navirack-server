@@ -2,6 +2,10 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "High availability is turned off on this server": "La haute disponibilit\xE9 est d\xE9sactiv\xE9e sur ce serveur",
+  "This server already runs the environment as its primary": "Ce serveur h\xE9berge d\xE9j\xE0 l'environnement comme serveur principal",
+  "Remove the replicas and standbys first": "Retirez d'abord les r\xE9pliques et les serveurs de secours",
+  "Environment": "Environnement",
   "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, derni\xE8re sauvegarde globale)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",

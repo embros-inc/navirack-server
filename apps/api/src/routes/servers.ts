@@ -14,6 +14,7 @@ import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import type { ServerLoad } from '../lib/placement.js';
 import { HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
+import { haEnabled, setHaEnabled } from '../services/ha.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -99,6 +100,32 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
       req.raw.socket?.setTimeout?.(0);
       return { ok: true };
     });
+  });
+
+  // ---------------------------------------------------------------- high availability (switch only, off by default)
+  app.get('/api/settings/ha', async (req) => {
+    requireStaff(me(req));
+    return { enabled: await haEnabled(ctx.db) };
+  });
+  app.put('/api/settings/ha', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const b = z.object({ enabled: z.boolean() }).parse(req.body);
+    // Turning it off with replicas still placed would leave them unmanaged: they are removed first, by the module.
+    if (!b.enabled && (await ctx.db.query(`SELECT 1 FROM environment_placements WHERE role <> 'primary' LIMIT 1`)).rows.length) {
+      throw new HttpError(409, t('Remove the replicas and standbys first'));
+    }
+    await setHaEnabled(ctx.db, b.enabled);
+    await audit(ctx.db, { actorId: a.id, ip: a.ip, action: b.enabled ? 'ha.enabled' : 'ha.disabled' });
+    return { enabled: b.enabled };
+  });
+  /** Where an environment runs: its placements, primary first. Read-only until the module ships. */
+  app.get('/api/environments/:id/placements', async (req) => {
+    requireStaff(me(req));
+    const envId = id.parse((req.params as any).id);
+    if (!(await ctx.db.query(`SELECT 1 FROM environments WHERE id=$1`, [envId])).rows.length) throw notFound(t('Environment'));
+    return (await ctx.db.query(
+      `SELECT p.server_id, p.role, s.name AS server_name, s.region, s.zone FROM environment_placements p JOIN servers s ON s.id=p.server_id
+        WHERE p.environment_id=$1 ORDER BY (p.role='primary') DESC, (p.role='replica') DESC, s.id`, [envId])).rows;
   });
 
   // ---------------------------------------------------------------- platform staff

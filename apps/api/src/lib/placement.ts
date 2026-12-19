@@ -39,6 +39,19 @@ export async function setPrimaryPlacement(q: Queryable, environmentId: number, s
   await q.query(`UPDATE environments SET server_id=$2 WHERE id=$1 AND server_id IS DISTINCT FROM $2`, [environmentId, serverId]);
 }
 
+/**
+ * Adds a replica (takes traffic) or a standby (takes over when the primary fails) of an environment on another server.
+ * Refused while the high-availability switch is off, so a one-server install can never get a second placement by mistake.
+ * The caller passes the switch (services/ha.ts) and runs this in its transaction.
+ */
+export async function addSecondaryPlacement(q: Queryable, environmentId: number, serverId: number, role: 'replica' | 'standby', haOn: boolean): Promise<void> {
+  if (!haOn) throw new Error(t('High availability is turned off on this server'));
+  if ((await primaryServerId(q, environmentId)) === serverId) throw new Error(t('This server already runs the environment as its primary'));
+  await q.query(
+    `INSERT INTO environment_placements (environment_id, server_id, role) VALUES ($1,$2,$3)
+       ON CONFLICT (environment_id, server_id) DO UPDATE SET role=EXCLUDED.role`, [environmentId, serverId, role]);
+}
+
 /** Single way to read the server an environment runs on (its primary placement, else the legacy column). */
 export async function primaryServerId(q: Queryable, environmentId: number): Promise<number | null> {
   const r = (await q.query<{ server_id: number | null }>(
