@@ -44,7 +44,7 @@ export const otpauthUrl = (email: string, secret: string) =>
   `otpauth://totp/Navirack:${encodeURIComponent(email)}?secret=${secret}&issuer=Navirack&algorithm=SHA1&digits=6&period=30`;
 
 // ===========================================================================
-// Git push webhooks (GitHub, Gitea/Forgejo, GitLab) → deployment
+// Git push webhooks (GitHub, Gitea/Forgejo, GitLab, Bitbucket) → deployment
 // ===========================================================================
 export interface PushEvent { provider: string; branch: string | null; sha: string | null; message: string | null; author: string | null; ping?: boolean }
 
@@ -69,6 +69,15 @@ export function parsePush(headers: Record<string, unknown>, raw: Buffer, secret:
     if (!eq(h('x-gitlab-token') ?? '', secret)) return null;
     provider = 'gitlab';
     if (h('x-gitlab-event') !== 'Push Hook') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+  } else if (h('x-event-key')) {
+    // Bitbucket Cloud: X-Hub-Signature carries sha256=<HMAC> when the webhook has a secret.
+    if (!eq(h('x-hub-signature') ?? '', `sha256=${hmacHex}`)) return null;
+    provider = 'bitbucket';
+    if (h('x-event-key') !== 'repo:push') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+    const change = JSON.parse(raw.toString('utf8') || '{}')?.push?.changes?.at?.(-1);
+    const n = change?.new;
+    if (!n || n.type !== 'branch') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+    return { provider, branch: String(n.name), sha: n.target?.hash ?? null, message: n.target?.message?.split('\n')[0]?.slice(0, 200) ?? null, author: n.target?.author?.user?.display_name ?? n.target?.author?.raw ?? null };
   } else return null;
   const p = JSON.parse(raw.toString('utf8') || '{}');
   const ref: string = p.ref ?? '';

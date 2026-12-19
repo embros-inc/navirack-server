@@ -12,3 +12,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0005](0005-private-git-access.md) | Private Git repositories: deploy keys and access tokens | Accepted (schema 46) |
 | [0006](0006-image-and-inline-builds.md) | Ready-made images and Dockerfiles written in the panel | Accepted (schema 47) |
 | [0007](0007-private-registries.md) | Private container registries | Accepted (schema 48) |
+| [0008](0008-forge-connections.md) | Forge connections (GitHub, GitLab, Gitea/Forgejo, Bitbucket) | Accepted (schema 49) |

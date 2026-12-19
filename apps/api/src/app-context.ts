@@ -21,6 +21,8 @@ export interface Ctx {
   mailServer: MailServer;
   /** HTTP probe for uptime checks (tests inject a fake). */
   probe?: import('./services/uptime.js').HttpProbe;
+  /** HTTP client of forge connections (GitHub, GitLab, Gitea, Bitbucket APIs; tests inject a fake forge). */
+  forgeFetch?: import('./lib/forges.js').ForgeFetch;
   /** HTTP/TLS diagnostic (tests inject a fake). */
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   /** Certificate served by a server for a name (Cloudflare Full strict check; tests inject a fake). */

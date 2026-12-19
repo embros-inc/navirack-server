@@ -53,7 +53,7 @@ const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFle
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
 const LegacyServerRedirect = page(() => import('./pages/Server'), 'LegacyServerRedirect');
 const AnnouncementsPage = page(() => import('./pages/Announcements'), 'AnnouncementsPage');
-const WebhooksPage = page(() => import('./pages/Webhooks'), 'WebhooksPage');
+const IntegrationsPage = page(() => import('./pages/Integrations'), 'IntegrationsPage');
 const BackupsAdminPage = page(() => import('./pages/BackupsAdmin'), 'BackupsAdminPage');
 const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
 const SettingsPage = page(() => import('./pages/Settings'), 'SettingsPage');
@@ -213,7 +213,7 @@ function App() {
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/team" element={<StaffOnly><TeamPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
-              <Route path="/integrations" element={<WebhooksPage />} />
+              <Route path="/integrations" element={<IntegrationsPage />} />
               <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />

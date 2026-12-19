@@ -2,6 +2,21 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "A forge repository needs Git mode, the connection and the repository": "Un d\xE9p\xF4t de forge demande le mode Git, la connexion et le d\xE9p\xF4t",
+  "Bitbucket needs the account user name with the token": "Bitbucket demande le nom d'utilisateur du compte avec le jeton",
+  "Forge connection not found": "Connexion \xE0 la forge introuvable",
+  "Forge {provider}: {value}": "Forge {provider} : {value}",
+  "Give the address of the Gitea or Forgejo server": "Indiquez l'adresse du serveur Gitea ou Forgejo",
+  "Invalid forge address (https:// expected)": "Adresse de forge invalide (https:// attendu)",
+  "Invalid repository name": "Nom de d\xE9p\xF4t invalide",
+  "Only the account owner manages forge connections": "Seul le propri\xE9taire du compte g\xE8re les connexions aux forges",
+  "Repository not found in this account": "D\xE9p\xF4t introuvable dans ce compte",
+  "The forge gave no SSH address for this repository": "La forge n'a donn\xE9 aucune adresse SSH pour ce d\xE9p\xF4t",
+  "not found on the forge (or the token cannot see it)": "introuvable sur la forge (ou le jeton n'y a pas acc\xE8s)",
+  "the forge answered {status}": "la forge a r\xE9pondu {status}",
+  "the forge refused the request ({status})": "la forge a refus\xE9 la demande ({status})",
+  "the forge refused the token (expired, or missing rights)": "la forge a refus\xE9 le jeton (expir\xE9, ou droits manquants)",
+  "unexpected answer from the forge": "r\xE9ponse inattendue de la forge",
   "A registry access is for an image, inline or project Dockerfile build": "Un acc\xE8s au registre sert \xE0 une image, un Dockerfile \xE9crit ici ou le Dockerfile du projet",
   "Invalid registry address": "Adresse de registre invalide",
   "Only the account owner manages registry accesses": "Seul le propri\xE9taire du compte g\xE8re les acc\xE8s aux registres",
