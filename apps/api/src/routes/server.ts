@@ -13,6 +13,7 @@ import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
 import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
 import { z } from 'zod';
+import { getHealthThresholds, HEALTH_KEY, healthChecks, healthSchema } from '../services/monitoring.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -75,6 +76,22 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
     if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: { ...changed, ...auditChanges(before, settings) } });
     return { settings, defaults: RESOURCE_DEFAULTS };
+  });
+  // Health monitor: each check against its threshold (with the disk trend), and the thresholds themselves.
+  app.get('/api/server/health', async (req) => {
+    requireStaff(me(req));
+    const thresholds = await getHealthThresholds(db);
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
+  });
+  app.put('/api/server/health', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // zod fills the defaults of missing keys: keep only the keys sent, so a partial change leaves the others alone.
+    const b = Object.fromEntries(Object.entries(healthSchema.partial().strict().parse(body)).filter(([k]) => k in body));
+    const thresholds = { ...(await getHealthThresholds(db)), ...b };
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [HEALTH_KEY, JSON.stringify(thresholds)]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.health_thresholds_updated', details: b });
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
   });
   // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
   const globalView = async () => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS });

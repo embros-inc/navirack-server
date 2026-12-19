@@ -13,6 +13,7 @@ import { FileManager } from './Files';
 import { DomainsTab, VariablesTab } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
+import { LineChart } from '../components/LineChart';
 import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
 import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
@@ -946,35 +947,55 @@ function SyncCard({ env, others }: { env: any; others: any[] }) {
   );
 }
 
-function Sparkline({ values, max }: { values: number[]; max: number }) {
-  if (values.length < 2) return <div className="h-12 text-xs text-stone-400">{t('History available after a few minutes.')}</div>;
-  const w = 300, h = 48, m = Math.max(max, ...values, 1);
-  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / m) * (h - 4) - 2}`).join(' ');
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-12 w-full" preserveAspectRatio="none" role="img" aria-label={t('CPU over 24 hours')}>
-      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-chart/8" />
-      <polyline points={pts} fill="none" className="stroke-chart" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-}
+const USAGE_RANGES: [string, string][] = [['24h', t('24 hours')], ['7d', t('7 days')], ['30d', t('30 days')]];
 
 function UsageCard({ env }: { env: any }) {
-  const q = useQuery({ queryKey: ['env', env.id, 'usage'], queryFn: () => get(`/environments/${env.id}/usage`), refetchInterval: 60_000 });
+  const [range, setRange] = useState('24h');
+  const q = useQuery({ queryKey: ['env', env.id, 'usage', range], queryFn: () => get(`/environments/${env.id}/usage?range=${range}`), refetchInterval: range === '24h' ? 60_000 : false });
   if (!q.data) return null;
-  const { current: c, limits: l, history } = q.data;
+  const { current: c, limits: l, history, containers, traffic } = q.data;
+  const fmt1 = (v: number) => v.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+  const fmtMb = (v: number) => (v >= 1024 ? `${fmt1(v / 1024)} Go` : `${fmt1(v)} Mo`);
+  const pts = history.map((h: any) => ({ ...h, t: h.at }));
   return (
     <section className="card p-4">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">Ressources</h3>
-        {env.status !== 'running' && <span className="text-xs text-stone-500">{t('Site stopped: no CPU or memory use.')}</span>}
+        <div className="flex flex-wrap items-center gap-2">
+          {env.status !== 'running' && <span className="text-xs text-stone-500">{t('Site stopped: no CPU or memory use.')}</span>}
+          <div role="group" aria-label={t('Period')} className="flex gap-1">{USAGE_RANGES.map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={range === k} onClick={() => setRange(k)}
+              className={`rounded-full border px-3 py-1 text-xs ${range === k ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{label}</button>
+          ))}</div>
+        </div>
       </div>
       {!c ? <p className="text-sm text-stone-500">{t('First measurements in a few minutes.')}</p> : (
-        <div className="grid gap-4 md:grid-cols-[1fr_1fr_1fr_1.4fr]">
-          <Gauge label="Processeur" used={Math.round(c.cpu_pct)} max={l.cpu_pct} />
-          <Gauge label={t('Memory (MB)')} used={c.mem_mb} max={l.mem_mb} />
-          <Gauge label="Disque (Mo)" used={c.disk_mb} max={l.disk_mb} />
-          <div><div className="mb-1 text-xs text-stone-600">Processeur, 24 h</div><Sparkline values={history.map((x: any) => x.cpu_pct)} max={l.cpu_pct} /></div>
-        </div>
+        <>
+          <div className="grid gap-4 md:grid-cols-4">
+            <Gauge label="Processeur" used={Math.round(c.cpu_pct)} max={l.cpu_pct} />
+            <Gauge label={t('Memory (MB)')} used={c.mem_mb} max={l.mem_mb} />
+            <Gauge label="Disque (Mo)" used={c.disk_mb} max={l.disk_mb} />
+            <div className="text-sm"><div className="mb-1 text-xs text-stone-600">{t('Traffic over the period')}</div>
+              <div>{t('in {value}', { value: fmtMb(traffic.rx_mb) })}</div><div>{t('out {value}', { value: fmtMb(traffic.tx_mb) })}</div></div>
+          </div>
+          {pts.length < 2 ? <p className="mt-3 text-sm text-stone-500">{range === '24h' ? t('First measurements in a few minutes.') : t('Hourly averages appear after the first full hour.')}</p> : (
+            <div className="mt-4 grid gap-5 lg:grid-cols-3">
+              <LineChart title={t('CPU (% of one core)')} unit="%" format={fmt1} reference={l.cpu_pct} referenceLabel={t('plan limit')} points={pts.map((p: any) => ({ t: p.t, v: p.cpu_pct }))}
+                extra={(i) => (pts[i].cpu_max != null ? t('peak {value} %', { value: fmt1(pts[i].cpu_max) }) : null)} />
+              <LineChart title={t('Memory used')} unit="Mo" format={(v) => Math.round(v).toLocaleString('fr-FR')} reference={l.mem_mb} referenceLabel={t('plan limit')} points={pts.map((p: any) => ({ t: p.t, v: p.mem_mb }))} />
+              <LineChart title={t('Outgoing traffic')} unit="Mo" format={fmt1} points={pts.map((p: any) => ({ t: p.t, v: p.net_tx_mb }))} extra={(i) => t('in {value}', { value: fmtMb(pts[i].net_rx_mb ?? 0) })} />
+            </div>
+          )}
+          {containers.length > 1 && (
+            <table className="mt-4 w-full text-sm">
+              <caption className="mb-1 text-left text-xs text-stone-600">{t('Per container (last measurement)')}</caption>
+              <thead><tr className="text-left text-xs text-stone-500"><th className="font-normal">{t('Container')}</th><th className="font-normal">{t('Role')}</th><th className="text-right font-normal">CPU</th><th className="text-right font-normal">{t('Memory')}</th></tr></thead>
+              <tbody>{containers.map((x: any) => (
+                <tr key={x.name} className="border-t border-stone-100"><td className="max-w-48 truncate py-1 font-mono text-xs">{x.name}</td><td>{x.role}</td><td className="text-right">{fmt1(x.cpu_pct)} %</td><td className="text-right">{x.mem_mb} Mo</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </>
       )}
     </section>
   );

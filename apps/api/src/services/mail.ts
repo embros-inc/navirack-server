@@ -18,6 +18,12 @@ type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; c
 
 // Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body, except the
 // one-time sign-in codes of NO_IN_APP_COPY below (short-lived, masked in the outbox once sent).
+/** Name of a server health check in alert subjects. */
+function healthLabel(kind: string): string {
+  const labels: Record<string, string> = { cpu: t('CPU saturated'), load: t('load too high'), memory: t('memory almost full'), disk: t('disk almost full'), 'disk-forecast': t('disk full soon') };
+  return labels[kind] ?? kind;
+}
+
 export const TEMPLATES: Record<string, TemplateFn> = {
   'account.password_reset': (v) => ({ subject: t('Your password was reset'), text: t('Hello {name},\n\nYour password was reset by an administrator of your account. They will give you the new password through another channel.\nIf you did not ask for this, contact them.\n', { name: v.name }), critical: true }),
   'mail.blocked': (v) => ({ subject: t('E-mail sending blocked: {site}', { site: v.site }), text: t('Hello,\n\nThe site {site} ({environment}) went over its quota of {limit} e-mails per day. As a precaution, its sending is blocked: this is often the sign of a hijacked form or a compromised site.\nOur team is checking and will get back to you. You can run a security scan from the “Security” tab.\n', { site: v.site, environment: v.environment, limit: v.limit }), critical: true }),
@@ -28,7 +34,8 @@ export const TEMPLATES: Record<string, TemplateFn> = {
     ? t('Hello,\n\nThe site {site} (previously with {from}) is now attached to your account, with its environments, backups and domains.\nYour collaborators do not have access to it yet: give them rights from the Team page.\n', { site: v.site, from: v.from })
     : t('Hello,\n\nThe site {site} was transferred to the account {to}. It no longer shows in your space and your collaborators no longer have access to it.\n', { site: v.site, to: v.to }), critical: true }),
   'security.certificate': (v) => ({ subject: t('HTTPS certificate expiring soon: {domain}', { domain: v.domain }), text: t('Hello,\n\nThe certificate of {domain} ({site}, issued by {issuer}) expires in {days} day(s). It is normally renewed automatically: check that the domain still points to the server (Domains tab). Without renewal, visitors will see a security warning.\n', { domain: v.domain, site: v.site, issuer: v.issuer, days: v.days }), critical: true }),
-  'server.alert': (v) => ({ subject: t('Server: {value}', { value: v.kind === 'cpu' ? 'processeur saturé' : v.kind === 'memory' ? 'mémoire presque pleine' : 'disque presque plein' }), text: t('Hello,\n\n{text}\n\nDetails and history: the panel\'s Server page.\n', { text: v.text }), critical: true }),
+  'server.alert': (v) => ({ subject: t('Server: {value}', { value: healthLabel(v.kind) }), text: t('Hello,\n\n{text}\n\nDetails and history: the panel\'s Server page.\n', { text: v.text }), critical: true }),
+  'server.recovered': (v) => ({ subject: t('Server back to normal: {value}', { value: healthLabel(v.kind) }), text: t('Hello,\n\nThe problem that started on {since} UTC is over.\n{text}\n', { since: new Date(v.since).toLocaleString('fr-FR', { timeZone: 'UTC' }), text: v.text }) }),
   'security.host_login': (v) => ({ subject: t('SSH login to the server from a new address ({ip})', { ip: v.ip }), text: `Bonjour,\n\nConnexion SSH réussie au serveur avec le compte ${v.user}${v.method ? ` (${v.method})` : ''} depuis ${v.ip}, une adresse jamais vue jusqu'ici, le ${new Date(v.at).toLocaleString('fr-FR', { timeZone: 'UTC' })} UTC.\n\nSi ce n'est pas vous ou un membre de l'équipe : changez les clés et mots de passe SSH et consultez la page Sécurité.\n`, critical: true }),
   'site.notification': (v) => ({ subject: v.subject, text: t('Hello,\n\n{text}\n\nYou receive this message because this address is a notification channel of the environment (Monitoring tab).\n', { text: v.text }) }),
   'site.up': (v) => ({ subject: t('Site back online: {domain}', { domain: v.domain }), text: t('Hello,\n\n{site} ({environment}) answers again at https://{domain}/.\n', { site: v.site, environment: v.environment, domain: v.domain }) }),

@@ -8,6 +8,9 @@ import { statfs } from 'node:fs/promises';
 import type { Ctx } from '../app-context.js';
 import { queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
+import { z } from 'zod';
+import type { Queryable } from '../db/index.js';
+import { audit } from '../lib/core.js';
 
 let prevCpu: { idle: number; total: number } | null = null;
 function cpuTimes() {
@@ -45,24 +48,117 @@ export async function recordSample(ctx: Ctx, at: Date, s: HostSample) {
 
 const staffEmails = async (ctx: Ctx) => (await ctx.db.query(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`)).rows.map((r: any) => r.email as string);
 
-/** Alerts on sustained processor use, memory or disk pressure; at most one per kind every 6 hours. */
-export async function resourceAlerts(ctx: Ctx, now: Date) {
-  const r = (await ctx.db.query(`SELECT avg(cpu_pct) AS cpu, count(*)::int AS n, max(at) AS last FROM host_samples WHERE at > $1`, [new Date(now.getTime() - 10 * 60_000).toISOString()])).rows[0];
-  const last = (await ctx.db.query(`SELECT * FROM host_samples ORDER BY at DESC LIMIT 1`)).rows[0];
-  if (!last) return [];
-  const alerts: { kind: string; text: string }[] = [];
-  if (r.n >= 8 && Number(r.cpu) >= 90) alerts.push({ kind: 'cpu', text: t('CPU at {value} % on average for 10 minutes.', { value: Math.round(Number(r.cpu)) }) });
-  if (last.mem_used_mb / last.mem_total_mb >= 0.92) alerts.push({ kind: 'memory', text: t('Memory used: {mem_used_mb} MB of {mem_total_mb} MB.', { mem_used_mb: last.mem_used_mb, mem_total_mb: last.mem_total_mb }) });
-  if (last.disk_total_gb && last.disk_used_gb / last.disk_total_gb >= 0.85) alerts.push({ kind: 'disk', text: t('Disk {value} % full ({disk_used_gb} GB of {disk_total_gb} GB).', { value: Math.round((100 * last.disk_used_gb) / last.disk_total_gb), disk_used_gb: last.disk_used_gb, disk_total_gb: last.disk_total_gb }) });
-  const sent: string[] = [];
-  for (const a of alerts) {
-    const key = `server-alert:${a.kind}`;
-    const prev = (await ctx.db.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [key])).rows[0];
-    if (prev && now.getTime() - new Date(prev.last_run).getTime() < 6 * 3600_000) continue;
-    await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=$2`, [key, now.toISOString()]);
-    for (const to of await staffEmails(ctx)) await queueMail(ctx.db, to, 'server.alert', { kind: a.kind, text: a.text });
-    sent.push(a.kind);
+/** Health thresholds of the server, set by the platform owner (navirack_meta `health-thresholds`). */
+export const healthSchema = z.object({
+  cpuPct: z.number().int().min(50).max(100).default(90),
+  cpuMinutes: z.number().int().min(2).max(60).default(10),
+  memPct: z.number().int().min(50).max(99).default(92),
+  diskPct: z.number().int().min(50).max(99).default(85),
+  loadPerCpu: z.number().min(0.5).max(20).default(2),
+  // Alert when the disk trend of the last 7 days says it will be full within this many days (0 = never).
+  diskForecastDays: z.number().int().min(0).max(90).default(7),
+  // Also send a message when a problem is over.
+  notifyRecovery: z.boolean().default(true),
+});
+export type HealthThresholds = z.infer<typeof healthSchema>;
+export const HEALTH_KEY = 'health-thresholds';
+
+export async function getHealthThresholds(db: Queryable): Promise<HealthThresholds> {
+  const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [HEALTH_KEY])).rows[0]?.value;
+  let obj: Record<string, unknown> = {};
+  try { obj = raw ? JSON.parse(raw) : {}; } catch { /* default */ }
+  // Every valid stored value is kept, each invalid one falls back to its default.
+  const out: Record<string, unknown> = {};
+  for (const [k, field] of Object.entries(healthSchema.shape)) {
+    const r = (field as z.ZodTypeAny).safeParse(obj[k]);
+    out[k] = r.success ? r.data : (field as z.ZodTypeAny).parse(undefined);
   }
+  return out as HealthThresholds;
+}
+
+/**
+ * Days until the disk is full, from a least-squares line through the hourly disk figures of the last 7 days.
+ * null when the trend is flat or falling, or with less than 24 hours of figures.
+ */
+export function diskForecastDays(points: { t: number; used: number }[], total: number): number | null {
+  if (points.length < 24 || !(total > 0)) return null;
+  const n = points.length;
+  const mx = points.reduce((s, p) => s + p.t, 0) / n, my = points.reduce((s, p) => s + p.used, 0) / n;
+  let num = 0, den = 0;
+  for (const p of points) { num += (p.t - mx) * (p.used - my); den += (p.t - mx) ** 2; }
+  if (den === 0) return null;
+  const perMs = num / den;
+  if (perMs <= 0) return null;
+  const last = points[n - 1];
+  const days = (total - last.used) / perMs / 86400_000;
+  return Math.max(0, Math.round(days * 10) / 10);
+}
+
+export interface HealthCheck { kind: 'cpu' | 'load' | 'memory' | 'disk' | 'disk-forecast'; status: 'ok' | 'alert' | 'unknown'; value: number | null; threshold: number; text: string }
+
+/** The server's health now, against the thresholds. */
+export async function healthChecks(ctx: Ctx, now: Date, th?: HealthThresholds): Promise<HealthCheck[]> {
+  th ??= await getHealthThresholds(ctx.db);
+  const r = (await ctx.db.query(`SELECT avg(cpu_pct) AS cpu, count(*)::int AS n FROM host_samples WHERE at > $1`, [new Date(now.getTime() - th.cpuMinutes * 60_000).toISOString()])).rows[0];
+  const last = (await ctx.db.query(`SELECT * FROM host_samples WHERE at > $1 ORDER BY at DESC LIMIT 1`, [new Date(now.getTime() - 10 * 60_000).toISOString()])).rows[0];
+  const unknown = (kind: HealthCheck['kind'], threshold: number): HealthCheck => ({ kind, status: 'unknown', value: null, threshold, text: t('No recent measurement') });
+  if (!last) return [unknown('cpu', th.cpuPct), unknown('load', th.loadPerCpu), unknown('memory', th.memPct), unknown('disk', th.diskPct)];
+  const checks: HealthCheck[] = [];
+  // Processor: the average over the window, once most of its minutes were measured.
+  const cpu = Math.round(Number(r.cpu) * 10) / 10;
+  checks.push(r.n >= Math.max(2, Math.floor(th.cpuMinutes * 0.8))
+    ? { kind: 'cpu', status: cpu >= th.cpuPct ? 'alert' : 'ok', value: cpu, threshold: th.cpuPct, text: t('CPU at {value} % on average for {minutes} minutes.', { value: Math.round(cpu), minutes: th.cpuMinutes }) }
+    : unknown('cpu', th.cpuPct));
+  const cpus = os.cpus().length || 1;
+  const load = Math.round((Number(last.load1) / cpus) * 100) / 100;
+  checks.push({ kind: 'load', status: load >= th.loadPerCpu ? 'alert' : 'ok', value: load, threshold: th.loadPerCpu, text: t('Load {value} per processor ({load1} for {cpus} processors).', { value: load, load1: last.load1, cpus }) });
+  const mem = Math.round((1000 * last.mem_used_mb) / Math.max(1, last.mem_total_mb)) / 10;
+  checks.push({ kind: 'memory', status: mem >= th.memPct ? 'alert' : 'ok', value: mem, threshold: th.memPct, text: t('Memory used: {mem_used_mb} MB of {mem_total_mb} MB.', { mem_used_mb: last.mem_used_mb, mem_total_mb: last.mem_total_mb }) });
+  if (last.disk_total_gb) {
+    const disk = Math.round((1000 * last.disk_used_gb) / last.disk_total_gb) / 10;
+    checks.push({ kind: 'disk', status: disk >= th.diskPct ? 'alert' : 'ok', value: disk, threshold: th.diskPct,
+      text: t('Disk {value} % full ({disk_used_gb} GB of {disk_total_gb} GB).', { value: Math.round(disk), disk_used_gb: last.disk_used_gb, disk_total_gb: last.disk_total_gb }) });
+    if (th.diskForecastDays > 0) {
+      const pts = (await ctx.db.query(`SELECT hour, disk_used_gb FROM host_samples_hourly WHERE hour > $1 AND disk_used_gb IS NOT NULL ORDER BY hour`,
+        [new Date(now.getTime() - 7 * 86400_000).toISOString()])).rows.map((p: any) => ({ t: new Date(p.hour).getTime(), used: Number(p.disk_used_gb) }));
+      const days = diskForecastDays(pts, Number(last.disk_total_gb));
+      checks.push({ kind: 'disk-forecast', status: days == null ? (pts.length < 24 ? 'unknown' : 'ok') : days <= th.diskForecastDays ? 'alert' : 'ok', value: days, threshold: th.diskForecastDays,
+        text: days == null ? t('The disk is not filling up.') : t('At the pace of the last 7 days, the disk will be full in {days} days.', { days }) });
+    }
+  } else checks.push(unknown('disk', th.diskPct));
+  return checks;
+}
+
+/**
+ * Alerts the team when a check passes its threshold (at most once per kind every 6 hours while it lasts) and,
+ * if asked, once when it is back to normal. Open problems are kept in navirack_meta `health-open`.
+ */
+export async function resourceAlerts(ctx: Ctx, now: Date) {
+  const th = await getHealthThresholds(ctx.db);
+  const checks = await healthChecks(ctx, now, th);
+  const openRaw = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key='health-open'`)).rows[0]?.value;
+  let open: Record<string, string> = {};
+  try { open = openRaw ? JSON.parse(openRaw) : {}; } catch { /* reset */ }
+  const sent: string[] = [];
+  for (const c of checks) {
+    if (c.status === 'alert') {
+      open[c.kind] ??= now.toISOString();
+      const key = `server-alert:${c.kind}`;
+      const prev = (await ctx.db.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [key])).rows[0];
+      if (prev && now.getTime() - new Date(prev.last_run).getTime() < 6 * 3600_000) continue;
+      await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=$2`, [key, now.toISOString()]);
+      for (const to of await staffEmails(ctx)) await queueMail(ctx.db, to, 'server.alert', { kind: c.kind, text: c.text });
+      await audit(ctx.db, { action: 'server.health_alert', details: { kind: c.kind, value: c.value, threshold: c.threshold } });
+      sent.push(c.kind);
+    } else if (c.status === 'ok' && open[c.kind]) {
+      const since = open[c.kind];
+      delete open[c.kind];
+      await ctx.db.query(`DELETE FROM scheduler_runs WHERE job=$1`, [`server-alert:${c.kind}`]);
+      if (th.notifyRecovery) for (const to of await staffEmails(ctx)) await queueMail(ctx.db, to, 'server.recovered', { kind: c.kind, text: c.text, since });
+      sent.push(`${c.kind}:recovered`);
+    }
+  }
+  await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ('health-open',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [JSON.stringify(open)]);
   return sent;
 }
 

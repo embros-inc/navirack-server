@@ -314,6 +314,14 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     ran.push('host-rollup');
     const { rollupHost } = await import('./monitoring.js');
     await rollupHost(ctx, now);
+    const { rollupUsage } = await import('./usage.js');
+    await rollupUsage(ctx, now);
+  }
+  // Docker disk space of each server: checked every hour, cleaned when above the server's threshold.
+  if (await due(ctx.db, 'docker-cleanup', 3600_000, now)) {
+    ran.push('docker-cleanup');
+    const { scheduleDockerCleanups } = await import('./docker-cleanup.js');
+    await scheduleDockerCleanups(ctx);
   }
   if (await due(ctx.db, 'log-archive', 3600_000, now)) {
     ran.push('log-archive');

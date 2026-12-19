@@ -16,7 +16,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -62,7 +62,23 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
 /** Advisory lock key serialising the claim of heavy jobs across panel processes. */
 const HEAVY_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup']);
+
+/** Advisory lock keys serialising the claim of builds, one per server (base + server id). */
+const BUILD_LOCK_BASE = 7_302_000_000;
+
+/** The server that builds an environment, with its limits. */
+async function buildServerOf(ctx: Ctx, envId: number): Promise<{ id: number; build_concurrency: number } | null> {
+  const r = (await ctx.db.query(
+    `SELECT sv.id, sv.build_concurrency FROM environments e JOIN servers sv ON sv.id = COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) WHERE e.id=$1`, [envId])).rows[0];
+  return r ? { id: r.id, build_concurrency: Math.min(16, Math.max(1, Number(r.build_concurrency) || 2)) } : null;
+}
+/** Deployments running on one server. */
+async function runningBuilds(q: Queryable, serverId: number): Promise<number> {
+  return (await q.query(
+    `SELECT count(*)::int AS n FROM operations o JOIN environments e ON e.id=o.environment_id
+      WHERE o.status='running' AND o.kind='deploy' AND COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) = $1`, [serverId])).rows[0].n;
+}
 
 /** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
 export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
@@ -78,7 +94,7 @@ export async function workOnce(ctx: Ctx): Promise<number> {
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT MIN(id) FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued')
-      ORDER BY o.id LIMIT 5`);
+      ORDER BY o.id LIMIT 20`);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
   for (const op of rows) {
@@ -92,6 +108,10 @@ export async function workOnce(ctx: Ctx): Promise<number> {
         continue;
       }
     }
+    // Builds: each server runs at most its own number of deployments at the same time (2 by default); the others
+    // wait in the queue, in order.
+    const buildServer = op.kind === 'deploy' && op.environment_id != null ? await buildServerOf(ctx, op.environment_id) : null;
+    if (buildServer && (await runningBuilds(ctx.db, buildServer.id)) >= buildServer.build_concurrency) continue;
     try {
       const claim = `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`;
       // A heavy job is claimed under a lock with the count checked again: when several panel processes share the
@@ -102,7 +122,13 @@ export async function workOnce(ctx: Ctx): Promise<number> {
           const n = (await q.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
           return n >= res.heavyConcurrency ? { rows: [] } : q.query(claim, [op.id]);
         })
-        : await ctx.db.query(claim, [op.id]);
+        : buildServer
+          // Same for builds, one lock per server: several panel processes never exceed the server's setting.
+          ? await ctx.db.tx(async (q) => {
+            await q.query(`SELECT pg_advisory_xact_lock(${BUILD_LOCK_BASE} + $1::bigint)`, [buildServer.id]);
+            return (await runningBuilds(q, buildServer.id)) >= buildServer.build_concurrency ? { rows: [] } : q.query(claim, [op.id]);
+          })
+          : await ctx.db.query(claim, [op.id]);
       if (!claimed.rows.length) continue;
     } catch {
       continue; // unique index: another operation of this environment just started
@@ -122,7 +148,7 @@ async function envRow(ctx: Ctx, envId: number) {
   return (await ctx.db.query(
     `SELECT e.*, s.client_id, s.runtime_pack, s.slug AS site_slug, s.name AS site_name, c.slug AS client_slug, c.orchestrator_ref AS project_ref,
             p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days,
-            sv.orchestrator_ref AS server_ref, sv.destination_ref AS server_destination_ref
+            sv.orchestrator_ref AS server_ref, sv.destination_ref AS server_destination_ref, sv.build_timeout_min
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
        LEFT JOIN servers sv ON sv.id=e.server_id
       WHERE e.id=$1`, [envId])).rows[0];
@@ -139,6 +165,7 @@ async function runOperation(ctx: Ctx, op: any) {
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
     // Security tools have a lane of their own: an install does not wait for a long server scan or backup.
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
+    if (op.kind === 'docker-cleanup') { await (await import('./docker-cleanup.js')).runDockerCleanup(ctx, op); return; }
     if (op.kind === 'scan-server') {
       const sec = await import('./security.js');
       await sec.runServerScan(ctx, op.payload.serverId ?? null, op.requested_by, op.payload.envIds ?? undefined);
@@ -289,7 +316,9 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: handle.imageTag ?? imageTag });
     let seen = 0;
-    const deadline = Date.now() + 30 * 60_000;
+    // Longest build allowed on this server (30 min by default).
+    const timeoutMin = Math.min(240, Math.max(5, Number(env.build_timeout_min) || 30));
+    const deadline = Date.now() + timeoutMin * 60_000;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
       if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
@@ -298,7 +327,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       seen = d.logs.length;
       if (d.status === 'succeeded') { if (d.commitSha && !dep.commit_sha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
       if (d.status === 'failed' || d.status === 'cancelled') return fail(t('The engine reported a failure; the previous version stays online.'));
-      if (Date.now() > deadline) return fail(t('Timed out (30 min)'));
+      if (Date.now() > deadline) { await ctx.orch.cancelDeployment(handle.deploymentRef).catch(() => undefined); return fail(t('Timed out ({value} min)', { value: timeoutMin })); }
       if (ctx.pollMs) await new Promise((r) => setTimeout(r, ctx.pollMs));
     }
     await setStep(ctx, env, depId, 2, 'succeeded');

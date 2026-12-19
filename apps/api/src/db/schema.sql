@@ -1412,3 +1412,28 @@ CREATE TABLE IF NOT EXISTS ai_secret_requests (
   expires_at     TIMESTAMPTZ NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- v54: running sites (plan 2.0, lane 2B). Per-site metrics gain network traffic (docker's counters, MiB since the
+-- container started: the screens show the difference between two samples) and the detail per container; hourly
+-- averages and peaks are kept 35 days for the 7-day and 30-day views. Each server sets how many builds run at
+-- the same time and for how long at most, and when Docker's disk space is cleaned (dangling images, old build cache).
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS net_rx_mb REAL;
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS net_tx_mb REAL;
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS containers JSONB;
+CREATE TABLE IF NOT EXISTS usage_samples_hourly (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  hour           TIMESTAMPTZ NOT NULL,
+  cpu_avg        REAL NOT NULL,
+  cpu_max        REAL NOT NULL,
+  mem_avg        INTEGER NOT NULL,
+  mem_max        INTEGER NOT NULL,
+  disk_max       INTEGER NOT NULL,
+  net_rx_mb      REAL NOT NULL DEFAULT 0,
+  net_tx_mb      REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (environment_id, hour)
+);
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS build_concurrency INTEGER NOT NULL DEFAULT 2;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS build_timeout_min INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_disk_pct INTEGER NOT NULL DEFAULT 80;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_build_cache_hours INTEGER NOT NULL DEFAULT 72;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS last_cleanup JSONB;

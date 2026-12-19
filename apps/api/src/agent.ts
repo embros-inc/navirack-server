@@ -41,6 +41,11 @@ export type RestoreScope = 'all' | 'files' | 'database';
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
 export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
+/** One container of an environment, as docker stats measures it (network and block I/O in MiB since start). */
+export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
+export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
+export interface DockerCleanup { skipped: boolean; diskPctBefore: number; diskPctAfter: number; reclaimedMb: number; steps: string[] }
+export interface ManagedVolume { name: string; env: string; role: string; inUse: boolean; created: string }
 
 export interface Agent {
   readonly name: string;
@@ -99,8 +104,14 @@ export interface Agent {
   syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }): Promise<void>;
   /** `wp search-replace <from> <to> --all-tables --precise` on the target (serialized-data safe). Returns the number of replacements. */
   wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
-  /** Live container usage (docker stats) and volume size (du). CPU in % of one core. */
-  usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
+  /** Live container usage (docker stats) and volume size (du). CPU in % of one core; network in MiB since start. */
+  usage(envSlug: string): Promise<EnvUsage>;
+  /** Frees Docker disk space (dangling images, old build cache, leftover tool containers) when the disk is at least minDiskPct full. */
+  dockerCleanup(minDiskPct: number, buildCacheHours: number): Promise<DockerCleanup>;
+  /** Volumes Navirack created, with their environment and whether a container mounts them. */
+  dockerVolumes(): Promise<ManagedVolume[]>;
+  /** Removes one Navirack volume no container mounts. */
+  dockerVolumeRemove(name: string): Promise<void>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
   /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
@@ -636,7 +647,30 @@ export class FakeAgent implements Agent {
     // Deterministic per environment so screens and tests are stable.
     let h = 0; for (const c of envSlug) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     const minute = Math.floor(Date.now() / 60_000);
-    return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
+    const cpuPct = 2 + ((h + minute * 7) % 23), memMb = 90 + (h % 160);
+    // Network counters grow with time, like docker's (MiB since the container started).
+    const netRxMb = Math.round(((h % 50) + (minute % 1000) * 0.4) * 10) / 10, netTxMb = Math.round(((h % 30) + (minute % 1000) * 0.9) * 10) / 10;
+    const containers: ContainerUsage[] = [{ name: `${envSlug}-app`, role: 'app', cpuPct, memMb, netRxMb, netTxMb, blockReadMb: 0, blockWriteMb: 0 }];
+    return { cpuPct, memMb, diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900), netRxMb, netTxMb, containers };
+  }
+
+  /** Docker disk fill rate the next cleanup sees (tests), then the result of cleaning. */
+  dockerDiskPct = 50;
+  dockerVolumeList: ManagedVolume[] = [];
+  cleanups: { minDiskPct: number; buildCacheHours: number }[] = [];
+  async dockerCleanup(minDiskPct: number, buildCacheHours: number): Promise<DockerCleanup> {
+    this.cleanups.push({ minDiskPct, buildCacheHours });
+    const before = this.dockerDiskPct;
+    if (minDiskPct > 0 && before < minDiskPct) return { skipped: true, diskPctBefore: before, diskPctAfter: before, reclaimedMb: 0, steps: [] };
+    this.dockerDiskPct = Math.max(0, before - 10);
+    return { skipped: false, diskPctBefore: before, diskPctAfter: this.dockerDiskPct, reclaimedMb: 1024, steps: ['dangling images: 1024.0 MB', 'build cache: 0.0 MB', 'stopped tool containers: 0.0 MB'] };
+  }
+  async dockerVolumes() { return this.dockerVolumeList.map((v) => ({ ...v })); }
+  async dockerVolumeRemove(name: string) {
+    const v = this.dockerVolumeList.find((x) => x.name === name);
+    if (!v) throw new Error(`volume ${name} was not created by Navirack`);
+    if (v.inUse) throw new Error(`volume ${name} is still mounted by a container`);
+    this.dockerVolumeList = this.dockerVolumeList.filter((x) => x !== v);
   }
 
   // ---- native engine, simulated: same script as the fake orchestrator, image tags navirack-site/<slug>:<job>.
