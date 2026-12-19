@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
-import { verifyPassword } from '../services/auth.js';
+import { LOGIN_LIMIT, reserveAttempt, verifyPassword } from '../services/auth.js';
 import { createDeployment } from '../services/operations.js';
 import { newTotpSecret, newWebhookSecret, otpauthUrl, parsePush, syncCatalog, verifyTotp } from '../services/automation.js';
 import { t } from '../lib/i18n.js';
@@ -44,7 +44,9 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
     // Staff keep a second factor: TOTP can only be turned off when a passkey remains.
     if (ctx.cfg.requireStaff2fa && a.role !== 'client' && !(await db.query(`SELECT 1 FROM passkeys WHERE user_id=$1 LIMIT 1`, [a.id])).rows.length) throw new HttpError(403, t('Required for staff'));
     const u = (await db.query(`SELECT password_hash FROM users WHERE id=$1`, [a.id])).rows[0];
+    const attempt = await reserveAttempt(db, [{ kind: 'reauth_user', key: String(a.id), max: LOGIN_LIMIT.perAccount }], LOGIN_LIMIT.windowSeconds);
     if (!(await verifyPassword(u.password_hash, password))) throw new HttpError(401, t('Incorrect password'));
+    await attempt.release();
     await db.query(`UPDATE users SET totp_secret=NULL, totp_confirmed=FALSE, totp_last_step=NULL WHERE id=$1`, [a.id]);
     await audit(db, { actorId: a.id, clientId: a.clientId, action: 'auth.totp_disabled', ip: a.ip });
     return { ok: true };
