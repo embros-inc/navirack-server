@@ -50,19 +50,18 @@ func (a *Agent) openStream(method string, raw json.RawMessage) (io.ReadCloser, i
 		if err != nil {
 			return nil, 0, err
 		}
-		fi, err := os.Lstat(full)
-		if err != nil {
+		if fi, err := os.Lstat(full); err != nil {
 			return nil, 0, err
+		} else if !fi.Mode().IsRegular() {
+			return nil, 0, errors.New("not a regular file")
 		}
-		if !fi.Mode().IsRegular() {
+		f, fi, err := openRegularNoFollow(full)
+		if err != nil {
 			return nil, 0, errors.New("not a regular file")
 		}
 		if fi.Size() > maxStreamFile {
+			f.Close()
 			return nil, 0, fmt.Errorf("file larger than %d GB", maxStreamFile>>30)
-		}
-		f, err := os.Open(full)
-		if err != nil {
-			return nil, 0, err
 		}
 		return f, fi.Size(), nil
 	case "dumpDatabase":
