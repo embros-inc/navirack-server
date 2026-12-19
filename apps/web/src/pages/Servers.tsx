@@ -42,6 +42,7 @@ export function ServersPage() {
             <div className="min-w-0 flex-1">
               <div className="font-medium"><Link to={`/servers/${s.id}`} className="hover:underline">{s.name}</Link>{s.is_local && <span className="ml-2 rounded bg-stone-100 px-1.5 py-0.5 text-[11px] text-stone-600">principal</span>}</div>
               <div className="text-xs text-stone-500">{STATUS[s.status]}{s.orchestrator_ref ? ` · Coolify ${s.orchestrator_ref}` : ''}</div>
+              {(s.region || s.zone || s.provider) && <div className="text-xs text-stone-500">{[s.region, s.zone, s.provider].filter(Boolean).join(' · ')}</div>}
             </div>
             <span className={`rounded-full px-2 py-0.5 text-xs ${s.agent_ok ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}>{s.is_local ? 'agent local' : s.agent_ok ? t('connected') : t('disconnected')}</span>
           </div>
@@ -141,16 +142,38 @@ export function ServerAdmin({ s, onJoin }: { s: any; onJoin: (j: any) => void })
   const rotate = useMutation({ mutationFn: (x: any) => post(`/servers/${x.id}/token`).then((r: any) => ({ name: x.name, ...r })), onSuccess: (r) => { onJoin(r); toast(t('New token: the old one no longer works')); } });
   const remove = useMutation({ mutationFn: (id: number) => api('DELETE', `/servers/${id}`), onSuccess: () => { toast(t('Server removed')); refresh(); navigate('/servers'); }, onError: (e: any) => toast(e.message, 'error') });
   const [ssh, setSsh] = useState(false);
+  const [where, setWhere] = useState(false);
   return (
     <>
+      <Modal open={where} onClose={() => setWhere(false)} title={t('Location of {name}', { name: s.name })}>
+        <LocationForm s={s} pending={patch.isPending} onSave={(b) => patch.mutate({ id: s.id, ...b }, { onSuccess: () => setWhere(false) })} onCancel={() => setWhere(false)} />
+      </Modal>
       {!s.is_local && <Modal open={ssh} onClose={() => setSsh(false)} title={t('Install {name} over SSH', { name: s.name })}><SshInstall s={s} onDone={() => setSsh(false)} /></Modal>}
       {!s.is_local && <button className="btn-ghost" disabled={s.install_status === 'running'} onClick={() => setSsh(true)}>{t('Install over SSH')}</button>}
       <select aria-label={t('State of {name}', { name: s.name })} className="w-auto rounded-md border border-stone-200 bg-surface px-1.5 py-0.5 text-sm" value={s.status} onChange={(e) => patch.mutate({ id: s.id, status: e.target.value })}>
         {Object.entries(STATUS).filter(([k]) => !(s.is_local && k === 'disabled')).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
       </select>
       <button className="btn-ghost" onClick={() => { const v = prompt(t('Maximum reserved memory (MB, empty = no limit):'), s.capacity_memory_mb ?? ''); if (v !== null) patch.mutate({ id: s.id, capacity_memory_mb: v ? Number(v) : null }); }}>{t('Capacity')}</button>
+      <button className="btn-ghost" onClick={() => setWhere(true)}>{t('Location')}</button>
       {!s.is_local && <button className="btn-ghost" onClick={() => { if (confirm(t('Generate a new token? The agent will have to be restarted with the new one.'))) rotate.mutate(s); }}>Nouveau jeton</button>}
       {!s.is_local && <button className="btn-ghost text-red-700" onClick={() => { if (confirm(`Retirer ${s.name} ?`)) remove.mutate(s.id); }}>{t('Remove')}</button>}
     </>
+  );
+}
+
+/** Where a server is: optional, used later to spread a site over regions (high availability). */
+function LocationForm({ s, pending, onSave, onCancel }: { s: any; pending: boolean; onSave: (b: { region: string | null; zone: string | null; provider: string | null }) => void; onCancel: () => void }) {
+  const [f, setF] = useState({ region: s.region ?? '', zone: s.zone ?? '', provider: s.provider ?? '' });
+  const val = (v: string) => v.trim() || null;
+  return (
+    <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); onSave({ region: val(f.region), zone: val(f.zone), provider: val(f.provider) }); }}>
+      <p className="text-sm text-stone-600">{t('Optional. Tells where the server is, to spread a site over several regions later.')}</p>
+      <div><label className="label" htmlFor="srv-region">{t('Region')}</label><input id="srv-region" className="input" placeholder="eu-central" maxLength={60} value={f.region} onChange={(e) => setF({ ...f, region: e.target.value })} /></div>
+      <div className="grid grid-cols-2 gap-3">
+        <div><label className="label" htmlFor="srv-zone">{t('Zone')}</label><input id="srv-zone" className="input" placeholder="fsn1-dc14" maxLength={60} value={f.zone} onChange={(e) => setF({ ...f, zone: e.target.value })} /></div>
+        <div><label className="label" htmlFor="srv-provider">{t('Provider')}</label><input id="srv-provider" className="input" placeholder="hetzner" maxLength={60} value={f.provider} onChange={(e) => setF({ ...f, provider: e.target.value })} /></div>
+      </div>
+      <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onCancel}>{t('Cancel')}</button><button className="btn-primary" disabled={pending}>{t('Save')}</button></div>
+    </form>
   );
 }

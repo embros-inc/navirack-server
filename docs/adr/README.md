@@ -1,0 +1,8 @@
+# Architecture decision records
+
+One file per structural decision: the context, the decision, what it costs and how it is undone.
+Numbered in order; a decision that is replaced keeps its file and points to the new one.
+
+| # | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-environment-placements.md) | Where an environment runs is a list of placements | Accepted (schema 43) |
