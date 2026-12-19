@@ -43,13 +43,17 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect((await post({ source: '/../../etc/x.tar.gz', confirm: 'production' })).status).toBe(422);
     expect((await post({ source: 'https://user:pw@exemple.ci/b.tar.gz', confirm: 'production' })).body.error).toContain('identifiants');
     expect((await post({ source: 'ftp://exemple.ci/b.tar.gz', confirm: 'production' })).status).toBe(422);
+    // SSRF: a link pointing at the server's own machine or private network is refused (no download attempted).
+    expect((await post({ source: 'https://127.0.0.1/b.tar.gz', confirm: 'production' })).status).toBe(422);
+    expect((await post({ source: 'https://169.254.169.254/latest/meta-data.tar.gz', confirm: 'production' })).status).toBe(422);
   });
 
   it('full cPanel backup: safety backup, import, WordPress inventory, report; the signed link is never stored', async () => {
-    const link = 'https://ancien-hebergeur.ci/dl/cpmove-kouadio.tar.gz?X-Amz-Signature=tres-secret';
+    // A public (literal IP) presigned link: hermetic, no DNS lookup needed for the SSRF guard.
+    const link = 'https://203.0.113.10/dl/cpmove-kouadio.tar.gz?X-Amz-Signature=tres-secret';
     const r = await owner.call('POST', `/api/environments/${envId}/import`, { source: link, confirm: 'production' });
     expect(r.status).toBe(200);
-    expect(r.body.import.source).toBe('https://ancien-hebergeur.ci/dl/cpmove-kouadio.tar.gz?…');
+    expect(r.body.import.source).toBe('https://203.0.113.10/dl/cpmove-kouadio.tar.gz?…');
     expect((await owner.call('POST', `/api/environments/${envId}/import`, { source: link, confirm: 'production' })).status).toBe(409);
     await drain();
     const list = (await owner.call('GET', `/api/environments/${envId}/imports`)).body;

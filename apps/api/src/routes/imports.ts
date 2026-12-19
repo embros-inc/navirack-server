@@ -10,6 +10,7 @@ import { assertSitePermission, envFor } from '../app-context.js';
 import { audit, encryptSecret, HttpError } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
+import { assertPublicHttps } from '../lib/ssrf.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -48,6 +49,8 @@ export function registerImports(app: FastifyInstance, ctx: Ctx) {
       let u: URL;
       try { u = new URL(b.source); } catch { throw new HttpError(422, 'Lien invalide'); }
       if (u.username || u.password) throw new HttpError(422, t('No credentials in the link: use a temporary download link'));
+      // SSRF guard: a tenant picks the download address; refuse private/local hosts (DNS-resolved).
+      try { await assertPublicHttps(b.source); } catch { throw new HttpError(422, t('private or local address refused')); }
       pathPart = u.pathname;
     } else if (/(^|\/)\.\.(\/|$)/.test(b.source)) throw new HttpError(422, 'Chemin invalide');
     if (!ARCHIVE.test(pathPart)) throw new HttpError(422, t('Archive expected: .tar, .tar.gz, .tgz or .zip (full cPanel backup accepted)'));

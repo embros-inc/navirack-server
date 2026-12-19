@@ -8,6 +8,7 @@ import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
+import { assertAllowedHost } from '../lib/ssrf.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, renewSession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
@@ -48,10 +49,22 @@ async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) 
   if (r?.max != null && r.n >= r.max) throw new HttpError(409, t('Reseller site quota reached ({max})', { max: r.max }));
 }
 
-/** Customers cannot have the server fetch code from its own machine or private network (see isLocalHost). */
-function assertCustomerGitHost(a: Actor, repo: string | null | undefined) {
+/**
+ * Customers cannot have the server fetch code from its own machine or private network: a Git-mode site
+ * and the clone/ai-deploy paths let a tenant choose the repository address, which the host agent then
+ * fetches. A literal loopback/private/link-local address or a local name is refused (isLocalHost, no
+ * DNS); a name that *resolves* to such an address is refused too (assertAllowedHost does the lookup),
+ * which closes the name-based SSRF hole. An administrator can re-permit a legitimate internal forge in
+ * NAVIRACK_SSRF_ALLOW (by host name, IP or CIDR). Staff are exempt at the panel; the host agent still
+ * re-checks every resolved IP against AGENT_SSRF_ALLOW at connection time regardless (agent/ssrf.go),
+ * so a local forge only works end-to-end once the administrator allow-lists its range there too.
+ */
+async function assertCustomerGitHost(a: Actor, repo: string | null | undefined) {
+  if (isStaff(a)) return;
   const host = repo ? gitAddressHost(repo) : null;
-  if (host && !isStaff(a) && isLocalHost(host)) throw new HttpError(422, t('Local or private Git server address refused'));
+  if (!host) return;
+  if (isLocalHost(host)) throw new HttpError(422, t('Local or private Git server address refused'));
+  try { await assertAllowedHost(host); } catch { throw new HttpError(422, t('Local or private Git server address refused')); }
 }
 
 async function assertSiteQuotas(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, client: { id: number; max_sites: number; parent_id: number | null; is_reseller: boolean }) {
@@ -134,7 +147,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   await beforeHook(ctx, 'before:site.create', { client_id: b.client_id, name: b.name, runtime_pack: b.runtime_pack, mode: b.mode, domain: b.domain ?? null, git_repo: b.git_repo ?? null, app: b.app?.kind ?? null, actor_id: a.id });
   if (!pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
-  assertCustomerGitHost(a, b.git_repo);
+  await assertCustomerGitHost(a, b.git_repo);
   if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
   const client = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
   if (!client) throw notFound(t('Customer'));
@@ -525,7 +538,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));
-    assertCustomerGitHost(a, b.git_repo);
+    await assertCustomerGitHost(a, b.git_repo);
     const sets: string[] = []; const vals: unknown[] = [env.id];
     for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
@@ -826,6 +839,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   domain?: string; git_repo?: string | null; git_branch?: string | null;
   build?: { mode: 'pack' | 'dockerfile'; dockerfile_path: string | null; app_port: number | null }; env_vars?: Record<string, string>;
 }) {
+  await assertCustomerGitHost(a, o.git_repo); // covers clone (/sites/:id/environments) and ai-deploy, not only createSite
   const pack = ctx.packs.get(site.runtime_pack)!;
   const views = branchViews(pack);
   const branch = o.branch ?? views.find((v) => v.isDefault)?.branch;
