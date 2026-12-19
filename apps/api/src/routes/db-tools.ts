@@ -27,6 +27,7 @@ import { DB_TOOL_IDS, DB_TOOLS, getSettings, MAX_SESSION_MS, saveSettings, setti
 import { NAVIRACK, type Palette } from '../services/themes.js';
 import { requireFeature } from './api.js';
 import { sessionCookie } from '../services/auth.js';
+import { databaseHostOf } from '../lib/database-address.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -383,7 +384,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
         'accept-encoding': 'identity',
         'x-navirack-key': await toolKey(db, ctx.cfg.appKey),
         'x-navirack-db-driver': b64(s.engine === 'postgresql' ? 'pgsql' : 'server'),
-        'x-navirack-db-server': b64(s.env_vars?.DB_HOST || 'mariadb'),
+        'x-navirack-db-server': b64(databaseHostOf(s)),
         'x-navirack-db-username': b64(s.db_user),
         'x-navirack-db-password': b64(password),
         'x-navirack-db-db': b64(s.db_name),

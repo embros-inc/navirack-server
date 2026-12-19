@@ -981,6 +981,29 @@ func (a *Agent) refuseForeign(slug, name string) error {
 	return nil
 }
 
+// databaseAlias is the stable address of a site's database (high-availability groundwork, ADR 0002). The shared
+// MariaDB answers to it on each environment's private network; later, the address can point to a proxy that follows
+// the primary database, and the site never changes its DB_HOST. Until every agent sets the alias, the panel keeps
+// giving sites the former address ("mariadb" on the edge network), which keeps working beside it.
+const databaseAlias = "db.svc.internal"
+
+// attachDatabaseAlias connects the shared MariaDB to the environment's private network under databaseAlias. A new
+// connection is added (an existing one is left as is), so no running site loses its database.
+func (a *Agent) attachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" || !a.exists("container", a.cfg.MariaDB) {
+		return
+	}
+	a.connect(privateNetwork(slug), a.cfg.MariaDB, databaseAlias)
+}
+
+// detachDatabaseAlias removes that connection, which would otherwise keep the private network from being removed.
+func (a *Agent) detachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" {
+		return
+	}
+	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"network", "disconnect", "-f", privateNetwork(slug), a.cfg.MariaDB}, Timeout: 30 * time.Second})
+}
+
 func (a *Agent) ensureNetwork(name, slug string, mustExist bool) error {
 	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"network", "inspect", "-f", "{{.Name}}", name}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 {
 		return nil
@@ -1024,6 +1047,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := a.ensureNetwork(privateNetwork(slug), slug, false); err != nil {
 		return err
 	}
+	a.attachDatabaseAlias(slug)
 	for _, n := range extraNetworks(c) {
 		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
 			return err
@@ -1360,6 +1384,7 @@ func (a *Agent) engineAction(slug, action string) error {
 			}
 		}
 		if a.labelOf("network", privateNetwork(slug)) == "true" {
+			a.detachDatabaseAlias(slug)
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
 		}
 		if c := a.ecfg(); c.fileRoutes() {
