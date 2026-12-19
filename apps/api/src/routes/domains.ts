@@ -17,7 +17,7 @@ import { entryTargets } from './certs.js';
 import { declaredStorage } from '../lib/storage.js';
 import bcrypt from 'bcryptjs';
 import { auditChanges, auditListChanges } from '../lib/audit-diff.js';
-import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { maintenanceActive, noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
 import { t } from '../lib/i18n.js';
 
@@ -164,6 +164,47 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     return { ok: true, deploymentId };
   });
 
+  // ---------------------------------------------------------------- maintenance mode (served by the proxy)
+  const maintenanceView = (env: any, rules: WebRules, callerIp: string | undefined) => ({
+    ...rules.maintenance, active: maintenanceActive(rules), your_ip: callerIp ?? null,
+    supported: !!ctx.orch.updateRoutes, deployed: !!env.orchestrator_ref,
+  });
+  app.get('/api/environments/:id/maintenance', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    return maintenanceView(env, webRulesSchema.parse(env.web_rules ?? {}), req.ip);
+  });
+  app.put('/api/environments/:id/maintenance', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const b = z.object({
+      enabled: z.boolean(),
+      title: z.string().trim().max(120).default(''),
+      message: z.string().trim().max(2000).default(''),
+      allow_ips: z.array(z.string().trim()).max(50).default([]),
+      /** Adds the caller's own address to the allowed ones, so that they keep seeing the site. */
+      allow_me: z.boolean().default(false),
+      until: z.string().datetime().nullable().default(null),
+    }).parse(req.body);
+    if (b.until && new Date(b.until) <= new Date()) throw new HttpError(422, t('The end of the maintenance must be in the future'));
+    const current = webRulesSchema.parse(env.web_rules ?? {});
+    const allow = [...new Set([...b.allow_ips, ...(b.allow_me && req.ip ? [req.ip] : [])])];
+    const parsed = webRulesSchema.safeParse({ ...current, maintenance: { enabled: b.enabled, title: b.title, message: b.message, allow_ips: allow, until: b.enabled ? b.until : null,
+      since: b.enabled ? (current.maintenance.enabled ? current.maintenance.since : new Date().toISOString()) : null } });
+    if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+    const rules = parsed.data;
+    // Applied by the proxy at once; an engine that cannot (Coolify's proxy, site never deployed) cannot show the page.
+    if (!env.orchestrator_ref) throw new HttpError(409, t('Deploy the site once before putting it in maintenance'));
+    const live = await applyLive(env, env.domains ?? [], rules);
+    if (!live) throw new HttpError(409, t('Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again'));
+    await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id,
+      action: b.enabled ? 'environment.maintenance_on' : 'environment.maintenance_off',
+      details: { until: rules.maintenance.until, allowed: allow.length, ...auditChanges(current.maintenance, rules.maintenance, ['enabled', 'title', 'message', 'allow_ips', 'until']) } });
+    ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
+    return maintenanceView(env, rules, req.ip);
+  });
+
   // ---------------------------------------------------------------- web rules
   const publicRules = (r: WebRules) => ({ ...r, basic_auth: { enabled: r.basic_auth.enabled, users: r.basic_auth.users.map((u) => ({ user: u.user })) } });
 
@@ -197,7 +238,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     }
     // Sensitive files have their own endpoint (with the disclaimer): the general form cannot change them.
     const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users },
-      sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver });
+      sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver, maintenance: current.maintenance });
     if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     const rules = parsed.data;
     if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, t('Add at least one user to protect the site with a password'));

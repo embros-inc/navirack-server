@@ -1264,7 +1264,10 @@ var fr = {
   "Registry access from list_sources, for private images": "Acc\xE8s au registre de list_sources, pour les images priv\xE9es",
   "For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.": "Pour un d\xE9p\xF4t priv\xE9, un compte de forge ou une image priv\xE9e, appelez d'abord list_sources ; si l'acc\xE8s manque, demandez \xE0 l'utilisateur de l'ajouter dans le panneau.",
   "Only the account holder can stop their AI agents": "Seul le titulaire du compte peut arr\xEAter ses agents IA",
-  "Too many failed sign-ins: try again in a few minutes": "Trop d'\xE9checs de connexion : r\xE9essayez dans quelques minutes"
+  "Too many failed sign-ins: try again in a few minutes": "Trop d'\xE9checs de connexion : r\xE9essayez dans quelques minutes",
+  "The end of the maintenance must be in the future": "La fin de la maintenance doit \xEAtre dans le futur",
+  "Deploy the site once before putting it in maintenance": "D\xE9ployez le site une premi\xE8re fois avant de le mettre en maintenance",
+  "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes \xE0 chaud) : red\xE9ployez le site, puis r\xE9essayez"
 };
 
 // apps/api/src/lib/i18n.ts

@@ -168,6 +168,8 @@ type middlewares struct {
 	// BlockSensitive: the proxy answers 403 to sensitive files (.env, .git, logs, SQL dumps…, see
 	// sensitivePaths) before they reach the site, whatever its technology.
 	BlockSensitive bool `json:"blockSensitive"`
+	// Maintenance: visitors get the site's maintenance page (503), except the allowed addresses (maintenance.go).
+	Maintenance *maintenanceSpec `json:"maintenance,omitempty"`
 }
 
 // runSpec is what the engine needs to (re)create the site container; stored next to the env file so
@@ -334,6 +336,11 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 // another site's domain through its web rules.
 func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 	out := middlewares{Labels: map[string]string{}, Chain: []string{}, BlockSensitive: m.BlockSensitive}
+	mt, err := checkMaintenance(m.Maintenance)
+	if err != nil {
+		return out, err
+	}
+	out.Maintenance = mt
 	prefix := "traefik.http.middlewares.navirack-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {

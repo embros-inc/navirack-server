@@ -1263,4 +1263,7 @@ export const fr: Record<string, string> = {
   "For a private repository, a forge account or a private image, call list_sources first; if the access is missing, ask the user to add it in the panel.": "Pour un dépôt privé, un compte de forge ou une image privée, appelez d'abord list_sources ; si l'accès manque, demandez à l'utilisateur de l'ajouter dans le panneau.",
   "Only the account holder can stop their AI agents": "Seul le titulaire du compte peut arrêter ses agents IA",
   "Too many failed sign-ins: try again in a few minutes": "Trop d'échecs de connexion : réessayez dans quelques minutes",
+  "The end of the maintenance must be in the future": "La fin de la maintenance doit être dans le futur",
+  "Deploy the site once before putting it in maintenance": "Déployez le site une première fois avant de le mettre en maintenance",
+  "Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again": "Le mode maintenance demande le proxy Navirack (routes à chaud) : redéployez le site, puis réessayez",
 };

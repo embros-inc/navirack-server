@@ -239,7 +239,7 @@ export interface EngineSpec {
   port: number;
   volumePath?: string;
   healthPath?: string;
-  middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
+  middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: { title: string; message: string; allow: string[]; lang: string } };
   sleepAfterMin: number;
   runtimeTag: string;
 }

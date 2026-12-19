@@ -34,6 +34,16 @@ export const webRulesSchema = z.object({
   /** Sensitive files (.env, .git, .htaccess, logs, SQL dumps, backups…): 'inherit' follows the server setting
    *  (blocked unless the administrator turned it off), 'block' always blocks, 'allow' serves them. */
   sensitive_files: z.enum(['inherit', 'block', 'allow']).default('inherit'),
+  /** Maintenance mode served by the proxy: visitors get a 503 page with Retry-After, the allowed addresses reach the site.
+   *  `until`: leaves maintenance by itself at that time (UTC ISO). Set through its own endpoint, never by the general form. */
+  maintenance: z.object({
+    enabled: z.boolean().default(false),
+    title: z.string().trim().max(120).default(''),
+    message: z.string().trim().max(2000).default(''),
+    allow_ips: z.array(cidr).max(50).default([]),
+    until: z.string().datetime().nullable().default(null),
+    since: z.string().nullable().default(null),
+  }).default({ enabled: false, title: '', message: '', allow_ips: [], until: null, since: null }),
   /** Who accepted the disclaimer to serve sensitive files, when, and which version of the text. */
   sensitive_waiver: z.object({ by: z.number().int(), email: z.string(), at: z.string(), version: z.string() }).nullable().default(null),
 });
@@ -58,7 +68,12 @@ export const SENSITIVE_PATHS = '(?i)('
 /** Whether the proxy blocks the site's sensitive files: the site's choice, else the server's default (blocked). */
 export const sensitiveBlocked = (r: WebRules, serverDefault = true) => r.sensitive_files === 'block' || (r.sensitive_files === 'inherit' && serverDefault);
 
-export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
+/** Maintenance page handed to the engine (agent/maintenance.go). */
+export type MaintenanceSpec = { title: string; message: string; allow: string[]; lang: string };
+export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: MaintenanceSpec };
+
+/** Maintenance is on, and its end time (if any) is not past. */
+export const maintenanceActive = (r: WebRules, now = new Date()) => r.maintenance.enabled && (!r.maintenance.until || new Date(r.maintenance.until) > now);
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -100,5 +115,7 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
     const target = x.to.startsWith('/') ? `https://\${1}${x.to}` : x.to;
     mw(`r${i + 1}`, { 'redirectregex.regex': `^https?://([^/]+)${esc(x.from)}/?$`, 'redirectregex.replacement': target, 'redirectregex.permanent': String(x.code === 301) });
   });
-  return { labels, chain, blockSensitive: sensitiveBlocked(r, opts.sensitiveDefault ?? true) };
+  const out: Middlewares = { labels, chain, blockSensitive: sensitiveBlocked(r, opts.sensitiveDefault ?? true) };
+  if (maintenanceActive(r)) out.maintenance = { title: r.maintenance.title, message: r.maintenance.message, allow: r.maintenance.allow_ips, lang: 'fr' };
+  return out;
 }

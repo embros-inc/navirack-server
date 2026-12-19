@@ -5,6 +5,7 @@ import { api, get, queryClient } from '../api';
 import { useCan } from '../can';
 import { Empty, ErrorBox, Loading, useToast } from '../components/ui';
 import { CloudflareCard } from '../components/CloudflareCard';
+import { MaintenanceCard } from '../components/MaintenanceCard';
 import { t } from '../i18n';
 import { isStaff, useMe } from '../me';
 
@@ -66,6 +67,7 @@ export function DomainsTab({ envId }: { envId: number }) {
         )}
         <button className="text-sm text-brand-700 hover:underline" onClick={() => q.refetch()} disabled={q.isFetching}>{q.isFetching ? t('Checking…') : t('Check the DNS again')}</button>
         {can('settings') && <CloudflareCard envId={envId} />}
+        <MaintenanceCard envId={envId} canEdit={can('settings')} />
         <WebRulesSection envId={envId} />
       </div>
       <aside className="card h-fit p-4 text-sm">
