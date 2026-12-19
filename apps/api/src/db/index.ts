@@ -71,7 +71,7 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 49;
+export const SCHEMA_VERSION = 50;
 export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '1.0.0';
 
 export class DowngradeError extends Error {}

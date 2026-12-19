@@ -1354,3 +1354,8 @@ CREATE TABLE IF NOT EXISTS forge_connections (
 CREATE INDEX IF NOT EXISTS forge_connections_client ON forge_connections (client_id);
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_connection_id INTEGER REFERENCES forge_connections(id) ON DELETE SET NULL;
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_repo TEXT;
+-- v50: deploy commands. release_command runs once in a throw-away container of the new image before traffic moves
+-- (migrations…; a failure stops the deployment, the live version stays); post_deploy_command runs in the new container
+-- once it serves (a failure is only reported).
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS release_command TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS post_deploy_command TEXT;

@@ -19,6 +19,7 @@ import { beforeHook } from '../services/modules.js';
 import { complianceEnabled } from '../services/edition.js';
 import { assertRegistryUsable } from '../services/registry-credentials.js';
 import { attachForgeWebhook, usableForge } from '../services/forges.js';
+import { provisionalAddress } from '../services/deploy-extras.js';
 import { isRepoFullName } from '../lib/forges.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
 import { parseGitAddress } from '../lib/git-source.js';
@@ -110,6 +111,9 @@ export const gitRepoSchema = z.string().max(500).refine((v) => parseGitAddress(v
 
 export const inlineDockerfileSchema = z.string().max(65536).refine(startsWithFrom, t('The Dockerfile must start with FROM'));
 
+/** A deploy command: one shell line (or several joined with a line feed), no carriage return or NUL, at most 4000 characters. */
+export const deployCommandSchema = z.string().max(4000).refine((v) => !v.includes('\r') && !v.includes('\u0000'), t('Invalid character in the command'));
+
 export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
@@ -121,6 +125,9 @@ export const siteBody = z.object({
   registry_credential_id: z.number().int().positive().optional(),
   /** Repository picked in a forge connection (see routes/forges.ts): the panel adds the push webhook once the site exists. */
   forge_connection_id: z.number().int().positive().optional(),
+  /** Run before traffic moves (migrations) / after the new version serves; see agent/hooks.go. */
+  release_command: deployCommandSchema.optional(),
+  post_deploy_command: deployCommandSchema.optional(),
   forge_repo: z.string().refine(isRepoFullName, t('Invalid repository name')).optional(),
   app: appBody.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
@@ -184,7 +191,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   });
   const env = await createEnvironment(ctx, a, site, client, {
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
-    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null, registry_credential_id: b.registry_credential_id ?? null, forge_connection_id: b.forge_connection_id ?? null, forge_repo: b.forge_repo ?? null,
+    domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main', git_credential_id: b.git_credential_id ?? null, registry_credential_id: b.registry_credential_id ?? null, forge_connection_id: b.forge_connection_id ?? null, forge_repo: b.forge_repo ?? null, release_command: b.release_command?.trim() || null, post_deploy_command: b.post_deploy_command?.trim() || null,
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null, source_image: b.source_image ?? null, inline_dockerfile: b.inline_dockerfile ?? null }, env_vars: extra.env_vars,
   });
   // Push-to-deploy set up on the forge; a refusal there does not undo the site, it is reported.
@@ -554,7 +561,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const src = b.clone_from ? (await db.query(`SELECT * FROM environments WHERE id=$1 AND site_id=$2`, [b.clone_from, site.id])).rows[0] : null;
     const env = await createEnvironment(ctx, a, site, client, {
       name: b.name, branch: src?.runtime_branch, variant: src?.runtime_variant, settings: src?.settings,
-      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch, git_credential_id: src?.git_credential_id ?? null, registry_credential_id: src?.registry_credential_id ?? null,
+      git_repo: src?.git_repo, git_branch: b.git_branch ?? src?.git_branch, git_credential_id: src?.git_credential_id ?? null, registry_credential_id: src?.registry_credential_id ?? null, release_command: src?.release_command ?? null, post_deploy_command: src?.post_deploy_command ?? null,
       // A copy builds the same way as its source (project Dockerfile, ready-made image, Dockerfile written in the panel).
       build: src ? { mode: src.build_mode ?? 'pack', dockerfile_path: src.dockerfile_path ?? null, app_port: src.app_port ?? null, source_image: src.source_image ?? null, inline_dockerfile: src.inline_dockerfile ?? null } : undefined,
     });
@@ -584,6 +591,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       git_repo: gitRepoSchema.nullable().optional(), git_branch: z.string().min(1).optional(),
       git_credential_id: z.number().int().positive().nullable().optional(),
       registry_credential_id: z.number().int().positive().nullable().optional(),
+      release_command: deployCommandSchema.nullable().optional(),
+      post_deploy_command: deployCommandSchema.nullable().optional(),
       source_image: z.string().max(300).refine(isImageRef, t('Invalid image reference')).optional(),
       inline_dockerfile: inlineDockerfileSchema.optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
@@ -599,7 +608,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (b.source_image !== undefined && env.build_mode !== 'image') throw new HttpError(422, t('Choose the matching build mode'));
     if (b.inline_dockerfile !== undefined && env.build_mode !== 'inline') throw new HttpError(422, t('Choose the matching build mode'));
     const sets: string[] = []; const vals: unknown[] = [env.id];
-    for (const [k, v] of Object.entries(b)) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
+    for (const [k, v] of Object.entries(b)) { vals.push((k === 'release_command' || k === 'post_deploy_command') && typeof v === 'string' ? v.trim() || null : v); sets.push(`${k}=$${vals.length}`); }
     if (!sets.length) return publicEnv(env);
     const r = (await db.query(`UPDATE environments SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0];
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'environment.updated', details: { fields: Object.keys(b) } });
@@ -865,7 +874,8 @@ export function setCookie(reply: FastifyReply, token: string, hours: number) {
 }
 
 function publicEnv(e: any) {
-  const { env_vars, ...rest } = e;
+  // The push webhook secret is shown only to who may deploy (GET /api/environments/:id/webhook).
+  const { env_vars, webhook_secret: _secret, ...rest } = e;
   return { ...rest, env_vars: Object.fromEntries(Object.keys(env_vars ?? {}).map((k) => [k, '••••'])) };
 }
 
@@ -902,7 +912,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   name: string; branch?: string; variant?: string; preset?: string; settings?: Record<string, unknown>;
   /** Settings picked in the new-site form: validated with the author's rights, over the preset's. */
   chosen?: Record<string, unknown>;
-  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null; registry_credential_id?: number | null; forge_connection_id?: number | null; forge_repo?: string | null;
+  domain?: string; git_repo?: string | null; git_branch?: string | null; git_credential_id?: number | null; registry_credential_id?: number | null; forge_connection_id?: number | null; forge_repo?: string | null; release_command?: string | null; post_deploy_command?: string | null;
   build?: { mode: 'pack' | 'dockerfile' | 'image' | 'inline'; dockerfile_path: string | null; app_port: number | null; source_image?: string | null; inline_dockerfile?: string | null }; env_vars?: Record<string, string>;
 }) {
   const pack = ctx.packs.get(site.runtime_pack)!;
@@ -934,10 +944,10 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     for (let i = 2; (await q.query(`SELECT 1 FROM environments WHERE slug=$1`, [slug])).rows.length; i++) slug = `${stem.slice(0, 55 - o.name.length)}-${o.name}-${i}`;
     const e = (await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
-         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id, forge_connection_id, forge_repo)
-       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
-        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null, o.forge_connection_id ?? null, o.forge_repo ?? null])).rows[0];
+         build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id, forge_connection_id, forge_repo, release_command, post_deploy_command)
+       VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [await provisionalAddress(q, slug)]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
+        o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null, o.forge_connection_id ?? null, o.forge_repo ?? null, o.release_command ?? null, o.post_deploy_command ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);

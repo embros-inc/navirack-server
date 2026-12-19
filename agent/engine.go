@@ -157,6 +157,9 @@ type engineSpec struct {
 	Middlewares   middlewares       `json:"middlewares"`
 	SleepAfterMin int               `json:"sleepAfterMin"`
 	RuntimeTag    string            `json:"runtimeTag"`
+	// ReleaseCommand / PostDeployCommand: see hooks.go.
+	ReleaseCommand    string `json:"releaseCommand,omitempty"`
+	PostDeployCommand string `json:"postDeployCommand,omitempty"`
 }
 
 type middlewares struct {
@@ -183,6 +186,9 @@ type runSpec struct {
 	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
 	// keeps those routes instead of the ones it was sent.
 	RoutesAt int64 `json:"routesAt,omitempty"`
+	// Deploy commands of this deployment only (hooks.go): not kept in spec.json.
+	ReleaseCommand    string `json:"-"`
+	PostDeployCommand string `json:"-"`
 }
 
 var (
@@ -204,7 +210,7 @@ func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
 // validate checks everything that reaches a file, a label or a command line.
 func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runSpec, error) {
 	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
-		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
+		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag, ReleaseCommand: s.ReleaseCommand, PostDeployCommand: s.PostDeployCommand}
 	if s.ProjectDockerfile != "" {
 		if _, err := projectDockerfilePath(s.ProjectDockerfile); err != nil {
 			return r, err
@@ -246,6 +252,11 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 			if len(s.Git.KnownHosts) > 16384 || strings.TrimSpace(s.Git.KnownHosts) == "" || strings.ContainsAny(s.Git.KnownHosts, "\x00\r") {
 				return r, errors.New("invalid known hosts")
 			}
+		}
+	}
+	for _, cmd := range []string{s.ReleaseCommand, s.PostDeployCommand} {
+		if err := validDeployCommand(cmd); err != nil {
+			return r, err
 		}
 	}
 	if len(s.Registries) > 10 {
@@ -1101,6 +1112,12 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if st, _ := a.inspectContainer(next); st.Exists {
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", next}, Timeout: time.Minute})
 	}
+	if err := a.runRelease(j, slug, volume, envFile, r); err != nil {
+		return err
+	}
+	if j.cancelled() {
+		return nil
+	}
 	j.log("Démarrage du nouveau conteneur…")
 	if _, err := a.must(Cmd{Name: "docker", Args: siteCreateArgs(c, slug, next, r.Image, volume, envFile, labelFile, r, a.imageRunsAsRoot(r.Image)), Timeout: 2 * time.Minute}); err != nil {
 		return err
@@ -1161,6 +1178,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
+	a.runPostDeploy(j, name, r)
 	a.pruneImages(slug, r.Image)
 	return nil
 }

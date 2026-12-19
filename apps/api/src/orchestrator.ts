@@ -19,6 +19,9 @@ export interface DeploySpec {
   files: { path: string; content: string }[];
   domains: string[];
   git?: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
+  /** Deploy commands (native engine): release before traffic moves, post-deploy after. */
+  releaseCommand?: string | null;
+  postDeployCommand?: string | null;
   /** Private registries the build pulls from (never logged). */
   registries?: { host: string; username: string; password: string }[];
   limits: { cpu: number; memoryMb: number };
