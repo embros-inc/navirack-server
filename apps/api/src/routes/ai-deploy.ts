@@ -26,6 +26,11 @@ import { createDeployment } from '../services/operations.js';
 import { checkDomain, normalizeDomain, type DnsStatus, type Resolver } from './domains.js';
 import { serverTarget } from './certs.js';
 import { createSite, dockerfilePathSchema } from './api.js';
+import { loadCatalog } from '../lib/service-catalog.js';
+import { AI_PLAN_HEADER, AI_PLAN_SECRET, MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET } from '../services/token-guard.js';
+
+/** Catalogue service created for each kind of database the analysis finds. */
+const DB_SERVICE: Record<ProjectAnalysis['databases'][number], string> = { postgresql: 'postgresql', mysql: 'mysql', redis: 'valkey', mongodb: 'mongodb' };
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -59,6 +64,8 @@ export interface DeployPlan {
   source: { git_repo: string; git_branch: string };
   build: { mode: 'pack' | 'dockerfile'; pack: string; runtime_branch: string | null; runtime_variant: string | null; preset: string | null; dockerfile_path: string | null; port: number | null };
   secrets_generated: string[];
+  /** Private databases created beside a new site and connected to it (their variables reach the site). */
+  databases: { kind: string; service: string; variables: string[] }[];
   variables_missing: string[];
   domain_check: DnsStatus | null;
   analysis: Pick<ProjectAnalysis, 'kind' | 'framework' | 'databases' | 'confidence'>;
@@ -165,18 +172,34 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
     }
 
     const secrets = an.env.filter((v) => v.generate).map((v) => v.name);
-    const missing = an.env.filter((v) => v.required).map((v) => v.name);
+    // A new site gets its databases from the service catalogue (native engine): private to it, connected at once.
+    const databases: DeployPlan['databases'] = [];
+    if (tg.kind === 'new_site' && an.databases.length && (ctx.orch.name === 'native' || ctx.orch.name === 'fake')) {
+      const catalog = (await loadCatalog()).entries;
+      for (const kind of an.databases) {
+        const entry = catalog.find((e) => e.id === DB_SERVICE[kind]);
+        if (entry) databases.push({ kind, service: entry.id, variables: Object.keys(entry.provides?.variables ?? {}) });
+      }
+      if (databases.length) {
+        const old = t('The code seems to use a database ({value}): it is not created automatically yet, create it in the panel.', { value: an.databases.join(', ') });
+        const i = warnings.indexOf(old);
+        if (i >= 0) warnings.splice(i, 1);
+      }
+    }
+    const provided = new Set(databases.flatMap((d) => d.variables));
+    const missing = an.env.filter((v) => v.required && !provided.has(v.name)).map((v) => v.name);
     const steps = [
       tg.kind === 'new_site' ? t('Create the site “{name}” on {domain}', { name: tg.name, domain: tg.domain }) : t('Redeploy the environment {name} of {site}', { name: tg.name, site: tg.site }),
       build.mode === 'dockerfile' ? t('Build with the project Dockerfile ({path}), port {port}', { path: build.dockerfile_path!, port: String(build.port) })
         : t('Build with the {pack} pack {branch}', { pack: build.pack, branch: build.runtime_branch ?? '' }),
       ...(secrets.length && tg.kind === 'new_site' ? [t('Generate the secrets {value}', { value: secrets.join(', ') })] : []),
+      ...databases.map((d) => t('Create a private {service} database and connect it ({value})', { service: d.service, value: d.variables.filter((v) => /URL|URI/.test(v)).join(', ') || d.variables[0] || '' })),
       t('Deploy {repo} @ {branch}', { repo: b.git_repo, branch: b.git_branch }),
       t('Check the deployment, DNS and HTTPS (verify_site)'),
     ];
     const plan: DeployPlan = {
       version: 1, target: tg, source: { git_repo: b.git_repo, git_branch: b.git_branch }, build,
-      secrets_generated: tg.kind === 'new_site' ? secrets : [], variables_missing: missing, domain_check: domainCheck,
+      secrets_generated: tg.kind === 'new_site' ? secrets : [], databases, variables_missing: missing, domain_check: domainCheck,
       analysis: { kind: an.kind, framework: an.framework, databases: an.databases, confidence: an.confidence },
       steps, warnings, blockers,
     };
@@ -218,6 +241,7 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
     if (!claimed) throw new HttpError(409, t('Plan already applied'));
     try {
       let result: { site_id: number; environment_id: number; deployment_id: number };
+      const dbErrors: string[] = [];
       if (plan.target.kind === 'new_site') {
         newSiteScope(a, plan.target.client_id);
         const envVars = Object.fromEntries(plan.secrets_generated.map((k) => [k, randomBytes(32).toString('base64url')]));
@@ -228,6 +252,14 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
           build_mode: plan.build.mode, dockerfile_path: plan.build.dockerfile_path ?? undefined, app_port: plan.build.port ?? undefined,
         }, { env_vars: envVars });
         result = { site_id: r.site.id, environment_id: r.environment.id, deployment_id: r.environment.firstDeployment };
+        // Databases: through the services route itself (same checks and limits), as a step of this signed plan.
+        for (const d of plan.databases ?? []) {
+          const res = await app.inject({ method: 'POST', url: '/api/services', payload: { catalog_id: d.service, connect_environment_id: result.environment_id },
+            headers: { ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}), ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
+              'x-forwarded-for': req.ip, [AI_PLAN_HEADER]: AI_PLAN_SECRET, [MCP_INTERNAL_HEADER]: MCP_INTERNAL_SECRET } });
+          if (res.statusCode >= 400) dbErrors.push(t('Database {service} not created: {error}', { service: d.service, error: (JSON.parse(res.body || '{}').error ?? res.statusCode) as string }));
+          else { const body = JSON.parse(res.body); if (body.deploymentId ?? body.connection) result.deployment_id = (await db.query(`SELECT max(id) AS id FROM deployments WHERE environment_id=$1`, [result.environment_id])).rows[0].id ?? result.deployment_id; }
+        }
       } else {
         const env = await envFor(db, a, plan.target.environment_id, 'deploy');
         if (env.git_repo !== plan.source.git_repo) throw new HttpError(409, t('The environment changed since the plan: compute a new plan'));
@@ -241,7 +273,7 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
       await db.query(`UPDATE ai_plans SET result=$2 WHERE id=$1`, [planId, JSON.stringify(result)]);
       await audit(db, { actorId: a.id, ip: a.ip, clientId: plan.target.kind === 'new_site' ? plan.target.client_id : a.clientId, environmentId: result.environment_id,
         action: 'ai.plan_applied', details: { plan: planId, ...result, mode: plan.build.mode } });
-      return { ...result, next: t('Follow the deployment with deployment_status, then call verify_site.') };
+      return { ...result, ...(dbErrors.length ? { warnings: dbErrors } : {}), next: t('Follow the deployment with deployment_status, then call verify_site.') };
     } catch (e) {
       // Nothing happened: the plan can be applied again (a partial creation is reported by the error itself).
       await db.query(`UPDATE ai_plans SET applied_at=NULL WHERE id=$1 AND result IS NULL`, [planId]);

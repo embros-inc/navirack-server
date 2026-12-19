@@ -8,7 +8,7 @@ import { ensureMailAccount } from './mail.js';
 import { assertNotPrivateForStaff, assertSitePermission, effectivePermissions, envFor, hiddenFromStaff, isStaff, notPrivateSql, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, renewSession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
-import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
+import { AI_PLAN_HEADER, AI_PLAN_ROUTES, AI_PLAN_SECRET, MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, toolOptions, validateSettings, valuesOf } from '../packs.js';
 import { createDeployment, enqueue } from '../services/operations.js';
@@ -255,8 +255,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = req.actor!;
     if (!isStaff(a) && a.clientId) await requireFeature(db, a.clientId, 'ai_agents');
     const params = (req.params ?? {}) as Record<string, string>;
-    const level = await levelOf(req.method, req.routeOptions?.url, params, async () =>
+    let level = await levelOf(req.method, req.routeOptions?.url, params, async () =>
       !!params.id && (await db.query(`SELECT 1 FROM environments WHERE id=$1 AND name='production'`, [Number(params.id) || 0])).rows.length > 0);
+    // A step of an applied plan (a private database for the site it created) runs at the plan's level.
+    if (level === 4 && req.headers[AI_PLAN_HEADER] === AI_PLAN_SECRET && AI_PLAN_ROUTES.has(`${req.method} ${req.routeOptions?.url}`)) level = 2;
     (req as any).aiLevel = level;
     const refuse = async (reason: string, message: string, status = 403): Promise<never> => {
       await audit(db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'ai.refused',
