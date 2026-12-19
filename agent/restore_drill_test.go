@@ -131,8 +131,6 @@ func TestRestoreDrillDocker(t *testing.T) {
 	slug := "drill" + suffix
 	dockerOut(t, "run", "-d", "--name", ctr, "-e", "MARIADB_ROOT_PASSWORD="+pw, "-e", "MARIADB_DATABASE="+drillDB, image)
 	t.Cleanup(func() { exec.Command("docker", "rm", "-f", ctr).Run() })
-	dockerOut(t, "volume", "create", volName)
-	t.Cleanup(func() { exec.Command("docker", "volume", "rm", "-f", volName).Run() })
 	ready := false
 	for i := 0; i < 90 && !ready; i++ {
 		ready = exec.Command("docker", "exec", "-e", "MYSQL_PWD="+pw, ctr, "mariadb", "-uroot", drillDB, "-e", "SELECT 1").Run() == nil
@@ -145,7 +143,9 @@ func TestRestoreDrillDocker(t *testing.T) {
 	}
 
 	// Site files.
-	vol := dockerOut(t, "volume", "inspect", "-f", "{{.Mountpoint}}", volName)
+	// The site's files live in a folder of the test: Docker's own volume folder is root-only (CI runs unprivileged).
+	// Everything else is real: MariaDB in Docker, mariadb-dump, restic, the agent's restore.
+	vol := t.TempDir()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -186,7 +186,7 @@ INSERT INTO posts (title, body, data, note, at)
 	}
 
 	a := &Agent{cfg: &Config{Token: strings.Repeat("x", 32), DataDir: t.TempDir(), VolumePattern: "navirack_vol_{slug}",
-		MariaDB: ctr, MariaDBRootPW: pw, DefaultRepoPW: "drill-repo-pw", SiteUID: os.Getuid()}, run: execRunner{}}
+		MariaDB: ctr, MariaDBRootPW: pw, DefaultRepoPW: "drill-repo-pw", SiteUID: os.Getuid()}, run: volumeRunner{volName, vol}}
 	snap, err := a.backup(slug, drillDB, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -244,4 +244,14 @@ DROP VIEW IF EXISTS recent; CREATE TABLE IF NOT EXISTS added_after (id INT); INS
 	}
 	t.Logf("drill: %d entries and %d tables identical after partial and full restores (snapshot %s, %d bytes added)",
 		len(origFiles), len(strings.Split(origDB["tables"], ",")), snap.SnapshotRef[:8], snap.AddedBytes)
+}
+
+// volumeRunner runs every command for real, except the lookup of the site's volume, answered with the test folder.
+type volumeRunner struct{ name, path string }
+
+func (v volumeRunner) Run(c Cmd) (Result, error) {
+	if c.Name == "docker" && len(c.Args) >= 2 && c.Args[0] == "volume" && c.Args[1] == "inspect" && c.Args[len(c.Args)-1] == v.name {
+		return Result{Stdout: []byte(v.path + "\n")}, nil
+	}
+	return execRunner{}.Run(c)
 }
