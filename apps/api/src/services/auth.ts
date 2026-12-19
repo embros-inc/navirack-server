@@ -65,14 +65,31 @@ export async function checkSecondFactor(q: Queryable, rp: RelyingParty, user: an
   throw new HttpError(401, user.totp_confirmed ? t('Two-factor code required') : t('Passkey required'), await details());
 }
 
+/** Failed sign-ins (password or second factor) allowed in LOGIN_LIMIT.windowSeconds, per address and per account. */
+export const LOGIN_LIMIT = { perIp: 20, perAccount: 10, windowSeconds: 900 };
+
 export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
+  // Guessing is capped before any check: a password, then a 6-digit second factor, cannot be tried endlessly.
+  const ipKey = ip ?? 'unknown', accountKey = sha256(`login:${email.trim().toLowerCase()}`);
+  if (await overLimit(q, 'login_fail_ip', ipKey, LOGIN_LIMIT.perIp, LOGIN_LIMIT.windowSeconds)
+      || await overLimit(q, 'login_fail_account', accountKey, LOGIN_LIMIT.perAccount, LOGIN_LIMIT.windowSeconds)) {
+    throw new HttpError(429, t('Too many failed sign-ins: try again in a few minutes'));
+  }
+  const failed = async () => { await purgeThrottle(q); await hit(q, 'login_fail_ip', ipKey); await hit(q, 'login_fail_account', accountKey); };
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
   const ok = user && !user.disabled && !user.is_service && (await verifyPassword(user.password_hash, password));
   if (!ok) {
+    await failed();
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.login_failed', details: { email }, ip });
     throw new HttpError(401, 'Identifiants invalides');
   }
-  const second = await checkSecondFactor(q, rp, user, factor, ip);
+  let second: Awaited<ReturnType<typeof checkSecondFactor>>;
+  try { second = await checkSecondFactor(q, rp, user, factor, ip); }
+  catch (e) {
+    // A wrong code counts; the first answer asking for the second factor (no code sent yet) does not.
+    if (factor.code || factor.passkey) await failed();
+    throw e;
+  }
   await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.login', details: { email, method: 'password', totp: second === 'totp', ...(second === 'passkey' ? { passkey: true } : {}) }, ip });
   return { token: await createSession(q, user.id, ip, ttlHours), user };
 }
