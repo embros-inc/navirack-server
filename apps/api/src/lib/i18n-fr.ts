@@ -1216,4 +1216,6 @@ export const fr: Record<string, string> = {
   "A sensitive action (N3) answers “waiting for your approval” with a link: give it to the user, wait until they say they approved, then repeat exactly the same call.": "Une action sensible (N3) répond « en attente de votre approbation » avec un lien : donnez-le à l'utilisateur, attendez qu'il dise avoir approuvé, puis refaites exactement le même appel.",
   "After you read third-party text, production changes also need that approval.": "Après lecture de texte de tiers, les changements en production demandent aussi cette approbation.",
   "Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first": "Le niveau N3 demande votre approbation de chaque action sensible avec une clé d'accès ou un code à deux facteurs : ajoutez-en un à votre profil d'abord",
+  "Create a private {service} database and connect it ({value})": "Créer une base {service} privée et la relier ({value})",
+  "Database {service} not created: {error}": "Base {service} non créée : {error}",
 };
