@@ -178,7 +178,7 @@ export async function buildApp(opts: BuildOptions = {}) {
 
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: cfg.trustProxy, bodyLimit: 2 * 1024 * 1024 });
   // Browser protections on every answer: no framing by other sites (clickjacking of the panel), no MIME
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
