@@ -44,6 +44,7 @@ export async function createAiAccess(db: Queryable, a: Actor, b: AiAccessInput, 
   if (a.impersonatorId) throw new HttpError(403, t('Cannot create an AI access while acting as another user'));
   if (a.service || a.token) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
   const staff = isStaff(a);
+  if (b.max_level >= 3 && !a.mfa) throw new HttpError(422, t('Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first'));
   if (staff && b.expires_days > 30) throw new HttpError(422, t('For the team, an AI access lasts 30 days at most'));
   // Stale OAuth grants (approved, never exchanged for a token) do not count and are cleared.
   await db.query(`DELETE FROM api_tokens WHERE user_id=$1 AND kind='ai' AND oauth_client_id IS NOT NULL AND refresh_hash IS NULL AND created_at < now() - interval '15 minutes'`, [a.id]);
