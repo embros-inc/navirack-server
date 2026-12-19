@@ -7,7 +7,7 @@ import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
 import { assertSitePermission, effectivePermissions, envFor, isStaff, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
-import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
+import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, renewSession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
@@ -185,7 +185,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       await gateFeature(req);
       return;
     }
-    req.actor = await actorFromToken(db, sessionCookie(req.cookies), req.ip);
+    const cookie = sessionCookie(req.cookies);
+    req.actor = await actorFromToken(db, cookie, req.ip);
+    if (req.actor && cookie && req.url.startsWith('/api/') && await renewSession(db, cookie, ctx.cfg.sessionTtlHours)) setCookie(reply, cookie, ctx.cfg.sessionTtlHours);
     await gateFeature(req);
     // Staff without a second factor (TOTP or passkey) may only enroll one (compliance control B1).
     const a = req.actor;

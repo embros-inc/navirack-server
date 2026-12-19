@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 
 export class ApiError extends Error {
@@ -14,13 +14,22 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
-  // Session expired or revoked (password change, removal): back to the login page.
+  // Session expired or revoked: ask to sign in again over the current page, so what was being typed stays there.
   if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/signaler')) {
-    location.assign('/login');
+    setSessionExpired(true);
   }
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);
   return data as T;
 }
+
+let sessionExpired = false;
+const expiredListeners = new Set<() => void>();
+export function setSessionExpired(v: boolean) {
+  if (sessionExpired === v) return;
+  sessionExpired = v; expiredListeners.forEach((l) => l());
+}
+/** True once the API has answered 401 to a signed-in page: the session ended while the page was open. */
+export const useSessionExpired = () => useSyncExternalStore((l) => { expiredListeners.add(l); return () => { expiredListeners.delete(l); }; }, () => sessionExpired);
 
 export const get = <T = any>(path: string) => api<T>('GET', path);
 export const post = <T = any>(path: string, body: unknown = {}) => api<T>('POST', path, body);
