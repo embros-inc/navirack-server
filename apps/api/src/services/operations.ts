@@ -10,6 +10,7 @@ import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
+import { gitSpecFor } from './git-credentials.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
 
@@ -251,7 +252,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       : await ctx.orch.deploy({
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, projectDockerfile: ownDockerfile, imageTag,
           env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
-          git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
+          git: await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,

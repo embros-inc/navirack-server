@@ -62,6 +62,9 @@ type Args struct {
 	Connection  svcConnection                `json:"connection"`
 	Connect     bool                         `json:"connect"`
 	Changes     []wpConfigChange             `json:"changes"`
+	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
+	GitHost string `json:"gitHost"`
+	GitPort int    `json:"gitPort"`
 }
 
 const maxFile = 64 << 20
@@ -223,6 +226,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "unblock":
 		return nil, a.unblock(x.DecisionID)
 	// Native engine (NativeOrchestrator).
+	case "gitHostKeys":
+		return a.gitHostKeys(x.GitHost, x.GitPort)
 	case "engineDeploy":
 		return a.engineDeploy(x.EnvSlug, x.Engine)
 	case "engineRollback":

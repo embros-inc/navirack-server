@@ -18,7 +18,7 @@ export interface DeploySpec {
   env: Record<string, string>;
   files: { path: string; content: string }[];
   domains: string[];
-  git?: { repo: string; ref: string } | null;
+  git?: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
   limits: { cpu: number; memoryMb: number };
   sleepAfterMin: number | null;
   /** HTTP health check of the container (path, internal port); null/absent: engine default. */

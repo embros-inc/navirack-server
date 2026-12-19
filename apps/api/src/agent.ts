@@ -127,6 +127,8 @@ export interface Agent {
    *  `dnf updateinfo list --security`, `needs-restarting -r`, `systemctl is-enabled dnf-automatic.timer`.
    *  null when no host agent is connected. */
   systemStatus(): Promise<SystemStatus | null>;
+  /** SSH host keys of a Git server (ssh-keyscan on the host), checked and stored with a deploy key. */
+  gitHostKeys(host: string, port: number): Promise<string[]>;
   /** Security tools of the host (ClamAV, CrowdSec and its firewall bouncer, fail2ban, automatic security updates). */
   securityTools(): Promise<SecurityTool[]>;
   /** Installs, removes, switches on or off one of them (package manager on the host: minutes). */
@@ -209,7 +211,8 @@ export interface EngineSpec {
   projectDockerfile?: string;
   /** Absolute path: copied to that path in the image; relative path (navirack/…): written into the build context. */
   files: { path: string; content: string }[];
-  git: { repo: string; ref: string } | null;
+  /** sshKey/knownHosts: deploy key of a private repository over SSH (never logged; host keys always checked). */
+  git: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
   /** Written to a 0600 env file by the agent, never put on a command line. */
   env: Record<string, string>;
   domains: string[];
@@ -434,6 +437,9 @@ export class FakeAgent implements Agent {
     if (action === 'enable' || action === 'disable') x.active = action === 'enable';
     return { tool: { ...x }, log: 'ok' };
   }
+  /** Fake: one ed25519 key per host, or the keys set in gitKeys. */
+  gitKeys: Record<string, string[]> = {};
+  async gitHostKeys(host: string) { return this.gitKeys[host] ?? [`${host} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyForTestsOnly000000000000000000000`]; }
   async systemStatus() {
     if (this.system || !this.opts.demo) return this.system;
     return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };

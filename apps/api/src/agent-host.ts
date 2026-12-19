@@ -138,6 +138,7 @@ export class HostAgent implements Agent {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
   }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
+  gitHostKeys(host: string, port: number) { return this.call<string[]>('gitHostKeys', { gitHost: host, gitPort: port }, 45_000); }
   securityTools() { return this.call<SecurityTool[]>('securityTools', {}, 120_000); }
   securityToolAction(tool: SecurityToolId, action: SecurityToolAction) { return this.call<{ tool: SecurityTool; log: string }>('securityToolAction', { tool, action }, 45 * 60_000); }
   /** Live resources of the agent's machine (used for secondary servers; the panel reads its own host directly). */

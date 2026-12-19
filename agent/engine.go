@@ -142,19 +142,19 @@ type engineSpec struct {
 	Dockerfile string `json:"dockerfile"`
 	// ProjectDockerfile: path of the project's own Dockerfile in the fetched repository, built instead of
 	// Dockerfile (build mode « dockerfile »). Needs Git.
-	ProjectDockerfile string                      `json:"projectDockerfile"`
-	Files             []engineFile                `json:"files"`
-	Git               *struct{ Repo, Ref string } `json:"git"`
-	Env               map[string]string           `json:"env"`
-	Domains           []string                    `json:"domains"`
-	CPU               float64                     `json:"cpu"`
-	MemoryMb          int                         `json:"memoryMb"`
-	Port              int                         `json:"port"`
-	VolumePath        string                      `json:"volumePath"`
-	HealthPath        string                      `json:"healthPath"`
-	Middlewares       middlewares                 `json:"middlewares"`
-	SleepAfterMin     int                         `json:"sleepAfterMin"`
-	RuntimeTag        string                      `json:"runtimeTag"`
+	ProjectDockerfile string            `json:"projectDockerfile"`
+	Files             []engineFile      `json:"files"`
+	Git               *gitSource        `json:"git"`
+	Env               map[string]string `json:"env"`
+	Domains           []string          `json:"domains"`
+	CPU               float64           `json:"cpu"`
+	MemoryMb          int               `json:"memoryMb"`
+	Port              int               `json:"port"`
+	VolumePath        string            `json:"volumePath"`
+	HealthPath        string            `json:"healthPath"`
+	Middlewares       middlewares       `json:"middlewares"`
+	SleepAfterMin     int               `json:"sleepAfterMin"`
+	RuntimeTag        string            `json:"runtimeTag"`
 }
 
 type middlewares struct {
@@ -233,6 +233,17 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 		}
 		if !refRe.MatchString(s.Git.Ref) || strings.HasPrefix(s.Git.Ref, "-") || strings.Contains(s.Git.Ref, "..") {
 			return r, errors.New("invalid git reference")
+		}
+		if s.Git.SSHKey != "" {
+			if strings.HasPrefix(s.Git.Repo, "https://") {
+				return r, errors.New("deploy key with an https address")
+			}
+			if len(s.Git.SSHKey) > 16384 || !strings.HasPrefix(strings.TrimSpace(s.Git.SSHKey), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+				return r, errors.New("invalid deploy key")
+			}
+			if len(s.Git.KnownHosts) > 16384 || strings.TrimSpace(s.Git.KnownHosts) == "" || strings.ContainsAny(s.Git.KnownHosts, "\x00\r") {
+				return r, errors.New("invalid known hosts")
+			}
 		}
 	}
 	if len(s.Env) > 500 {
@@ -868,9 +879,14 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 	df := s.Dockerfile
 	if s.Git != nil {
 		j.log("Récupération du code (%s @ %s)…", urlCred.ReplaceAllString(s.Git.Repo, "$1•••@"), s.Git.Ref)
+		gitEnv, cleanup, err := gitSSHEnv(s.Git)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref) {
 			lw := &lineWriter{j: j}
-			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true"},
+			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: gitEnv,
 				Stdout: lw, Stderr: lw, Timeout: 10 * time.Minute, Background: true, Cancel: j.cancel})
 			lw.Flush()
 			if err != nil {
