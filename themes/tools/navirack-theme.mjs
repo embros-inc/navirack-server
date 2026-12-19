@@ -1326,7 +1326,8 @@ var fr = {
   "Every running site has a backup from the last 48 hours.": "Chaque site en ligne a une sauvegarde de moins de 48 heures.",
   "Backups off the server": "Sauvegardes hors du serveur",
   "{count} environment(s) keep their backups only on the server disk: a lost server loses them too.": "{count} environnement(s) gardent leurs sauvegardes seulement sur le disque du serveur : un serveur perdu les perd aussi.",
-  "Every running site sends its backups to another place.": "Chaque site en ligne envoie ses sauvegardes ailleurs."
+  "Every running site sends its backups to another place.": "Chaque site en ligne envoie ses sauvegardes ailleurs.",
+  "CPU, memory, disk and network of an environment against its plan limits, per container, over 24 h, 7 or 30 days: to tell a slow or crashing site from one that lacks resources.": "Processeur, m\xE9moire, disque et r\xE9seau d'un environnement face aux limites du forfait, par conteneur, sur 24 h, 7 ou 30 jours : pour distinguer un site lent ou qui plante d'un site qui manque de ressources."
 };
 
 // apps/api/src/lib/i18n.ts

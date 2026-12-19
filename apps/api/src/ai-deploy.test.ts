@@ -205,4 +205,11 @@ describe('plans', () => {
     expect(b.body).toMatchObject({ build_mode: 'pack', dockerfile_path: null });
     expect((await bearer(token, 'PUT', `/api/environments/${env.id}/build`, { build_mode: 'dockerfile', dockerfile_path: '../x' })).status).toBe(422);
   });
+
+  it('site_usage reads the resources of a site at N0', async () => {
+    const r = await tool(token, 'site_usage', { environment_id: envId, range: '7d' });
+    expect(r.isError).toBe(false);
+    expect(JSON.parse(r.content[0].text)).toHaveProperty('limits');
+    expect(staticLevel('GET', '/api/environments/:id/usage')).toBe(0);
+  });
 });
