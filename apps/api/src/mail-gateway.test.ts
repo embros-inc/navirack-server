@@ -8,7 +8,7 @@ import { workOnce } from './services/operations.js';
 import { checkMailDns, mergeSpf } from './routes/mail.js';
 import { SMTPServer } from 'smtp-server';
 import { createTransport } from 'nodemailer';
-import { startMailGateway } from './mail-gateway.js';
+import { headerSenderMismatch, startMailGateway } from './mail-gateway.js';
 import { forgetRelayCache, parseSmtpUrl } from './services/mail-relay.js';
 import { sendmailPath } from './packs.js';
 
@@ -65,6 +65,18 @@ describe('sending the sites\' e-mail', () => {
     expect((await hook('/hooks/mail/auth', { username: smtp.user, password: smtp.password })).body.ok).toBe(true);
     expect((await hook('/hooks/mail/auth', { username: smtp.user, password: 'faux' })).body.ok).toBe(false);
     expect((await app.inject({ method: 'POST', url: '/hooks/mail/auth', payload: { username: smtp.user, password: smtp.password } })).statusCode).toBe(401);
+  });
+
+  it('never accepts a parent domain of the site, and checks the From: header against the envelope', async () => {
+    const parent = await hook('/hooks/mail/policy', { username: smtp.user, sender: 'ceo@exemple.ci', recipients: ['x@y.test'] });
+    expect(parent.body.action).toBe('reject');
+    await ctx.db.query(`DELETE FROM mail_log WHERE sender='ceo@exemple.ci'`);
+    const msg = (from: string) => Buffer.from(`From: ${from}\r\nTo: x@y.test\r\nSubject: t\r\n\r\nFrom: body@ignored.test\r\n`);
+    expect(headerSenderMismatch(msg('"Boutique" <commandes@boutique.exemple.ci>'), 'commandes@boutique.exemple.ci')).toBeNull();
+    expect(headerSenderMismatch(msg('"a@boutique.exemple.ci" <service@banque.test>'), 'commandes@boutique.exemple.ci')).toBe('From');
+    expect(headerSenderMismatch(msg('commandes@boutique.exemple.ci,\r\n other@banque.test'), 'commandes@boutique.exemple.ci')).toBe('From');
+    expect(headerSenderMismatch(Buffer.from('Sender: x@banque.test\r\nFrom: a@boutique.exemple.ci\r\n\r\n'), 'a@boutique.exemple.ci')).toBe('Sender');
+    expect(headerSenderMismatch(Buffer.from('Subject: no from\r\n\r\nhi'), 'a@boutique.exemple.ci')).toBeNull();
   });
 
   it("accepts a sender from the domain, rejects spoofing, logs without content", async () => {

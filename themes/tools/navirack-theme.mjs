@@ -1173,7 +1173,9 @@ var fr = {
   "Enable this member first": "R\xE9activez d'abord ce membre",
   "No SMTP relay: e-mails are only written to the log (Settings > E-mail)": "Aucun relais SMTP : les e-mails sont seulement \xE9crits au journal (Param\xE8tres > E-mail)",
   "Server not found": "Serveur introuvable",
-  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)"
+  "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configur\xE9 pour l'instant : demandez \xE0 l'administrateur (Param\xE8tres > E-mail)",
+  "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore v\xE9rifi\xE9 pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
+  "Sender header does not match the envelope sender": "L'en-t\xEAte d'exp\xE9diteur ne correspond pas \xE0 l'exp\xE9diteur de l'enveloppe"
 };
 
 // apps/api/src/lib/i18n.ts

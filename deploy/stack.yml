@@ -11,6 +11,7 @@ services:
     environment:
       DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@postgres:5432/navirack
       NAVIRACK_VERSION: ${NAVIRACK_VERSION}
+      NAVIRACK_SFTP_PORT: ${NAVIRACK_SFTP_PORT:-2022}   # the port the panel shows for SFTP is the one published below
       NAVIRACK_DATA: ${NAVIRACK_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
     volumes:
       - /run/navirack:/run/navirack          # socket of the host agent (navirack-agent), nothing else from the host
@@ -32,9 +33,9 @@ services:
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--"]
     command: ["node", "apps/api/dist/mail-gateway.js"]
-    env_file:
-      - ${NAVIRACK_DATA}/secrets.env
+    # Only the hook secret: this container listens to every site, so it never gets the database or encryption keys.
     environment:
+      HOOK_SECRET: ${HOOK_SECRET}
       PANEL_URL: http://panel:3001
       NODE_OPTIONS: --max-old-space-size=48
     healthcheck:
@@ -54,7 +55,7 @@ services:
   # Each account only sees its site's Docker volume (home_dir under /srv/volumes), with the site's owner (uid 33).
   # Port NAVIRACK_SFTP_PORT (2022 by default; 22 stays the server's own SSH). Plain FTP is never offered.
   sftp:
-    image: ${NAVIRACK_SFTPGO_IMAGE:-drakkan/sftpgo:v2-alpine}
+    image: ${NAVIRACK_SFTPGO_IMAGE:-drakkan/sftpgo:v2-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd}  # pinned: a moved tag never changes what faces the Internet
     restart: unless-stopped
     user: "0:0"                                   # to write the sites' files with their owner (uid/gid of the hook's answer)
     environment:
@@ -64,7 +65,7 @@ services:
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTP__HEADERS__0__KEY: x-navirack-hook-secret
       SFTPGO_HTTP__HEADERS__0__VALUE: ${HOOK_SECRET}
-      SFTPGO_HTTP__HEADERS__0__URL: http://panel:3001/hooks/
+      SFTPGO_HTTP__HEADERS__0__URL: http://panel:3001/hooks/sftpgo/
       SFTPGO_SFTPD__BINDINGS__0__PORT: "2022"
       SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION: "false"
       SFTPGO_FTPD__BINDINGS__0__PORT: "0"

@@ -141,9 +141,9 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   async function authenticate(username: string, cred: { password?: string; publicKey?: string }, protocol: string, ip: string | null, port: number | null) {
     const row = (await db.query(
       `SELECT a.*, e.slug AS env_slug, e.status AS env_status, e.runtime_branch, e.runtime_variant, e.orchestrator_ref, e.env_vars,
-              s.runtime_pack, s.mode, s.client_id, c.status AS client_status, p.memory_mb, p.cpu_limit
+              s.runtime_pack, s.mode, s.client_id, c.status AS client_status, p.memory_mb, p.cpu_limit, COALESCE(sv.is_local, true) AS on_local
          FROM access_accounts a JOIN environments e ON e.id=a.environment_id JOIN sites s ON s.id=e.site_id
-         JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE a.username=$1`, [username])).rows[0];
+         JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id LEFT JOIN servers sv ON sv.id=e.server_id WHERE a.username=$1`, [username])).rows[0];
     const record = async (success: boolean, reason: string) => {
       await db.query(`INSERT INTO access_sessions (account_id, environment_id, protocol, ip, port, success, reason) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
         [row?.id ?? null, row?.environment_id ?? null, protocol, ip, port, success, reason]);
@@ -180,7 +180,12 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ username: z.string(), ip: z.string().optional(), protocol: z.string().optional(), password: z.string().optional(), public_key: z.string().optional() }).parse(req.body);
     const acc = await authenticate(b.username, { password: b.password || undefined, publicKey: b.public_key || undefined }, 'sftp', b.ip ?? null, null);
     if (!acc) return reply.code(401).send({});
-    const perms = { ro: ['list', 'download'], rw: ['*'], 'rw-nodelete': ['list', 'download', 'upload', 'overwrite', 'rename', 'create_dirs', 'create_symlinks', 'chmod', 'chtimes'] }[acc.permission as 'ro' | 'rw' | 'rw-nodelete'];
+    // The gateway runs on the panel's host and only sees that host's volumes: a site on another server would get an empty
+    // folder created on the wrong machine, so its uploads would never reach the site.
+    if (!acc.on_local) return reply.code(401).send({});
+    // Never create_symlinks: a link planted in one site's volume must not become a way into another volume.
+    const write = ['list', 'download', 'upload', 'overwrite', 'rename', 'create_dirs', 'chmod', 'chtimes'];
+    const perms = { ro: ['list', 'download'], rw: [...write, 'delete'], 'rw-nodelete': write }[acc.permission as 'ro' | 'rw' | 'rw-nodelete'];
     return {
       status: 1,
       username: acc.username,

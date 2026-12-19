@@ -76,7 +76,7 @@ export function loadConfig(env = process.env): Config {
     smtpUrl: env.SMTP_URL || undefined,
     sshHost: env.SSH_HOST ?? 'ssh.localhost',
     sftpHost: env.SFTP_HOST?.trim() ?? '',
-    sftpPort: Number(env.SFTP_PORT) || 2022,
+    sftpPort: Number(env.SFTP_PORT || env.NAVIRACK_SFTP_PORT) || 2022,
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
     edition: env.NAVIRACK_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
     wafAvailable: env.NAVIRACK_WAF === 'on',
