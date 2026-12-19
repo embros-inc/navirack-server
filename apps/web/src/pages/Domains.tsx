@@ -91,6 +91,40 @@ export function DomainsTab({ envId }: { envId: number }) {
   );
 }
 
+/**
+ * Values asked by an AI agent (?request=…): the owner types them here; the agent only learns which names are filled.
+ */
+function SecretRequest({ envId, onSaved }: { envId: number; onSaved: () => void }) {
+  const requestId = Number(new URLSearchParams(location.search).get('request')) || 0;
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['secret-request', requestId], queryFn: () => get(`/secret-requests/${requestId}`), enabled: requestId > 0 });
+  const [values, setValues] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${envId}/variables`, { set: Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '')) }),
+    onSuccess: () => { toast(t('Saved: your agent sees that these values are filled, never the values')); setValues({}); q.refetch(); onSaved(); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!requestId || !q.data || q.data.environment_id !== envId) return null;
+  const r = q.data;
+  if (!r.missing.length) return <section className="card border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{t('Every value asked by your AI agent is filled in.')}</section>;
+  return (
+    <section className="card border-amber-200 p-4">
+      <h3 className="text-sm font-semibold">{t('Your AI agent asks for these values')}</h3>
+      {r.note && <p className="mt-1 text-sm text-stone-600">{r.note}</p>}
+      <p className="mb-3 mt-1 text-xs text-stone-500">{t('Type them here, never in the conversation with the agent. It will only see which ones are filled.')}</p>
+      <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        {r.missing.map((name: string) => (
+          <div key={name} className="grid gap-1 sm:grid-cols-[14rem_1fr] sm:items-center">
+            <label className="font-mono text-xs" htmlFor={`secret-${name}`}>{name}</label>
+            <input id={`secret-${name}`} className="input" type="password" autoComplete="off" value={values[name] ?? ''} onChange={(e) => setValues({ ...values, [name]: e.target.value })} />
+          </div>
+        ))}
+        <button className="btn-primary" disabled={save.isPending || !Object.values(values).some((v) => v)}>{t('Save')}</button>
+      </form>
+    </section>
+  );
+}
+
 export function VariablesTab({ envId, env }: { envId: number; env: any }) {
   const can = useCan();
   const toast = useToast();
@@ -114,6 +148,7 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
   const sys = q.data.filter((x: any) => x.system);
   return (
     <div className="space-y-6">
+      <SecretRequest envId={envId} onSaved={inv} />
       <section className="card p-4">
         <h3 className="text-sm font-semibold">Mise en veille automatique</h3>
         <p className="mb-3 text-sm text-stone-600">Le site s'arrête après une période sans visite et redémarre à la visite suivante (quelques secondes d'attente). Idéal pour les préproductions.</p>
