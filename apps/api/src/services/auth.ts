@@ -176,13 +176,20 @@ export async function actorFromToken(q: Queryable, token: string | undefined, ip
     totp: !!u.totp_confirmed, mfa: !!u.totp_confirmed || !!u.has_passkey };
 }
 
+/** Absolute lifetime of a panel session: sliding renewal never keeps one alive past this, so a stolen cookie ages out. */
+export const SESSION_MAX_HOURS = 7 * 24;
+
 /**
  * Sliding expiry: a session in use is pushed back to a full lifetime once half of it has passed, so that someone working
- * in the panel is never signed out mid-task. Returns true when it was renewed (the cookie must then be set again).
+ * in the panel is never signed out mid-task. Renewal never goes past the absolute lifetime counted from sign-in, and an
+ * impersonation session keeps its own short lifetime (it is never renewed). Returns true when it was renewed (the cookie
+ * must then be set again).
  */
 export async function renewSession(q: Queryable, token: string, ttlHours: number) {
-  const r = await q.query(`UPDATE sessions SET expires_at = now() + ($2 || ' hours')::interval
-    WHERE token_hash=$1 AND expires_at > now() AND expires_at < now() + ($2 || ' hours')::interval / 2 RETURNING 1`, [sha256(token), String(ttlHours)]);
+  const maxHours = String(Math.max(SESSION_MAX_HOURS, ttlHours));
+  const r = await q.query(`UPDATE sessions SET expires_at = LEAST(now() + ($2 || ' hours')::interval, created_at + ($3 || ' hours')::interval)
+    WHERE token_hash=$1 AND impersonator_id IS NULL AND expires_at > now() AND expires_at < now() + ($2 || ' hours')::interval / 2
+      AND created_at + ($3 || ' hours')::interval > expires_at RETURNING 1`, [sha256(token), String(ttlHours), maxHours]);
   return r.rows.length > 0;
 }
 

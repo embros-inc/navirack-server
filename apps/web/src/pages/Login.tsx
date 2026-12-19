@@ -84,7 +84,7 @@ export function LoginPage({ onSignedIn, knownEmail }: { onSignedIn?: (user: { id
   const error = sendCode.error ?? passkeyLogin.error ?? secondPasskey.error ?? (waitingForTotp ? null : signIn.error);
 
   return (
-    <div className={onSignedIn ? 'fixed inset-0 z-[60] flex items-center justify-center bg-stone-900/50 p-4 backdrop-blur-sm' : 'flex min-h-screen items-center justify-center bg-stone-50 p-4'}>
+    <div className={onSignedIn ? 'fixed inset-0 z-[60] flex items-center justify-center bg-stone-900/95 p-4 backdrop-blur-md' : 'flex min-h-screen items-center justify-center bg-stone-50 p-4'}>
       <form role={onSignedIn ? 'dialog' : undefined} aria-modal={onSignedIn ? true : undefined} aria-labelledby={onSignedIn ? 'relogin-title' : undefined} className="card w-full max-w-sm space-y-4 p-7 shadow-pop" onSubmit={(e) => { e.preventDefault(); if (mode === 'email') sendCode.mutate(); else signIn.mutate(); }}>
         <div>
           {isDefaultBrand(brand)

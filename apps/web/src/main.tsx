@@ -252,6 +252,8 @@ function App() {
       <Route path="*" element={!meQ.data ? <Navigate to="/login" /> : (
         <MeCtx.Provider value={meQ.data}>
           {relogin && <LoginPage onSignedIn={signedInAgain} knownEmail={meQ.data.email} />}
+          {/* While signing in again the page stays mounted (nothing typed is lost) but is out of reach: no focus, no clicks. */}
+          <div inert={relogin} className="contents">
           <ExtensionsProvider>
           <Shell me={meQ.data}>
             <Routes>
@@ -288,6 +290,7 @@ function App() {
             </Routes>
           </Shell>
           </ExtensionsProvider>
+          </div>
         </MeCtx.Provider>
       )} />
     </Routes>
