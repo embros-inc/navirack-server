@@ -393,12 +393,12 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 	})
 
 	if wpc := filepath.Join(vol, "wp-config.php"); s.DB.Name != "" {
-		if b, err := os.ReadFile(wpc); err == nil {
+		if b, err := readFileNoFollow(wpc); err == nil {
 			nb, missing := rewriteWpConfig(b, map[string]string{"DB_NAME": s.DB.Name, "DB_USER": s.DB.User, "DB_PASSWORD": s.DB.Password, "DB_HOST": s.DB.Host})
 			if len(missing) > 0 {
 				rep.Warnings = append(rep.Warnings, "wp-config.php : réglages absents "+strings.Join(missing, ", "))
 			}
-			if err := os.WriteFile(wpc, nb, 0o640); err != nil {
+			if err := writeFileNoFollow(wpc, nb, 0o640); err != nil {
 				return rep, err
 			}
 			_ = os.Lchown(wpc, a.cfg.SiteUID, a.cfg.SiteUID)
