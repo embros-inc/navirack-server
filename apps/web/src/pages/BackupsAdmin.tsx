@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CheckCircle2, CircleAlert } from 'lucide-react';
 import { api, get, post, queryClient, useLive } from '../api';
@@ -76,6 +76,7 @@ export function BackupsAdminPage() {
 
       <LocalRotation />
       <RestoreDrills />
+      <PanelBackupSchedule targets={targets.data?.targets ?? []} />
 
       <section>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -266,6 +267,53 @@ function RestoreDrills() {
           </div>
         ) : <p className="text-xs text-stone-500 sm:col-span-4">{t('Only the platform owner can change these settings.')}</p>}
       </form>
+    </section>
+  );
+}
+
+/** Nightly backup of the panel alone (database and secrets): hour, destination, how long the rows are kept. */
+function PanelBackupSchedule({ targets }: { targets: any[] }) {
+  const me = useMe();
+  const toast = useToast();
+  const owner = me?.role === 'superadmin';
+  const q = useQuery({ queryKey: ['panel-backup-schedule'], queryFn: () => get('/platform-backups/schedule') });
+  const [f, setF] = useState<any>(null);
+  useEffect(() => { if (q.data && !f) setF(q.data.schedule); }, [q.data, f]);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/platform-backups/schedule', f),
+    onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!q.data || !f) return null;
+  const last = q.data.last;
+  const list = Array.isArray(targets) ? targets : [];
+  const chosen = f.targetId ? list.find((x: any) => x.id === f.targetId) : list.find((x: any) => x.is_default);
+  const local = !chosen || chosen.provider === 'local';
+  return (
+    <section className="card mb-6 p-4 text-sm" aria-labelledby="panel-backup">
+      <h2 id="panel-backup" className="font-semibold">{t('Nightly backup of the panel')}</h2>
+      <p className="mb-3 mt-0.5 text-stone-600">{t('Accounts, customers, settings and keys, every night. With the recovery kit, a lost server is rebuilt on a new one.')}</p>
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="flex items-center gap-2"><input type="checkbox" disabled={!owner} checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />{t('Every night')}</label>
+        <div><label className="label" htmlFor="pb-hour">{t('At (UTC)')}</label>
+          <select id="pb-hour" className="input" disabled={!owner} value={f.hour} onChange={(e) => setF({ ...f, hour: Number(e.target.value) })}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
+          </select></div>
+        <div><label className="label" htmlFor="pb-target">{t('Destination')}</label>
+          <select id="pb-target" className="input" disabled={!owner} value={f.targetId ?? ''} onChange={(e) => setF({ ...f, targetId: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">{t('Default destination')}</option>
+            {list.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select></div>
+        <div><label className="label" htmlFor="pb-keep">{t('Keep (days)')}</label>
+          <input id="pb-keep" type="number" min={1} max={365} className="input w-24" disabled={!owner} value={f.keepDays} onChange={(e) => setF({ ...f, keepDays: Number(e.target.value) })} /></div>
+        {owner && <button type="button" className="btn" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button>}
+      </div>
+      {local && <p className="mt-2 text-xs text-amber-700">{t('This destination is on this server: if the server is lost, the backup is lost with it. Add an S3 destination.')}</p>}
+      <p className="mt-2 text-stone-600">
+        {!last ? t('No backup of the panel yet.') : last.status === 'failed'
+          ? t('Last attempt {at} failed: {error}', { at: fmtDate(last.created_at), error: last.error ?? '' })
+          : t('Last backup {at}, {size}, to {target}.', { at: fmtDate(last.created_at), size: fmtBytes(Number(last.panel_bytes ?? 0)), target: last.target_name ?? t('this server') })}
+      </p>
     </section>
   );
 }

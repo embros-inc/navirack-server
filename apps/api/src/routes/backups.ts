@@ -222,15 +222,33 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.post('/api/platform-backups', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
+    const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional(), scope: z.enum(['all', 'panel']).default('all') }).parse(req.body ?? {});
     if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new HttpError(409, t('A platform backup is already running'));
     const target = b.target_id ?? (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
-    const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by) VALUES ($1,$2,$3) RETURNING *`, [b.note ?? null, target, a.id])).rows[0];
+    const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by, scope) VALUES ($1,$2,$3,$4) RETURNING *`, [b.note ?? null, target, a.id, b.scope])).rows[0];
     await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'platform-backup',$1,$2)`, [JSON.stringify({ platformBackupId: p.id }), a.id]);
     const { nudgeWorker } = await import('../services/operations.js');
     setTimeout(nudgeWorker, 50);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.platform_requested', details: { id: p.id } });
     return p;
+  });
+  // Nightly backup of the panel (database and secrets): when, where, how long the rows are kept.
+  app.get('/api/platform-backups/schedule', async (req) => {
+    requireStaff(me(req));
+    const { getPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const last = (await db.query(`SELECT p.id, p.status, p.created_at, p.finished_at, p.panel_bytes, p.error, t.name AS target_name, t.provider
+                                    FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id WHERE p.panel_ref IS NOT NULL OR p.status='failed'
+                                   ORDER BY p.id DESC LIMIT 1`)).rows[0] ?? null;
+    return { schedule: await getPanelBackupSchedule(db), last };
+  });
+  app.put('/api/platform-backups/schedule', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { panelBackupSchema, setPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const s = panelBackupSchema.parse(req.body ?? {});
+    if (s.targetId && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [s.targetId])).rows.length) throw notFound(t('Backup destination'));
+    await setPanelBackupSchedule(db, s);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.panel_schedule_changed', details: s });
+    return { schedule: s };
   });
   // Restores every site of a platform backup (each with its own safety backup); keep or revert them together.
   app.post('/api/platform-backups/:id/restore', async (req) => {

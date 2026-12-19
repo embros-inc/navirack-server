@@ -334,6 +334,13 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { scheduleDockerCleanups } = await import('./docker-cleanup.js');
     await scheduleDockerCleanups(ctx);
   }
+  // Nightly panel backup (database and secrets), checked every 10 minutes so its hour is never missed.
+  if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
+    ran.push('panel-backup');
+    const pb = await import('./panel-backup.js');
+    await pb.schedulePanelBackup(ctx, now);
+    await pb.purgePanelBackups(ctx.db, now);
+  }
   if (await due(ctx.db, 'log-archive', 3600_000, now)) {
     ran.push('log-archive');
     const { archiveYesterday } = await import('./monitoring.js');

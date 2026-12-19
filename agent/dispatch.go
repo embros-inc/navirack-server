@@ -70,6 +70,8 @@ type Args struct {
 	MinDiskPct int `json:"minDiskPct"`
 	// applyBans: the addresses to block, with their remaining seconds.
 	Bans []banEntry `json:"bans"`
+	// hostServiceAction: the systemd unit acted on (with Action).
+	Unit string `json:"unit"`
 	// BuildCacheHours: build cache younger than this is kept by dockerCleanup.
 	BuildCacheHours int `json:"buildCacheHours"`
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
@@ -194,6 +196,12 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.usage(x.EnvSlug)
 	case "dockerCleanup":
 		return a.dockerCleanup(x.MinDiskPct, x.BuildCacheHours)
+	case "hostServices":
+		return a.hostServices()
+	case "hostServiceAction":
+		return a.hostServiceAction(x.Unit, x.Action)
+	case "validateHost":
+		return a.validateHost()
 	case "applyBans":
 		return a.applyBans(x.Bans)
 	case "webAuthFailures":

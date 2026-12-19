@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
+import type { Agent, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
@@ -127,6 +127,9 @@ export class HostAgent implements Agent {
   usage(envSlug: string) { return this.call<EnvUsage>('usage', { envSlug }, 180_000); }
   dockerCleanup(minDiskPct: number, buildCacheHours: number) { return this.call<DockerCleanup>('dockerCleanup', { minDiskPct, buildCacheHours }, 50 * 60_000); }
   webAuthFailures(since: Date) { return this.call<WebAuthFailure[]>('webAuthFailures', { since: since.toISOString() }, 120_000); }
+  hostServices() { return this.call<HostService[]>('hostServices', {}, 60_000); }
+  hostServiceAction(unit: string, action: HostServiceAction) { return this.call<HostService>('hostServiceAction', { unit, action }, 3 * 60_000); }
+  validateHost() { return this.call<ValidationCheck[]>('validateHost', {}, 2 * 60_000); }
   applyBans(bans: { ip: string; seconds: number }[]) { return this.call<{ applied: boolean; count: number; reason?: string }>('applyBans', { bans }, 120_000); }
   dockerVolumes() { return this.call<ManagedVolume[]>('dockerVolumes', {}, 120_000); }
   dockerVolumeRemove(name: string) { return this.call<void>('dockerVolumeRemove', { name }, 6 * 60_000); }

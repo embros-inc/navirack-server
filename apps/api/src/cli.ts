@@ -19,15 +19,24 @@ export async function platformBackup(db: Db, note = 'Commande navirack backup --
   return p.id as number;
 }
 
+/**
+ * After the panel was put back on a new server: restores each site from its newest successful backup that lived off
+ * the lost server (an S3-like destination), or else from the latest complete platform backup. The nightly backups of
+ * the panel alone hold no site: they are never the set that is restored.
+ */
 export async function restorePlatformSites(db: Db) {
-  const p = (await db.query(`SELECT id FROM platform_backups WHERE status IN ('succeeded','partial') ORDER BY id DESC LIMIT 1`)).rows[0];
-  if (!p) throw new Error(t('no finished platform backup'));
-  const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
-  const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [p.id])).rows[0];
+  const p = (await db.query(`SELECT id FROM platform_backups WHERE status IN ('succeeded','partial') AND scope='all' ORDER BY id DESC LIMIT 1`)).rows[0];
+  const items = (await db.query(
+    `SELECT DISTINCT ON (b.environment_id) b.id, b.environment_id FROM backups b
+       JOIN environments e ON e.id=b.environment_id LEFT JOIN backup_targets t ON t.id=b.target_id
+      WHERE b.status='succeeded' AND (b.platform_backup_id = $1 OR (t.id IS NOT NULL AND t.provider <> 'local'))
+      ORDER BY b.environment_id, b.id DESC`, [p?.id ?? 0])).rows;
+  if (!p && !items.length) throw new Error(t('no finished platform backup'));
+  const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [p?.id ?? null])).rows[0];
   for (const it of items) {
     await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restore',$2)`, [it.environment_id, JSON.stringify({ backupId: it.id, platformRestoreId: pr.id })]);
   }
-  return { platformBackupId: p.id as number, platformRestoreId: pr.id as number, sites: items.length };
+  return { platformBackupId: (p?.id ?? null) as number | null, platformRestoreId: pr.id as number, sites: items.length };
 }
 
 async function readStdin(max = 16 * 1024): Promise<string> {
