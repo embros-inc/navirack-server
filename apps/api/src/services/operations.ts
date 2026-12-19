@@ -12,6 +12,7 @@ import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
 import { gitSpecFor } from './git-credentials.js';
 import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
+import { registriesFor } from './registry-credentials.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool';
 
@@ -272,6 +273,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, projectDockerfile: ownDockerfile, imageTag,
           env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
           git: env.build_mode === 'image' ? null : await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
+          registries: await registriesFor(ctx, env),
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,

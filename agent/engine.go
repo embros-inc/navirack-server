@@ -142,19 +142,21 @@ type engineSpec struct {
 	Dockerfile string `json:"dockerfile"`
 	// ProjectDockerfile: path of the project's own Dockerfile in the fetched repository, built instead of
 	// Dockerfile (build mode « dockerfile »). Needs Git.
-	ProjectDockerfile string            `json:"projectDockerfile"`
-	Files             []engineFile      `json:"files"`
-	Git               *gitSource        `json:"git"`
-	Env               map[string]string `json:"env"`
-	Domains           []string          `json:"domains"`
-	CPU               float64           `json:"cpu"`
-	MemoryMb          int               `json:"memoryMb"`
-	Port              int               `json:"port"`
-	VolumePath        string            `json:"volumePath"`
-	HealthPath        string            `json:"healthPath"`
-	Middlewares       middlewares       `json:"middlewares"`
-	SleepAfterMin     int               `json:"sleepAfterMin"`
-	RuntimeTag        string            `json:"runtimeTag"`
+	ProjectDockerfile string       `json:"projectDockerfile"`
+	Files             []engineFile `json:"files"`
+	Git               *gitSource   `json:"git"`
+	// Registries: credentials of private registries the build pulls from (see registry.go).
+	Registries    []registryAuth    `json:"registries,omitempty"`
+	Env           map[string]string `json:"env"`
+	Domains       []string          `json:"domains"`
+	CPU           float64           `json:"cpu"`
+	MemoryMb      int               `json:"memoryMb"`
+	Port          int               `json:"port"`
+	VolumePath    string            `json:"volumePath"`
+	HealthPath    string            `json:"healthPath"`
+	Middlewares   middlewares       `json:"middlewares"`
+	SleepAfterMin int               `json:"sleepAfterMin"`
+	RuntimeTag    string            `json:"runtimeTag"`
 }
 
 type middlewares struct {
@@ -244,6 +246,14 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 			if len(s.Git.KnownHosts) > 16384 || strings.TrimSpace(s.Git.KnownHosts) == "" || strings.ContainsAny(s.Git.KnownHosts, "\x00\r") {
 				return r, errors.New("invalid known hosts")
 			}
+		}
+	}
+	if len(s.Registries) > 10 {
+		return r, errors.New("too many registries")
+	}
+	for _, reg := range s.Registries {
+		if err := reg.validate(); err != nil {
+			return r, err
 		}
 	}
 	if len(s.Env) > 500 {
@@ -848,8 +858,13 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 		}
 		j.log("Construction de l'image %s (priorité basse)…", image)
 		name, args := buildArgs(a.ecfg(), slug, image, dir)
+		regEnv, regCleanup, err := registryEnv(s.Registries)
+		if err != nil {
+			return err
+		}
+		defer regCleanup()
 		lw := &lineWriter{j: j}
-		res, err := a.run.Run(Cmd{Name: name, Args: args, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
+		res, err := a.run.Run(Cmd{Name: name, Args: args, Env: regEnv, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
 		lw.Flush()
 		if err != nil {
 			return err

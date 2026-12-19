@@ -24,3 +24,19 @@ export function startsWithFrom(dockerfile: string): boolean {
   }
   return false;
 }
+
+/** Registry host of an image reference, as Docker reads it: a first component with a dot, a port or `localhost`, else Docker Hub. */
+export function imageRegistry(ref: string): string {
+  const slash = ref.indexOf('/');
+  if (slash < 0) return 'docker.io';
+  const first = ref.slice(0, slash);
+  return first.includes('.') || first.includes(':') || first === 'localhost' ? first : 'docker.io';
+}
+
+/** A registry host as typed (no scheme, no path): host[:port], lowercase. Docker Hub aliases become docker.io. */
+export const REGISTRY_HOST_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$/;
+export function normalizeRegistryHost(v: string): string | null {
+  const h = v.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/(v1|v2)?\/?$/, '');
+  if (!REGISTRY_HOST_RE.test(h)) return null;
+  return ['index.docker.io', 'registry-1.docker.io', 'hub.docker.com'].includes(h) ? 'docker.io' : h;
+}

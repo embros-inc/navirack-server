@@ -1,3 +1,4 @@
+import { RegistryAccess } from '../components/RegistryAccess';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { DbManagerButton } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
@@ -124,10 +125,17 @@ function BuildModeCard({ env }: { env: any }) {
   const can = useCan();
   const toast = useToast();
   const [f, setF] = useState({ build_mode: env.build_mode ?? 'pack', dockerfile_path: env.dockerfile_path ?? 'Dockerfile', app_port: env.app_port ? String(env.app_port) : '' });
+  const [registry, setRegistry] = useState<number | null>(env.registry_credential_id ?? null);
   const save = useMutation({
-    mutationFn: () => api('PUT', `/environments/${env.id}/build`, {
-      build_mode: f.build_mode, dockerfile_path: f.build_mode === 'dockerfile' ? f.dockerfile_path : null, app_port: f.app_port ? Number(f.app_port) : null,
-    }),
+    mutationFn: async () => {
+      const r = await api('PUT', `/environments/${env.id}/build`, {
+        build_mode: f.build_mode, dockerfile_path: f.build_mode === 'dockerfile' ? f.dockerfile_path : null, app_port: f.app_port ? Number(f.app_port) : null,
+      });
+      // A registry access only serves a Dockerfile build; switching back to the pack leaves none attached.
+      const wanted = f.build_mode === 'dockerfile' ? registry : null;
+      if (wanted !== (env.registry_credential_id ?? null)) await api('PATCH', `/environments/${env.id}`, { registry_credential_id: wanted });
+      return r;
+    },
     onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
     onError: (e: any) => toast(e.message, 'error'),
   });
@@ -144,6 +152,7 @@ function BuildModeCard({ env }: { env: any }) {
           <div className="grid grid-cols-2 gap-3">
             <div><label className="label">{t('Dockerfile path')}</label><input className="input" disabled={!editable} value={f.dockerfile_path} onChange={(e) => setF({ ...f, dockerfile_path: e.target.value })} /></div>
             <div><label className="label">{t('Application port')}</label><input className="input" inputMode="numeric" disabled={!editable} value={f.app_port} placeholder="8080" onChange={(e) => setF({ ...f, app_port: e.target.value.replace(/\D/g, '') })} /></div>
+            {editable && <RegistryAccess className="col-span-2" clientId={env.client_id ?? null} value={registry} onChange={setRegistry} />}
           </div>
         )}
         {editable && <div><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button></div>}
@@ -158,8 +167,9 @@ function OwnContainerCard({ env }: { env: any }) {
   const toast = useToast();
   const image = env.build_mode === 'image';
   const [value, setValue] = useState<string>((image ? env.source_image : env.inline_dockerfile) ?? '');
+  const [registry, setRegistry] = useState<number | null>(env.registry_credential_id ?? null);
   const save = useMutation({
-    mutationFn: () => api('PATCH', `/environments/${env.id}`, image ? { source_image: value.trim() } : { inline_dockerfile: value }),
+    mutationFn: () => api('PATCH', `/environments/${env.id}`, { ...(image ? { source_image: value.trim() } : { inline_dockerfile: value }), registry_credential_id: registry }),
     onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
     onError: (e: any) => toast(e.message, 'error'),
   });
@@ -173,6 +183,7 @@ function OwnContainerCard({ env }: { env: any }) {
         ) : (
           <div><label className="label" htmlFor="own-dockerfile">Dockerfile</label><textarea id="own-dockerfile" className="input min-h-[10rem] font-mono text-sm" spellCheck={false} disabled={!editable} value={value} onChange={(e) => setValue(e.target.value)} /></div>
         )}
+        {editable && <RegistryAccess image={image ? value : undefined} clientId={env.client_id ?? null} value={registry} onChange={setRegistry} />}
         {env.app_port && <p className="text-xs text-stone-500">{t('Application port')} : {env.app_port}</p>}
         {editable && <div><button className="btn-primary" disabled={save.isPending || !value.trim()} onClick={() => save.mutate()}>{t('Save')}</button></div>}
       </div>

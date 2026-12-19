@@ -1319,3 +1319,19 @@ ALTER TABLE environments ADD COLUMN IF NOT EXISTS git_credential_id INTEGER REFE
 -- context. Both run without the pack's runtime user and keep /app/storage, like a project Dockerfile.
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS source_image TEXT;
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS inline_dockerfile TEXT;
+-- v48: private container registries. Credentials (user name + password or token, encrypted with the panel key) for
+-- the images a build pulls: a ready-made image, or the FROM lines of a Dockerfile. Owned by a client or by the team
+-- (client_id NULL); an environment uses at most one.
+CREATE TABLE IF NOT EXISTS registry_credentials (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  host         TEXT NOT NULL,
+  username     TEXT NOT NULL,
+  secret_enc   TEXT NOT NULL,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS registry_credentials_client ON registry_credentials (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS registry_credential_id INTEGER REFERENCES registry_credentials(id) ON DELETE RESTRICT;

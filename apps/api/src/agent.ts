@@ -213,6 +213,8 @@ export interface EngineSpec {
   files: { path: string; content: string }[];
   /** sshKey/knownHosts: deploy key of a private repository over SSH (never logged; host keys always checked). */
   git: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
+  /** Private registries the build pulls from (written to a private Docker configuration for this build only). */
+  registries?: { host: string; username: string; password: string }[];
   /** Written to a 0600 env file by the agent, never put on a command line. */
   env: Record<string, string>;
   domains: string[];

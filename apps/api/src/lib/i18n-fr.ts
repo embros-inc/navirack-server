@@ -1,5 +1,14 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "A registry access is for an image, inline or project Dockerfile build": "Un accès au registre sert à une image, un Dockerfile écrit ici ou le Dockerfile du projet",
+  "Invalid registry address": "Adresse de registre invalide",
+  "Only the account owner manages registry accesses": "Seul le propriétaire du compte gère les accès aux registres",
+  "Private registries need the Navirack engine": "Les registres privés demandent le moteur Navirack",
+  "Registry access not found": "Accès au registre introuvable",
+  "The password holds unexpected characters": "Le mot de passe contient des caractères inattendus",
+  "The user name holds unexpected characters": "Le nom d'utilisateur contient des caractères inattendus",
+  "This access is for {host}, the image is on {other}": "Cet accès est pour {host}, l'image est sur {other}",
+  "Used by {n} site(s): change their registry access first": "Utilisé par {n} site(s) : changez d'abord leur accès au registre",
   "This build mode needs the Navirack engine": "Ce mode de construction demande le moteur Navirack",
   "Invalid image reference": "Référence d'image invalide",
   "The Dockerfile must start with FROM": "Le Dockerfile doit commencer par FROM",
