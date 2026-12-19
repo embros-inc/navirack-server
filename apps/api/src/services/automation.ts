@@ -213,6 +213,11 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { scheduleIntegrity } = await import('./backup-verify.js');
     if (await scheduleIntegrity(ctx)) ran.push('backup-integrity');
   }
+  // Maintenance windows that reached their end: the site is served again (checked every minute).
+  if (await due(ctx.db, 'maintenance-end', min, now)) {
+    const { endExpiredMaintenance } = await import('./maintenance.js');
+    if (await endExpiredMaintenance(ctx, now)) ran.push('maintenance-end');
+  }
   // New version of the panel on the branch it follows: checked every 6 hours (the Updates page and the menu badge show it).
   if (await due(ctx.db, 'panel-update-check', 6 * 60 * min, now)) {
     ran.push('panel-update-check');
