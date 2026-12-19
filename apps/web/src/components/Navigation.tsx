@@ -9,7 +9,7 @@ import { NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
   ArrowLeftRight, BadgeCheck, Blocks, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, Layers, LayoutDashboard, LogOut,
-  Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
+  Cpu, Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { api, post, queryClient } from '../api';
@@ -67,6 +67,7 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
     if (licenceShown) g.customers.push({ to: '/licence', label: t('Licence'), icon: BadgeCheck });
     g.infrastructure.push(
       { to: '/servers', label: t('Servers'), icon: HardDrive },
+      { to: '/software', label: t('Software'), icon: Cpu },
       { to: '/backups', label: t('Backups'), icon: DatabaseBackup },
       { to: '/updates', label: t('Updates'), icon: Sparkles, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }) },
     );

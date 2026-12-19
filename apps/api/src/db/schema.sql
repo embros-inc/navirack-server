@@ -1268,3 +1268,25 @@ INSERT INTO environment_placements (environment_id, server_id, role)
 -- runs on the primary only, once (the claim in runDueJobs and cron_runs_one_running already prevent a double run).
 -- The high-availability module stays off until an administrator turns it on (navirack_meta key ha_enabled).
 ALTER TABLE cron_runs ADD COLUMN IF NOT EXISTS server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL;
+-- v45: software model (docs/adr/0004-software-model.md). Software declared on a server, for the whole server, for one
+-- client's applications or for one application, with its navirack-software.yaml definition (typed contract). Catalogue
+-- runtimes that environments already use are listed beside these rows without being copied here. A declared row runs
+-- nothing yet: installing goes through the agent in a later release.
+CREATE TABLE IF NOT EXISTS software_installations (
+  id             SERIAL PRIMARY KEY,
+  server_id      INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  name           TEXT NOT NULL,
+  version        TEXT NOT NULL,
+  family         TEXT NOT NULL,
+  scope          TEXT NOT NULL CHECK (scope IN ('server','client','app')),
+  client_id      INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  definition     JSONB NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'declared' CHECK (status IN ('declared','installing','installed','failed','removing')),
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT software_installations_scope_owner CHECK ((scope = 'server' AND client_id IS NULL AND environment_id IS NULL) OR (scope = 'client' AND client_id IS NOT NULL AND environment_id IS NULL) OR (scope = 'app' AND environment_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS software_installations_unique ON software_installations (server_id, name, version, scope, COALESCE(client_id, 0), COALESCE(environment_id, 0));
+CREATE INDEX IF NOT EXISTS software_installations_client ON software_installations (client_id);

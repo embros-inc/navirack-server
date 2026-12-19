@@ -44,6 +44,7 @@ const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
 const ServicesPage = page(() => import('./pages/Services'), 'ServicesPage');
 const ServicePage = page(() => import('./pages/Services'), 'ServicePage');
 const ServersPage = page(() => import('./pages/Servers'), 'ServersPage');
+const SoftwarePage = page(() => import('./pages/Software'), 'SoftwarePage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
 const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
@@ -217,6 +218,7 @@ function App() {
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
+              <Route path="/software" element={<StaffOnly><SoftwarePage /></StaffOnly>} />
               <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
