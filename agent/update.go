@@ -146,6 +146,41 @@ func (a *Agent) git(dir string, timeout time.Duration, args ...string) (string, 
 	return strings.TrimSpace(string(out)), err
 }
 
+// onlyRewritten tells a branch rewritten upstream (force push: same changes, new commit ids) from work done on the
+// server: no tracked file changed by hand, and every local commit either has the same patch upstream or the sources
+// as they are were already a state of the branch. Same rule as sync_sources in deploy/navirack.
+func (a *Agent) onlyRewritten(dir, upstream string) bool {
+	if st, err := a.git(dir, 30*time.Second, "status", "--porcelain", "--untracked-files=no"); err != nil || st != "" {
+		return false
+	}
+	if out, err := a.git(dir, 30*time.Second, "cherry", upstream, "HEAD"); err == nil {
+		clean := true
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "+") {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return true
+		}
+	}
+	tree, err := a.git(dir, 30*time.Second, "rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return false
+	}
+	trees, err := a.git(dir, 60*time.Second, "log", "--format=%T", upstream)
+	if err != nil {
+		return false
+	}
+	for _, t := range strings.Split(trees, "\n") {
+		if t == tree {
+			return true
+		}
+	}
+	return false
+}
+
 // remoteURL hides any credential written in the remote's address (https://user:token@host/…).
 func remoteURL(u string) string {
 	if i := strings.Index(u, "://"); i >= 0 {
@@ -254,8 +289,9 @@ type updateCheck struct {
 	Current   string          `json:"current"`
 	Latest    string          `json:"latest"`
 	Behind    int             `json:"behind"`
-	Diverged  bool            `json:"diverged"` // local changes: "git pull --ff-only" would refuse
-	Commits   []pendingCommit `json:"commits"`  // newest first, at most 50
+	Diverged  bool            `json:"diverged"`            // local work not on the branch: the update would lose it, so it refuses
+	Rewritten bool            `json:"rewritten,omitempty"` // the branch was rewritten upstream (force push): the update realigns the sources
+	Commits   []pendingCommit `json:"commits"`             // newest first, at most 50
 	CheckedAt string          `json:"checkedAt"`
 	Note      string          `json:"note,omitempty"`
 }
@@ -314,16 +350,25 @@ func (a *Agent) panelUpdateCheck() (*updateCheck, error) {
 		}
 		c.Latest, _ = a.git(dir, 30*time.Second, "rev-parse", "--short", "FETCH_HEAD")
 		if _, err := a.git(dir, 30*time.Second, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"); err != nil {
-			c.Diverged = true
+			if a.onlyRewritten(dir, "FETCH_HEAD") {
+				c.Rewritten = true
+			} else {
+				c.Diverged = true
+			}
 		}
 	}
-	n, _ := a.git(dir, 30*time.Second, "rev-list", "--count", "HEAD.."+target)
+	// After a rewrite, commits that only changed identity (same patch) are not news: only the others are counted.
+	rng := []string{"HEAD.." + target}
+	if c.Rewritten {
+		rng = []string{"--cherry-pick", "--right-only", "HEAD..." + target}
+	}
+	n, _ := a.git(dir, 30*time.Second, append([]string{"rev-list", "--count"}, rng...)...)
 	c.Behind, _ = strconv.Atoi(n)
 	if c.Channel == "tags" && c.Behind == 0 {
 		c.Behind = len(c.Releases) // a newer tag whose commits are already here (re-tag): still an update
 	}
 	if c.Behind > 0 {
-		l, _ := a.git(dir, 30*time.Second, "log", "--no-merges", "-n", "50", "--format=%h%x1f%s%x1f%an%x1f%cI", "HEAD.."+target)
+		l, _ := a.git(dir, 30*time.Second, append([]string{"log", "--no-merges", "-n", "50", "--format=%h%x1f%s%x1f%an%x1f%cI"}, rng...)...)
 		for _, line := range strings.Split(l, "\n") {
 			p := strings.Split(line, "\x1f")
 			if len(p) == 4 {

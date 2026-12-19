@@ -618,6 +618,35 @@ detach_update() {
   wait "$dpid"; exit $?
 }
 
+# Brings the sources to the head of the branch they follow. A fast-forward when the branch only moved on; when it was
+# rewritten upstream (force push: new commit ids, same changes), the sources are realigned on it, provided nothing was
+# done on the server: no tracked file changed by hand, and every local commit either has the same patch upstream or
+# the sources were already a state of the branch. The former position is kept under refs/navirack/ to come back to.
+# Local work is never thrown away: the update stops and says so. Same rule as onlyRewritten in agent/update.go.
+sync_sources() {
+  g() { git -C "$NAVIRACK_SOURCE_DIR" "$@" </dev/null; }
+  branch=$(g rev-parse --abbrev-ref HEAD 2>/dev/null) || die "sources illisibles ($NAVIRACK_SOURCE_DIR) : rien n'a changé."
+  [ "$branch" != HEAD ] || die "les sources ne suivent aucune branche : rien n'a changé."
+  g fetch -q origin "$branch" || die "dépôt injoignable : rien n'a changé."
+  [ -z "$(g status --porcelain --untracked-files=no)" ] || die "des fichiers des sources ont été modifiés à la main ($NAVIRACK_SOURCE_DIR, voir git status) : rien n'a changé."
+  if g merge-base --is-ancestor HEAD FETCH_HEAD; then
+    g merge -q --ff-only FETCH_HEAD || die "avance des sources impossible : rien n'a changé."
+    return 0
+  fi
+  rewritten=0
+  cherry=$(g cherry FETCH_HEAD HEAD) || cherry=+
+  if ! printf '%s\n' "$cherry" | grep -q '^+'; then rewritten=1
+  else
+    tree=$(g rev-parse 'HEAD^{tree}') && trees=$(g log --format=%T FETCH_HEAD) \
+      && printf '%s\n' "$trees" | grep -qx "$tree" && rewritten=1
+  fi
+  [ "$rewritten" = 1 ] || die "les sources contiennent des commits faits sur ce serveur qui ne sont pas sur la branche $branch : rien n'a changé (voir git log FETCH_HEAD..HEAD dans $NAVIRACK_SOURCE_DIR)."
+  keep="refs/navirack/before-update-$(date +%Y%m%d-%H%M%S)"
+  g update-ref "$keep" HEAD || die "impossible de garder la position actuelle des sources : rien n'a changé."
+  warn "La branche $branch a été réécrite sur le dépôt : les sources sont réalignées sur elle (position précédente gardée : $keep)."
+  g reset -q --hard FETCH_HEAD || die "réalignement des sources impossible : rien n'a changé (position précédente : $keep)."
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -643,7 +672,7 @@ cmd_update() {
       say "    Version publiée la plus récente : $tag"
     else
       stage fetch "Récupération des sources ($NAVIRACK_SOURCE_DIR, branche $(git -C "$NAVIRACK_SOURCE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null))"
-      git -C "$NAVIRACK_SOURCE_DIR" pull --ff-only </dev/null || die "git pull impossible (modifications locales ou accès au dépôt) : rien n'a changé."
+      sync_sources
     fi
     # The update is run by the "navirack" command of the sources just fetched, which knows how to move this server.
     if [ -z "${NAVIRACK_UPDATE_REEXEC:-}" ] && [ -f "$NAVIRACK_SOURCE_DIR/deploy/navirack" ] && ! cmp -s "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"; then

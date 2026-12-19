@@ -19,7 +19,7 @@ interface Step { key: string; title: string; detail?: string; state: StepState; 
 interface Run { id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
 interface Commit { commit: string; subject: string; author: string; date: string }
 interface Release { tag: string; version: string; date: string; subject: string }
-interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; commits: Commit[]; checkedAt: string }
+interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; rewritten?: boolean; commits: Commit[]; checkedAt: string }
 interface Info {
   panel: { version: string; schema: number };
   version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
@@ -154,7 +154,10 @@ function UpdateState({ d, checking }: { d: Info; checking: boolean }) {
   if (d.running) return <div className="flex items-center gap-2 text-sm font-semibold text-amber-700"><Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" />{d.running.action === 'rollback' ? t('Rollback in progress') : t('Update in progress')}</div>;
   if (d.mode !== 'source') return <p className="text-sm text-stone-600">{t('This server runs a published image: the update downloads the latest one. The list of changes is only shown for an installation from the sources.')}</p>;
   if (!c) return <p className="text-sm text-stone-600">{checking ? t('Checking the branch…') : t('Not checked yet.')}</p>;
-  const when = <span className="block text-xs font-normal text-stone-500">{t('Checked {when}', { when: ago(c.checkedAt) })}</span>;
+  const when = <>
+    <span className="block text-xs font-normal text-stone-500">{t('Checked {when}', { when: ago(c.checkedAt) })}</span>
+    {c.rewritten && <span className="block text-xs font-normal text-stone-600">{t('The branch was rewritten on the repository: the update realigns the sources on it and keeps their former position.')}</span>}
+  </>;
   if (c.diverged) return <div className="text-sm font-semibold text-red-700"><CircleAlert aria-hidden className="mr-1 inline h-4 w-4" />{t('The sources on the server were changed by hand: the update cannot apply them.')}{when}</div>;
   if (c.behind === 0) return <div className="text-sm font-semibold text-emerald-700"><Check aria-hidden className="mr-1 inline h-4 w-4" />{t('Up to date')}{when}</div>;
   if (c.channel === 'tags') return <div className="text-sm font-semibold text-stone-900"><Sparkles aria-hidden className="mr-1.5 inline h-4 w-4 text-brand-700" />{t('Version {v} available', { v: fmtVersion(c.latest) })}{when}</div>;
