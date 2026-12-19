@@ -1,0 +1,48 @@
+## docker create
+create
+--name
+navirack-boutique-next
+--label-file
+/d/labels
+--env-file
+/d/env
+--restart
+unless-stopped
+--stop-timeout
+20
+--log-opt
+max-size=10m
+--log-opt
+max-file=3
+--mount
+type=volume,src=navirack_vol_boutique,dst=/usr/share/nginx/html
+--network
+navirack_net_boutique
+--network-alias
+site
+--cpus
+0.25
+--memory
+128m
+--memory-swap
+128m
+--pids-limit
+512
+--cap-drop
+ALL
+--security-opt
+no-new-privileges
+navirack-site/boutique:j1764400002-abcdef
+
+## labels
+managed-by=navirack
+navirack.env=boutique
+navirack.managed=true
+navirack.role=site
+traefik.enable=false
+
+## routes
+(none)
+
+## build
+docker build --progress=plain -f /ctx/Dockerfile.navirack -t navirack-site/boutique:j1764400002-abcdef --label navirack.managed=true --label navirack.env=boutique /ctx
