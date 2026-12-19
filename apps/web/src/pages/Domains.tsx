@@ -260,6 +260,7 @@ export function WebRulesSection({ envId }: { envId: number }) {
             ? t('Blocks known attacks (published flaws, injections) in the proxy before they reach the site, with no extra process. If the firewall does not answer, the site stays reachable.')
             : t('Not installed on this server yet (host\'s “navirack waf-setup” command): the setting will apply as soon as it is installed.')}</p>
         </div>
+        <RateLimitField value={f.rate_limit ?? { enabled: false, average: 20, burst: 100, source: 'ip' }} disabled={ro} onChange={(rate_limit) => setF({ ...f, rate_limit })} />
         <div>
           <div className="label">{t('Page redirects')}</div>
           {f.redirects.length === 0 && <p className="text-xs text-stone-500">{t('None. Useful after a redesign to keep the ranking of old addresses.')}</p>}
@@ -300,5 +301,39 @@ export function WebRulesSection({ envId }: { envId: number }) {
       <ErrorBox error={save.error} />
       {!ro && <div className="flex justify-end"><button className="btn-primary" disabled={save.isPending}>{save.isPending ? 'Enregistrement…' : t('Save and apply')}</button></div>}
     </form>
+  );
+}
+
+type RateLimit = { enabled: boolean; average: number; burst: number; source: 'ip' | 'cloudflare' };
+/** Presets for people who do not count requests; the numbers stay editable for those who do. */
+const RATE_PRESETS: Array<{ id: string; label: string; average: number; burst: number }> = [
+  { id: 'relaxed', label: 'Relaxed (50 requests/s per visitor)', average: 50, burst: 200 },
+  { id: 'normal', label: 'Normal (20 requests/s per visitor)', average: 20, burst: 100 },
+  { id: 'strict', label: 'Strict (5 requests/s per visitor)', average: 5, burst: 30 },
+];
+
+function RateLimitField({ value: v, disabled, onChange }: { value: RateLimit; disabled: boolean; onChange: (v: RateLimit) => void }) {
+  const preset = RATE_PRESETS.find((p) => p.average === v.average && p.burst === v.burst)?.id ?? 'custom';
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} checked={v.enabled} onChange={(e) => onChange({ ...v, enabled: e.target.checked })} />{t('Limit the requests of each visitor (against floods and brute force)')}</label>
+      {v.enabled && (
+        <div className="space-y-2 pl-6">
+          <select aria-label={t('Limit level')} className="input max-w-md" disabled={disabled} value={preset}
+            onChange={(e) => { const p = RATE_PRESETS.find((x) => x.id === e.target.value); if (p) onChange({ ...v, average: p.average, burst: p.burst }); }}>
+            {RATE_PRESETS.map((p) => <option key={p.id} value={p.id}>{t(p.label)}</option>)}
+            {preset === 'custom' && <option value="custom">{t('Custom')}</option>}
+          </select>
+          <div className="flex flex-wrap gap-3">
+            <label className="text-xs text-stone-600">{t('Requests per second')}
+              <input type="number" min={1} max={10000} className="input mt-1 w-32" disabled={disabled} value={v.average} onChange={(e) => onChange({ ...v, average: Number(e.target.value) })} /></label>
+            <label className="text-xs text-stone-600">{t('Allowed at once')}
+              <input type="number" min={1} max={20000} className="input mt-1 w-32" disabled={disabled} value={v.burst} onChange={(e) => onChange({ ...v, burst: Number(e.target.value) })} /></label>
+          </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} checked={v.source === 'cloudflare'} onChange={(e) => onChange({ ...v, source: e.target.checked ? 'cloudflare' : 'ip' })} />{t('The site is behind Cloudflare\'s proxy (orange cloud)')}</label>
+          <p className="text-xs text-stone-500">{t('Beyond the limit the visitor gets a “429 Too many requests” answer for a moment; the site itself never sees those requests. Behind Cloudflare, tick the box, otherwise all visitors would share the limit of Cloudflare\'s addresses.')}</p>
+        </div>
+      )}
+    </div>
   );
 }
