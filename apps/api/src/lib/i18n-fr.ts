@@ -1199,4 +1199,13 @@ export const fr: Record<string, string> = {
   "No outgoing relay configured yet: ask the administrator (Settings > E-mail)": "Aucun relais d'envoi configuré pour l'instant : demandez à l'administrateur (Paramètres > E-mail)",
   "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore vérifié pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
   "Sender header does not match the envelope sender": "L'en-tête d'expéditeur ne correspond pas à l'expéditeur de l'enveloppe",
+  "Before restoring backup #{backupId} ({part})": "Avant la restauration de la sauvegarde n°{backupId} ({part})",
+  "files only": "fichiers seulement",
+  "database only": "base de données seulement",
+  "tables {value}": "tables {value}",
+  "Invalid table name": "Nom de table invalide",
+  "Tables can only be chosen for a database restore": "Les tables ne se choisissent que pour une restauration de la base de données",
+  "This site has no database": "Ce site n'a pas de base de données",
+  "Give one path or a list of paths": "Indiquez un chemin ou une liste de chemins",
+  "{count} paths": "{count} chemins",
 };

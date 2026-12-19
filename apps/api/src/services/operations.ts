@@ -8,6 +8,7 @@ import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { operationRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
+import type { RestoreScope } from '../agent.js';
 import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
 import { gitSpecFor } from './git-credentials.js';
@@ -157,13 +158,13 @@ async function runOperation(ctx: Ctx, op: any) {
       return;
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId);
-    case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null);
+    case 'restore': return runRestore(ctx, env, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null, { scope: op.payload.scope ?? 'all', tables: op.payload.tables ?? [] });
     case 'restore-revert': return runRestoreRevert(ctx, env, op.payload.restoreId, op.requested_by);
     case 'sync': return runSync(ctx, env, op.payload, op.requested_by);
     case 'wp-update': return runWpUpdate(ctx, env, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'import': return runImport(ctx, env, op);
-    case 'restore-path': return runRestorePath(ctx, env, op.payload as { backupId: number; path: string }, op.requested_by);
+    case 'restore-path': return runRestorePath(ctx, env, op.payload as { backupId: number; path: string; paths?: string[] }, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
@@ -346,35 +347,42 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   }
 }
 
-async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null, platformRestoreId: number | null = null) {
+async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null, platformRestoreId: number | null = null, part: { scope: RestoreScope; tables: string[] } = { scope: 'all', tables: [] }) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
   // A previous restore still to decide is kept: the new one starts from the current state.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   // Safety net: snapshot the current state first. It is what "revert" brings back.
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, t('Before restoring backup #{backupId}', { backupId }), by, b.target_id])).rows[0];
+    [env.id, part.scope === 'all' ? t('Before restoring backup #{backupId}', { backupId }) : t('Before restoring backup #{backupId} ({part})', { backupId, part: partLabel(part) }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
   const { DECIDE_DAYS, targetSpec } = await import('./backups.js');
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await targetSpec(ctx, b.target_id));
-  const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before)
-                                  VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days') RETURNING id`, [env.id, backupId, pre.id, platformRestoreId])).rows[0];
+  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await targetSpec(ctx, b.target_id), part);
+  const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, scope, tables)
+                                  VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days', $5, $6) RETURNING id`, [env.id, backupId, pre.id, platformRestoreId, part.scope, JSON.stringify(part.tables)])).rows[0];
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId: r.id, status: 'to_decide' } });
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id } });
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id, scope: part.scope, tables: part.tables } });
 }
 
+/** Short name of the part restored, for the notes of the backups. */
+const partLabel = (p: { scope: RestoreScope; tables: string[] }) =>
+  p.scope === 'files' ? t('files only') : p.tables.length ? t('tables {value}', { value: p.tables.slice(0, 5).join(', ') + (p.tables.length > 5 ? '…' : '') }) : t('database only');
+
 /** Self-service restore of one file or folder: the current state is backed up first (incremental, cheap), then only that path is put back. */
-async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: string }, by: number | null) {
+async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: string; paths?: string[] }, by: number | null) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [p.backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
+  const paths = p.paths?.length ? p.paths : [p.path];
+  const label = paths.length === 1 ? paths[0].slice(0, 150) : t('{count} paths', { count: paths.length });
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, t('Before restoring {value}', { value: p.path.slice(0, 150) }), by, b.target_id])).rows[0];
+    [env.id, t('Before restoring {value}', { value: label }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
   const { targetSpec } = await import('./backups.js');
-  await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await targetSpec(ctx, b.target_id));
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: p.path, safetyBackupId: pre.id } });
+  const target = await targetSpec(ctx, b.target_id);
+  for (const path of paths) await ctx.agent.restorePath(env.slug, b.snapshot_ref, path, target);
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: paths[0], paths, safetyBackupId: pre.id } });
 }
 
 /** Undo a restore: the state restored is saved (in case), then the safety snapshot taken just before is restored. */
@@ -387,7 +395,8 @@ async function runRestoreRevert(ctx: Ctx, env: any, restoreId: number, by: numbe
     await runBackup(ctx, env, keep.id);
     const { targetSpec } = await import('./backups.js');
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await targetSpec(ctx, r.target_id));
+    // The same part as the restore: a database-only restore gives the database back, the files stay as they are now.
+    await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await targetSpec(ctx, r.target_id), { scope: r.scope ?? 'all', tables: r.tables ?? [] });
     await ctx.db.query(`UPDATE restores SET status='reverted', decided_at=now() WHERE id=$1`, [restoreId]);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restore_reverted', details: { restoreId } });
   } catch (e) {

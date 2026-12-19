@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,11 +183,52 @@ func (a *Agent) snapshot(tg *Target, ref string) (snapshotInfo, error) {
 	return list[0], nil
 }
 
+// Restore scopes: the whole environment, its files only, or its database only (optionally some tables).
+const (
+	scopeAll      = "all"
+	scopeFiles    = "files"
+	scopeDatabase = "database"
+)
+
+// restoreOpts narrows a restore. The zero value restores everything.
+type restoreOpts struct {
+	Scope  string   `json:"scope"`  // all (default) | files | database
+	Tables []string `json:"tables"` // database scope: only these tables (empty: all of them)
+}
+
+func (o restoreOpts) normalized() (restoreOpts, error) {
+	if o.Scope == "" {
+		o.Scope = scopeAll
+	}
+	if o.Scope != scopeAll && o.Scope != scopeFiles && o.Scope != scopeDatabase {
+		return o, fmt.Errorf("unknown restore scope %q", o.Scope)
+	}
+	if len(o.Tables) > 0 && o.Scope != scopeDatabase {
+		return o, errors.New("tables can only be chosen for a database restore")
+	}
+	for _, t := range o.Tables {
+		if !tableRe.MatchString(t) {
+			return o, fmt.Errorf("invalid table name %q", t)
+		}
+	}
+	return o, nil
+}
+
 // restore puts the snapshot back in place of the current files (and database), on the same or a
 // new server: files are restored aside first, then swapped in.
 func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
+	return a.restoreScoped(slug, ref, dbName, t, restoreOpts{})
+}
+
+// restoreScoped is restore limited to the files, the database or some of its tables. Only the part
+// asked for is read from the backup (restic --include), so a database restore does not download the files.
+func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts) error {
 	if !regexpHex.MatchString(ref) {
 		return errors.New("invalid snapshot reference")
+	}
+	o, err := o.normalized()
+	if err != nil {
+		return err
 	}
 	vol, err := a.volumePath(slug)
 	if err != nil {
@@ -200,38 +242,63 @@ func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
 	if err != nil {
 		return err
 	}
+	var filesPath, dumpPath string
+	for _, p := range snap.Paths {
+		if strings.HasSuffix(p, "/db.sql") {
+			dumpPath = p
+		} else {
+			filesPath = p
+		}
+	}
+	if o.Scope != scopeDatabase && filesPath == "" {
+		return errors.New("snapshot without site files")
+	}
+	if o.Scope == scopeDatabase && (dumpPath == "" || dbName == "") {
+		return errors.New("this backup holds no database")
+	}
 	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "agent"), "restore-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if _, err := a.restic(tg, 6*time.Hour, "restore", ref, "--target", tmp); err != nil {
+	args := []string{"restore", ref, "--target", tmp}
+	switch o.Scope {
+	case scopeFiles:
+		args = append(args, "--include", filesPath)
+	case scopeDatabase:
+		args = append(args, "--include", dumpPath)
+	}
+	if _, err := a.restic(tg, 6*time.Hour, args...); err != nil {
 		return err
 	}
-	var filesSrc, dumpSrc string
-	for _, p := range snap.Paths {
-		if strings.HasSuffix(p, "/db.sql") {
-			dumpSrc = filepath.Join(tmp, p)
-		} else {
-			filesSrc = filepath.Join(tmp, p)
+	if o.Scope != scopeDatabase {
+		filesSrc := filepath.Join(tmp, filesPath)
+		if err := emptyDir(vol, nil); err != nil {
+			return err
+		}
+		if err := copyTree(filesSrc, vol, nil); err != nil {
+			return err
 		}
 	}
-	if filesSrc == "" {
-		return errors.New("snapshot without site files")
-	}
-	if err := emptyDir(vol, nil); err != nil {
-		return err
-	}
-	if err := copyTree(filesSrc, vol, nil); err != nil {
-		return err
-	}
-	if dbName != "" && dumpSrc != "" {
-		f, err := os.Open(dumpSrc)
+	if o.Scope != scopeFiles && dbName != "" && dumpPath != "" {
+		f, err := os.Open(filepath.Join(tmp, dumpPath))
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		if err := a.importStream(dbName, f); err != nil {
+		var r io.Reader = f
+		if len(o.Tables) > 0 {
+			if err := checkDumpTables(f, o.Tables); err != nil {
+				return err
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			pr, pw := io.Pipe()
+			go func() { pw.CloseWithError(filterDumpTables(f, pw, o.Tables)) }()
+			r = pr
+		}
+		if err := a.importStream(dbName, r); err != nil {
 			return err
 		}
 	}
