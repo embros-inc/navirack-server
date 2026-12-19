@@ -1,5 +1,6 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "The branch was rewritten on the repository: the update realigns the sources on it and keeps their former position.": "La branche a été réécrite sur le dépôt : la mise à jour réaligne les sources sur elle et garde leur position précédente.",
   "My code": "Mon code",
   "A Git repository, files sent by SFTP, an image or a Dockerfile": "Un dépôt Git, des fichiers envoyés en SFTP, une image ou un Dockerfile",
   "Ready-made app": "Appli prête",
