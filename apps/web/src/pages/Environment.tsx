@@ -99,7 +99,7 @@ export function EnvironmentPage() {
       {!TABS.some((x) => x.key === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
       {sub[0] === '' && <Overview env={e} />}
       {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-      {sub[0] === 'settings' && <Settings envId={id} />}
+      {sub[0] === 'settings' && <Settings envId={id} ownContainer={['dockerfile', 'image', 'inline'].includes(e.build_mode)} />}
       {sub[0] === 'domains' && <DomainsTab envId={id} />}
       {sub[0] === 'services' && <EnvironmentServicesTab envId={id} canEdit={can('settings')} />}
       {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
@@ -152,6 +152,34 @@ function BuildModeCard({ env }: { env: any }) {
   );
 }
 
+/** A ready-made image (its reference) or a Dockerfile written in the panel (its text): changed here, applied at the next deploy. */
+function OwnContainerCard({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const image = env.build_mode === 'image';
+  const [value, setValue] = useState<string>((image ? env.source_image : env.inline_dockerfile) ?? '');
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${env.id}`, image ? { source_image: value.trim() } : { inline_dockerfile: value }),
+    onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const editable = can('settings');
+  return (
+    <div className="card p-4">
+      <h3 className="mb-3 text-sm font-semibold">{t('Build')}</h3>
+      <div className="grid gap-3 text-sm">
+        {image ? (
+          <div><label className="label" htmlFor="own-image">{t('Image')}</label><input id="own-image" className="input font-mono text-sm" spellCheck={false} disabled={!editable} value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        ) : (
+          <div><label className="label" htmlFor="own-dockerfile">Dockerfile</label><textarea id="own-dockerfile" className="input min-h-[10rem] font-mono text-sm" spellCheck={false} disabled={!editable} value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        )}
+        {env.app_port && <p className="text-xs text-stone-500">{t('Application port')} : {env.app_port}</p>}
+        {editable && <div><button className="btn-primary" disabled={save.isPending || !value.trim()} onClick={() => save.mutate()}>{t('Save')}</button></div>}
+      </div>
+    </div>
+  );
+}
+
 function Overview({ env }: { env: any }) {
   const can = useCan();
   const toast = useToast();
@@ -181,7 +209,7 @@ function Overview({ env }: { env: any }) {
         </dl>
         {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis l'onglet Configuration.</p>}
       </div>
-      {env.mode === 'git' && <BuildModeCard env={env} />}
+      {env.build_mode === 'image' || env.build_mode === 'inline' ? <OwnContainerCard env={env} /> : env.mode === 'git' && <BuildModeCard env={env} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">{t('Last deploy')}</h3>
         {env.lastDeployment ? (
@@ -361,7 +389,7 @@ function mergeLines(a: any[], b: any[]) {
   return [...map.values()].sort((x, y) => x.id - y.id);
 }
 
-function Settings({ envId }: { envId: number }) {
+function Settings({ envId, ownContainer = false }: { envId: number; ownContainer?: boolean }) {
   const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'settings'], queryFn: () => get(`/environments/${envId}/settings`) });
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog') });
@@ -392,6 +420,7 @@ function Settings({ envId }: { envId: number }) {
           <div className="text-sm"><span className="text-stone-500">Version :</span> <b>{s.runtime.branch}</b> · {s.runtime.variant} · {s.runtime.policy === 'track' ? 'correctifs suivis' : t('pinned {pinned_patch}', { pinned_patch: s.runtime.pinned_patch })}</div>
           {can('settings') && <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>{t('Change version')}</button>}
         </div>
+        {ownContainer && <p className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">{t('This site runs your own container (see Build in the overview): the pack settings below are not used by its build.')}</p>}
         {!can('settings') && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Lecture seule : vous n'avez pas le droit de modifier la configuration.</p>}
         {can('settings') && s.presets.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">

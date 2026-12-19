@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { t } from './i18n.js';
+import { IMAGE_REF_RE } from './image-ref.js';
 import { parseRange, parseSemver, parseSizeBytes, parseTyped, satisfies, TypedValueError, VALUE_TYPES, type ValueType } from './typed.js';
 
 export const SOFTWARE_FAMILIES = ['language', 'database', 'cache', 'tool', 'system_package', 'service'] as const;
@@ -18,7 +19,6 @@ export const PROVIDE_KINDS = ['http', 'tcp', 'binary', 'library', ...VALUE_TYPES
 
 const NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
 const PROVIDE_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const IMAGE_RE = /^[a-z0-9]+([._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$/;
 const PKG_RE = /^[a-z0-9][a-z0-9.+-]{0,62}$/;
 const https = z.string().max(500).refine((u) => { try { return new URL(u).protocol === 'https:'; } catch { return false; } }, t('https URL expected'));
 const typedString = (type: ValueType) => z.union([z.string(), z.number()]).transform((v, ctx) => {
@@ -27,7 +27,7 @@ const typedString = (type: ValueType) => z.union([z.string(), z.number()]).trans
 
 export const sourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('catalog'), pack: z.string().regex(NAME_RE) }),
-  z.object({ type: z.literal('docker'), image: z.string().max(300).regex(IMAGE_RE, t('image reference expected (name:tag or name@sha256:…)')) }),
+  z.object({ type: z.literal('docker'), image: z.string().max(300).regex(IMAGE_REF_RE, t('image reference expected (name:tag or name@sha256:…)')) }),
   z.object({ type: z.literal('apt'), package: z.string().regex(PKG_RE, t('Debian package name expected')) }),
   // A binary is only accepted with its checksum: what runs is exactly what was declared.
   z.object({ type: z.literal('binary'), url: https, sha256: z.string().regex(/^[a-f0-9]{64}$/, t('SHA-256 checksum (64 hex characters) required')) }),

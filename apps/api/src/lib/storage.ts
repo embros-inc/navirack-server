@@ -29,7 +29,7 @@ export const OWN_DOCKERFILE_STORAGE = '/app/storage';
  */
 export function declaredStorage(pack: Pick<Pack, 'contract'> | undefined, env: StorageEnv): StorageEntry[] {
   let paths: string[];
-  if (env.build_mode === 'dockerfile') paths = [OWN_DOCKERFILE_STORAGE];
+  if (env.build_mode === 'dockerfile' || env.build_mode === 'image' || env.build_mode === 'inline') paths = [OWN_DOCKERFILE_STORAGE];
   else if (env.git_repo && pack?.contract?.git_persistent_paths?.length) paths = pack.contract.git_persistent_paths;
   else paths = pack?.contract?.persistent_paths ?? [];
   return [...new Set(paths)].map((path, i) => ({ path, kind: 'local' as const, volume: i === 0 }));

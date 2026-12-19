@@ -6,7 +6,7 @@ import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader,
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { GitAccess } from '../components/GitAccess';
-import { Box, Braces, Coffee, Container, FileCode2, FileText, Globe, Hexagon, Zap } from 'lucide-react';
+import { Box, Braces, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, Package, Zap } from 'lucide-react';
 import { SiteTrail } from '../components/Crumbs';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
@@ -86,8 +86,11 @@ export function WordPressCreated({ app, after, onDone, done }: { app: any; after
   );
 }
 
-/** What a new site is, picked first: WordPress, a technology of the catalogue, or the project's own Dockerfile. */
-type Kind = 'wordpress' | 'dockerfile' | string;
+/** What a new site is, picked first: WordPress, a technology of the catalogue, or the developer's own container (Dockerfile in the repository, ready-made image, Dockerfile written here). */
+type Kind = 'wordpress' | 'dockerfile' | 'image' | 'inline' | string;
+/** Kinds where the developer brings the whole container: no pack settings apply. */
+const OWN_KINDS = ['dockerfile', 'image', 'inline'];
+const isOwn = (k: Kind | null) => !!k && OWN_KINDS.includes(k);
 const KIND_INFO: Record<string, { icon: typeof Globe; hint: string }> = {
   wordpress: { icon: Globe, hint: 'Blog, showcase site, WooCommerce shop' },
   php: { icon: FileCode2, hint: 'Laravel, Symfony or your own PHP code' },
@@ -97,11 +100,13 @@ const KIND_INFO: Record<string, { icon: typeof Globe; hint: string }> = {
   go: { icon: Zap, hint: 'Compiled from your repository' },
   java: { icon: Coffee, hint: 'Spring Boot or an executable jar' },
   dockerfile: { icon: Container, hint: 'Your own image: you install everything' },
+  image: { icon: Package, hint: 'A published image, run as is' },
+  inline: { icon: FilePen, hint: 'Write the Dockerfile here, with or without a repository' },
 };
 
 /** Order of the cards: the most common needs first, the developer's own image last. */
 const KIND_ORDER = ['wordpress', 'php', 'static', 'node', 'python', 'go', 'java'];
-const kindRank = (k: Kind) => k === 'dockerfile' ? 99 : KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : 50;
+const kindRank = (k: Kind) => isOwn(k) ? 97 + OWN_KINDS.indexOf(k) : KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : 50;
 
 /**
  * New site form. The customer first says what the site is; Navirack then installs what that needs and nothing more.
@@ -116,18 +121,19 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
-  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '' });
+  const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
   // null: follow what the chosen kind and preset need; a list once the customer changes it.
   const [ext, setExt] = useState<string[] | null>(null);
   const [tools, setTools] = useState<string[] | null>(null);
   const [packages, setPackages] = useState('');
   const [custom, setCustom] = useState(false);
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
-  const packId = kind === 'wordpress' ? 'php' : kind === 'dockerfile' ? 'node' : kind;
+  // Own containers keep a pack only as a label: node for a project Dockerfile and an image, static (files or Git) for a written Dockerfile.
+  const packId = kind === 'wordpress' ? 'php' : kind === 'dockerfile' || kind === 'image' ? 'node' : kind === 'inline' ? 'static' : kind;
   const pack = catalog.data?.find((p: any) => p.id === packId);
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const preset = kind === 'wordpress' ? 'wordpress' : f.preset;
-  const modes: string[] = kind === 'wordpress' ? ['files'] : kind === 'dockerfile' ? ['git'] : (pack?.modes ?? []).filter((mo: string) => mo !== 'git' || canGit);
+  const modes: string[] = kind === 'wordpress' ? ['files'] : kind === 'dockerfile' ? ['git'] : kind === 'image' ? ['files'] : kind === 'inline' ? (canGit ? ['files', 'git'] : ['files']) : (pack?.modes ?? []).filter((mo: string) => mo !== 'git' || canGit);
   const mode = modes.includes(f.mode) ? f.mode : modes[0];
   const choice = pack?.choices?.[preset ?? ''] ?? pack?.choices?.[''] ?? { extensions: [], tools: [] };
   const extensions: string[] = ext ?? choice.extensions;
@@ -137,16 +143,16 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
   const pick = (k: Kind) => { setKind(k); setExt(null); setTools(null); setF((x: any) => ({ ...x, runtime_branch: '', runtime_variant: '', preset: '', mode: '' })); };
-  const kinds: Kind[] = ['wordpress', ...(catalog.data ?? []).map((p: any) => p.id), 'dockerfile'].filter((k) => {
+  const kinds: Kind[] = ['wordpress', ...(catalog.data ?? []).map((p: any) => p.id), ...OWN_KINDS].filter((k) => {
     if (k === 'wordpress') return hasFeature(me, 'wordpress') && catalog.data?.some((p: any) => p.id === 'php');
-    if (k === 'dockerfile') return canGit;
+    if (isOwn(k)) return canGit;
     const p = catalog.data?.find((x: any) => x.id === k);
     return p && (p.modes.includes('files') || canGit);
   }).sort((a, b) => kindRank(a) - kindRank(b));
   const m = useMutation({
     mutationFn: () => {
       const settings: Record<string, unknown> = {};
-      if (kind !== 'dockerfile') {
+      if (!isOwn(kind)) {
         if (packId === 'php') settings['php.extensions'] = extensions;
         if (tools !== null || chosenTools.length) settings['build.tools'] = chosenTools;
         if (packages.trim()) settings['build.system_packages'] = packages.trim().split(/\s+/).join(' ');
@@ -158,7 +164,10 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         preset: preset || undefined, domain: f.domain || undefined,
         git_repo: mode === 'git' ? f.git_repo : undefined, git_branch: mode === 'git' ? f.git_branch : undefined,
         git_credential_id: mode === 'git' && f.git_credential_id ? f.git_credential_id : undefined,
-        ...(kind === 'dockerfile' ? { build_mode: 'dockerfile', dockerfile_path: f.dockerfile_path || 'Dockerfile', app_port: f.app_port ? Number(f.app_port) : undefined } : {}),
+        ...(kind === 'dockerfile' ? { build_mode: 'dockerfile', dockerfile_path: f.dockerfile_path || 'Dockerfile' } : {}),
+        ...(kind === 'image' ? { build_mode: 'image', source_image: f.source_image.trim() } : {}),
+        ...(kind === 'inline' ? { build_mode: 'inline', inline_dockerfile: f.inline_dockerfile } : {}),
+        ...(isOwn(kind) && f.app_port ? { app_port: Number(f.app_port) } : {}),
         settings: Object.keys(settings).length ? settings : undefined,
         app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
       });
@@ -174,13 +183,13 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
       <WordPressCreated app={created.app} after={t('The install starts right after the first deployment.')} onDone={() => goToDeployment(created)} done={t('I saved the password — follow the deployment')} />
     </Modal>
   );
-  const nameOf = (k: Kind) => k === 'wordpress' ? 'WordPress' : k === 'dockerfile' ? t('My Dockerfile') : catalog.data?.find((p: any) => p.id === k)?.name ?? k;
+  const nameOf = (k: Kind) => k === 'wordpress' ? 'WordPress' : k === 'dockerfile' ? t('My Dockerfile') : k === 'image' ? t('Docker image') : k === 'inline' ? t('Dockerfile written here') : catalog.data?.find((p: any) => p.id === k)?.name ?? k;
   const toggle = (list: string[], v: string) => list.includes(v) ? list.filter((x) => x !== v) : [...list, v].sort();
   const toolLabel = (id: string) => pack?.tools?.find((x: any) => x.value === id)?.label ?? id;
   const summary = [
-    pack && kind !== 'dockerfile' ? `${pack.name} ${f.runtime_branch || branches.find((b: any) => b.isDefault)?.branch || ''}`.trim() : null,
-    packId === 'php' && kind !== 'dockerfile' ? t('{n} PHP extensions', { n: extensions.length }) : null,
-    kind !== 'dockerfile' && (pack?.tools?.length ?? 0) > 0 ? (chosenTools.length ? chosenTools.map(toolLabel).join(', ') : t('no extra tool')) : null,
+    pack && !isOwn(kind) ? `${pack.name} ${f.runtime_branch || branches.find((b: any) => b.isDefault)?.branch || ''}`.trim() : null,
+    packId === 'php' && !isOwn(kind) ? t('{n} PHP extensions', { n: extensions.length }) : null,
+    !isOwn(kind) && (pack?.tools?.length ?? 0) > 0 ? (chosenTools.length ? chosenTools.map(toolLabel).join(', ') : t('no extra tool')) : null,
   ].filter(Boolean).join(' · ');
   return (
     <Modal open={open} onClose={onClose} size="lg" title={kind === 'wordpress' && wordpress ? t('New WordPress site') : 'Nouveau site'}>
@@ -233,7 +242,26 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
               <p className="col-span-3 text-xs text-stone-500">{t('Your Dockerfile installs exactly what your application needs. It still runs without privileges, behind the panel\'s HTTPS proxy.')}</p>
             </div>
           )}
-          {kind !== 'dockerfile' && pack && (
+          {kind === 'image' && (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2"><label className="label" htmlFor="site-image">{t('Image')}</label><input id="site-image" className="input font-mono text-sm" spellCheck={false} placeholder="ghcr.io/organisation/appli:1.4.2" value={f.source_image} onChange={(e) => set('source_image', e.target.value)} required /></div>
+              <div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="3000" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div>
+              <p className="col-span-3 text-xs text-stone-500">{t('Pin a version (a tag such as 1.4.2, or a digest): latest changes without warning. The image runs without privileges, behind the panel\'s HTTPS proxy.')}</p>
+            </div>
+          )}
+          {kind === 'inline' && (
+            <div className="space-y-3">
+              {modes.length > 1 && (
+                <div className="flex gap-4 text-sm" role="radiogroup" aria-label={t('Source of the files')}>
+                  <label className="flex items-center gap-1.5"><input type="radio" name="inline-mode" checked={mode === 'files'} onChange={() => set('mode', 'files')} />{t('No repository')}</label>
+                  <label className="flex items-center gap-1.5"><input type="radio" name="inline-mode" checked={mode === 'git'} onChange={() => set('mode', 'git')} />{t('With a Git repository as context')}</label>
+                </div>
+              )}
+              <div><label className="label" htmlFor="site-inline">Dockerfile</label><textarea id="site-inline" className="input min-h-[9rem] font-mono text-sm" spellCheck={false} value={f.inline_dockerfile} onChange={(e) => set('inline_dockerfile', e.target.value)} required /></div>
+              <div className="grid grid-cols-3 gap-3"><div><label className="label" htmlFor="site-port">{t('Port of the application')}</label><input id="site-port" className="input" inputMode="numeric" pattern="[0-9]{1,5}" placeholder="80" value={f.app_port} onChange={(e) => set('app_port', e.target.value)} /></div></div>
+            </div>
+          )}
+          {!isOwn(kind) && pack && (
             <section className="rounded-lg border border-stone-200">
               <div className="flex items-center justify-between gap-3 px-3 py-2.5">
                 <div className="min-w-0">

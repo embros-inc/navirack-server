@@ -10,3 +10,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0003](0003-ha-ready-contracts.md) | Contracts that already hold on several servers | Accepted (schema 44) |
 | [0004](0004-software-model.md) | Software model: scopes and typed contracts | Accepted, step 1 (schema 45) |
 | [0005](0005-private-git-access.md) | Private Git repositories: deploy keys and access tokens | Accepted (schema 46) |
+| [0006](0006-image-and-inline-builds.md) | Ready-made images and Dockerfiles written in the panel | Accepted (schema 47) |

@@ -2,6 +2,15 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "This build mode needs the Navirack engine": "Ce mode de construction demande le moteur Navirack",
+  "Invalid image reference": "R\xE9f\xE9rence d'image invalide",
+  "The Dockerfile must start with FROM": "Le Dockerfile doit commencer par FROM",
+  "Ready-made image {image}": "Image pr\xEAte \xE0 l'emploi {image}",
+  "Build from the Dockerfile written in the panel": "Construction depuis le Dockerfile \xE9crit dans le panneau",
+  "Image reference required": "R\xE9f\xE9rence d'image requise",
+  "A ready-made image needs no Git repository": "Une image pr\xEAte \xE0 l'emploi n'a pas besoin de d\xE9p\xF4t Git",
+  "Dockerfile required": "Dockerfile requis",
+  "Choose the matching build mode": "Choisissez le mode de construction correspondant",
   "no SSH host key received from {value}": "aucune cl\xE9 d'h\xF4te SSH re\xE7ue de {value}",
   "host key of {host} does not match the published one ({value}): connection refused": "la cl\xE9 d'h\xF4te de {host} ne correspond pas \xE0 celle publi\xE9e ({value}) : connexion refus\xE9e",
   "Git access not found": "Acc\xE8s Git introuvable",

@@ -1,5 +1,13 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "This site runs your own container (see Build in the overview): the pack settings below are not used by its build.": "Ce site tourne avec votre propre conteneur (voir Construction dans la vue d'ensemble) : les réglages du pack ci-dessous ne servent pas à sa construction.",
+  "A published image, run as is": "Une image publiée, lancée telle quelle",
+  "Write the Dockerfile here, with or without a repository": "Écrivez le Dockerfile ici, avec ou sans dépôt",
+  "Dockerfile written here": "Dockerfile écrit ici",
+  "Pin a version (a tag such as 1.4.2, or a digest): latest changes without warning. The image runs without privileges, behind the panel's HTTPS proxy.": "Fixez une version (une étiquette comme 1.4.2, ou une empreinte) : latest change sans prévenir. L'image tourne sans privilèges, derrière le proxy HTTPS du panneau.",
+  "Source of the files": "Origine des fichiers",
+  "No repository": "Sans dépôt",
+  "With a Git repository as context": "Avec un dépôt Git comme contexte",
   "Repository access": "Accès au dépôt",
   "Public repository (no access needed)": "Dépôt public (aucun accès nécessaire)",
   "deploy key": "clé de déploiement",
