@@ -23,7 +23,7 @@ export interface PanelUpdateInfo {
   running: PanelUpdateRun | null; runs: PanelUpdateRun[];
 }
 export interface PanelUpdateCheck {
-  mode: 'source' | 'image'; channel?: 'tags' | 'branch'; branch: string; current: string; latest: string; behind: number; diverged: boolean;
+  mode: 'source' | 'image'; channel?: 'tags' | 'branch'; branch: string; current: string; latest: string; behind: number; diverged: boolean; rewritten?: boolean;
   /** Tags channel: the release versions newer than the installed one, newest first. */
   releases?: { tag: string; version: string; date: string; subject: string }[];
   commits: { commit: string; subject: string; author: string; date: string }[]; checkedAt: string; note?: string;

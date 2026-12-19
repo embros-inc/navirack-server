@@ -273,3 +273,52 @@ func TestSpawnWritesRunScript(t *testing.T) {
 	}
 	t.Fatal("run did not finish")
 }
+
+// A branch rewritten upstream (force push changing commit ids, not the changes) is not local work: the update
+// realigns the sources. A commit made on the server is local work: the update refuses.
+func TestPanelUpdateCheckTellsARewriteFromLocalWork(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git missing")
+	}
+	up := t.TempDir()
+	gitT(t, up, "init", "-q", "-b", "main")
+	write := func(dir, name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(up, "a.txt", "one\n")
+	gitT(t, up, "add", "a.txt")
+	gitT(t, up, "commit", "-q", "-m", "First (Co-Authored-By: someone)")
+	write(up, "b.txt", "two\n")
+	gitT(t, up, "add", "b.txt")
+	gitT(t, up, "commit", "-q", "-m", "Second")
+	src := filepath.Join(t.TempDir(), "src")
+	gitT(t, up, "clone", "-q", "--branch", "main", up, src)
+	// Upstream rewrites both commits (new messages, same changes), then adds a real one.
+	gitT(t, up, "-c", "core.editor=true", "rebase", "-q", "--root", "--exec", "git commit --amend -q -m rewritten")
+	write(up, "c.txt", "three\n")
+	gitT(t, up, "add", "c.txt")
+	gitT(t, up, "commit", "-q", "-m", "Third")
+	a, _ := updateAgent(t, "NAVIRACK_VERSION=src-x\nNAVIRACK_SOURCE_DIR="+src+"\n")
+	c, err := a.panelUpdateCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Diverged || !c.Rewritten || c.Behind != 1 || len(c.Commits) != 1 || c.Commits[0].Subject != "Third" {
+		t.Fatalf("rewrite: %+v", c)
+	}
+	// A commit made on the server is not upstream: the update must not throw it away.
+	write(src, "local.txt", "mine\n")
+	gitT(t, src, "add", "local.txt")
+	gitT(t, src, "commit", "-q", "-m", "Local fix")
+	if c, err = a.panelUpdateCheck(); err != nil || !c.Diverged || c.Rewritten {
+		t.Fatalf("local work: %+v %v", c, err)
+	}
+	// A tracked file changed by hand: same.
+	gitT(t, src, "reset", "-q", "--hard", "HEAD~1")
+	write(src, "a.txt", "edited\n")
+	if c, err = a.panelUpdateCheck(); err != nil || !c.Diverged {
+		t.Fatalf("edited file: %+v %v", c, err)
+	}
+}
