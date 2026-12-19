@@ -39,6 +39,7 @@ export const fr: Record<string, string> = {
   "Git access not found": "Accès Git introuvable",
   "A Git access needs a repository address": "Un accès Git demande l'adresse d'un dépôt",
   "Invalid Git repository address": "Adresse de dépôt Git invalide",
+  "Local or private Git server address refused": "Adresse de serveur Git locale ou privée refusée",
   "This access is for {host}, the repository is on {other}": "Cet accès est pour {host}, le dépôt est sur {other}",
   "A deploy key needs an SSH address (git@{host}:owner/repo.git)": "Une clé de déploiement demande une adresse SSH (git@{host}:proprietaire/depot.git)",
   "An access token needs an HTTPS address": "Un jeton d'accès demande une adresse HTTPS",

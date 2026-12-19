@@ -23,7 +23,7 @@ import { attachForgeWebhook, usableForge } from '../services/forges.js';
 import { provisionalAddress } from '../services/deploy-extras.js';
 import { isRepoFullName } from '../lib/forges.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
-import { parseGitAddress } from '../lib/git-source.js';
+import { isLocalHost, parseGitAddress } from '../lib/git-source.js';
 import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
@@ -55,6 +55,12 @@ async function assertResellerSiteQuota(q: { query: (sql: string, p?: unknown[]) 
   if (!rid) return;
   const r = (await q.query(`SELECT reseller_max_sites AS max, (SELECT count(*)::int FROM sites s JOIN clients k ON k.id=s.client_id WHERE k.id=$1 OR k.parent_id=$1) AS n FROM clients WHERE id=$1`, [rid])).rows[0];
   if (r?.max != null && r.n >= r.max) throw new HttpError(409, t('Reseller site quota reached ({max})', { max: r.max }));
+}
+
+/** Customers cannot have the server fetch code from its own machine or private network (see isLocalHost). */
+function assertCustomerGitHost(a: Actor, repo: string | null | undefined) {
+  const addr = repo ? parseGitAddress(repo) : null;
+  if (addr && !isStaff(a) && isLocalHost(addr.host)) throw new HttpError(422, t('Local or private Git server address refused'));
 }
 
 async function assertSiteQuotas(q: { query: (sql: string, p?: unknown[]) => Promise<{ rows: any[] }> }, client: { id: number; max_sites: number; parent_id: number | null; is_reseller: boolean }) {
@@ -163,6 +169,7 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
   // A ready-made image brings its own runtime: the pack only labels the site, its modes do not apply.
   if (b.build_mode !== 'image' && !pack.modes.includes(b.mode)) throw new HttpError(422, t('The {mode} mode is not available for {name}', { mode: b.mode, name: pack.name }));
   if (b.mode === 'git' && !b.git_repo) throw new HttpError(422, t('Git repository required in Git mode'));
+  assertCustomerGitHost(a, b.git_repo);
   if (b.build_mode === 'dockerfile' && b.mode !== 'git') throw new HttpError(422, t('The project Dockerfile mode needs a Git repository'));
   if (b.build_mode === 'image' && !b.source_image) throw new HttpError(422, t('Image reference required'));
   if (b.build_mode === 'image' && b.mode !== 'files') throw new HttpError(422, t('A ready-made image needs no Git repository'));
@@ -634,6 +641,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));
+    assertCustomerGitHost(a, b.git_repo);
     // A Git access must belong to the site's client and fit the repository address (host, SSH or HTTPS).
     const repoAfter = b.git_repo !== undefined ? b.git_repo : env.git_repo;
     const credAfter = b.git_credential_id !== undefined ? b.git_credential_id : env.git_credential_id;
