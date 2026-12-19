@@ -2,6 +2,11 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "the forge refused anonymous reading (private repository, or request limit reached): connect your forge account in Integrations": "la forge refuse la lecture anonyme (d\xE9p\xF4t priv\xE9, ou limite de requ\xEAtes atteinte) : connectez votre compte de forge dans Int\xE9grations",
+  "Invalid branch": "Branche invalide",
+  "Unreadable YAML": "YAML illisible",
+  "Repository not readable: {value}": "D\xE9p\xF4t illisible : {value}",
+  "Automatic analysis reads public repositories of GitHub, GitLab.com, Bitbucket and Codeberg, or a repository of a connected forge": "L'analyse automatique lit les d\xE9p\xF4ts publics de GitHub, GitLab.com, Bitbucket et Codeberg, ou un d\xE9p\xF4t d'une forge connect\xE9e",
   "Invalid character in the command": "Caract\xE8re invalide dans la commande",
   "A forge repository needs Git mode, the connection and the repository": "Un d\xE9p\xF4t de forge demande le mode Git, la connexion et le d\xE9p\xF4t",
   "Bitbucket needs the account user name with the token": "Bitbucket demande le nom d'utilisateur du compte avec le jeton",

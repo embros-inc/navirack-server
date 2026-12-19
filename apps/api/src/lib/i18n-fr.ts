@@ -1,5 +1,10 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "the forge refused anonymous reading (private repository, or request limit reached): connect your forge account in Integrations": "la forge refuse la lecture anonyme (dépôt privé, ou limite de requêtes atteinte) : connectez votre compte de forge dans Intégrations",
+  "Invalid branch": "Branche invalide",
+  "Unreadable YAML": "YAML illisible",
+  "Repository not readable: {value}": "Dépôt illisible : {value}",
+  "Automatic analysis reads public repositories of GitHub, GitLab.com, Bitbucket and Codeberg, or a repository of a connected forge": "L'analyse automatique lit les dépôts publics de GitHub, GitLab.com, Bitbucket et Codeberg, ou un dépôt d'une forge connectée",
   "Invalid character in the command": "Caractère invalide dans la commande",
   "A forge repository needs Git mode, the connection and the repository": "Un dépôt de forge demande le mode Git, la connexion et le dépôt",
   "Bitbucket needs the account user name with the token": "Bitbucket demande le nom d'utilisateur du compte avec le jeton",

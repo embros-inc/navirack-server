@@ -8,7 +8,8 @@ import { t } from '../i18n';
 import { GitAccess } from '../components/GitAccess';
 import { RegistryAccess } from '../components/RegistryAccess';
 import { ForgeRepoPicker, type PreparedRepo } from '../components/ForgeRepoPicker';
-import { Box, Braces, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, Package, Zap } from 'lucide-react';
+import { ArrowRightLeft, Box, Braces, Code2, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, LayoutGrid, Package, Zap } from 'lucide-react';
+import { RepoAnalysis, type RepoAnalysisResult } from '../components/RepoAnalysis';
 import { SiteTrail } from '../components/Crumbs';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
@@ -110,8 +111,18 @@ const KIND_INFO: Record<string, { icon: typeof Globe; hint: string }> = {
 const KIND_ORDER = ['wordpress', 'php', 'static', 'node', 'python', 'go', 'java'];
 const kindRank = (k: Kind) => isOwn(k) ? 97 + OWN_KINDS.indexOf(k) : KIND_ORDER.includes(k) ? KIND_ORDER.indexOf(k) : 50;
 
+/** First question of a new site: where it starts from. */
+type Start = 'code' | 'app' | 'migrate';
+const STARTS: { key: Start; icon: typeof Globe; label: string; hint: string }[] = [
+  { key: 'code', icon: Code2, label: 'My code', hint: 'A Git repository, files sent by SFTP, an image or a Dockerfile' },
+  { key: 'app', icon: LayoutGrid, label: 'Ready-made app', hint: 'WordPress, or an application of the catalogue' },
+  { key: 'migrate', icon: ArrowRightLeft, label: 'Migrate', hint: 'A cPanel backup or the archive of an existing site' },
+];
+const ARCHIVE_LINK = /^https:\/\/[^\s]+\.(tar|tar\.gz|tgz|zip)(\?[^\s]*)?$/i;
+
 /**
- * New site form. The customer first says what the site is; Navirack then installs what that needs and nothing more.
+ * New site form, in two questions: where the site starts from (my code, a ready-made app, a migration), then how it is
+ * built (only for one's own code). The customer first says what the site is; Navirack then installs what that needs and nothing more.
  * « Customise » lists the PHP extensions, the optional tools and system packages (developers), version, variant and mode.
  * With `wordpress`, the form opens on WordPress; with `git`, on the project's own Dockerfile.
  */
@@ -123,6 +134,8 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
+  const [start, setStart] = useState<Start>(wordpress ? 'app' : 'code');
+  const [archive, setArchive] = useState('');
   const [f, setF] = useState<any>({ name: '', domain: '', git_repo: '', git_branch: 'main', git_credential_id: null, registry_credential_id: null, forge: null as PreparedRepo | null, runtime_branch: '', runtime_variant: '', preset: '', mode: '', dockerfile_path: 'Dockerfile', app_port: '', source_image: '', inline_dockerfile: 'FROM nginx:1.29-alpine\nCOPY . /usr/share/nginx/html\n' });
   // null: follow what the chosen kind and preset need; a list once the customer changes it.
   const [ext, setExt] = useState<string[] | null>(null);
@@ -135,7 +148,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const pack = catalog.data?.find((p: any) => p.id === packId);
   const branches = (pack?.branches ?? []).filter((b: any) => b.status === 'managed');
   const preset = kind === 'wordpress' ? 'wordpress' : f.preset;
-  const modes: string[] = kind === 'wordpress' ? ['files'] : kind === 'dockerfile' ? ['git'] : kind === 'image' ? ['files'] : kind === 'inline' ? (canGit ? ['files', 'git'] : ['files']) : (pack?.modes ?? []).filter((mo: string) => mo !== 'git' || canGit);
+  const modes: string[] = start === 'migrate' ? ['files'] : kind === 'wordpress' ? ['files'] : kind === 'dockerfile' ? ['git'] : kind === 'image' ? ['files'] : kind === 'inline' ? (canGit ? ['files', 'git'] : ['files']) : (pack?.modes ?? []).filter((mo: string) => mo !== 'git' || canGit);
   const mode = modes.includes(f.mode) ? f.mode : modes[0];
   const choice = pack?.choices?.[preset ?? ''] ?? pack?.choices?.[''] ?? { extensions: [], tools: [] };
   const extensions: string[] = ext ?? choice.extensions;
@@ -145,7 +158,19 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
   const pick = (k: Kind) => { setKind(k); setExt(null); setTools(null); setF((x: any) => ({ ...x, runtime_branch: '', runtime_variant: '', preset: '', mode: '' })); };
-  const kinds: Kind[] = ['wordpress', ...(catalog.data ?? []).map((p: any) => p.id), ...OWN_KINDS].filter((k) => {
+  // A migrated PHP site gets the WordPress set of extensions: most cPanel sites need it, and it can be changed later.
+  const choose = (s: Start) => { setStart(s); setKind(s === 'migrate' ? 'php' : null); setExt(null); setTools(null); setF((x: any) => ({ ...x, runtime_branch: '', runtime_variant: '', preset: s === 'migrate' ? 'wordpress' : '', mode: '' })); };
+  /** Applies what the repository analysis proposes: the project's Dockerfile, or the technology with its version and preset. */
+  const applyAnalysis = ({ analysis: an }: RepoAnalysisResult) => {
+    if (an.kind === 'dockerfile') { setKind('dockerfile'); setF((x: any) => ({ ...x, dockerfile_path: an.dockerfile_path ?? 'Dockerfile', app_port: an.port ? String(an.port) : x.app_port })); return; }
+    if (an.kind !== 'pack' || !an.pack || !catalog.data?.some((p: any) => p.id === an.pack)) return;
+    setKind(an.pack); setExt(null); setTools(null);
+    const p = catalog.data.find((x: any) => x.id === an.pack);
+    const managed = (p?.branches ?? []).some((b: any) => b.branch === an.runtime_branch && b.status === 'managed');
+    const variant = p?.variants?.find((v: any) => v.key === an.runtime_variant);
+    setF((x: any) => ({ ...x, mode: 'git', runtime_branch: managed ? an.runtime_branch : '', preset: p?.presets?.some((r: any) => r.key === an.preset) ? an.preset : '', runtime_variant: variant && !variant.default ? variant.key : '' }));
+  };
+  const kinds: Kind[] = ['wordpress', ...(catalog.data ?? []).map((p: any) => p.id), ...OWN_KINDS].filter((k) => start === 'code' ? k !== 'wordpress' : k === 'wordpress').filter((k) => {
     if (k === 'wordpress') return hasFeature(me, 'wordpress') && catalog.data?.some((p: any) => p.id === 'php');
     if (isOwn(k)) return canGit;
     const p = catalog.data?.find((x: any) => x.id === k);
@@ -174,11 +199,13 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         ...(isOwn(kind) && f.registry_credential_id ? { registry_credential_id: f.registry_credential_id } : {}),
         settings: Object.keys(settings).length ? settings : undefined,
         app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
+        import_source: start === 'migrate' ? archive.trim() : undefined,
       });
     },
     onSuccess: (r: any) => {
       queryClient.invalidateQueries({ queryKey: ['sites'] });
       toast(t('Site created: first deploy started'));
+      if (r.import) toast(t('The archive is imported right after the first deploy: follow it in the Import tab'));
       if (r.webhook_warning) toast(t('Push webhook not added on the forge: {value}. Copy it from the overview of the environment.', { value: r.webhook_warning }), 'error');
       if (r.app) setCreated(r); else goToDeployment(r);
     },
@@ -199,26 +226,67 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   return (
     <Modal open={open} onClose={onClose} size="lg" title={kind === 'wordpress' && wordpress ? t('New WordPress site') : 'Nouveau site'}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
-        <fieldset>
-          <legend className="label">{t('What do you want to host?')}</legend>
-          {!catalog.data ? <Loading error={catalog.error} /> : (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {kinds.map((k) => {
-                const info = KIND_INFO[k] ?? { icon: Box, hint: '' };
-                const Icon = info.icon;
-                const on = kind === k;
+        {!wordpress && (
+          <fieldset>
+            <legend className="label">{t('Where does the site start from?')}</legend>
+            <div className="grid gap-2 sm:grid-cols-3" role="radiogroup">
+              {STARTS.map(({ key, icon: Icon, label, hint }) => {
+                const on = start === key;
                 return (
-                  <button type="button" key={k} aria-pressed={on} onClick={() => pick(k)}
-                    className={`flex min-h-[5.5rem] flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-out active:scale-[0.98] ${on ? 'border-brand-500 bg-brand-50' : 'border-stone-200 hover:border-stone-300'}`}>
+                  <button type="button" key={key} role="radio" aria-checked={on} onClick={() => choose(key)}
+                    className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-out active:scale-[0.98] ${on ? 'border-brand-500 bg-brand-50' : 'border-stone-200 hover:border-stone-300'}`}>
                     <Icon className={`h-4 w-4 ${on ? 'text-brand-700' : 'text-stone-500'}`} aria-hidden />
-                    <span className="text-sm font-medium">{nameOf(k)}</span>
-                    {info.hint && <span className="text-xs leading-snug text-stone-500">{t(info.hint)}</span>}
+                    <span className="text-sm font-medium">{t(label)}</span>
+                    <span className="text-xs leading-snug text-stone-500">{t(hint)}</span>
                   </button>
                 );
               })}
             </div>
-          )}
-        </fieldset>
+          </fieldset>
+        )}
+        {start === 'migrate' ? (
+          <fieldset className="space-y-3">
+            <legend className="label">{t('What are you bringing?')}</legend>
+            <div className="flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label={t('What are you bringing?')}>
+              <label className="flex items-center gap-1.5"><input type="radio" name="migrate-kind" checked={kind === 'php'} onChange={() => { setKind('php'); setExt(null); set('preset', 'wordpress'); }} />{t('A cPanel backup, a WordPress or PHP site')}</label>
+              <label className="flex items-center gap-1.5"><input type="radio" name="migrate-kind" checked={kind === 'static'} onChange={() => { setKind('static'); setExt(null); set('preset', ''); }} />{t('A static site (HTML files)')}</label>
+            </div>
+            <div><label className="label" htmlFor="site-archive">{t('Download link of the archive')}</label>
+              <input id="site-archive" className="input font-mono text-sm" type="url" spellCheck={false} placeholder="https://…/backup.tar.gz" value={archive} onChange={(e) => setArchive(e.target.value)}
+                required />
+              <p className="mt-1 text-xs text-stone-500">{t('.tar, .tar.gz, .tgz or .zip. A temporary link is best: it is stored encrypted and its parameters are never shown. A large archive can instead be sent by SFTP into /import, then imported from the site\'s Import tab.')}</p>
+            </div>
+          </fieldset>
+        ) : (
+          <fieldset>
+            <legend className="label">{start === 'app' ? t('Which application?') : t('How is it built?')}</legend>
+            {!catalog.data ? <Loading error={catalog.error} /> : (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {kinds.map((k) => {
+                  const info = KIND_INFO[k] ?? { icon: Box, hint: '' };
+                  const Icon = info.icon;
+                  const on = kind === k;
+                  return (
+                    <button type="button" key={k} aria-pressed={on} onClick={() => pick(k)}
+                      className={`flex min-h-[5.5rem] flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-[border-color,background-color,transform] duration-150 ease-out active:scale-[0.98] ${on ? 'border-brand-500 bg-brand-50' : 'border-stone-200 hover:border-stone-300'}`}>
+                      <Icon className={`h-4 w-4 ${on ? 'text-brand-700' : 'text-stone-500'}`} aria-hidden />
+                      <span className="text-sm font-medium">{nameOf(k)}</span>
+                      {info.hint && <span className="text-xs leading-snug text-stone-500">{t(info.hint)}</span>}
+                    </button>
+                  );
+                })}
+                {start === 'app' && (
+                  <Link to="/services" onClick={onClose}
+                    className="flex min-h-[5.5rem] flex-col items-start gap-1 rounded-lg border border-dashed border-stone-300 px-3 py-2.5 text-left transition-colors duration-150 hover:border-stone-400">
+                    <Package className="h-4 w-4 text-stone-500" aria-hidden />
+                    <span className="text-sm font-medium">{t('Application catalogue')}</span>
+                    <span className="text-xs leading-snug text-stone-500">{t('Ready-made apps, databases, or your Docker Compose file')}</span>
+                  </Link>
+                )}
+              </div>
+            )}
+          </fieldset>
+        )}
         {kind && <>
           {isStaff(me) && (
             <div><label className="label" htmlFor="site-client">{t('Customer')}</label>
@@ -243,6 +311,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
               <div className="col-span-2"><label className="label" htmlFor="site-repo">{t('Git repository (URL)')}</label><input id="site-repo" className="input" type="text" inputMode="url" spellCheck={false} placeholder="https://github.com/organisation/depot.git" value={f.git_repo} onChange={(e) => set('git_repo', e.target.value)} required /></div>
               <div><label className="label" htmlFor="site-branch">Branche</label><input id="site-branch" className="input" value={f.git_branch} onChange={(e) => set('git_branch', e.target.value)} /></div>
               <GitAccess repo={f.git_repo} clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} value={f.git_credential_id} onChange={(v) => set('git_credential_id', v)} />
+              {kind !== 'inline' && <RepoAnalysis repo={f.git_repo} branch={f.git_branch} forge={f.forge} clientId={isStaff(me) ? (f.client_id ? Number(f.client_id) : null) : me.clientId} onApply={applyAnalysis} labelOf={nameOf} />}
             </div>
           )}
           {kind === 'dockerfile' && (
@@ -364,7 +433,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
-          <button className="btn-primary" disabled={!kind || m.isPending}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
+          <button className="btn-primary" disabled={!kind || m.isPending || (start === 'migrate' && !ARCHIVE_LINK.test(archive.trim()))}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
         </div>
       </form>
     </Modal>
