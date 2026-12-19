@@ -9,7 +9,7 @@ import { NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
   ArrowLeftRight, BadgeCheck, Blocks, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, Layers, LayoutDashboard, LogOut,
-  Cpu, Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, Sparkles, Sun, UserCog, Users, Webhook,
+  Cpu, LifeBuoy, Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { api, post, queryClient } from '../api';
@@ -17,8 +17,9 @@ import { hasFeature, isStaff, type Me } from '../me';
 import { NAV_ICONS, type ExtensionNav } from '../extensions';
 import { storedMode, useAppearance, useSetAppearance, type Mode } from '../theme';
 import { t } from '../i18n';
+import { BUTTON_ICONS, fillUrl, useView, type PanelButton } from '../view';
 
-export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'security' | 'customize' | 'account';
+export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'security' | 'customize' | 'account' | 'shortcuts';
 export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number; badgeTone?: 'alert' | 'accent'; badgeTitle?: string; external?: boolean }
 export interface NavGroup { id: GroupId; label: string | null; items: NavItem[] }
 
@@ -30,6 +31,10 @@ export interface NavInputs {
   extAdmin: ExtensionNav[];
   licenceShown: boolean;
   moduleLinks: { id: string; label: string; url: string }[];
+  /** Simple view: advanced entries are left out (the person can switch to the full view at any time). */
+  simple?: boolean;
+  /** Custom buttons of the panel placed in the menu (Settings > Links and buttons). */
+  shortcuts?: PanelButton[];
 }
 
 const GROUP_LABEL: Record<GroupId, string | null> = {
@@ -41,13 +46,14 @@ const GROUP_LABEL: Record<GroupId, string | null> = {
   security: t('Security and compliance'),
   customize: t('Customisation'),
   account: t('My account'),
+  shortcuts: t('Shortcuts'),
 };
 
 /** The menu for this person: only what their role and plan give them. */
-export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licenceShown, moduleLinks }: NavInputs): NavGroup[] {
+export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licenceShown, moduleLinks, simple = false, shortcuts = [] }: NavInputs): NavGroup[] {
   const staff = isStaff(me);
   const owner = staff || me.clientRole === 'owner';
-  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], security: [], customize: [], account: [] };
+  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], security: [], customize: [], account: [], shortcuts: [] };
   const securityItem: NavItem = { to: '/security', label: t('Security'), icon: ShieldCheck, badge: urgent, badgeTone: 'alert', badgeTitle: t('{n} urgent alert(s)', { n: urgent }) };
 
   g.main.push({ to: '/', label: t('Dashboard'), icon: LayoutDashboard, end: true });
@@ -55,19 +61,20 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
   if (owner && hasFeature(me, 'wordpress')) g.hosting.push({ to: '/wordpress', label: 'WordPress', icon: Blocks });
   if (owner && hasFeature(me, 'dns')) g.domains.push({ to: '/dns', label: 'DNS', icon: Network });
   if ((owner || me.mailAccess) && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
-  const integrations: NavItem | null = owner && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git')) ? { to: '/integrations', label: t('Integrations'), icon: Webhook } : null;
+  // Integrations (forges, registries, webhooks) are for developers: not in a customer's simple view.
+  const integrations: NavItem | null = owner && !(simple && !staff) && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git')) ? { to: '/integrations', label: t('Integrations'), icon: Webhook } : null;
 
   if (staff) {
     g.customers.push(
       { to: '/clients', label: t('Customers'), icon: Users },
       { to: '/plans', label: t('Plans'), icon: Package },
-      { to: '/catalog', label: t('Version catalogue'), icon: Layers },
+      ...(simple ? [] : [{ to: '/catalog', label: t('Version catalogue'), icon: Layers }]),
       { to: '/announcements', label: t('Announcements'), icon: Megaphone },
     );
     if (licenceShown) g.customers.push({ to: '/licence', label: t('Licence'), icon: BadgeCheck });
     g.infrastructure.push(
       { to: '/servers', label: t('Servers'), icon: HardDrive },
-      { to: '/software', label: t('Software'), icon: Cpu },
+      ...(simple ? [] : [{ to: '/software', label: t('Software'), icon: Cpu }]),
       { to: '/backups', label: t('Backups'), icon: DatabaseBackup },
       { to: '/updates', label: t('Updates'), icon: Sparkles, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }) },
     );
@@ -76,7 +83,7 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
     // Who runs the panel, next to what they did.
     g.security.push({ to: '/team', label: t('Team'), icon: UserCog }, { to: '/audit', label: t('Audit log'), icon: ScrollText });
     if (integrations) g.customize.push(integrations);
-    g.customize.push({ to: '/modules', label: t('Modules'), icon: Puzzle });
+    if (!simple) g.customize.push({ to: '/modules', label: t('Modules'), icon: Puzzle });
     if (me.role === 'superadmin') g.customize.push({ to: '/themes', label: t('Themes'), icon: Palette });
     g.customize.push({ to: '/settings', label: t('Settings'), icon: Settings });
   } else {
@@ -92,10 +99,13 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
   extMain.forEach((n) => ext(n, staff ? 'customize' : 'account'));
   extAdmin.forEach((n) => ext(n, 'customize'));
   moduleLinks.forEach((m) => g.customize.push({ to: m.url, label: m.label, icon: ExternalLink, external: true }));
+  // Buttons with placeholders of a site or environment have no meaning in the menu: only plain addresses show here.
+  shortcuts.filter((b) => [...b.url.matchAll(/\{([a-z_]+)\}/g)].every((m) => m[1] === 'client' || m[1] === 'client_id'))
+    .forEach((b) => g.shortcuts.push({ to: fillUrl(b.url, { client: me.client?.slug ?? '', client_id: me.clientId ?? '' }), label: b.label, icon: BUTTON_ICONS[b.icon] ?? ExternalLink, external: true }));
 
   const order: GroupId[] = staff
-    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'security', 'customize']
-    : ['main', 'hosting', 'domains', 'account'];
+    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'security', 'customize', 'shortcuts']
+    : ['main', 'hosting', 'domains', 'account', 'shortcuts'];
   return order.filter((id) => g[id].length).map((id) => ({ id, label: GROUP_LABEL[id], items: g[id] }));
 }
 
@@ -188,7 +198,8 @@ export const roleLabel = (me: Me) => ROLE[me.role] ?? (me.clientRole === 'owner'
  * The person signed in, at the bottom of the menu: one line (avatar, name, role) that opens a short menu upwards —
  * profile, appearance, sign out. Replaces the old card whose buttons wrapped and whose e-mail was cut.
  */
-export function AccountMenu({ me, footer }: { me: Me; footer?: ReactNode }) {
+export function AccountMenu({ me, footer, help = [] }: { me: Me; footer?: ReactNode; help?: { label: string; url: string }[] }) {
+  const view = useView();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -229,6 +240,13 @@ export function AccountMenu({ me, footer }: { me: Me; footer?: ReactNode }) {
           )}
           <NavLink role="menuitem" to="/profile" className={item}><UserCog aria-hidden className="h-4 w-4 text-stone-500" />{t('My profile and security')}</NavLink>
           <ModeChoice />
+          <button role="menuitemcheckbox" aria-checked={view.mode === 'full'} className={item} onClick={() => view.setMode(view.mode === 'full' ? 'simple' : 'full')}>
+            <SlidersHorizontal aria-hidden className="h-4 w-4 text-stone-500" />
+            <span className="flex-1">{t('Full view')}<span className="block text-xs text-stone-500">{view.mode === 'full' ? t('Every page and advanced setting') : t('Simple view: advanced pages folded away')}</span></span>
+            <span aria-hidden className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${view.mode === 'full' ? 'bg-brand-600' : 'bg-stone-300'}`}><span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-[left] ${view.mode === 'full' ? 'left-3.5' : 'left-0.5'}`} /></span>
+          </button>
+          {help.length > 0 && <div className="my-1 h-px bg-stone-100" />}
+          {help.map((h) => <a key={h.url + h.label} role="menuitem" href={h.url} target="_blank" rel="noopener noreferrer" className={item}><LifeBuoy aria-hidden className="h-4 w-4 text-stone-500" />{h.label}</a>)}
           <div className="my-1 h-px bg-stone-100" />
           <button role="menuitem" className={`${item} text-red-700 hover:bg-red-50 focus-visible:bg-red-50`} disabled={logout.isPending} onClick={() => logout.mutate()}>
             <LogOut aria-hidden className="h-4 w-4" />{t('Sign out')}

@@ -13,13 +13,14 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
 import './index.css';
-import { ApiError, connectLive, disconnectLive, get, post, queryClient, setSessionExpired, useLiveInvalidation, useSessionExpired } from './api';
+import { ApiError, api, connectLive, disconnectLive, get, post, queryClient, setSessionExpired, useLiveInvalidation, useSessionExpired } from './api';
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
 import { BrandLogo, useBranding } from './components/Brand';
 import { bootTheme, useAppearance } from './theme';
 import { ExtensionPage, ExtensionsProvider, useExtensionNav, useExtensions } from './extensions';
 import { t } from './i18n';
+import { usePanelLinks, ViewCtx, type UiMode } from './view';
 import { PanelStatusBanner } from './components/PanelStatusBanner';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
@@ -90,6 +91,14 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
   const brand = useBranding();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
+  // Simple or full view: a local choice wins at once; it is saved for the person, except in a support session.
+  const [modeOverride, setModeOverride] = useState<UiMode | null>(null);
+  const mode: UiMode = modeOverride ?? me.uiMode ?? (isStaff(me) ? 'full' : 'simple');
+  const setMode = (m: UiMode) => {
+    setModeOverride(m);
+    if (!me.impersonatorId) api('PUT', '/me/preferences', { ui_mode: m }).then(() => queryClient.invalidateQueries({ queryKey: ['me'] })).catch(() => {});
+  };
+  const links = usePanelLinks();
   useEffect(() => setOpen(false), [loc.pathname]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); } };
@@ -110,6 +119,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
   const groups = buildNav({
     me, urgent, updatesBehind: upd.data?.behind ?? 0, extMain, extAdmin,
     licenceShown: !!lic && (lic.state !== 'none' || !!lic.module_present), moduleLinks: modMenu.data ?? [],
+    simple: mode === 'simple', shortcuts: (links.data?.buttons ?? []).filter((b) => b.place === 'menu'),
   });
   const sidebar = (
     <div className="flex h-full flex-col bg-shell text-shell-ink">
@@ -124,10 +134,11 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         </button>
         <SideNav groups={groups} />
       </div>
-      <div className="border-t border-shell-line px-3 py-2.5"><AccountMenu me={me} /></div>
+      <div className="border-t border-shell-line px-3 py-2.5"><AccountMenu me={me} help={links.data?.help ?? []} /></div>
     </div>
   );
   return (
+    <ViewCtx.Provider value={{ mode, setMode }}>
     <div className="min-h-screen lg:flex">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 lg:block">{sidebar}</aside>
       <header className="sticky top-0 z-30 flex items-center justify-between bg-shell px-4 py-2.5 text-shell-ink lg:hidden">
@@ -167,6 +178,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8"><Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
       </main>
     </div>
+    </ViewCtx.Provider>
   );
 }
 

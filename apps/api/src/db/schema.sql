@@ -1481,3 +1481,9 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS all_sites_permissions JSONB NOT NULL 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mail_access BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_reason TEXT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_read_only BOOLEAN NOT NULL DEFAULT FALSE;
+-- v58: simple or full view per person (plan 2.0, lane 2C, lot 2), users.view_mode. NULL: the default of the role (simple for a
+-- customer, full for the team). Help links and custom buttons live in navirack_meta « panel-links ».
+-- (users.ui_mode is the light/dark appearance, v32.)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS view_mode TEXT;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_view_mode;
+ALTER TABLE users ADD CONSTRAINT users_view_mode CHECK (view_mode IS NULL OR view_mode IN ('simple','full'));

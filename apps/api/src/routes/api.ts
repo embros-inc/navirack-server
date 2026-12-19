@@ -35,6 +35,7 @@ import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
 import { newDatabaseHost } from '../lib/database-address.js';
 import { applyAccess, grantNewSite, MEMBER_PRESETS, readAccess } from '../lib/members.js';
+import { defaultUiMode } from './preferences.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -381,7 +382,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
     const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
-    return { ...a, client, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
+    const uiMode = (await db.query(`SELECT view_mode FROM users WHERE id=$1`, [a.id])).rows[0]?.view_mode ?? null;
+    return { ...a, client, uiMode: uiMode ?? defaultUiMode(a), uiModeChosen: uiMode !== null, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
   });
 
   // Support sessions opened on the customer's account: who, when, why, read-only or not, and how many changes were made.
@@ -662,7 +664,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/sites/:id', async (req) => {
     const a = me(req);
-    const site = (await db.query(`SELECT s.*, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
+    const site = (await db.query(`SELECT s.*, c.name AS client_name, c.slug AS client_slug FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id=$1`, [parse(id, (req.params as any).id)])).rows[0];
     if (!site) throw notFound('Site');
     await assertSitePermission(db, a, site.id, site.client_id, 'view');
     site.environments = (await db.query(`SELECT * FROM environments WHERE site_id=$1 ORDER BY id`, [site.id])).rows.map(publicEnv);
@@ -694,7 +696,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const lastDeployment = (await db.query(`SELECT * FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [env.id])).rows[0] ?? null;
     const database = (await db.query(`SELECT engine, name, username, created_at FROM databases WHERE environment_id=$1`, [env.id])).rows[0] ?? null;
     const runtime = branchViews(pack).find((b) => b.branch === env.runtime_branch) ?? null;
-    return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, runtime_pack: env.runtime_pack, pack_name: pack.name,
+    return { ...publicEnv(env), site_name: env.site_name, site_id: env.site_id, client_id: env.client_id, client_slug: env.client_slug, runtime_pack: env.runtime_pack, pack_name: pack.name,
       mode: env.mode, runtime, lastDeployment, database,
       connection: { sftp: sftpEndpoint(ctx), ssh: { host: ctx.cfg.sshHost, port: 22 } },
       can: await effectivePermissions(db, a, env.site_id, env.client_id),

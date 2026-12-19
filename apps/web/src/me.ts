@@ -5,9 +5,11 @@ export interface Me {
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null; impersonatorId: number | null;
   /** Support session: the reason given by the team member, and whether it may change anything. */
   impersonation?: { reason: string; readOnly: boolean };
+  /** Simple or full view of this person (their choice, or the default of their role) and whether they chose it. */
+  uiMode?: 'simple' | 'full'; uiModeChosen?: boolean;
   /** Collaborator allowed to manage the customer's mail. */
   mailAccess?: boolean;
-  client: { id: number; name: string; status: string; is_reseller?: boolean; parent_id?: number | null } | null;
+  client: { id: number; name: string; slug?: string; status: string; is_reseller?: boolean; parent_id?: number | null } | null;
   totp?: boolean; require2fa?: boolean;
   /** Has a second factor: TOTP or a passkey. */
   mfa?: boolean;

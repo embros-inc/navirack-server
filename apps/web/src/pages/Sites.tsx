@@ -5,6 +5,7 @@ import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { PlaceButtons } from '../view';
 import { GitAccess } from '../components/GitAccess';
 import { RegistryAccess } from '../components/RegistryAccess';
 import { ForgeRepoPicker, type PreparedRepo } from '../components/ForgeRepoPicker';
@@ -471,7 +472,8 @@ export function SitePage() {
   return (
     <>
       <SiteTrail siteId={q.data.id} />
-      <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
+      <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`}
+        actions={<PlaceButtons place="site" values={{ site: q.data.slug, site_id: q.data.id, environment: q.data.environments?.[0]?.slug, environment_id: q.data.environments?.[0]?.id, domain: q.data.environments?.[0]?.domains?.[0], client: q.data.client_slug, client_id: q.data.client_id }} />} />
       <div className="grid gap-3 md:grid-cols-2">
         {q.data.environments.map((e: any) => (
           <Link key={e.id} to={`/environments/${e.id}`} className="card block min-w-0 p-4 transition-colors duration-150 hover:border-line-strong">
