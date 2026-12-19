@@ -37,6 +37,27 @@ describe('session in use', () => {
     expect(await expiresIn()).toBeGreaterThan(ttl() - 60);
   });
 
+  it('never lives past its absolute lifetime counted from sign-in', async () => {
+    await ctx.db.query(`UPDATE sessions SET created_at = now() - interval '167 hours', expires_at = now() + interval '10 minutes'`);
+    expect((await me()).statusCode).toBe(200);
+    // Renewed only up to created_at + 7 days, i.e. about one more hour, not a full lifetime.
+    const left = await expiresIn();
+    expect(left).toBeGreaterThan(3000);
+    expect(left).toBeLessThan(3700);
+    await ctx.db.query(`UPDATE sessions SET created_at = now() - interval '169 hours', expires_at = now() + interval '10 minutes'`);
+    expect((await me()).statusCode).toBe(200);
+    expect(await expiresIn()).toBeLessThan(700);
+  });
+
+  it('keeps an impersonation session to its own short lifetime', async () => {
+    await ctx.db.query(`UPDATE sessions SET created_at = now(), impersonator_id = user_id, expires_at = now() + interval '10 minutes'`);
+    const r = await me();
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['set-cookie']).toBeUndefined();
+    expect(await expiresIn()).toBeLessThan(700);
+    await ctx.db.query(`UPDATE sessions SET impersonator_id = NULL`);
+  });
+
   it('is never revived once expired', async () => {
     await ctx.db.query(`UPDATE sessions SET expires_at = now() - interval '1 minute'`);
     expect((await me()).statusCode).toBe(401);
