@@ -53,7 +53,33 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       {!forced && <NotificationPrefs />}
       {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
       {!forced && !me.impersonatorId && hasFeature(me, 'ai_agents') && <><AiAccesses /><AiJournal /></>}
+      {!forced && me.role === 'client' && <SupportAccess />}
     </>
+  );
+}
+
+/** Sessions the hosting team opened on this account (« sign in as »): when, who, why, and what they changed. */
+function SupportAccess() {
+  const q = useQuery({ queryKey: ['support-access'], queryFn: () => get('/me/support-access') });
+  return (
+    <section className="card mt-4 max-w-3xl p-5" aria-labelledby="support-h">
+      <h2 id="support-h" className="mb-1 font-semibold">{t('Access by your host\'s team')}</h2>
+      <p className="mb-3 text-sm text-stone-600">{t('Each time a member of the team signs in to your account to help you, it shows here with its reason. Their actions are in your activity log.')}</p>
+      {!q.data ? null : q.data.length === 0 ? <p className="text-sm text-stone-500">{t('No access so far.')}</p> : (
+        <div className="overflow-x-auto"><table className="w-full text-sm">
+          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Team member')}</th><th className="th">{t('Account')}</th><th className="th">{t('Reason')}</th><th className="th">{t('Changes')}</th></tr></thead>
+          <tbody>{q.data.map((r: any) => (
+            <tr key={r.id}>
+              <td className="td whitespace-nowrap">{fmtDate(r.at)}</td>
+              <td className="td">{r.staff ?? '—'}</td>
+              <td className="td text-stone-600">{r.user}</td>
+              <td className="td">{r.reason ?? '—'}</td>
+              <td className="td tabular-nums">{r.read_only ? t('read-only') : r.changes}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+    </section>
   );
 }
 

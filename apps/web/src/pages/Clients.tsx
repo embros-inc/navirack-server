@@ -8,6 +8,7 @@ import { isStaff, useMe } from '../me';
 import { ExtensionSlot } from '../extensions';
 import { ExportsPanel } from '../components/Exports';
 import { t } from '../i18n';
+import { AccessModal, AccessPicker, accessBody, presetLabel, SupportSessionModal, type AccessValue } from '../components/MemberAccess';
 
 function ComplianceSetting() {
   const toast = useToast();
@@ -89,14 +90,21 @@ export function ClientPage() {
   const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const [created, setCreated] = useState<any>(null);
   const [u, setU] = useState({ name: '', email: '', client_role: 'collaborator' });
+  const NEW_ACCESS: AccessValue = { preset: 'read', all_sites: true, site_ids: [], mail: false };
+  const [newAccess, setNewAccess] = useState<AccessValue>(NEW_ACCESS);
   const [permFor, setPermFor] = useState<any>(null);
-  const addUser = useMutation({ mutationFn: () => post(`/clients/${id}/users`, u), onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: 'collaborator' }); queryClient.invalidateQueries({ queryKey: ['client', id] }); } });
+  const [accessFor, setAccessFor] = useState<any>(null);
+  const [supportFor, setSupportFor] = useState<any>(null);
+  const perms = useQuery({ queryKey: ['client', id, 'permissions'], queryFn: () => get(`/clients/${id}/permissions`), enabled: !!accessFor });
+  const addUser = useMutation({
+    mutationFn: () => post(`/clients/${id}/users`, { ...u, ...(u.client_role === 'collaborator' ? { access: accessBody(newAccess) } : {}) }),
+    onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: 'collaborator' }); setNewAccess(NEW_ACCESS); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
+  });
   const status = useMutation({
     mutationFn: (s: 'active' | 'suspended') => post(`/clients/${id}/status`, { status: s, reason: prompt(t('Reason (sent to the customer):')) || t('Not specified') }),
     onSuccess: () => { toast(t('Customer state updated')); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
     onError: (e: any) => toast(e.message, 'error'),
   });
-  const impersonate = useMutation({ mutationFn: (userId: number) => post(`/auth/impersonate/${userId}`), onSuccess: () => { queryClient.clear(); window.location.href = '/'; } });
   const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans'), enabled: isStaff(me) });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['client', id] });
   const removeUser = useMutation({ mutationFn: (uid: number) => api('DELETE', `/clients/${id}/users/${uid}`), onSuccess: () => { toast(t('Access removed')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
@@ -128,11 +136,12 @@ export function ClientPage() {
         <thead className="bg-stone-50"><tr><th className="th">{t('Name')}</th><th className="th">E-mail</th><th className="th">{t('Role')}</th><th className="th" /></tr></thead>
         <tbody>{c.users.map((x: any) => (
           <tr key={x.id}>
-            <td className="td">{x.name}</td><td className="td">{x.email}</td><td className="td">{x.client_role === 'owner' ? t('Owner') : 'Collaborateur'}</td>
+            <td className="td">{x.name}</td><td className="td">{x.email}</td><td className="td">{x.client_role === 'owner' ? t('Owner') : <>{t('Collaborator')}{presetLabel(x.member_preset) && <span className="ml-1.5 rounded bg-stone-100 px-1.5 py-0.5 text-[11px] text-stone-700">{presetLabel(x.member_preset)}{x.all_sites ? ` · ${t('all sites')}` : ''}{x.mail_access && x.member_preset !== 'mail' ? ` · ${t('mail')}` : ''}</span>}</>}</td>
             <td className="td whitespace-nowrap text-right text-xs">
-              {!sealed && x.client_role === 'collaborator' && <button className="mr-3 text-brand-700 hover:underline" onClick={() => setPermFor(x)}>{t('Rights per site')}</button>}
+              {!sealed && x.client_role === 'collaborator' && <button className="mr-3 text-brand-700 hover:underline" onClick={() => setAccessFor(x)}>{t('Access')}</button>}
+              {!sealed && x.client_role === 'collaborator' && <button className="mr-3 text-stone-600 hover:underline" onClick={() => setPermFor(x)}>{t('Rights per site')}</button>}
               {!sealed && x.id !== me.id && <button className="mr-3 text-stone-600 hover:underline" onClick={() => { if (confirm(t('Generate a new password for {name}? Their open sessions will be closed.', { name: x.name }))) resetPw.mutate(x.id); }}>{t('New password')}</button>}
-              {isStaff(me) && !sealed && <button className="mr-3 text-stone-600 hover:underline" onClick={() => impersonate.mutate(x.id)}>{t('Sign in as')}</button>}
+              {isStaff(me) && !sealed && <button className="mr-3 text-stone-600 hover:underline" onClick={() => setSupportFor(x)}>{t('Sign in as')}</button>}
               {!sealed && x.id !== me.id && <button className="text-red-700 hover:underline" onClick={() => { if (confirm(t('Remove the access of {name}?', { name: x.name }))) removeUser.mutate(x.id); }}>{t('Remove')}</button>}
             </td>
           </tr>
@@ -143,10 +152,13 @@ export function ClientPage() {
         <div><label className="label">{t('Name')}</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
         <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
         <div><label className="label">{t('Role')}</label><select className="input" value={u.client_role} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
+        {u.client_role === 'collaborator' && <div className="w-full"><AccessPicker value={newAccess} onChange={setNewAccess} sites={clientSites} /></div>}
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>}
       <PermissionsModal user={permFor} sites={clientSites} clientId={id} onClose={() => setPermFor(null)} />
+      <AccessModal user={accessFor} clientId={id} sites={clientSites} current={perms.data ?? []} onClose={() => setAccessFor(null)} onCustom={() => { setPermFor(accessFor); setAccessFor(null); }} />
+      <SupportSessionModal user={supportFor} onClose={() => setSupportFor(null)} />
       <ExtensionSlot name="client.detail.after" clientId={id} client={c} />
     </>
   );
@@ -209,7 +221,7 @@ function PermissionsModal({ user, sites, clientId, onClose }: { user: any; sites
   }, [user, current.data]);
   const save = useMutation({
     mutationFn: async () => { for (const [siteId, permissions] of Object.entries(sel)) await api('PUT', `/sites/${siteId}/permissions/${user.id}`, { permissions }); },
-    onSuccess: () => { toast(t('Rights saved')); queryClient.invalidateQueries({ queryKey: ['client', clientId, 'permissions'] }); onClose(); },
+    onSuccess: () => { toast(t('Rights saved')); queryClient.invalidateQueries({ queryKey: ['client', clientId] }); onClose(); },
   });
   if (!user) return null;
   return (

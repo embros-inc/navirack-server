@@ -127,7 +127,8 @@ try {
   { const sel = page.locator('select[aria-label=Forfait]'); const v = await sel.locator('option', { hasText: 'Business' }).getAttribute('value'); await sel.selectOption(v); } await toast('Forfait modifié'); ok('changement de forfait');
   step = 'impersonate';
   await page.click('tr:has-text("Yao Collab") >> button:has-text("Se connecter en tant que")');
-  await page.waitForSelector('text=Vous agissez en tant que');
+  await page.fill('#support-reason', 'Ticket 42 : vérifier les droits'); await page.click('.fixed button.btn-primary');
+  await page.waitForSelector('text=Vous agissez en tant que'); await page.waitForSelector('text=Motif : Ticket 42');
   await page.goto(B + '/sites'); await page.waitForSelector('text=Site vitrine');
   await page.goto(B + '/environments/1/files'); await page.waitForSelector('text=wp-config.php');
   await page.goto(B + '/environments/1/settings'); await page.waitForSelector('text=Lecture seule'); if (await page.locator('main button:has-text("Déployer")').count()) throw new Error('deploy button shown to collaborator'); await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=Vous n\'avez pas accès'); await shot('collab-denied');

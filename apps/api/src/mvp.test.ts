@@ -297,7 +297,7 @@ describe('parcours MVP de bout en bout', () => {
     const users = (await admin.call('GET', `/api/clients/${clientB.id}`)).body.users;
     const imp = agentFor();
     await imp.login('admin@navirack.test', 'admin-password-123');
-    expect((await imp.call('POST', `/api/auth/impersonate/${users[0].id}`)).status).toBe(200);
+    expect((await imp.call('POST', `/api/auth/impersonate/${users[0].id}`, { reason: 'Support ticket 42' })).status).toBe(200);
     const meImp = (await imp.call('GET', '/api/me')).body;
     expect(meImp.email).toBe('moussa@client-b.test');
     expect(meImp.impersonatorId).toBeTruthy();

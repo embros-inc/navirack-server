@@ -1337,4 +1337,6 @@ export const fr: Record<string, string> = {
   "No backup of the panel in the last 48 hours: a lost server would lose the accounts, customers and settings.": "Aucune sauvegarde du panneau depuis 48 heures : un serveur perdu perdrait les comptes, les clients et les réglages.",
   "The panel is backed up on this server only: choose an S3 destination for the nightly backup and keep the recovery kit elsewhere.": "Le panneau n'est sauvegardé que sur ce serveur : choisissez une destination S3 pour la sauvegarde de nuit et gardez le kit de reprise ailleurs.",
   "The panel is backed up every night off this server.": "Le panneau est sauvegardé chaque nuit hors de ce serveur.",
+  "Read-only support session: changes are not allowed": "Session d'assistance en lecture seule : aucune modification n'est possible",
+  "An owner has every right: no access to choose": "Un propriétaire a tous les droits : aucun accès à choisir",
 };

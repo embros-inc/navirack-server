@@ -54,7 +54,7 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
   g.hosting.push({ to: '/sites', label: t('Sites'), icon: Globe }, { to: '/services', label: t('Services'), icon: Boxes });
   if (owner && hasFeature(me, 'wordpress')) g.hosting.push({ to: '/wordpress', label: 'WordPress', icon: Blocks });
   if (owner && hasFeature(me, 'dns')) g.domains.push({ to: '/dns', label: 'DNS', icon: Network });
-  if (owner && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
+  if ((owner || me.mailAccess) && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
   const integrations: NavItem | null = owner && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git')) ? { to: '/integrations', label: t('Integrations'), icon: Webhook } : null;
 
   if (staff) {

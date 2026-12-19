@@ -1470,3 +1470,14 @@ ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAUL
 ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
 ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
 ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;
+-- v57: sub-accounts and traced support access (plan 2.0, lane 2C, lot 1). A customer's collaborator gets a role
+-- preset (read, deploy, files, mail, developer or custom); all_sites: their rights apply to every site of the
+-- customer, present and future (site_permissions stays the only place rights are read from, rows are written for each
+-- site). mail_access: manages the customer's mail domains and mailboxes. A support session (« sign in as ») carries
+-- the reason given by the team member and may be read-only; the customer sees each one in their profile.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS member_preset TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS all_sites BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS all_sites_permissions JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mail_access BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_reason TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_read_only BOOLEAN NOT NULL DEFAULT FALSE;

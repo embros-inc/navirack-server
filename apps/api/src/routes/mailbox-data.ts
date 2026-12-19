@@ -41,7 +41,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
   const canManage = async (a: Actor, clientId: number) => {
     if (isStaff(a)) { await assertNotPrivateForStaff(db, a, clientId); return; }
     if (a.clientId !== clientId) throw notFound();
-    if (a.clientRole !== 'owner') throw forbidden();
+    if (a.clientRole !== 'owner' && !a.mailAccess) throw forbidden();
   };
   async function mailboxFor(a: Actor, mailboxId: number) {
     const m = (await db.query(`SELECT m.*, d.client_id, d.domain, c.status AS client_status FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id JOIN clients c ON c.id=d.client_id WHERE m.id=$1`, [mailboxId])).rows[0];

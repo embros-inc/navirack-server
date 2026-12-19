@@ -158,7 +158,9 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         )}
         {me.impersonatorId && (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">
-            <span>{t('You are acting as')}{' '}<b>{me.name}</b> ({me.client?.name}). Toutes vos actions sont journalisées.</span>
+            <span>{t('You are acting as')}{' '}<b>{me.name}</b> ({me.client?.name}).{' '}
+              {me.impersonation?.readOnly ? t('Read-only: you can look, not change anything.') : t('Every action is logged and shown to the customer.')}
+              {me.impersonation?.reason && <span className="block text-xs text-amber-800">{t('Reason: {reason}', { reason: me.impersonation.reason })}</span>}</span>
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>{t('Back to my account')}</button>
           </div>
         )}
