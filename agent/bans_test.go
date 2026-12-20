@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,3 +115,37 @@ func TestWebAuthFailuresWithoutProxy(t *testing.T) {
 type runFunc func(Cmd) (Result, error)
 
 func (f runFunc) Run(c Cmd) (Result, error) { return f(c) }
+
+// Attack probe: behind Cloudflare the visitor is CF-Connecting-IP, believed only when the connection came from Cloudflare.
+func TestWebAuthFailuresBehindCloudflare(t *testing.T) {
+	j := func(client, cf, path string, status int) string {
+		h := ""
+		if cf != "" {
+			h = `,"request_Cf-Connecting-Ip":"` + cf + `"`
+		}
+		return `{"ClientHost":"` + client + `","RequestMethod":"POST","RequestPath":"` + path + `","DownstreamStatus":` + strconv.Itoa(status) +
+			`,"RouterName":"shop@docker","StartUTC":"2026-12-20T02:00:00.123Z"` + h + `}`
+	}
+	lines := []string{
+		j("104.16.0.10", "198.51.100.30", "/wp-login.php", 200),     // through Cloudflare: the visitor
+		j("2606:4700::6810:1", "198.51.100.30", "/xmlrpc.php", 200), // Cloudflare over IPv6, same visitor
+		j("203.0.113.66", "198.51.100.99", "/wp-login.php", 200),    // straight to the server: the header is a lie
+		j("162.158.1.1", "", "/wp-login.php", 200),                  // Cloudflare without the header: stays Cloudflare
+		j("198.51.100.31", "", "/wp-login.php", 302),                // success
+		`{"broken json`,
+	}
+	got := webAuthFailuresFrom(lines)
+	byIP := map[string]webAuthFailure{}
+	for _, f := range got {
+		byIP[f.IP] = f
+	}
+	if byIP["198.51.100.30"].Count != 2 || byIP["198.51.100.30"].Host != "shop" || byIP["198.51.100.30"].Last != "2026-12-20T02:00:00Z" {
+		t.Fatalf("visitor behind Cloudflare: %+v", got)
+	}
+	if _, ok := byIP["198.51.100.99"]; ok {
+		t.Fatalf("a forged CF-Connecting-IP was believed: %+v", got)
+	}
+	if byIP["203.0.113.66"].Count != 1 || byIP["162.158.1.1"].Count != 1 || len(got) != 3 {
+		t.Fatalf("%+v", got)
+	}
+}
