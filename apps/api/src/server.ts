@@ -98,6 +98,7 @@ import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
 import { registerAiApprovals } from './routes/ai-approvals.js';
+import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -186,9 +187,11 @@ export async function buildApp(opts: BuildOptions = {}) {
     void detectPublicIp(cfg.publicUrl, publicResolver()).then((ip) => { if (ip && !ctx.dns.target) ctx.dns.target = ip; }).catch(() => {});
   }
 
+  // Who the client is: trusted proxies, never the Docker gateway, Cloudflare's CF-Connecting-IP (lib/client-ip.ts).
+  const clientIp = clientIpPolicy(cfg.trustProxy, cfg.trustProxyExplicit ?? [], cfg.dockerGateways ?? (process.env.VITEST ? [] : dockerGateways()));
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: cfg.trustProxy, bodyLimit: 2 * 1024 * 1024 });
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
   // Every route, as registered: the isolation matrix test walks this list so a new route cannot skip it.
   const routes: { method: string; url: string }[] = [];
   app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) if (m !== 'HEAD') routes.push({ method: m, url: r.url }); });
@@ -197,6 +200,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   // also get a content policy: scripts only from the panel itself.
   const hsts = cfg.publicUrl.startsWith('https://');
   // Banned addresses (services/ip-bans.ts) get nothing from the panel but its health check and the servers' agents.
+  // First hook: req.ip is read by everything after it (limits, bans, audit).
+  app.addHook('onRequest', async (req) => { clientIp.rewrite(req.raw); });
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/healthz' || req.url.startsWith('/api/agent/') || req.url.startsWith('/hooks/')) return;
     if (await isBanned(ctx.db, req.ip)) return reply.code(403).header('cache-control', 'no-store').send({ error: t('This address is blocked after too many failed sign-ins. Try again later or ask the platform to lift it.') });

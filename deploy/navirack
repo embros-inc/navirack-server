@@ -671,6 +671,23 @@ sync_sources() {
   g reset -q --hard FETCH_HEAD || die "réalignement des sources impossible : rien n'a changé (position précédente : $keep)."
 }
 
+# The proxy's access log in JSON with the CF-Connecting-IP header (install.sh writes it so since 2.0): behind
+# Cloudflare the agent then bans the visitor, not Cloudflare. Servers installed earlier move once (one proxy restart).
+upgrade_proxy_log() {
+  f="$NAVIRACK_DATA/proxy/traefik.yml"
+  { [ -f "$f" ] && grep -qx 'accessLog: {}' "$f"; } || return 0
+  PROXY_ACCESS_LOG='accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Cf-Connecting-Ip: keep' awk '$0 == "accessLog: {}" { print ENVIRON["PROXY_ACCESS_LOG"]; next } { print }' "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && rm -f "$f.tmp" || { rm -f "$f.tmp"; return 0; }
+  if [ -f "$NAVIRACK_DATA/proxy/run.sh" ] && [ "${NAVIRACK_PROXY:-}" != coolify ]; then
+    sh "$NAVIRACK_DATA/proxy/run.sh" >/dev/null 2>&1 || warn "le proxy ne redémarre pas : navirack proxy start"
+  fi
+}
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -745,6 +762,7 @@ cmd_update() {
   # The sites' shared network (MariaDB joins it at start); the agent moves the sites still on the former one (gsm-edge).
   if grep -q '^NAVIRACK_EDGE_NET=gsm-edge$' "$NAVIRACK_HOME/stack.env"; then set_env NAVIRACK_EDGE_NET navirack-edge; NAVIRACK_EDGE_NET=navirack-edge; fi
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
+  upgrade_proxy_log
   # SFTP gateway (stack.yml, service sftp): where Docker keeps the sites' volumes on this server.
   grep -q '^NAVIRACK_DOCKER_VOLUMES=' "$NAVIRACK_HOME/stack.env" || set_env NAVIRACK_DOCKER_VOLUMES "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)/volumes"
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"

@@ -565,7 +565,8 @@ func TestGitSSHEnvWritesPrivateFilesAndCleansUp(t *testing.T) {
 	if _, err := os.Stat(key); !os.IsNotExist(err) {
 		t.Fatal("key left on disk")
 	}
-	if env, _, _ := gitSSHEnv(&gitSource{Repo: "https://x/y", Ref: "main"}); len(env) != 2 {
+	// Without a key: no prompt, and an ssh address still connects only through the guarded dialer.
+	if env, _, _ := gitSSHEnv(&gitSource{Repo: "https://x/y", Ref: "main"}); len(env) != 3 || !strings.Contains(env[2], "ProxyCommand=") || !strings.Contains(env[2], " git-dial %h %p") {
 		t.Fatalf("https env: %v", env)
 	}
 }

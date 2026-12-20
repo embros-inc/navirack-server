@@ -18,6 +18,7 @@ import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
 import { NetworkSet, parseNetwork } from '../lib/egress.js';
+import { CLOUDFLARE_RANGES } from '../lib/client-ip.js';
 import { agentOfServer } from './security-tools.js';
 
 export const BAN_SOURCES = ['panel', 'sftp', 'ssh', 'host-ssh', 'wordpress', 'manual'] as const;
@@ -42,11 +43,9 @@ export const banSettingsSchema = z.object({
 export type BanSettings = z.infer<typeof banSettingsSchema>;
 export const BAN_KEY = 'ip-bans';
 
-// Cloudflare's proxy ranges (https://www.cloudflare.com/ips/): behind Cloudflare, the address a site sees is one of
-// these, shared by all its visitors.
-export const CLOUDFLARE = ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20',
-  '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
-  '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32'];
+// Cloudflare's proxy ranges (lib/client-ip.ts): behind Cloudflare, the address a site sees is one of these, shared by
+// all its visitors. The panel reads the visitor from CF-Connecting-IP; a site's agent from its proxy log.
+export const CLOUDFLARE = CLOUDFLARE_RANGES;
 
 /** Normalises an address (IPv4-mapped IPv6 → IPv4, lower case); null when it is not an address. */
 export function normalizeIp(ip: string | null | undefined): string | null {

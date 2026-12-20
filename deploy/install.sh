@@ -373,7 +373,15 @@ api:
 ping: {}
 log:
   level: WARN
-accessLog: {}
+# JSON with the CF-Connecting-IP header: behind Cloudflare the agent bans the visitor, not Cloudflare (agent/bans.go).
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Cf-Connecting-Ip: keep
 $(cat "$NAVIRACK_DATA/proxy/plugins.yml")
 EOT
 }

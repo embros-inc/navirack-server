@@ -29,7 +29,8 @@ var gitHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-
 func gitSSHEnv(g *gitSource) ([]string, func(), error) {
 	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true"}
 	if g == nil || g.SSHKey == "" {
-		return env, func() {}, nil
+		// No key: no ssh prompt, and an ssh address still connects only through the guarded dialer (gitguard.go).
+		return append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20 "+gitDialCommand()), func() {}, nil
 	}
 	if strings.TrimSpace(g.KnownHosts) == "" {
 		return nil, nil, fmt.Errorf("clé de déploiement sans empreinte du serveur Git")
@@ -48,7 +49,7 @@ func gitSSHEnv(g *gitSource) ([]string, func(), error) {
 		cleanup()
 		return nil, nil, err
 	}
-	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20", key, kh)
+	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 %s", key, kh, gitDialCommand())
 	return append(env, "GIT_SSH_COMMAND="+ssh), cleanup, nil
 }
 
@@ -63,6 +64,10 @@ func (a *Agent) gitHostKeys(host string, port int) ([]string, error) {
 	}
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid port")
+	}
+	// The same guard as the fetch: a customer's Git host must not make the server knock on its private network.
+	if _, err := resolveAllowedHost(host); err != nil {
+		return nil, err
 	}
 	out, err := a.must(Cmd{Name: "ssh-keyscan", Args: []string{"-T", "10", "-p", strconv.Itoa(port), "-t", "ed25519,ecdsa,rsa", "--", host}, Timeout: 30 * time.Second})
 	if err != nil {
