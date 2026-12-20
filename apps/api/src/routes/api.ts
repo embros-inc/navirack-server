@@ -21,6 +21,7 @@ import { complianceEnabled } from '../services/edition.js';
 import { assertRegistryUsable } from '../services/registry-credentials.js';
 import { attachForgeWebhook, usableForge } from '../services/forges.js';
 import { provisionalAddress } from '../services/deploy-extras.js';
+import { assertDomainsFree, normalizeHost } from '../lib/domain-claims.js';
 import { isRepoFullName } from '../lib/forges.js';
 import { canImportInto, checkImportSource, importSourceSchema, queueImport } from './imports.js';
 import { assertCredentialUsable } from '../services/git-credentials.js';
@@ -1081,8 +1082,11 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
   if (o.chosen && Object.keys(o.chosen).length) {
     for (const [k, v] of Object.entries(validateSettings(pack, planOf(plan), a.role, o.chosen))) if (v !== null) settings = { ...settings, [k]: v };
   }
+  // A domain given at creation follows the same rules as one added later (routes/domains.ts): free, and never the panel's.
+  const domain = o.domain ? normalizeHost(o.domain) : null;
   const env = await ctx.db.tx(async (q) => {
     if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, t('Environment already exists'));
+    if (domain) await assertDomainsFree(q, ctx.cfg.publicUrl, [domain]);
     // Truncation can make two slugs identical: keep the environment name at the end and de-duplicate.
     const stem = `${client.slug}-${site.slug}`.slice(0, 59 - o.name.length).replace(/-+$/, '');
     let slug = `${stem}-${o.name}`;
@@ -1091,7 +1095,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
          build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id, forge_connection_id, forge_repo, release_command, post_deploy_command)
        VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [await provisionalAddress(q, slug)]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(domain ? [domain] : [await provisionalAddress(q, slug)]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
         o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null, o.forge_connection_id ?? null, o.forge_repo ?? null, o.release_command ?? null, o.post_deploy_command ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,

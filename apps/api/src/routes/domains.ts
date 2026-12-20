@@ -20,6 +20,7 @@ import { auditChanges, auditListChanges } from '../lib/audit-diff.js';
 import { maintenanceActive, noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
 import { t } from '../lib/i18n.js';
+import { assertDomainsFree } from '../lib/domain-claims.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -117,9 +118,8 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     if (invalid.length) throw new HttpError(422, `Domaine invalide : ${invalid.join(', ')}`);
     if (!domains.length) throw new HttpError(422, t('Keep at least one domain'));
     // A domain belongs to one environment only: otherwise a client could capture another client's traffic.
-    const taken = (await db.query(
-      `SELECT d AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1 AND d = ANY($2::text[])`, [env.id, domains])).rows.map((r: any) => r.domain);
-    if (taken.length) throw new HttpError(409, t('Already used by another site: {value}', { value: taken.join(', ') }));
+    // Nor the panel's own address, nor a service's domain (lib/domain-claims.ts).
+    await assertDomainsFree(db, ctx.cfg.publicUrl, domains, { environmentId: env.id });
     const before: string[] = env.domains;
     await db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [env.id, JSON.stringify(domains)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.domains',

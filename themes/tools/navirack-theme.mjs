@@ -170,6 +170,7 @@ var fr = {
   "already handled": "d\xE9j\xE0 trait\xE9",
   "Already handled": "D\xE9j\xE0 trait\xE9",
   "Already used by another site: {value}": "D\xE9j\xE0 utilis\xE9 par un autre site : {value}",
+  "Reserved for the platform itself: {value}": "R\xE9serv\xE9 \xE0 la plateforme elle-m\xEAme : {value}",
   "Always on in the cloud edition": "Toujours actif dans l'\xE9dition cloud",
   "An automatic version of the code is saved at the end of each session.": "Une version automatique du code est enregistr\xE9e \xE0 la fin de chaque session.",
   "An export or import is already running for this mailbox": "Un export ou un import est d\xE9j\xE0 en cours pour cette bo\xEEte",
