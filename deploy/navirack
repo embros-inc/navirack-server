@@ -688,6 +688,19 @@ upgrade_proxy_log() {
     sh "$NAVIRACK_DATA/proxy/run.sh" >/dev/null 2>&1 || warn "le proxy ne redémarre pas : navirack proxy start"
   fi
 }
+
+# The panel's and the webmail's routers on Navirack's proxy rank above every site router (Traefik picks the longest
+# rule otherwise, and a site could then take the panel's address). Installs made before this rule get it here,
+# without running install.sh again; Traefik reloads the dynamic files by itself.
+pin_platform_routes() {
+  dyn=${NAVIRACK_PROXY_DYNAMIC:-$NAVIRACK_DATA/proxy/dynamic}
+  for f in "$dyn/navirack-panel.yml" "$dyn/navirack-webmail.yml"; do
+    [ -f "$f" ] || continue
+    grep -q '^      priority:' "$f" && continue
+    awk '{ print } /^      rule: / { print "      priority: 1000000" }' "$f" > "$f.tmp" && mv "$f.tmp" "$f" && say "    Priorité du routeur posée : $(basename "$f")"
+  done
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -754,6 +767,7 @@ cmd_update() {
     install -m 755 "$NAVIRACK_SOURCE_DIR/deploy/navirack" "$NAVIRACK_BIN"
   fi
   if [ "$LAYOUT" = legacy ]; then layout_to_current; moved=1; fi
+  pin_platform_routes || true
   # A run stopped between the new settings and the renamed database: finish the renaming (does nothing when done).
   if [ "$moved" = 0 ] && is_root && [ "${NAVIRACK_TEST:-0}" != 1 ] && ! dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc 'SELECT 1' </dev/null >/dev/null 2>&1; then
     { dc up -d postgres >/dev/null 2>&1 && wait_postgres && rename_panel_db gsm "$PANEL_DB"; } || true

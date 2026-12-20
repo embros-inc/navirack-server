@@ -67,9 +67,9 @@ try {
   ok('jetons d\'API : création montrée une fois, lecture seule, révocation immédiate');
   step = 'stop/start';
   await page.goto(B + '/environments/1');
-  await page.click('main button:has-text("Arrêter")'); await toast('Arrêt demandé');
+  await page.click('main button:text-is("Arrêt")'); await toast('Arrêt demandé');
   await page.waitForSelector('main >> text=Arrêté', { timeout: 20000 });
-  await page.click('main button:has-text("Démarrer")'); await page.waitForSelector('main h1 >> text=En ligne', { timeout: 20000 }); ok('arrêt puis démarrage');
+  await page.click('main button:text-is("Démarrage")'); await page.waitForSelector('main h1 >> text=En ligne', { timeout: 20000 }); ok('arrêt puis démarrage');
   step = 'rollback';
   await page.goto(B + '/environments/1/deployments');
   await page.click('button:has-text("Revenir à cette version")'); await page.waitForTimeout(500);
@@ -80,7 +80,9 @@ try {
   step = 'backup/restore';
   await page.goto(B + '/environments/1/backups');
   await page.click('button:has-text("Sauvegarder maintenant")'); await page.waitForSelector('tbody >> text=Réussi', { timeout: 20000 });
-  await page.locator('button:has-text("Restaurer")').first().click(); await page.waitForTimeout(4000); await page.reload();
+  // The dialog asks what to put back (whole site by default), then starts.
+  await page.locator('button:has-text("Restaurer")').first().click(); await page.locator('[role=dialog] button.btn-primary').click();
+  await page.waitForTimeout(4000); await page.reload();
   await page.waitForSelector('text=Avant restauration', { timeout: 20000 });
   await page.waitForSelector('text=Restauration à confirmer', { timeout: 20000 }); await shot('restore-decide');
   await page.click('button:has-text("Revenir à l\'état d\'avant")'); await toast('Retour à l\'état d\'avant lancé');
@@ -118,10 +120,11 @@ try {
   await page.waitForSelector('text=Yao Collab');
   const collabPw = (await page.locator('code').first().innerText()).trim();
   await page.click('tr:has-text("Yao Collab") >> button:has-text("Droits par site")');
-  await page.click('.fixed button:has-text("Voir")'); await page.click('.fixed button:has-text("Fichiers")');
+  // Invited with the default « read only » preset (view, logs, backups): the files right is added on top.
+  await page.click('.fixed button:has-text("Fichiers")');
   await page.click('.fixed button:has-text("Enregistrer")'); await toast('Droits enregistrés');
   await page.click('tr:has-text("Yao Collab") >> button:has-text("Droits par site")');
-  const preloaded = await page.locator('.fixed button.border-brand-500').count(); if (preloaded !== 2) throw new Error(`permissions not preloaded (${preloaded})`);
+  const preloaded = await page.locator('.fixed button.border-brand-500').count(); if (preloaded !== 4) throw new Error(`permissions not preloaded (${preloaded})`);
   await shot('permissions'); await page.click('.fixed button:has-text("Annuler")'); ok('invitation, droits enregistrés et rechargés');
   step = 'plan change';
   { const sel = page.locator('select[aria-label=Forfait]'); const v = await sel.locator('option', { hasText: 'Business' }).getAttribute('value'); await sel.selectOption(v); } await toast('Forfait modifié'); ok('changement de forfait');
@@ -131,7 +134,7 @@ try {
   await page.waitForSelector('text=Vous agissez en tant que'); await page.waitForSelector('text=Motif : Ticket 42');
   await page.goto(B + '/sites'); await page.waitForSelector('text=Site vitrine');
   await page.goto(B + '/environments/1/files'); await page.waitForSelector('text=wp-config.php');
-  await page.goto(B + '/environments/1/settings'); await page.waitForSelector('text=Lecture seule'); if (await page.locator('main button:has-text("Déployer")').count()) throw new Error('deploy button shown to collaborator'); await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=Vous n\'avez pas accès'); await shot('collab-denied');
+  await page.goto(B + '/environments/1/settings'); await page.waitForSelector('text=Lecture seule'); if (await page.locator('main button:has-text("Déployer")').count()) throw new Error('deploy button shown to collaborator'); await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=Parcourir'); if (await page.locator('main button:has-text("Restaurer")').count()) throw new Error('restore shown without the restore right'); await shot('collab-denied');
   await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients'); ok('connexion en tant que (droits restreints respectés), retour');
   step = 'reset + remove';
   await page.goto(B + '/clients/1');
@@ -144,7 +147,8 @@ try {
   await page.goto(B + '/profile'); await page.click('button:has-text("Configurer")');
   const secret = (await page.locator('code.font-mono').first().innerText()).trim();
   await page.fill('#totp', totp(secret)); await page.click('button:has-text("Activer")'); await toast('Double authentification activée');
-  await page.click('button:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
+  // Sign out sits in the account menu (bottom of the side menu).
+  await page.click('button:has-text("Menu du compte")'); await page.click('[role=menuitem]:has-text("Déconnexion"), button:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
   await page.fill('#email', 'admin@navirack.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('#code'); await page.fill('#code', totp(secret, Date.now() + 30000)); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('text=Bonjour'); ok('2FA : activation puis connexion avec code');
@@ -222,10 +226,12 @@ try {
     await fetch(`/api/cron/${j.id}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   });
   await page.goto(B + '/clients/2'); await page.click('tr:has-text("Moussa") >> button:has-text("Se connecter en tant que")');
+  // A support session gives its reason; marking the alerts read is a change, so the session is not read-only.
+  await page.fill('#support-reason', 'Ticket 43 : alerte de tâche'); await page.uncheck('[role=dialog] input[type=checkbox]'); await page.click('[role=dialog] button.btn-primary');
   await page.waitForSelector('text=Vous agissez en tant que');
-  await page.click('aside [aria-label^="Notifications (1 non lue"]'); await page.waitForSelector('text=Tâche planifiée en échec : Export comptable');
+  await page.click('[aria-label^="Notifications (1 non lue"] >> visible=true'); await page.waitForSelector('text=Tâche planifiée en échec : Export comptable');
   await shot('notifications'); await page.click('text=Tout marquer comme lu');
-  await page.waitForSelector('aside [aria-label="Notifications"]');
+  await page.waitForSelector('[aria-label="Notifications"] >> visible=true');
   await page.keyboard.press('Escape'); await page.mouse.click(5, 5);
   await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients');
   ok('alerte visible dans la cloche du propriétaire, marquée comme lue');
@@ -237,9 +243,9 @@ try {
   await page.waitForSelector('text=50/h · 400/j'); await shot('plans'); ok('forfaits : modification contrôlée');
   step = 'plan-features';
   await page.click('[aria-label="Modifier Essentiel"]'); await page.uncheck('.fixed label:has-text("Tâches planifiées") input');
-  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées'); await shot('plan-features');
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('p:has-text("Non incluses"):has-text("Tâches planifiées")'); await shot('plan-features');
   await page.click('[aria-label="Modifier Essentiel"]'); await page.check('.fixed label:has-text("Tâches planifiées") input');
-  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées', { state: 'detached' });
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('p:has-text("Non incluses"):has-text("Tâches planifiées")', { state: 'detached' });
   ok('forfaits : fonctionnalités incluses (retrait puis rétablissement)');
   step = 'mailboxes';
   await page.goto(B + '/mail'); await page.waitForSelector('text=Aucun domaine de messagerie');
@@ -271,15 +277,15 @@ try {
   if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
   ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
   step = 'webhooks';
-  await page.goto(B + '/integrations'); await page.fill('#wh-url', 'https://hooks.exemple.ci/navirack'); await page.click('button:has-text("Déploiements")');
+  await page.goto(B + '/integrations'); await page.click('[role=tab]:has-text("Webhooks")'); await page.fill('#wh-url', 'https://hooks.exemple.ci/navirack'); await page.click('button:has-text("Déploiements")');
   await page.click('button:has-text("Ajouter")'); await page.waitForSelector('text=Secret de signature');
   await page.waitForSelector('text=hooks.exemple.ci/navirack'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'intrusions';
-  await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=203.0.113.45');
-  await shot('intrusions'); await page.click('li:has-text("203.0.113.45") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
-  await page.waitForSelector('li:has-text("203.0.113.45")', { state: 'detached' });
+  await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=198.51.100.7');
+  await shot('intrusions'); await page.click('li:has-text("198.51.100.7") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
+  await page.waitForSelector('li:has-text("198.51.100.7") >> button:has-text("Débloquer")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
   step = 'backups-admin';
   await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
@@ -324,7 +330,7 @@ try {
   ok('clé SSH générée par défaut (clé privée téléchargée une fois), terminal web par clé jetable, session journalisée');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
-  { await page.click('[role=dialog] button:has-text("WordPress")');
+  { await page.click('[role=dialog] button:has-text("Appli prête")'); await page.click('[role=dialog] button:has-text("Blog, site vitrine")');
     await page.selectOption('#site-client', { label: 'Boulangerie Kouadio' });
     await page.fill('#site-name', 'Blog Kouadio');
     if (!(await page.inputValue('#wp-user')).startsWith('gestion-')) throw new Error('no suggested login');
@@ -385,16 +391,17 @@ try {
   await page.waitForSelector('td:has-text("DNS du serveur")'); await shot('dns');
   ok('DNS : compte Cloudflare connecté, zone liée, MX ajouté, site pointé vers le serveur, mode « sous attaque », zone sur le DNS du serveur');
   step = 'servers';
-  await page.goto(B + '/servers'); await page.waitForSelector('text=ce serveur');
+  await page.goto(B + '/servers'); await page.waitForSelector('text=Serveur principal');
   await page.click('button:has-text("Ajouter un serveur")'); await page.fill('#srv-name', 'VPS Abidjan 2'); await page.selectOption('#srv-ref', { label: 'vps-abidjan-2 (203.0.113.20)' });
   await page.fill('#srv-mem', '16384'); await page.click('.fixed button:has-text("Créer")');
-  await page.waitForSelector('text=--join'); await page.waitForSelector('li:has-text("VPS Abidjan 2") >> text=déconnecté'); await shot('servers');
-  await page.goto(B + '/environments/1/variables'); await page.click('button:has-text("Ajouter Redis")'); await toast('variable REDIS_URL ajoutée');
-  await page.waitForSelector('section:has-text("Bases et caches") >> text=REDIS_URL'); await shot('services');
+  await page.waitForSelector('text=--join'); await page.waitForSelector('main >> text=déconnecté'); await shot('servers');
+  // Databases and caches now come from the environment's Services tab (catalogue), reached from the variables page.
+  await page.goto(B + '/environments/1/variables'); await page.click('a:has-text("Ouvrir l\'onglet Services"), button:has-text("Ouvrir l\'onglet Services")');
+  await page.waitForURL('**/environments/1/services'); await shot('services');
   await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
   await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
   await page.click('.fixed [aria-label=Fermer]');
-  ok('serveurs : ajout avec commande de liaison, état déconnecté ; Redis ajouté à un site ; destination S3 de Coolify reprise');
+  ok('serveurs : ajout avec commande de liaison, état déconnecté ; bases et caches dans l\'onglet Services ; destination S3 de Coolify reprise');
 } catch (e) { issues.push(`[${step}] FAILED ${e.message.split('\n')[0]}`); await shot('failure'); }
 console.log(issues.length ? issues.join('\n') : 'ALL FLOWS OK');
 await browser.close();

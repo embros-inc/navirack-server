@@ -36,7 +36,7 @@ import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState, cloudReadOnlyRefuses } from '../services/cloud-link.js';
 import { newDatabaseHost } from '../lib/database-address.js';
-import { applyAccess, grantNewSite, MEMBER_PRESETS, readAccess } from '../lib/members.js';
+import { applyAccess, grantNewSite, MEMBER_PRESETS, presetPermissions, readAccess } from '../lib/members.js';
 import { defaultUiMode } from './preferences.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
@@ -622,10 +622,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     await assertNotPrivateForStaff(db, a, site.client_id);
     const target = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2 AND client_role='collaborator'`, [userId, site.client_id])).rows[0];
     if (!target) throw notFound('Collaborateur');
-    const b = parse(z.object({ permissions: z.array(z.enum(PERMISSIONS)) }), req.body);
+    const body = parse(z.object({ permissions: z.array(z.enum(PERMISSIONS)) }), req.body);
+    // Same rule as the presets (lib/members.ts): any right implies seeing the site; no right at all removes it from their list.
+    const b = { permissions: presetPermissions({ preset: 'custom', permissions: body.permissions }) };
     const prevPerms: string[] = (await db.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [userId, siteId])).rows[0]?.permissions ?? [];
-    await db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3)
-                    ON CONFLICT (user_id, site_id) DO UPDATE SET permissions=EXCLUDED.permissions`, [userId, siteId, JSON.stringify(b.permissions)]);
+    if (b.permissions.length) {
+      await db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3)
+                      ON CONFLICT (user_id, site_id) DO UPDATE SET permissions=EXCLUDED.permissions`, [userId, siteId, JSON.stringify(b.permissions)]);
+    } else await db.query(`DELETE FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [userId, siteId]);
     // Rights set site by site no longer follow a preset nor « all sites ».
     await db.query(`UPDATE users SET member_preset='custom', all_sites=FALSE, all_sites_permissions='[]' WHERE id=$1 AND (all_sites OR member_preset IS DISTINCT FROM 'custom')`, [userId]);
     await audit(db, { ...auditFor(a), clientId: site.client_id, action: 'permissions.updated', details: { siteId, userId, permissions: b.permissions, ...auditChanges({ permissions: [...prevPerms].sort() }, { permissions: [...b.permissions].sort() }) } });

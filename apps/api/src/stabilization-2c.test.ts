@@ -175,3 +175,32 @@ describe('domain claims on the shared proxy', () => {
     expect((await beta.call('POST', '/api/services', { catalog_id: 'uptime-kuma', client_id: ids.beta, domain: 'panel.navirack.test' })).status).toBe(422);
   });
 });
+
+describe('domains recorded before the checks', () => {
+  it('the security advisor names a platform host or a domain served twice', async () => {
+    const ok = (await admin.call('GET', '/api/security/advisor')).body.checks.find((c: any) => c.id === 'domain-claims');
+    expect(ok.status).toBe('ok');
+    const envB = (await beta.call('GET', `/api/sites/${ids.siteB}`)).body.environments[0].id;
+    // As an older panel could have stored them.
+    await ctx.db.query(`UPDATE environments SET domains='["panel.navirack.test","shop.alpha-client.com"]'::jsonb WHERE id=$1`, [envB]);
+    const bad = (await admin.call('GET', '/api/security/advisor')).body.checks.find((c: any) => c.id === 'domain-claims');
+    expect(bad.status).toBe('fail');
+    expect(bad.detail).toContain('panel.navirack.test');
+    expect(bad.detail).toContain('shop.alpha-client.com');
+    const { domainConflicts } = await import('./lib/domain-claims.js');
+    expect((await domainConflicts(ctx.db, 'https://panel.navirack.test')).map((c) => `${c.domain}:${c.reason}`)).toEqual(['panel.navirack.test:reserved', 'shop.alpha-client.com:shared']);
+    await ctx.db.query(`UPDATE environments SET domains='["blog.beta-client.com"]'::jsonb WHERE id=$1`, [envB]);
+  });
+});
+
+describe('rights set site by site', () => {
+  it('any right brings the right to see the site; no right takes the site out of the list', async () => {
+    const cleo = (await alpha.call('GET', `/api/clients/${ids.alpha}`)).body.users.find((u: any) => u.email === 'cleo@alpha.test');
+    expect((await alpha.call('PUT', `/api/sites/${ids.siteA2}/permissions/${cleo.id}`, { permissions: ['files'] })).status).toBe(200);
+    const row = (await ctx.db.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [cleo.id, ids.siteA2])).rows[0];
+    expect(row.permissions).toEqual(['view', 'files']);
+    expect((await collab.call('GET', `/api/sites/${ids.siteA2}`)).status).toBe(200);
+    expect((await alpha.call('PUT', `/api/sites/${ids.siteA2}/permissions/${cleo.id}`, { permissions: [] })).status).toBe(200);
+    expect((await collab.call('GET', '/api/sites')).body.map((s: any) => s.id)).not.toContain(ids.siteA2);
+  });
+});

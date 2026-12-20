@@ -700,17 +700,17 @@ function SftpConnection({ sftp, accounts }: { sftp: { host: string; port: number
       <h3 className="mb-1 text-sm font-semibold">{t('SFTP connection details')}</h3>
       <p className="mb-3 text-xs text-stone-500">{t('In FileZilla, WinSCP or Cyberduck choose the SFTP protocol (not FTP), then enter these details.')}</p>
       <div className="grid gap-x-8 md:grid-cols-2">
-        <dl className="divide-y divide-stone-100 text-sm">
+        <dl className="min-w-0 divide-y divide-stone-100 text-sm">
           <Row k={t('Protocol')} v="SFTP" mono={false} />
           <Row k={t('Host')} v={sftp.host} />
           <Row k="Port" v={String(sftp.port)} />
           {accounts.length > 1 ? (
             <div className="flex items-center justify-between gap-3 py-1.5"><dt className="text-stone-500">{t('Login')}</dt>
-              <dd className="flex items-center gap-2"><select aria-label={t('Login')} className="input !w-auto !py-1 font-mono text-xs" value={user} onChange={(e) => setUser(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.username}>{a.username}</option>)}</select>
+              <dd className="flex min-w-0 items-center gap-2"><select aria-label={t('Login')} className="input !w-auto min-w-0 max-w-full !py-1 font-mono text-xs" value={user} onChange={(e) => setUser(e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.username}>{a.username}</option>)}</select>
                 <button type="button" className="text-xs text-brand-700 hover:underline" onClick={() => copy(user)}>{t('Copy')}</button></dd></div>
           ) : user ? <Row k={t('Login')} v={user} /> : null}
         </dl>
-        <div className="space-y-2 text-xs text-stone-600">
+        <div className="min-w-0 space-y-2 text-xs text-stone-600">
           <p><b>{t('Password')} :</b> {t('never kept in the clear. Use “New password” on the account below: it is shown once.')}</p>
           <p><b>{t('SSH key')} :</b> {t('accounts created with a key connect with the private key downloaded at creation.')}</p>
           <div><div className="mb-1 text-stone-500">{t('From a terminal')}</div><div className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-stone-100 px-2 py-1">{cmd}</code><button type="button" className="text-brand-700 hover:underline" onClick={() => copy(cmd)}>{t('Copy')}</button></div></div>
