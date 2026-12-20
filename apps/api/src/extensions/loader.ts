@@ -21,6 +21,8 @@ import { createSite, createUser, setClientStatus, setCookie } from '../routes/ap
 import { createSession } from '../services/auth.js';
 import { setBrandingResolver } from '../services/branding.js';
 import { panelLinksSchema, setPanelLinksResolver } from '../lib/panel-links.js';
+import { setCatalogHiddenResolver } from '../lib/catalog-policy.js';
+import { PREVIEW_DOMAIN_RE, setPreviewDomainResolver } from '../services/deploy-extras.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
@@ -118,6 +120,7 @@ function coreApi(ctx: Ctx): CoreApi {
     createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue,
     config: { publicUrl: ctx.cfg.publicUrl, sessionTtlHours: ctx.cfg.sessionTtlHours },
     panelLinksSchema,
+    previewDomainRe: PREVIEW_DOMAIN_RE,
     runtimePacks: () => [...ctx.packs.values()].map((p) => ({
       id: p.id, name: p.name, modes: [...p.modes],
       presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
@@ -194,6 +197,8 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
           hooks: {
             branding: (fn) => { setBrandingResolver(fn); app.addHook('onClose', async () => setBrandingResolver(null)); },
             panelLinks: (fn) => { setPanelLinksResolver(fn); app.addHook('onClose', async () => setPanelLinksResolver(null)); },
+            catalogHidden: (fn) => { setCatalogHiddenResolver(fn); app.addHook('onClose', async () => setCatalogHiddenResolver(null)); },
+            previewDomain: (fn) => { setPreviewDomainResolver(fn); app.addHook('onClose', async () => setPreviewDomainResolver(null)); },
             onClose: (fn) => { app.addHook('onClose', async () => { await fn(); }); },
           },
           settings: {

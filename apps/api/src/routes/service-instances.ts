@@ -14,7 +14,7 @@ import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateS
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { buildSpec, connectionVariables, loadCatalog, memoryOf, resolveVariables, templateOf, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
 import { importCompose, importImage } from '../lib/compose-import.js';
-import { availability, catalogPolicySchema, readCatalogPolicy, writeCatalogPolicy } from '../lib/catalog-policy.js';
+import { availability, catalogPolicyFor, catalogPolicySchema, readCatalogPolicy, writeCatalogPolicy } from '../lib/catalog-policy.js';
 import { auditChanges } from '../lib/audit-diff.js';
 import { createReadStream, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -171,7 +171,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const staff = isStaff(a);
     const { entries, errors } = await loadCatalog();
-    const policy = await readCatalogPolicy(db);
+    const policy = await catalogPolicyFor(db, staff ? null : a.clientId);
     return {
       available: supported(),
       services: entries.map((e) => ({ e, availability: availability(e, staff, policy) })).filter((x) => x.availability !== 'hidden').map(({ e, availability: av }) => ({
@@ -318,7 +318,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (b.catalog_id) {
       const entry = (await loadCatalog()).entries.find((e) => e.id === b.catalog_id);
       if (!entry) throw notFound('Service');
-      const av = availability(entry, isStaff(a), await readCatalogPolicy(db));
+      const av = availability(entry, isStaff(a), await catalogPolicyFor(db, isStaff(a) ? null : a.clientId));
       if (av === 'hidden') throw notFound('Service');
       if (av === 'licence') throw forbidden(t('The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it', { name: entry.name }));
       tpl = templateOf(entry);
