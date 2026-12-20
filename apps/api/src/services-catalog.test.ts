@@ -6,6 +6,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { buildSpec, connectionVariables, loadCatalog, parseManifest, resolveVariables, templateOf } from './lib/service-catalog.js';
 import { importCompose, importImage } from './lib/compose-import.js';
+import { setCatalogHiddenResolver } from './lib/catalog-policy.js';
 
 describe('service catalogue', () => {
   it('reads every manifest without error, with pinned images and secrets generated', async () => {
@@ -294,6 +295,20 @@ describe('application sheets and licences (plan 2.0, lane 2C, lot 4)', () => {
     const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='settings.catalog_policy' ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(JSON.stringify(log.details)).toContain('ghost');
     await admin.call('PUT', '/api/settings/catalog-policy', { hidden: [], offered: [] });
+  });
+
+  it('a module can hide applications from one customer (its reseller\'s choice), never from the team', async () => {
+    const list = async (who: ReturnType<typeof actor>) => (await who.call('GET', '/api/service-catalog')).body.services as any[];
+    setCatalogHiddenResolver(async (_q, cid) => (cid === clientId ? ['ghost', 'wordpress'] : null));
+    try {
+      expect((await list(owner)).some((s) => s.id === 'ghost' || s.id === 'wordpress')).toBe(false);
+      expect((await owner.call('POST', '/api/services', { catalog_id: 'ghost', domain: 'blog.atelier.test' })).status).toBe(404);
+      expect((await list(other)).some((s) => s.id === 'ghost')).toBe(true);
+      expect((await list(admin)).find((s) => s.id === 'ghost').hidden).toBe(false);
+      // A failing resolver hides nothing more (the platform's policy still applies).
+      setCatalogHiddenResolver(async () => { throw new Error('down'); });
+      expect((await list(owner)).some((s) => s.id === 'ghost')).toBe(true);
+    } finally { setCatalogHiddenResolver(null); }
   });
 
   it('serves only the screenshots of a catalogue folder', async () => {

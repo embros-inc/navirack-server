@@ -5,7 +5,7 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
-import { magicVariables, withMagic } from './services/deploy-extras.js';
+import { magicVariables, setPreviewDomainResolver, withMagic } from './services/deploy-extras.js';
 
 // Deploy commands (schema 50), magic variables and the provisional address of new environments.
 describe('magic variables', () => {
@@ -65,5 +65,21 @@ describe('deploy extras', () => {
     const copy = await call('POST', `/api/sites/${r.body.site.id}/environments`, { name: 'staging', clone_from: env.id });
     expect(copy.status).toBe(200);
     expect((await ctx.db.query(`SELECT post_deploy_command FROM environments WHERE id=$1`, [copy.body.id ?? copy.body.environment?.id])).rows[0].post_deploy_command).toBe('node scripts/warm.js');
+  });
+
+  it('a module can give a customer its reseller\'s own preview domain; an invalid one falls back to the platform\'s', async () => {
+    await call('PUT', '/api/settings/preview-domain', { domain: 'apps.navirack.test' });
+    await ctx.db.query(`UPDATE plans SET max_sites=50`);
+    try {
+      setPreviewDomainResolver(async (_q, cid) => (cid === clientId ? 'apercu.agence.ci' : null));
+      const a = await call('POST', '/api/sites', { client_id: clientId, name: 'Revendu', runtime_pack: 'php', mode: 'files' });
+      expect(a.body.environment.domains[0]).toMatch(/\.apercu\.agence\.ci$/);
+      setPreviewDomainResolver(async () => 'pas un domaine/../x');
+      const b = await call('POST', '/api/sites', { client_id: clientId, name: 'Revendu deux', runtime_pack: 'php', mode: 'files' });
+      expect(b.body.environment.domains[0]).toMatch(/\.apps\.navirack\.test$/);
+    } finally {
+      setPreviewDomainResolver(null);
+      await call('PUT', '/api/settings/preview-domain', { domain: null });
+    }
   });
 });

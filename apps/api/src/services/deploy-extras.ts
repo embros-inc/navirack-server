@@ -4,6 +4,7 @@
  *   variable the user set (their value wins);
  * - the provisional address of a new environment: <slug>.<preview domain> when the host set a wildcard domain pointing
  *   to its servers (navirack_meta preview_domain), reachable and with a certificate at once; else <slug>.preview.localhost.
+ *   A module may give a customer its reseller's own wildcard domain instead (setPreviewDomainResolver).
  */
 import type { Queryable } from '../db/index.js';
 
@@ -19,8 +20,15 @@ export async function setPreviewDomain(db: Queryable, domain: string | null): Pr
   await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [PREVIEW_META_KEY, domain]);
 }
 
-export async function provisionalAddress(db: Queryable, slug: string): Promise<string> {
-  const d = await previewDomain(db);
+type PreviewFor = (q: Queryable, clientId: number) => Promise<string | null>;
+let previewFor: PreviewFor | null = null;
+/** Hook for the hosting providers module: a reseller's own wildcard domain for its customers' provisional addresses. */
+export function setPreviewDomainResolver(fn: PreviewFor | null) { previewFor = fn; }
+
+/** clientId: the customer the environment belongs to (their reseller's domain wins over the platform's). */
+export async function provisionalAddress(db: Queryable, slug: string, clientId?: number | null): Promise<string> {
+  const own = clientId != null && previewFor ? await previewFor(db, clientId).catch(() => null) : null;
+  const d = own && PREVIEW_DOMAIN_RE.test(own) ? own : await previewDomain(db);
   return d ? `${slug}.${d}` : `${slug}.preview.localhost`;
 }
 

@@ -27,6 +27,22 @@ export async function writeCatalogPolicy(q: Queryable, p: CatalogPolicy) {
   await q.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [KEY, JSON.stringify(p)]);
 }
 
+type HiddenFor = (q: Queryable, clientId: number) => Promise<string[] | null>;
+let hiddenFor: HiddenFor | null = null;
+/**
+ * Hook for the hosting providers module: applications a customer's reseller does not offer. They are hidden from that
+ * customer on top of the platform's choice; a reseller can only narrow the catalogue, never widen it.
+ */
+export function setCatalogHiddenResolver(fn: HiddenFor | null) { hiddenFor = fn; }
+
+/** The policy as one person sees it: the platform's, plus what their reseller hides (customers only). */
+export async function catalogPolicyFor(q: Queryable, clientId: number | null): Promise<CatalogPolicy> {
+  const p = await readCatalogPolicy(q);
+  if (clientId == null || !hiddenFor) return p;
+  const more = await hiddenFor(q, clientId).catch(() => null);
+  return more?.length ? { ...p, hidden: [...new Set([...p.hidden, ...more])] } : p;
+}
+
 export type Availability = 'ok' | 'hidden' | 'licence';
 /** Whether this person may install the application: the team always, a customer when it is offered and its licence allows. */
 export function availability(entry: Pick<CatalogEntry, 'id' | 'resale'>, staff: boolean, policy: CatalogPolicy): Availability {

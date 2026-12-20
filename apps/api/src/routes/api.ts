@@ -1102,7 +1102,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
          build_mode, dockerfile_path, app_port, env_vars, git_credential_id, source_image, inline_dockerfile, registry_credential_id, forge_connection_id, forge_repo, release_command, post_deploy_command)
        VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(domain ? [domain] : [await provisionalAddress(q, slug)]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(domain ? [domain] : [await provisionalAddress(q, slug, client.id)]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
         o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {}), o.git_credential_id ?? null, o.build?.source_image ?? null, o.build?.inline_dockerfile ?? null, o.registry_credential_id ?? null, o.forge_connection_id ?? null, o.forge_repo ?? null, o.release_command ?? null, o.post_deploy_command ?? null])).rows[0];
     await setPrimaryPlacement(q, e.id, placed.serverId);
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
