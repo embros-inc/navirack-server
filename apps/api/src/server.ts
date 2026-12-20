@@ -81,6 +81,7 @@ import { t } from './lib/i18n.js';
 import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
+import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -164,13 +165,17 @@ export async function buildApp(opts: BuildOptions = {}) {
     void detectPublicIp(cfg.publicUrl, publicResolver()).then((ip) => { if (ip && !ctx.dns.target) ctx.dns.target = ip; }).catch(() => {});
   }
 
+  // Who the client is: trusted proxies, never the Docker gateway, Cloudflare's CF-Connecting-IP (lib/client-ip.ts).
+  const clientIp = clientIpPolicy(cfg.trustProxy, cfg.trustProxyExplicit ?? [], cfg.dockerGateways ?? (process.env.VITEST ? [] : dockerGateways()));
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: cfg.trustProxy, bodyLimit: 2 * 1024 * 1024 });
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
   // Browser protections on every answer: no framing by other sites (clickjacking of the panel), no MIME
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
   const hsts = cfg.publicUrl.startsWith('https://');
+  // First hook: req.ip is read by everything after it (limits, audit).
+  app.addHook('onRequest', async (req) => { clientIp.rewrite(req.raw); });
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');
