@@ -4,6 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
+import { buildCloudReport, forgetCloudReport } from './services/cloud-report.js';
 import { applyCommand, buildHeartbeat, cloudLinkState, cloudReadOnlyRefuses, loadCloudReadOnly, sendHeartbeat, startCloudLink } from './services/cloud-link.js';
 
 let app: any, ctx: any;
@@ -134,5 +135,35 @@ describe('Navirack Cloud link', () => {
     await sendHeartbeat(ctx, CLOUD, answer({ read_only: false, commands: [{ id: 30, kind: 'restart', payload: {}, created_at: 'x' }] }), { restart: () => { restarted++; } });
     expect(restarted).toBe(1);
     expect(cloudLinkState.results.at(-1)).toMatchObject({ id: 30, kind: 'restart', ok: true });
+  });
+
+  it('reports health, backups, security and maintenance as counts, never names or addresses', async () => {
+    const site = (await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Boutique secrete', runtime_pack: 'php', mode: 'files' })).body;
+    const envId = site.environment.id;
+    await ctx.db.query(`UPDATE environments SET web_rules = jsonb_set(COALESCE(web_rules,'{}'::jsonb), '{maintenance}', '{"enabled": true}'::jsonb) WHERE id=$1`, [envId]);
+    await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, created_at, finished_at, verify_status, verified_at) VALUES
+      ($1,'scheduled','succeeded', now() - interval '2 hours', now() - interval '2 hours', 'failed', now() - interval '1 hour'),
+      ($1,'scheduled','failed', now() - interval '3 hours', NULL, NULL, NULL)`, [envId]);
+    await ctx.db.query(`INSERT INTO platform_backups (status, scope, created_at, finished_at) VALUES ('failed','panel', now(), now())`);
+    await ctx.db.query(`INSERT INTO ip_bans (ip, source, until) VALUES ('203.0.113.77','panel', now() + interval '1 hour'), ('203.0.113.78','panel', now() - interval '1 hour')`);
+    await ctx.db.query(`INSERT INTO host_samples (at, cpu_pct, load1, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, panel_rss_mb) VALUES (now() + interval '1 second', 10, 0.1, 1024, 8192, 150, 160, 150) ON CONFLICT DO NOTHING`);
+    const r = await buildCloudReport(ctx);
+    expect(r.backups).toMatchObject({ failed_24h: 1, verify_failed_7d: 1, panel_backup_failed: true, protected: 1 });
+    expect(r.backups!.last_ok_at).toMatch(/^\d{4}-/);
+    expect(r.security).toMatchObject({ bans_active: 1 });
+    expect(r.security!.advisor_score).toBeTypeOf('number');
+    expect(r.sites).toMatchObject({ maintenance: 1 });
+    expect(r.health!.status).toBe('alert');
+    expect(r.health!.checks.find((c) => c.kind === 'disk')).toMatchObject({ status: 'alert' });
+
+    forgetCloudReport();
+    let body = '';
+    await sendHeartbeat(ctx, CLOUD, async (_u: string, init: any) => { body = init.body; return { ok: true, status: 200, json: async () => ({ read_only: false, commands: [] }) }; });
+    const sent = JSON.parse(body);
+    expect(sent.backups.verify_failed_7d).toBe(1);
+    expect(sent.sites.maintenance).toBe(1);
+    expect(body).not.toMatch(/203\.0\.113\.77|Boutique|secrete/i);
+    const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug;
+    expect(body).not.toContain(slug);
   });
 });
