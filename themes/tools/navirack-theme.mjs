@@ -1341,7 +1341,28 @@ var fr = {
   "The panel is backed up every night off this server.": "Le panneau est sauvegard\xE9 chaque nuit hors de ce serveur.",
   "Read-only support session: changes are not allowed": "Session d'assistance en lecture seule : aucune modification n'est possible",
   "An owner has every right: no access to choose": "Un propri\xE9taire a tous les droits : aucun acc\xE8s \xE0 choisir",
-  "The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it": "La licence de {name} ne permet pas \xE0 l'h\xE9bergeur de la proposer \xE0 ses clients : demandez \xE0 l'\xE9quipe de l'h\xE9bergeur de l'installer"
+  "The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it": "La licence de {name} ne permet pas \xE0 l'h\xE9bergeur de la proposer \xE0 ses clients : demandez \xE0 l'\xE9quipe de l'h\xE9bergeur de l'installer",
+  "https:// link expected": "Lien https:// attendu",
+  "Give one source: git_repo, forge, image, inline_dockerfile (with git_repo as its build context if needed), compose or archive_url": "Donnez une seule source : git_repo, forge, image, inline_dockerfile (avec git_repo comme contexte de construction si besoin), compose ou archive_url",
+  "An archive can only become a PHP or static site: put this project in a Git repository instead.": "Une archive ne peut devenir qu'un site PHP ou statique : mettez plut\xF4t ce projet dans un d\xE9p\xF4t Git.",
+  "No web container found in the compose file (a published port): the domain needs one.": "Aucun conteneur web dans le fichier compose (un port publi\xE9) : le domaine en a besoin.",
+  "{value}: give it a default in the compose file, or create the service in the panel.": "{value} : donnez-lui une valeur par d\xE9faut dans le fichier compose, ou cr\xE9ez le service dans le panneau.",
+  "A compose file or an archive starts a new site (new_site): an existing environment is changed in the panel.": "Un fichier compose ou une archive d\xE9marre un nouveau site (new_site) : un environnement existant se modifie dans le panneau.",
+  "Run {n} containers from the compose file, the web one on port {port}": "Lancer {n} conteneurs du fichier compose, le conteneur web sur le port {port}",
+  "Images: {value}": "Images : {value}",
+  "Download {value} and import it once the site exists (safety backup first)": "T\xE9l\xE9charger {value} et l'importer une fois le site cr\xE9\xE9 (sauvegarde de s\xE9curit\xE9 d'abord)",
+  "Service not found among those your plans created": "Service introuvable parmi ceux cr\xE9\xE9s par vos plans",
+  "Service not found": "Service introuvable",
+  "The service runs: open its address.": "Le service tourne : ouvrez son adresse.",
+  "The service failed: read last_error, fix the compose file, then make a new plan on another name.": "Le service a \xE9chou\xE9 : lisez last_error, corrigez le fichier compose, puis faites un nouveau plan sous un autre nom.",
+  "Still starting: check again in a minute.": "D\xE9marrage en cours : v\xE9rifiez de nouveau dans une minute.",
+  "The service could not be created": "Le service n'a pas pu \xEAtre cr\xE9\xE9",
+  "Follow the service with service_status until it runs, then open its address.": "Suivez le service avec service_status jusqu'\xE0 ce qu'il tourne, puis ouvrez son adresse.",
+  "Computes a deployment plan, without any effect: a new site on a domain the user owns (new_site), or a redeploy of an environment. Give one source: git_repo (public, or private with git_credential_id), forge (a repository of a connected account), image (ready-made), inline_dockerfile (a Dockerfile you write, git_repo as context if needed), compose (a compose file made of images) or archive_url (a ZIP of a PHP or static site). Show the plan to the user, then call apply_plan with its plan_id and fingerprint.": "Calcule un plan de d\xE9ploiement, sans aucun effet : un nouveau site sur un domaine de l'utilisateur (new_site), ou le red\xE9ploiement d'un environnement. Donnez une source : git_repo (public, ou priv\xE9 avec git_credential_id), forge (un d\xE9p\xF4t d'un compte connect\xE9), image (pr\xEAte \xE0 l'emploi), inline_dockerfile (un Dockerfile que vous \xE9crivez, git_repo comme contexte si besoin), compose (un fichier compose fait d'images) ou archive_url (un ZIP de site PHP ou statique). Montrez le plan \xE0 l'utilisateur, puis appelez apply_plan avec son plan_id et son empreinte.",
+  "A Docker Compose file whose services use images (no build); the domain goes to its web container": "Un fichier Docker Compose dont les services utilisent des images (sans build) ; le domaine va \xE0 son conteneur web",
+  "https:// link to a ZIP or tar archive of a PHP or static site": "Lien https:// vers une archive ZIP ou tar d'un site PHP ou statique",
+  "State of a service created by a plan from a compose file: status, containers and last error (never its passwords).": "\xC9tat d'un service cr\xE9\xE9 par un plan depuis un fichier compose : statut, conteneurs et derni\xE8re erreur (jamais ses mots de passe).",
+  "names and errors from the containers": "noms et erreurs venant des conteneurs"
 };
 
 // apps/api/src/lib/i18n.ts

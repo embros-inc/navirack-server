@@ -20,7 +20,8 @@ export const MCP_INTERNAL_SECRET = randomBytes(24).toString('base64url');
  *  runs (a private database for the new site) pass at its level. A per-process secret: no client can send it. */
 export const AI_PLAN_HEADER = 'x-navirack-ai-plan';
 export const AI_PLAN_SECRET = randomBytes(24).toString('base64url');
-export const AI_PLAN_ROUTES = new Set(['POST /api/services']);
+/** Routes an AI access reaches only from inside the plan routes (create a planned service, read its state without secrets). */
+export const AI_PLAN_ROUTES = new Set(['POST /api/services', 'GET /api/services/:id']);
 
 export const FAILURE_WINDOW_MS = 5 * 60_000;
 

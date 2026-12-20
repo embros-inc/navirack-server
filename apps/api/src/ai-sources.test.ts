@@ -9,7 +9,7 @@ import type { ForgeFetch } from './lib/forges.js';
 
 // AI plans from every source of 2.0: private Git (access of the customer), forge repository, ready-made image (private
 // registry), Dockerfile written by the agent. The agent only ever handles ids: accesses are created in the panel.
-const records: Record<string, string[]> = { 'shop.alpha.test': ['203.0.113.10'], 'img.alpha.test': ['203.0.113.10'], 'inline.alpha.test': ['203.0.113.10'], 'forge.alpha.test': ['203.0.113.10'] };
+const records: Record<string, string[]> = { 'shop.alpha.test': ['203.0.113.10'], 'img.alpha.test': ['203.0.113.10'], 'inline.alpha.test': ['203.0.113.10'], 'forge.alpha.test': ['203.0.113.10'], 'board.alpha.test': ['203.0.113.10'], 'blog.alpha.test': ['203.0.113.10'] };
 const resolver = {
   resolve4: async (h: string) => { if (!records[h]) throw new Error('ENODATA'); return records[h]; },
   resolveCname: async () => { throw new Error('ENODATA'); },
@@ -171,5 +171,67 @@ describe('AI plans from every source', () => {
     // Another customer cannot plan with this connection.
     const stolen = await bearer(betaToken, 'POST', '/api/ai/plans', { manifest: node, forge: { connection_id: ids.forge, repo: 'alpha/boutique' }, new_site: { name: 'Steal', domain: 'forge.alpha.test' } });
     expect(stolen.status).toBe(404);
+  });
+
+  it('runs a compose file of images as a service of the customer, its state readable without secrets', async () => {
+    const compose = [
+      'services:',
+      '  app:',
+      '    image: ghcr.io/alpha/board:2.1',
+      '    ports: ["3000:3000"]',
+      '    environment:',
+      '      DATABASE_URL: postgres://board:${SERVICE_PASSWORD_DB}@db:5432/board',
+      '    depends_on: [db]',
+      '  db:',
+      '    image: postgres:17',
+      '    environment:',
+      '      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_DB}',
+    ].join('\n');
+    const r = await bearer(token, 'POST', '/api/ai/plans', { compose, new_site: { name: 'Board', domain: 'board.alpha.test' } });
+    expect(r.status).toBe(200);
+    expect(r.body.plan.blockers).toEqual([]);
+    expect(r.body.plan.build).toMatchObject({ mode: 'compose', port: 3000 });
+    expect(r.body.plan.databases).toEqual([]);
+    const done = await bearer(token, 'POST', `/api/ai/plans/${r.body.plan_id}/apply`, { fingerprint: r.body.fingerprint });
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ url: 'https://board.alpha.test' });
+    const row = (await ctx.db.query(`SELECT client_id, source, domain, scope FROM service_instances WHERE id=$1`, [done.body.service_id])).rows[0];
+    expect(row).toEqual({ client_id: alphaId, source: 'compose', domain: 'board.alpha.test', scope: 'client' });
+    const st = await tool(token, 'service_status', { service_id: done.body.service_id });
+    expect(st.isError).toBe(false);
+    expect(st.content[0].text).toContain('ghcr.io/alpha/board:2.1');
+    expect(st.content[0].text).not.toMatch(/variables|POSTGRES_PASSWORD/);
+    // Only services made by the caller's own plans; the services route itself stays out of reach.
+    expect((await bearer(betaToken, 'GET', `/api/ai/services/${done.body.service_id}`)).status).toBe(404);
+    expect((await bearer(token, 'GET', `/api/services/${done.body.service_id}`)).status).toBe(403);
+  });
+
+  it('refuses a compose file that builds from source, or one aimed at an existing environment', async () => {
+    const r = await bearer(token, 'POST', '/api/ai/plans', { compose: 'services:\n  web:\n    build: .\n    ports: ["80:80"]\n', new_site: { name: 'Built', domain: 'board.alpha.test' } });
+    expect(r.body.applicable).toBe(false);
+    expect(r.body.plan.blockers.join(' ')).toMatch(/Dockerfile/);
+    const envId = (await ctx.db.query(`SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 ORDER BY e.id LIMIT 1`, [alphaId])).rows[0].id;
+    const e = await bearer(token, 'POST', '/api/ai/plans', { compose: 'services:\n  web:\n    image: nginx:1.27\n    ports: ["80:80"]\n', environment_id: envId });
+    expect(e.body.plan.blockers.join(' ')).toMatch(/new_site|nouveau site/);
+  });
+
+  it('imports a ZIP of a PHP site after the first deploy; other technologies are told to use Git', async () => {
+    // service_status read container output just before: production changes now need an approval (contamination).
+    const tainted = await bearer(token, 'POST', '/api/ai/plans', { manifest: node, git_repo: 'https://github.com/alpha/shop.git', git_credential_id: ids.git, new_site: { name: 'Taint', domain: 'blog.alpha.test' } });
+    expect((await bearer(token, 'POST', `/api/ai/plans/${tainted.body.plan_id}/apply`, { fingerprint: tainted.body.fingerprint })).body.details).toMatchObject({ reason: 'tainted' });
+    await ctx.db.query(`UPDATE api_tokens SET tainted_until=NULL`);
+    const wp = { files: ['index.php', 'wp-config-sample.php', 'wp-includes/version.php'] };
+    const r = await bearer(token, 'POST', '/api/ai/plans', { manifest: wp, archive_url: 'https://files.alpha.test/blog.zip?sig=abc', new_site: { name: 'Blog', domain: 'blog.alpha.test' } });
+    expect(r.status).toBe(200);
+    expect(r.body.plan.blockers).toEqual([]);
+    expect(r.body.plan.build.pack).toBe('php');
+    expect(r.body.plan.steps.join(' ')).not.toContain('sig=abc');
+    const done = await bearer(token, 'POST', `/api/ai/plans/${r.body.plan_id}/apply`, { fingerprint: r.body.fingerprint });
+    expect(done.status).toBe(200);
+    const imp = (await ctx.db.query(`SELECT source, status FROM site_imports WHERE environment_id=$1`, [done.body.environment_id])).rows;
+    expect(imp).toEqual([{ source: 'https://files.alpha.test/blog.zip?…', status: 'queued' }]);
+    const nodeZip = await bearer(token, 'POST', '/api/ai/plans', { manifest: node, archive_url: 'https://files.alpha.test/api.zip', new_site: { name: 'Api', domain: 'img.alpha.test' } });
+    expect(nodeZip.body.plan.blockers.join(' ')).toMatch(/Git/);
+    expect((await bearer(token, 'POST', '/api/ai/plans', { manifest: wp, archive_url: 'https://files.alpha.test/blog.exe', new_site: { name: 'Exe', domain: 'img.alpha.test' } })).status).toBe(422);
   });
 });

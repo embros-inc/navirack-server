@@ -40,7 +40,7 @@ export const RULES: Rule[] = [
   ['POST', '/api/mcp', 0], ['GET', '/api/mcp', 0], ['DELETE', '/api/mcp', 0],
   // Autonomous deployment (routes/ai-deploy.ts): analysis, plans and checks have no effect.
   ['POST', '/api/ai/analyze', 0], ['POST', '/api/ai/plans', 0], ['GET', '/api/ai/plans/:id', 0],
-  ['GET', '/api/ai/sources', 0], ['GET', '/api/git-credentials', 0], ['GET', '/api/registry-credentials', 0],
+  ['GET', '/api/ai/sources', 0], ['GET', '/api/ai/services/:id', 0], ['GET', '/api/git-credentials', 0], ['GET', '/api/registry-credentials', 0],
   ['GET', '/api/forge-connections', 0], ['GET', '/api/forge-connections/:id/repos', 0],
   ['GET', `${ENV}/verify`, 0], ['GET', `${ENV}/diagnose`, 0], ['GET', '/api/secret-requests/:id', 0],
 
