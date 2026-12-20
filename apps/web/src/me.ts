@@ -16,6 +16,8 @@ export interface Me {
   /** Features included in the client's plan (every feature for staff). */
   features?: string[];
   edition?: 'self-hosted' | 'cloud';
+  /** Account suspended in Navirack Cloud: the panel only shows, changes are refused. */
+  cloudReadOnly?: boolean;
   /** Compliance and abuse reports switched on (staff only). */
   compliance?: boolean;
   /** A customer's user who is also in the team: they switch between the administration and their customer area. */

@@ -33,6 +33,7 @@ import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
 import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
+import { cloudLinkState, cloudReadOnlyRefuses } from '../services/cloud-link.js';
 import { newDatabaseHost } from '../lib/database-address.js';
 import { applyAccess, grantNewSite, MEMBER_PRESETS, readAccess } from '../lib/members.js';
 import { defaultUiMode } from './preferences.js';
@@ -243,6 +244,10 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 
   app.decorateRequest('actor', null);
+  // Account suspended in Navirack Cloud (services/cloud-link.ts): sites keep running, changes are refused.
+  const refuseIfCloudReadOnly = (req: FastifyRequest) => {
+    if (cloudReadOnlyRefuses(req.method, req.url)) throw new HttpError(423, t('Account suspended by Navirack Cloud: the panel is read-only until the invoice is paid'), { reason: 'cloud_read_only' });
+  };
   const gateFeature = async (req: FastifyRequest) => {
     const a = req.actor;
     if (!a || isStaff(a) || !a.clientId) return;
@@ -274,12 +279,14 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
         }
       }
       await gateFeature(req);
+      refuseIfCloudReadOnly(req);
       return;
     }
     const cookie = sessionCookie(req.cookies);
     req.actor = await actorFromToken(db, cookie, req.ip);
     if (req.actor && cookie && req.url.startsWith('/api/') && await renewSession(db, cookie, ctx.cfg.sessionTtlHours)) setCookie(reply, cookie, ctx.cfg.sessionTtlHours);
     await gateFeature(req);
+    if (req.actor) refuseIfCloudReadOnly(req);
     // A read-only support session looks but never changes anything (except leaving it and signing out).
     if (req.actor?.impersonation?.readOnly && req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/')
         && !/^\/api\/auth\/(stop-impersonation|logout)(\?|$)/.test(req.url)) {
@@ -383,7 +390,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
     const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
     const uiMode = (await db.query(`SELECT view_mode FROM users WHERE id=$1`, [a.id])).rows[0]?.view_mode ?? null;
-    return { ...a, client, uiMode: uiMode ?? defaultUiMode(a), uiModeChosen: uiMode !== null, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
+    return { ...a, client, uiMode: uiMode ?? defaultUiMode(a), uiModeChosen: uiMode !== null, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, cloudReadOnly: cloudLinkState.readOnly, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
   });
 
   // Support sessions opened on the customer's account: who, when, why, read-only or not, and how many changes were made.

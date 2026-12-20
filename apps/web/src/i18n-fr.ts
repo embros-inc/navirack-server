@@ -2332,4 +2332,5 @@ export const fr: Record<string, string> = {
   "Shown to customers": "Proposées aux clients",
   "A hidden application stays available to your team and keeps running where it is installed.": "Une application masquée reste disponible pour votre équipe et continue de tourner là où elle est installée.",
   "Applications": "Applications",
+  "Account suspended in Navirack Cloud: your sites keep running, but the panel is read-only until the invoice is paid.": "Compte suspendu dans Navirack Cloud : vos sites continuent de tourner, mais le panneau est en lecture seule jusqu'au règlement de la facture.",
 };

@@ -1362,7 +1362,9 @@ var fr = {
   "A Docker Compose file whose services use images (no build); the domain goes to its web container": "Un fichier Docker Compose dont les services utilisent des images (sans build) ; le domaine va \xE0 son conteneur web",
   "https:// link to a ZIP or tar archive of a PHP or static site": "Lien https:// vers une archive ZIP ou tar d'un site PHP ou statique",
   "State of a service created by a plan from a compose file: status, containers and last error (never its passwords).": "\xC9tat d'un service cr\xE9\xE9 par un plan depuis un fichier compose : statut, conteneurs et derni\xE8re erreur (jamais ses mots de passe).",
-  "names and errors from the containers": "noms et erreurs venant des conteneurs"
+  "names and errors from the containers": "noms et erreurs venant des conteneurs",
+  "Account suspended by Navirack Cloud: the panel is read-only until the invoice is paid": "Compte suspendu par Navirack Cloud : le panneau est en lecture seule jusqu'au r\xE8glement de la facture",
+  "Account suspended by Navirack Cloud: the panel is read-only": "Compte suspendu par Navirack Cloud : le panneau est en lecture seule"
 };
 
 // apps/api/src/lib/i18n.ts
