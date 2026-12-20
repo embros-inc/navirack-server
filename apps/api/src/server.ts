@@ -7,6 +7,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
 import { migrate, openDb , APP_VERSION, DowngradeError, SCHEMA_VERSION } from './db/index.js';
+import { domainConflicts } from './lib/domain-claims.js';
 import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
@@ -146,6 +147,12 @@ export async function buildApp(opts: BuildOptions = {}) {
   await loadEgressPolicy(db);
   await loadIpBans(db);
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
+  // Domains recorded before the domain checks: say which ones a site or service holds against the rules (also in the security advisor).
+  if (opts.logger) {
+    for (const c of await domainConflicts(db, cfg.publicUrl).catch(() => [])) {
+      console.warn(t('Domain to fix: {domain} ({reason}), environments {envs}, services {svcs}', { domain: c.domain, reason: c.reason, envs: c.environments.join(',') || '-', svcs: c.services.join(',') || '-' }));
+    }
+  }
   const hub = new AgentHub();
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
   let agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);

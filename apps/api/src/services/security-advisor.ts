@@ -7,6 +7,7 @@ import type { Ctx } from '../app-context.js';
 import { t } from '../lib/i18n.js';
 import { egressPolicy, loadEgressPolicy, parseNetwork } from '../lib/egress.js';
 import { getBanSettings } from './ip-bans.js';
+import { domainConflicts } from '../lib/domain-claims.js';
 
 export type AdviceStatus = 'ok' | 'warn' | 'fail';
 export interface Advice { id: string; status: AdviceStatus; title: string; detail: string; to?: string }
@@ -45,6 +46,12 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
     const behind = Object.entries(servers).filter(([, v]) => !/^\d+$/.test(String(v)) && v !== 'offline');
     if (behind.length) add('ip-bans-sync', 'warn', t('Bans on the servers'), t('Not applied on: {servers}.', { servers: behind.map(([k, v]) => `${k} (${v})`).join(', ') }), '/security#ip-bans');
   }
+
+  // Domains: none of the platform's own hosts on a site or service, no host served twice (lib/domain-claims.ts).
+  const conflicts = await domainConflicts(db, ctx.cfg.publicUrl);
+  add('domain-claims', conflicts.length ? 'fail' : 'ok', t('Domains of the sites and services'),
+    conflicts.length ? t('Remove these domains from the sites or services that hold them: {domains}.', { domains: conflicts.slice(0, 5).map((c) => `${c.domain} (${c.reason === 'reserved' ? t('address of the platform') : t('served twice')})`).join(', ') })
+      : t('No site or service holds the panel\'s address or a domain served elsewhere.'), '/sites');
 
   // Outgoing requests.
   await loadEgressPolicy(db);

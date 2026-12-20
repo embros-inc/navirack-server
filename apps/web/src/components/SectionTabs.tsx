@@ -59,10 +59,12 @@ export function SectionTabs({ tabs, active, activeSub }: { tabs: SectionTab[]; a
           {shown.map((x) => tab(x, x.key === active))}
           {hidden.length > 0 && <MoreMenu tabs={hidden} />}
         </nav>
-        {/* Invisible copy used to measure every tab at its natural width. */}
-        <div ref={measure} aria-hidden className="pointer-events-none invisible absolute left-0 top-0 flex gap-1 whitespace-nowrap" inert>
-          {tabs.map((x) => tab(x, false))}
-          <span className="inline-flex h-10 items-center gap-1 px-2.5 text-sm">{t('More')}<ChevronDown className="h-4 w-4" /></span>
+        {/* Invisible copy used to measure every tab at its natural width, clipped so that it never widens the page (phones). */}
+        <div aria-hidden className="pointer-events-none invisible absolute inset-0 overflow-hidden" inert>
+          <div ref={measure} className="flex w-max gap-1 whitespace-nowrap">
+            {tabs.map((x) => tab(x, false))}
+            <span className="inline-flex h-10 items-center gap-1 px-2.5 text-sm">{t('More')}<ChevronDown className="h-4 w-4" /></span>
+          </div>
         </div>
       </div>
       {subs.length > 1 && (

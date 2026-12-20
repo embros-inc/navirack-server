@@ -75,6 +75,20 @@ describe('quick search', () => {
     expect(r.some((h) => ['server', 'client', 'user'].includes(h.kind))).toBe(false);
   });
 
+  it('every word counts on its own, accents and case aside', async () => {
+    await ctx.db.query(`UPDATE sites SET name='Boutique Élégance Kente' WHERE id=$1`, [siteA]);
+    // Several words across the site and its environment, in any order.
+    const env = await find(owner, 'production elegance');
+    expect(labels(env)).toContain('environment:Boutique Élégance Kente › production');
+    // No accent typed, an accent stored; upper case typed.
+    expect(labels(await find(owner, 'ELEGANCE'))).toContain('site:Boutique Élégance Kente');
+    // A word that matches nothing removes the hit.
+    expect(labels(await find(owner, 'elegance absent'))).toEqual([]);
+    // The site name alone already gives the site: no copy of it for each environment.
+    expect(labels(await find(owner, 'elegance')).filter((l) => l.startsWith('environment:'))).toEqual([]);
+    await ctx.db.query(`UPDATE sites SET name='Boutique Kente' WHERE id=$1`, [siteA]);
+  });
+
   it('a collaborator only finds the sites it was given', async () => {
     const r = await find(reader, 'kente');
     expect(r.filter((h) => h.kind === 'site').map((h) => h.label)).toEqual(['Blog Kente']);

@@ -46,3 +46,29 @@ export async function assertDomainsFree(q: Queryable, publicUrl: string, domains
     [except.serviceId ?? 0, list])).rows.map((r: any) => r.domain);
   if (services.length) throw new HttpError(409, t('This domain is already used by another service'));
 }
+
+export interface DomainConflict { domain: string; reason: 'reserved' | 'shared'; environments: number[]; services: number[] }
+
+/**
+ * Domains recorded before these checks existed that break them: a platform host on a site or service, or a host
+ * served by more than one environment or service. The security advisor lists them and the panel logs them at start.
+ */
+export async function domainConflicts(q: Queryable, publicUrl: string): Promise<DomainConflict[]> {
+  const reserved = reservedHosts(publicUrl);
+  const rows = (await q.query(
+    `SELECT lower(d) AS domain, 'env' AS kind, e.id FROM environments e, jsonb_array_elements_text(e.domains) d
+     UNION ALL
+     SELECT lower(domain), 'svc', id FROM service_instances WHERE status <> 'removed' AND domain IS NOT NULL`)).rows;
+  const by = new Map<string, { environments: number[]; services: number[] }>();
+  for (const r of rows as { domain: string; kind: string; id: number }[]) {
+    const x = by.get(r.domain) ?? { environments: [], services: [] };
+    (r.kind === 'env' ? x.environments : x.services).push(Number(r.id));
+    by.set(r.domain, x);
+  }
+  const out: DomainConflict[] = [];
+  for (const [domain, x] of by) {
+    if (reserved.has(domain)) out.push({ domain, reason: 'reserved', ...x });
+    else if (x.environments.length + x.services.length > 1) out.push({ domain, reason: 'shared', ...x });
+  }
+  return out.sort((a, b) => a.domain.localeCompare(b.domain));
+}
