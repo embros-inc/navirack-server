@@ -18,7 +18,7 @@ variables:
 - key: NEXTAUTH_SECRET
   generate: hex:32
 - key: ENCRYPTION_KEY
-  generate: hex:16
+  generate: hex:32
 containers:
 - name: db
   image: postgres:17.12-alpine
