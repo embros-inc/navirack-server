@@ -1,7 +1,8 @@
 /**
  * Link to Navirack Cloud. When NAVIRACK_CLOUD_URL and NAVIRACK_CLOUD_TOKEN are set (written by the install command
  * shown in the customer's Navirack Cloud area), the panel reports itself every minute: version, public address and
- * its servers (status, sites, local host load). Navirack Cloud bills the servers it receives and answers with
+ * its servers (status, sites, local host load), with a report of the panel (services/cloud-report.ts: health,
+ * backups and their checks, security, maintenance; counts only). Navirack Cloud bills the servers it receives and answers with
  * orders, which the panel applies and reports back in the next heartbeat (command_results):
  * - read_only: the account is suspended (unpaid invoice). Sites keep running; every change made through the API is
  *   refused, except signing in and out, the account's own security and taking one's data out. Kept in navirack_meta
@@ -14,6 +15,7 @@
 import type { Ctx } from '../app-context.js';
 import { APP_VERSION, type Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
+import { cloudReport } from './cloud-report.js';
 
 export interface CloudCommand { id: number; kind: 'upgrade' | 'restart' | 'read_only'; payload: Record<string, unknown>; created_at: string }
 export interface CloudLinkState {
@@ -138,7 +140,7 @@ export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.e
   cloudLinkState.lastAttemptAt = new Date().toISOString();
   try {
     const sent = cloudLinkState.results;
-    const body = { ...(await buildHeartbeat(ctx)), command_results: sent.map(({ id, ok, message }) => ({ id, ok, message })) };
+    const body = { ...(await buildHeartbeat(ctx)), ...(await cloudReport(ctx)), command_results: sent.map(({ id, ok, message }) => ({ id, ok, message })) };
     const res = await fetchFn(`${url}/api/ingest/heartbeat`, {
       method: 'POST',
       // A product user agent: the Cloud sits behind Cloudflare, which refuses generic script agents.
