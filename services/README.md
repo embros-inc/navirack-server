@@ -54,9 +54,19 @@ provides:                   # optional: what a connected site receives
     DATABASE_URL: postgres://app:{{PASSWORD}}@{{host}}:5432/app
 
 notes: One line shown on the service page.
+
+# The application sheet (all optional, never installed)
+details: A paragraph on what it does and for whom.
+tags: [crm, invoices]       # search words
+requirements: { disk_mb: 4096 }
+ask: [ADMIN_EMAIL]          # at most 3 variables asked by the quick install (never a generated one)
+theme: adminer              # adminer | phpmyadmin: imports {{panel}}/api/catalog-theme/<tool>.css
 ```
 
-Placeholders: `{{KEY}}` (a variable), `{{domain}}`, `{{url}}` (`https://domain`, empty without domain) and, in
+Screenshots: `services/<id>/screenshots/1.webp` to `4.webp` (or `.png`), shown on the sheet.
+
+Placeholders: `{{KEY}}` (a variable), `{{domain}}`, `{{url}}` (`https://domain`, empty without domain), `{{panel}}` (the
+panel's public address) and, in
 `provides` only, `{{host}}` (the name the site reaches the service by). Without `provides`, a connected site gets
 `<ID>_HOST`, `<ID>_PORT` and `<ID>_URL`. When the site already has one of the variables (the platform's `DB_*` of
 a PHP site, another service), they are prefixed with the service's id, then its name.

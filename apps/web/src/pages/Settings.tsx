@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { MailSettings } from './MailRelay';
 import { SitesDefaults } from './SitesDefaults';
 import { PanelLinksSettings } from './PanelLinks';
+import { CatalogPolicySettings } from './CatalogPolicy';
 import { useMe } from '../me';
 import { SETTINGS_SECTIONS } from './settings-sections';
 
@@ -13,6 +14,7 @@ const RENDER: Record<string, () => ReactNode> = {
   email: () => <MailSettings />,
   sites: () => <SitesDefaults />,
   links: () => <PanelLinksSettings />,
+  applications: () => <CatalogPolicySettings />,
 };
 const SECTIONS = SETTINGS_SECTIONS.map((s) => ({ ...s, render: RENDER[s.id] }));
 

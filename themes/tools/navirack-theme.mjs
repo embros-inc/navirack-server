@@ -1340,7 +1340,8 @@ var fr = {
   "The panel is backed up on this server only: choose an S3 destination for the nightly backup and keep the recovery kit elsewhere.": "Le panneau n'est sauvegard\xE9 que sur ce serveur : choisissez une destination S3 pour la sauvegarde de nuit et gardez le kit de reprise ailleurs.",
   "The panel is backed up every night off this server.": "Le panneau est sauvegard\xE9 chaque nuit hors de ce serveur.",
   "Read-only support session: changes are not allowed": "Session d'assistance en lecture seule : aucune modification n'est possible",
-  "An owner has every right: no access to choose": "Un propri\xE9taire a tous les droits : aucun acc\xE8s \xE0 choisir"
+  "An owner has every right: no access to choose": "Un propri\xE9taire a tous les droits : aucun acc\xE8s \xE0 choisir",
+  "The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it": "La licence de {name} ne permet pas \xE0 l'h\xE9bergeur de la proposer \xE0 ses clients : demandez \xE0 l'\xE9quipe de l'h\xE9bergeur de l'installer"
 };
 
 // apps/api/src/lib/i18n.ts

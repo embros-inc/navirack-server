@@ -189,6 +189,9 @@ export async function buildApp(opts: BuildOptions = {}) {
   const app = Fastify({
     // Never log the hook secret carried in /hooks/k/<secret>/… paths.
     logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: cfg.trustProxy, bodyLimit: 2 * 1024 * 1024 });
+  // Every route, as registered: the isolation matrix test walks this list so a new route cannot skip it.
+  const routes: { method: string; url: string }[] = [];
+  app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) if (m !== 'HEAD') routes.push({ method: m, url: r.url }); });
   // Browser protections on every answer: no framing by other sites (clickjacking of the panel), no MIME
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
@@ -305,7 +308,7 @@ export async function buildApp(opts: BuildOptions = {}) {
       return reply.header('cache-control', 'no-cache').sendFile('index.html');
     });
   }
-  return { app, ctx };
+  return { app, ctx, routes };
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

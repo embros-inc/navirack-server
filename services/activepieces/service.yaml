@@ -1,0 +1,67 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: activepieces
+name: Activepieces
+category: automation
+description: 'Automatisez vos tâches sans coder : formulaires, e-mails, CRM, WhatsApp, IA.'
+details: Construisez des automatisations visuelles, étape par étape, avec plus de 280 connecteurs. Une alternative libre à Zapier et Make, revendable à vos clients (licence MIT pour l'édition communautaire).
+tags:
+- zapier
+- make
+- no-code
+- workflow
+website: https://www.activepieces.com
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: ENCRYPTION_KEY
+  generate: hex:16
+- key: JWT_SECRET
+  generate: hex:32
+containers:
+- name: db
+  image: pgvector/pgvector:0.8.7-pg17
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: activepieces
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: redis
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: redis
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: app
+  image: activepieces/activepieces:0.95.0
+  env:
+    AP_ENGINE_EXECUTABLE_PATH: dist/packages/engine/main.js
+    AP_ENCRYPTION_KEY: '{{ENCRYPTION_KEY}}'
+    AP_JWT_SECRET: '{{JWT_SECRET}}'
+    AP_ENVIRONMENT: prod
+    AP_FRONTEND_URL: '{{url}}'
+    AP_EXECUTION_MODE: UNSANDBOXED
+    AP_TELEMETRY_ENABLED: 'false'
+    AP_POSTGRES_HOST: db
+    AP_POSTGRES_PORT: '5432'
+    AP_POSTGRES_DATABASE: activepieces
+    AP_POSTGRES_USERNAME: postgres
+    AP_POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    AP_REDIS_HOST: redis
+    AP_REDIS_PORT: '6379'
+    NODE_OPTIONS: --max-old-space-size=1536
+  volumes:
+  - name: cache
+    path: /usr/src/app/cache
+  memory_mb: 2048
+  cpu: 1
+web:
+  container: app
+  port: 80
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

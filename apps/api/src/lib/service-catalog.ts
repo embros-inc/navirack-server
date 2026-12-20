@@ -57,7 +57,7 @@ export const templateSchema = z.object({
   if (t.web && !names.has(t.web.container)) ctx.addIssue({ code: 'custom', message: `unknown web container ${t.web.container}` });
   if (t.provides && !names.has(t.provides.container)) ctx.addIssue({ code: 'custom', message: `unknown container ${t.provides.container}` });
   const keys = new Set((t.variables ?? []).map((v) => v.key));
-  const builtins = new Set(['domain', 'url', 'host']);
+  const builtins = new Set(['domain', 'url', 'host', 'panel']);
   const check = (s: string, where: string, allowHost: boolean) => {
     for (const m of s.matchAll(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g)) {
       const k = m[1];
@@ -84,12 +84,33 @@ const manifestSchema = z.object({
   license: z.string().max(60).optional(),
   /** false: the licence forbids selling it as a managed service (Sustainable Use, SSPL…). */
   resale: z.boolean().default(true),
+  /** The application sheet: a longer presentation, search words, what it needs, the questions of the quick install. */
+  details: z.string().max(1500).optional(),
+  tags: z.array(z.string().min(1).max(30)).max(8).optional(),
+  requirements: z.object({ disk_mb: z.number().int().min(0).max(1_048_576).optional() }).strict().optional(),
+  /** Variables asked in the quick install (at most 3); the others keep their default and fold under « Advanced settings ». */
+  ask: z.array(z.string().regex(VAR_KEY)).max(3).optional(),
+  /** A database tool the proxy dresses in the installed theme. */
+  theme: z.enum(['adminer', 'phpmyadmin']).optional(),
 }).passthrough();
+
+/** Fields of the sheet, not part of what is installed. */
+const SHEET_KEYS = ['details', 'tags', 'requirements', 'ask', 'theme'] as const;
 
 export interface CatalogEntry extends ServiceTemplate {
   id: string; name: string; category: Category; description: string; website?: string; license?: string; resale: boolean;
   /** Memory of all containers together (MB), shown before installation and checked against the server. */
   memoryMb: number;
+  details?: string; tags?: string[]; requirements?: { disk_mb?: number }; ask?: string[]; theme?: 'adminer' | 'phpmyadmin';
+  /** Screenshot file names found in services/<id>/screenshots (at most 4). */
+  screenshots: string[];
+}
+
+/** Strips a catalogue entry down to the template that is installed. */
+export function templateOf(entry: CatalogEntry): ServiceTemplate {
+  const { id: _i, name: _n, category: _c, description: _d, website: _w, license: _l, resale: _r, memoryMb: _m, screenshots: _s,
+    details: _de, tags: _t, requirements: _q, ask: _a, theme: _th, ...rest } = entry;
+  return templateSchema.parse(rest);
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -100,14 +121,25 @@ export function defaultServicesDir(): string | null {
   return null;
 }
 
+/** 1.webp … 4.png: the only files served from a screenshots folder. */
+export const SCREENSHOT = /^[1-4]\.(webp|png)$/;
+
 let cache: { dir: string | null; entries: CatalogEntry[]; errors: string[] } | null = null;
 
 /** Parses one manifest (already decoded from YAML or JSON). */
 export function parseManifest(raw: unknown): CatalogEntry {
   const head = manifestSchema.parse(raw);
   const { navirack: _v, id, name, category, description, website, license, resale, ...rest } = head as any;
+  const sheet: Record<string, unknown> = {};
+  for (const k of SHEET_KEYS) if (k in rest) { sheet[k] = rest[k]; delete rest[k]; }
   const tpl = templateSchema.parse(rest);
-  return { id, name, category, description, website, license, resale, ...tpl, memoryMb: memoryOf(tpl) };
+  const asked = (sheet.ask as string[] | undefined) ?? [];
+  for (const k of asked) {
+    const v = (tpl.variables ?? []).find((x) => x.key === k);
+    if (!v) throw new Error(`ask: unknown variable ${k}`);
+    if (v.generate) throw new Error(`ask: ${k} is generated, it cannot be asked`);
+  }
+  return { id, name, category, description, website, license, resale, ...sheet, ...tpl, memoryMb: memoryOf(tpl), screenshots: [] };
 }
 
 export function memoryOf(tpl: ServiceTemplate) { return tpl.containers.reduce((s, c) => s + (c.memory_mb ?? 256), 0); }
@@ -127,6 +159,8 @@ export async function loadCatalog(dir = defaultServicesDir()): Promise<{ entries
         else continue;
         const e = parseManifest(raw);
         if (e.id !== id) throw new Error(`id ${e.id} differs from the folder name`);
+        const shots = join(base, 'screenshots');
+        if (existsSync(shots)) e.screenshots = readdirSync(shots).filter((f) => SCREENSHOT.test(f)).sort().slice(0, 4);
         entries.push(e);
       } catch (err) { errors.push(`${id}: ${(err as Error).message.slice(0, 300)}`); }
     }
@@ -170,8 +204,9 @@ export function render(s: string, ctx: Record<string, string>): string {
 export interface ConnectionInput { envSlug: string; alias: string }
 
 /** The agent's specification for an instance. */
-export function buildSpec(tpl: ServiceTemplate, values: Record<string, string>, domain: string | null, connections: ConnectionInput[]): SvcSpec {
-  const ctx = { ...values, domain: domain ?? '', url: domain ? `https://${domain}` : '' };
+export function buildSpec(tpl: ServiceTemplate, values: Record<string, string>, domain: string | null, connections: ConnectionInput[], panel = ''): SvcSpec {
+  // {{panel}}: the panel's public address (a database tool loads the theme's stylesheet from it).
+  const ctx = { ...values, domain: domain ?? '', url: domain ? `https://${domain}` : '', panel: panel.replace(/\/+$/, '') };
   return {
     containers: tpl.containers.map((c) => ({
       name: c.name, image: c.image,

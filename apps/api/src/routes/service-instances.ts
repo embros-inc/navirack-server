@@ -12,8 +12,13 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
-import { buildSpec, connectionVariables, loadCatalog, memoryOf, resolveVariables, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
+import { buildSpec, connectionVariables, loadCatalog, memoryOf, resolveVariables, templateOf, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
 import { importCompose, importImage } from '../lib/compose-import.js';
+import { availability, catalogPolicySchema, readCatalogPolicy, writeCatalogPolicy } from '../lib/catalog-policy.js';
+import { auditChanges } from '../lib/audit-diff.js';
+import { createReadStream, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { defaultServicesDir, SCREENSHOT } from '../lib/service-catalog.js';
 import { createDeployment } from '../services/operations.js';
 import { normalizeDomain } from './domains.js';
 import { t } from '../lib/i18n.js';
@@ -71,7 +76,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   async function apply(row: any, tpl: ServiceTemplate, vals: Record<string, string>) {
     const conns = await connectionsOf(row.id);
-    const spec = buildSpec(tpl, vals, row.domain, conns.map((c: any) => ({ envSlug: c.env_slug, alias: c.alias })));
+    const spec = buildSpec(tpl, vals, row.domain, conns.map((c: any) => ({ envSlug: c.env_slug, alias: c.alias })), ctx.cfg.publicUrl ?? '');
     const { jobId } = await ctx.agent.engineSvcApply(row.slug, spec);
     await db.query(`UPDATE service_instances SET status='deploying', last_job=$2, last_error=NULL, updated_at=now() WHERE id=$1`, [row.id, jobId]);
     return jobId;
@@ -163,16 +168,58 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   // ---- catalogue
   app.get('/api/service-catalog', async (req) => {
-    me(req);
+    const a = me(req);
+    const staff = isStaff(a);
     const { entries, errors } = await loadCatalog();
+    const policy = await readCatalogPolicy(db);
     return {
       available: supported(),
-      services: entries.map((e) => ({ id: e.id, name: e.name, category: e.category, description: e.description, website: e.website ?? null, license: e.license ?? null,
-        resale: e.resale, memory_mb: e.memoryMb, web: e.web ?? null, provides: e.provides ? Object.keys(e.provides.variables) : [],
+      services: entries.map((e) => ({ e, availability: availability(e, staff, policy) })).filter((x) => x.availability !== 'hidden').map(({ e, availability: av }) => ({
+        id: e.id, name: e.name, category: e.category, description: e.description, details: e.details ?? null, tags: e.tags ?? [],
+        website: e.website ?? null, license: e.license ?? null, resale: e.resale, memory_mb: e.memoryMb, disk_mb: e.requirements?.disk_mb ?? null,
+        containers: e.containers.length, web: e.web ?? null, provides: e.provides ? Object.keys(e.provides.variables) : [],
         variables: (e.variables ?? []).filter((v) => !v.generate).map((v) => ({ key: v.key, label: v.label ?? v.key, default: v.default ?? '', required: !!v.required })),
-        notes: e.notes ?? null })),
-      errors: isStaff(me(req)) ? errors : [],
+        ask: e.ask ?? (e.variables ?? []).filter((v) => !v.generate && (v.required || !v.default)).map((v) => v.key).slice(0, 3),
+        screenshots: e.screenshots.map((f) => `/api/service-catalog/${e.id}/screenshots/${f}`),
+        theme: e.theme ?? null, notes: e.notes ?? null,
+        // The customer's own right to install it; for the team, the platform's choices.
+        installable: av === 'ok',
+        ...(staff ? { hidden: policy.hidden.includes(e.id), offered: !!policy.offered[e.id] } : {}),
+      })),
+      errors: staff ? errors : [],
     };
+  });
+
+  // Screenshots of an application sheet: only 1-4.webp|png of a catalogue folder, never another path.
+  app.get('/api/service-catalog/:id/screenshots/:file', async (req, reply) => {
+    me(req);
+    const p = z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), file: z.string().regex(SCREENSHOT) }).parse(req.params);
+    const entry = (await loadCatalog()).entries.find((e) => e.id === p.id);
+    const dir = defaultServicesDir();
+    if (!entry || !dir || !entry.screenshots.includes(p.file)) throw notFound();
+    const path = join(dir, p.id, 'screenshots', p.file);
+    if (!existsSync(path)) throw notFound();
+    reply.header('cache-control', 'private, max-age=86400').type(p.file.endsWith('.png') ? 'image/png' : 'image/webp');
+    return reply.send(createReadStream(path));
+  });
+
+  // What the platform offers: applications hidden from customers, licences confirmed for those not resellable by default.
+  app.get('/api/settings/catalog-policy', async (req) => {
+    const a = me(req); if (a.role !== 'superadmin') throw forbidden();
+    return readCatalogPolicy(db);
+  });
+  app.put('/api/settings/catalog-policy', async (req) => {
+    const a = me(req); if (a.role !== 'superadmin') throw forbidden();
+    const b = z.object({ hidden: z.array(z.string().max(60)).max(500), offered: z.array(z.string().max(60)).max(500) }).strict().parse(req.body);
+    const known = new Set((await loadCatalog()).entries.map((e) => e.id));
+    const before = await readCatalogPolicy(db);
+    const offered: Record<string, { by: number; at: string }> = {};
+    for (const id of b.offered) if (known.has(id)) offered[id] = before.offered[id] ?? { by: a.id, at: new Date().toISOString() };
+    const next = catalogPolicySchema.parse({ hidden: [...new Set(b.hidden.filter((id) => known.has(id)))].sort(), offered });
+    await writeCatalogPolicy(db, next);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'settings.catalog_policy',
+      details: auditChanges({ hidden: before.hidden, offered: Object.keys(before.offered).sort() }, { hidden: next.hidden, offered: Object.keys(next.offered).sort() }) });
+    return next;
   });
 
   // ---- drafts: a Docker image or a compose file becomes a template the user reviews before installing.
@@ -271,8 +318,11 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (b.catalog_id) {
       const entry = (await loadCatalog()).entries.find((e) => e.id === b.catalog_id);
       if (!entry) throw notFound('Service');
-      const { id: _i, name: n, category: _c, description: _d, website: _w, license: _l, resale: _r, memoryMb: _m, ...rest } = entry;
-      tpl = templateSchema.parse(rest); source = 'catalog'; templateId = entry.id; name ??= n;
+      const av = availability(entry, isStaff(a), await readCatalogPolicy(db));
+      if (av === 'hidden') throw notFound('Service');
+      if (av === 'licence') throw forbidden(t('The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it', { name: entry.name }));
+      tpl = templateOf(entry);
+      source = 'catalog'; templateId = entry.id; name ??= entry.name;
     } else {
       if (!b.template || !b.source) throw new HttpError(422, t('Choose a service from the catalogue, or import an image or a compose file'));
       const parsed = templateSchema.safeParse(b.template);

@@ -59,6 +59,7 @@ export function ServicesPage() {
   const [search, setSearch] = useState('');
   const [install, setInstall] = useState<any>(null);
   const [importing, setImporting] = useState<'image' | 'compose' | null>(null);
+  const [sheet, setSheet] = useState<any>(null);
 
   const entries: any[] = catalog.data?.services ?? [];
   // /services?app=<id> (from Ctrl+K or an application sheet) opens the installer of that application.
@@ -69,7 +70,7 @@ export function ServicesPage() {
     if (entry) { setInstall({ kind: 'catalog', entry }); history.replaceState(null, '', location.pathname); }
   }, [wanted, entries.length, canInstall]);
   const cats = useMemo(() => Array.from(new Set(entries.map((e) => e.category))), [entries]);
-  const shown = entries.filter((e) => (cat === 'all' || e.category === cat) && (!search || `${e.name} ${e.description}`.toLowerCase().includes(search.toLowerCase())));
+  const shown = entries.filter((e) => (cat === 'all' || e.category === cat) && (!search || `${e.name} ${e.description} ${(e.tags ?? []).join(' ')}`.toLowerCase().includes(search.toLowerCase())));
   if (!catalog.data || !list.data) return <Loading error={catalog.error ?? list.error} />;
   const installed: any[] = list.data.services;
 
@@ -143,9 +144,14 @@ export function ServicesPage() {
                   {e.license && <span>{e.license}</span>}
                 </div>
                 <div className="mt-4 flex items-center justify-between gap-2">
-                  {e.website ? <a className="text-xs text-stone-500 underline-offset-2 hover:underline" href={e.website} target="_blank" rel="noreferrer">{t('Website')}</a> : <span />}
-                  {canInstall && catalog.data.available && <button className="btn-primary" onClick={() => setInstall({ kind: 'catalog', entry: e })}>{t('Install')}</button>}
+                  <button type="button" className="text-xs font-semibold text-stone-600 underline-offset-2 hover:underline" onClick={() => setSheet(e)}>{t('View the sheet')}</button>
+                  {canInstall && catalog.data.available && (e.installable
+                    ? <button className="btn-primary" onClick={() => setInstall({ kind: 'catalog', entry: e })}>{t('Install')}</button>
+                    : <span className="text-xs text-stone-500">{t('On request to the hosting team')}</span>)}
                 </div>
+                {isStaff(me) && (e.hidden || (!e.resale && !e.offered)) && (
+                  <p className="mt-2 text-[11px] text-stone-500">{e.hidden ? t('Hidden from customers') : t('Licence: installed by the team only')}</p>
+                )}
               </article>
             ))}
           </div>
@@ -153,6 +159,7 @@ export function ServicesPage() {
       </section>
 
       {install && <InstallDialog spec={install} onClose={() => setInstall(null)} />}
+      {sheet && <AppSheet entry={sheet} canInstall={canInstall && catalog.data.available && sheet.installable} onClose={() => setSheet(null)} onInstall={() => { setInstall({ kind: 'catalog', entry: sheet }); setSheet(null); }} />}
       {importing && <ImportDialog kind={importing} onClose={() => setImporting(null)} onDraft={(d) => { setImporting(null); setInstall({ kind: importing, draft: d }); }} />}
     </>
   );
@@ -199,6 +206,52 @@ function ImportDialog({ kind, onClose, onDraft }: { kind: 'image' | 'compose'; o
 
 // ---------- installation ----------
 export interface EnvTarget { id: number; label: string; client_id: number; server_id: number }
+/** The sheet of an application: what it does, what it needs, its licence, then « Install ». */
+function AppSheet({ entry: e, canInstall, onClose, onInstall }: { entry: any; canInstall: boolean; onClose: () => void; onInstall: () => void }) {
+  const [shot, setShot] = useState(0);
+  return (
+    <Modal open onClose={onClose} title={e.name}>
+      <div className="space-y-4">
+        <div className="flex items-start gap-3">
+          <Monogram name={e.name} size="lg" />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs text-stone-500">{CATEGORY[e.category] ?? e.category}</div>
+            <p className="mt-1 text-sm text-stone-700">{e.description}</p>
+          </div>
+        </div>
+        {e.screenshots?.length > 0 && (
+          <figure>
+            <img src={e.screenshots[shot]} alt={t('Screenshot {n} of {name}', { n: shot + 1, name: e.name })} className="w-full rounded-lg border border-stone-200" loading="lazy" />
+            {e.screenshots.length > 1 && (
+              <div className="mt-2 flex justify-center gap-1.5">{e.screenshots.map((_: string, i: number) => (
+                <button key={i} type="button" aria-label={t('Screenshot {n}', { n: i + 1 })} aria-pressed={i === shot} onClick={() => setShot(i)}
+                  className={`h-1.5 w-6 rounded-full transition-colors duration-150 ${i === shot ? 'bg-stone-800' : 'bg-stone-300 hover:bg-stone-400'}`} />
+              ))}</div>
+            )}
+          </figure>
+        )}
+        {e.details && <p className="text-sm leading-relaxed text-stone-700">{e.details}</p>}
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border border-stone-200 p-3 text-sm sm:grid-cols-3">
+          <div><dt className="text-xs text-stone-500">{t('Memory')}</dt><dd className="font-medium">{memLabel(e.memory_mb)}</dd></div>
+          {e.disk_mb && <div><dt className="text-xs text-stone-500">{t('Disk to plan')}</dt><dd className="font-medium">{memLabel(e.disk_mb)}</dd></div>}
+          <div><dt className="text-xs text-stone-500">{t('Containers')}</dt><dd className="font-medium">{e.containers}</dd></div>
+          <div><dt className="text-xs text-stone-500">{t('Access')}</dt><dd className="font-medium">{e.web ? t('Web interface on its domain') : t('Private network only')}</dd></div>
+          {e.license && <div><dt className="text-xs text-stone-500">{t('Licence')}</dt><dd className="font-medium">{e.license}</dd></div>}
+          <div><dt className="text-xs text-stone-500">{t('Resale')}</dt><dd className="font-medium">{e.resale ? t('Allowed') : t('Not allowed by the licence')}</dd></div>
+        </dl>
+        {e.ask?.length > 0 && <p className="text-xs text-stone-500">{t('Installation asks for: {fields}.', { fields: e.variables.filter((v: any) => e.ask.includes(v.key)).map((v: any) => v.label).join(', ') })}</p>}
+        {e.notes && <p className="text-xs text-stone-500">{e.notes}</p>}
+        {!canInstall && !e.installable && <p className="rounded-lg border border-stone-200 bg-stone-50 p-2.5 text-xs text-stone-600">{t('Its licence does not let the hosting provider offer it as a service: ask the hosting team to install it.')}</p>}
+        <div className="flex items-center justify-between gap-2">
+          {e.website ? <a className="text-xs text-stone-500 underline-offset-2 hover:underline" href={e.website} target="_blank" rel="noreferrer">{t('Website')}</a> : <span />}
+          <div className="flex gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Close')}</button>
+            {canInstall && <button type="button" className="btn-primary" onClick={onInstall}>{t('Install')}</button>}</div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'catalog' | 'image' | 'compose'; entry?: any; draft?: { template: any; warnings: string[] } }; onClose: () => void;
   /** Added from a site: private to that environment, connected at once. */ env?: EnvTarget; onDone?: () => void }) {
   const me = useMe();
@@ -213,9 +266,14 @@ export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'c
   const [advanced, setAdvanced] = useState(false);
   const parsed = useMemo(() => { if (!spec.draft) return null; try { return JSON.parse(templateText); } catch { return undefined; } }, [templateText, spec.draft]);
   const template = entry ?? parsed;
-  const asked: { key: string; label: string; default: string; required: boolean }[] = entry
+  const allVars: { key: string; label: string; default: string; required: boolean }[] = entry
     ? entry.variables
     : (parsed?.variables ?? []).filter((v: any) => !v.generate).map((v: any) => ({ key: v.key, label: v.label ?? v.key, default: v.default ?? '', required: !!v.required }));
+  // The quick install asks at most three questions (the sheet's choice); the rest keep their default under « Advanced settings ».
+  const quick: string[] | null = entry?.ask ?? null;
+  const asked = quick ? allVars.filter((v) => quick.includes(v.key) || v.required) : allVars;
+  const more = quick ? allVars.filter((v) => !asked.includes(v)) : [];
+  const [showMore, setShowMore] = useState(false);
   const [name, setName] = useState(entry?.name ?? spec.draft?.template.web?.container ?? spec.draft?.template.containers?.[0]?.name ?? '');
   const [serverId, setServerId] = useState<number | ''>('');
   const [domain, setDomain] = useState('');
@@ -296,10 +354,13 @@ export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'c
             <input id="ins-domain" className="input" placeholder="app.example.com" required={web.domain === 'required'} value={domain} onChange={(e) => setDomain(e.target.value)} />
             <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}</p></div>
         )}
-        {asked.map((v) => (
+        {[...asked, ...(showMore ? more : [])].map((v) => (
           <div key={v.key}><label className="label" htmlFor={`ins-v-${v.key}`}>{v.label}{v.required ? '' : ` (${t('optional')})`}</label>
             <input id={`ins-v-${v.key}`} className="input" required={v.required} placeholder={v.default} autoComplete="off" value={vars[v.key] ?? ''} onChange={(e) => setVars({ ...vars, [v.key]: e.target.value })} /></div>
         ))}
+        {more.length > 0 && !showMore && (
+          <button type="button" className="text-xs font-semibold text-stone-600 underline-offset-2 hover:underline" onClick={() => setShowMore(true)}>{t('Advanced settings ({n})', { n: more.length })}</button>
+        )}
         {!env && !serverScope && envs.length > 0 && (
           <div><label className="label" htmlFor="ins-connect">{t('Connect to a site (optional)')}</label>
             <select id="ins-connect" className="input" value={connect} onChange={(e) => setConnect(e.target.value ? Number(e.target.value) : '')}>
@@ -670,8 +731,8 @@ function CatalogPicker({ onClose, onPick, onImport }: { onClose: () => void; onP
                   <h3 id={`pick-${c}`} className="mb-2 text-[13px] font-semibold text-stone-600">{CATEGORY[c] ?? c} <span className="font-normal text-stone-500">· {list.length}</span></h3>
                   <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                     {list.map((e) => (
-                      <button key={e.id} type="button" onClick={() => onPick(e)}
-                        className="group flex items-start gap-3 rounded-lg border border-stone-200 bg-surface p-3 text-left transition-[border-color,transform] duration-150 ease-out-quick hover:border-stone-400 active:scale-[.99] focus-visible:outline-2 focus-visible:outline-focus motion-reduce:active:scale-100">
+                      <button key={e.id} type="button" onClick={() => onPick(e)} disabled={!e.installable} title={e.installable ? undefined : t('On request to the hosting team')}
+                        className="group flex items-start gap-3 disabled:cursor-not-allowed disabled:opacity-55 rounded-lg border border-stone-200 bg-surface p-3 text-left transition-[border-color,transform] duration-150 ease-out-quick hover:border-stone-400 active:scale-[.99] focus-visible:outline-2 focus-visible:outline-focus motion-reduce:active:scale-100">
                         <Monogram name={e.name} />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-baseline justify-between gap-2"><span className="font-semibold">{e.name}</span><span className="shrink-0 text-xs text-stone-500">{memLabel(e.memory_mb)}</span></span>

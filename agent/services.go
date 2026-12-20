@@ -214,12 +214,14 @@ func svcLabels(c EngineConfig, slug string, k svcContainer, web *svcWeb) map[str
 	return l
 }
 
-// svcRootCaps: what an image starting as root needs to drop to its own user and to bind a port below 1024
-// (Apache, nginx inside an application image).
-var svcRootCaps = append(append([]string{}, rootCaps...), "NET_BIND_SERVICE")
+// svcRootCaps: what an image starting as root needs to drop to its own user (Apache, nginx inside an application image).
+var svcRootCaps = append([]string{}, rootCaps...)
 
+// svcCapArgs: every container may bind a port below 1024 inside its own network (NET_BIND_SERVICE). An image that
+// runs as a plain user gets it through file capabilities only (apache2 with cap_net_bind_service=ep in the GLPI image):
+// without it in the bounding set, exec of such a binary fails with « Operation not permitted ». Nothing else for them.
 func svcCapArgs(rootUser bool) []string {
-	args := []string{"--cap-drop", "ALL"}
+	args := []string{"--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE"}
 	if rootUser {
 		for _, c := range svcRootCaps {
 			args = append(args, "--cap-add", c)

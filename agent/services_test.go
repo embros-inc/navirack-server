@@ -77,6 +77,22 @@ func TestSvcRunArgsAreConfined(t *testing.T) {
 	}
 }
 
+func TestSvcCapsForPlainUserImages(t *testing.T) {
+	plain := strings.Join(svcCapArgs(false), " ")
+	if plain != "--cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges" {
+		t.Fatalf("plain user caps: %s", plain)
+	}
+	root := strings.Join(svcCapArgs(true), " ")
+	for _, want := range []string{"--cap-add NET_BIND_SERVICE", "--cap-add SETUID", "--cap-add CHOWN"} {
+		if !strings.Contains(root, want) {
+			t.Errorf("missing %q in %s", want, root)
+		}
+	}
+	if strings.Count(root, "NET_BIND_SERVICE") != 1 {
+		t.Errorf("NET_BIND_SERVICE twice: %s", root)
+	}
+}
+
 func TestSvcLabelsRouteOnlyTheWebContainer(t *testing.T) {
 	c := EngineConfig{}.withDefaults()
 	s := validSvc()

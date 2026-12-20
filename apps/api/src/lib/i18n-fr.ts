@@ -1339,4 +1339,5 @@ export const fr: Record<string, string> = {
   "The panel is backed up every night off this server.": "Le panneau est sauvegardé chaque nuit hors de ce serveur.",
   "Read-only support session: changes are not allowed": "Session d'assistance en lecture seule : aucune modification n'est possible",
   "An owner has every right: no access to choose": "Un propriétaire a tous les droits : aucun accès à choisir",
+  "The licence of {name} does not allow the hosting provider to offer it to customers: ask the hosting team to install it": "La licence de {name} ne permet pas à l'hébergeur de la proposer à ses clients : demandez à l'équipe de l'hébergeur de l'installer",
 };
