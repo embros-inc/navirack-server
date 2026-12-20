@@ -23,6 +23,7 @@ import { placeEnvironment } from '../lib/placement.js';
 import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
 import { t } from '../lib/i18n.js';
+import { assertDomainsFree, normalizeHost } from '../lib/domain-claims.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
@@ -858,8 +859,11 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     if (!p) throw new HttpError(422, t('Unknown preset'));
     settings = validateSettings(pack, planOf(plan), 'superadmin', p.settings);
   }
+  // A domain given at creation follows the same rules as one added later (routes/domains.ts): free, and never the panel's.
+  const domain = o.domain ? normalizeHost(o.domain) : null;
   const env = await ctx.db.tx(async (q) => {
     if ((await q.query(`SELECT 1 FROM environments WHERE site_id=$1 AND name=$2`, [site.id, o.name])).rows.length) throw new HttpError(409, t('Environment already exists'));
+    if (domain) await assertDomainsFree(q, ctx.cfg.publicUrl, [domain]);
     // Truncation can make two slugs identical: keep the environment name at the end and de-duplicate.
     const stem = `${client.slug}-${site.slug}`.slice(0, 59 - o.name.length).replace(/-+$/, '');
     let slug = `${stem}-${o.name}`;
@@ -868,7 +872,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, domains, status, git_repo, git_branch, settings, server_id,
          build_mode, dockerfile_path, app_port, env_vars)
        VALUES ($1,$2,$3,$4,$5,$6,'provisioning',$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-      [site.id, o.name, slug, branch, variant, JSON.stringify(o.domain ? [o.domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
+      [site.id, o.name, slug, branch, variant, JSON.stringify(domain ? [domain] : [`${slug}.preview.localhost`]), o.git_repo ?? null, o.git_branch ?? null, JSON.stringify(settings), placed.serverId,
         o.build?.mode ?? 'pack', o.build?.dockerfile_path ?? null, o.build?.app_port ?? null, JSON.stringify(o.env_vars ?? {})])).rows[0];
     await q.query(`INSERT INTO config_revisions (environment_id, number, settings, runtime_branch, runtime_variant, author_id, note) VALUES ($1,1,$2,$3,$4,$5,'Création')`,
       [e.id, JSON.stringify(settings), branch, variant, a.id]);

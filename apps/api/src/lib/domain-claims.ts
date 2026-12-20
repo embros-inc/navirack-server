@@ -1,0 +1,44 @@
+/**
+ * Who may claim a host name on the shared proxy. Traefik sends a request to the router with the longest rule, so a
+ * site whose rule names the panel's host next to a long domain of its own would outrank the panel's router and
+ * serve a copy of its sign-in page on the panel's address. The same goes for a host another site already serves.
+ * Every place that gives an environment a domain goes through here.
+ */
+import type { Queryable } from '../db/index.js';
+import { HttpError } from './core.js';
+import { t } from './i18n.js';
+
+/** Lowercase, no scheme, path or final dot: the form stored in environments.domains and service_instances.domain. */
+export function normalizeHost(input: string): string {
+  return input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+}
+
+/**
+ * Host names the platform serves itself: the panel (PUBLIC_URL), the mail server and its webmail (MAIL_HOSTNAME),
+ * the webmail address when set apart (MAIL_WEBMAIL_URL), and any listed in NAVIRACK_RESERVED_DOMAINS (comma separated).
+ */
+export function reservedHosts(publicUrl: string, env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const out = new Set<string>();
+  const add = (v: string | undefined) => { const h = v ? normalizeHost(v) : ''; if (h) out.add(h); };
+  try { add(new URL(publicUrl).hostname); } catch { /* not a URL: nothing to reserve */ }
+  if (env.MAIL_HOSTNAME) { add(env.MAIL_HOSTNAME); add(`webmail.${env.MAIL_HOSTNAME}`); }
+  if (env.MAIL_WEBMAIL_URL) { try { add(new URL(env.MAIL_WEBMAIL_URL).hostname); } catch { /* ignored */ } }
+  for (const d of (env.NAVIRACK_RESERVED_DOMAINS ?? '').split(',')) add(d);
+  return out;
+}
+
+/**
+ * Throws unless every domain is free for this environment: not one of the platform's own hosts (422),
+ * not served by another environment (409).
+ */
+export async function assertDomainsFree(q: Queryable, publicUrl: string, domains: string[], except: { environmentId?: number | null } = {}) {
+  const list = [...new Set(domains.map(normalizeHost))];
+  if (!list.length) return;
+  const reserved = reservedHosts(publicUrl);
+  const own = list.filter((d) => reserved.has(d));
+  if (own.length) throw new HttpError(422, t('Reserved for the platform itself: {value}', { value: own.join(', ') }));
+  const sites = (await q.query(
+    `SELECT DISTINCT d AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1 AND lower(d) = ANY($2::text[])`,
+    [except.environmentId ?? 0, list])).rows.map((r: any) => r.domain);
+  if (sites.length) throw new HttpError(409, t('Already used by another site: {value}', { value: sites.join(', ') }));
+}
