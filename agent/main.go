@@ -170,6 +170,10 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 }
 
 func main() {
+	// ssh's ProxyCommand for Git fetches (gitguard.go): before flags, it takes positional arguments.
+	if len(os.Args) > 1 && os.Args[1] == "git-dial" {
+		os.Exit(gitDialMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	showVersion := flag.Bool("version", false, "print the version")
 	flag.Parse()
 	if *showVersion {
@@ -183,6 +187,7 @@ func main() {
 	a := &Agent{cfg: cfg, run: execRunner{}}
 	a.startRename()
 	go a.startFirewall()
+	go a.startMetadataGuard()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {

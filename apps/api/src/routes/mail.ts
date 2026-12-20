@@ -13,13 +13,16 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
-import { audit, forbidden, HttpError, randomPassword } from '../lib/core.js';
-import { hashPassword, verifyPassword } from '../services/auth.js';
+import { audit, forbidden, HttpError, randomPassword, sha256 } from '../lib/core.js';
+import { hashPassword, reserveAttempt, verifyPassword } from '../services/auth.js';
 import { envRecipients, queueMail } from '../services/mail.js';
 import { resolveRelay } from '../services/mail-relay.js';
 import { t } from '../lib/i18n.js';
 import { checkDomain, type Resolver } from './domains.js';
 import { serverTarget } from './certs.js';
+
+/** SMTP sign-in guesses allowed per sending address, and per account from one address, in the window. */
+export const MAIL_AUTH_LIMIT = { perIp: 30, perAccount: 10, windowSeconds: 900 };
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -125,11 +128,29 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
   }
 
   // ---------------------------------------------------------------- gateway hooks
+  // Any site on the sites' network can talk to the gateway: guesses are limited per sending address (the SMTP client,
+  // as the gateway saw it) and per account from that address, reserved before the password is checked so that parallel
+  // bursts cannot pass the limit. Per account AND address: another site cannot lock a site out of its own mail.
   hook('/mail/auth', async (req) => {
     checkHookSecret(req);
-    const b = z.object({ username: z.string(), password: z.string() }).parse(req.body);
+    const b = z.object({ username: z.string().max(200), password: z.string().max(1000), ip: z.string().max(64).optional() }).parse(req.body);
+    const ip = b.ip?.trim().replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/, '$1') || 'unknown';
+    let attempt: { release(): Promise<void> };
+    try {
+      attempt = await reserveAttempt(db, [
+        { kind: 'mail_auth_ip', key: ip, max: MAIL_AUTH_LIMIT.perIp },
+        { kind: 'mail_auth_account', key: sha256(`${b.username.toLowerCase()}|${ip}`), max: MAIL_AUTH_LIMIT.perAccount },
+      ], MAIL_AUTH_LIMIT.windowSeconds);
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 429) return { ok: false, throttled: true };
+      throw e;
+    }
     const acc = await accountRow(b.username);
     const ok = !!acc && acc.client_status === 'active' && await verifyPassword(acc.password_hash, b.password);
+    if (ok) {
+      await attempt.release();
+      await db.query(`DELETE FROM auth_throttle WHERE kind='mail_auth_account' AND key=$1`, [sha256(`${b.username.toLowerCase()}|${ip}`)]);
+    }
     return { ok };
   });
 

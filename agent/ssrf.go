@@ -9,8 +9,8 @@ package main
 //
 // For the archive download (the Go HTTP client) the check also runs on the IP actually connected to,
 // through net.Dialer.Control, so it covers HTTP redirects and DNS rebinding. git runs as its own
-// process and does its own networking, so the dialer guard cannot see it: there, redirect-following is
-// disabled and the verified IP is pinned (http.followRedirects / http.curloptResolve, see engine.go).
+// process and does its own networking: it connects through the agent (a local CONNECT proxy for https, the
+// agent's binary as ssh's ProxyCommand) that dials with the same guard, see gitguard.go.
 
 import (
 	"context"
@@ -176,9 +176,8 @@ func resolveAllowedHost(host string) ([]net.IP, error) {
 // gitHTTPSHardening builds the `-c …` flags that stop git from being steered to a private address
 // after the pre-check: redirect-following is disabled, and for an https repo the verified addresses are
 // pinned so git does not re-resolve the name (DNS rebinding). curloptResolve needs git ≥ 2.37 (Debian
-// bookworm, Ubuntu 24.04); on older git (Ubuntu 22.04, git 2.34) the key is ignored and only
-// followRedirects applies, leaving a narrow rebinding window for git-over-https. ssh/scp repos are not
-// pinned here (known residual, tracked as an SSRF suite).
+// bookworm, Ubuntu 24.04). Used only when the agent goes through an outbound proxy: otherwise git connects
+// through the agent's guard (gitguard.go), whatever its version, over https and ssh.
 func gitHTTPSHardening(repo string, ips []net.IP) []string {
 	flags := []string{"-c", "http.followRedirects=false"}
 	u, err := url.Parse(strings.TrimSpace(repo))

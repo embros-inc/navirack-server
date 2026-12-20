@@ -23,6 +23,10 @@ export interface Config {
   sessionTtlHours: number;
   /** Proxies whose X-Forwarded-For is believed (addresses or CIDR ranges); anyone else's header is ignored. */
   trustProxy: string[];
+  /** The proxies NAVIRACK_TRUST_PROXY lists itself (a Docker gateway listed there stays trusted, lib/client-ip.ts). */
+  trustProxyExplicit?: string[];
+  /** Addresses never trusted as proxies (default: the container's Docker gateways, read at start). */
+  dockerGateways?: string[];
   requireStaff2fa: boolean;  // staff must enroll a second factor before using the panel
   /** AUTH_EMAIL_CODE=on|off: passwordless sign-in with a one-time code sent by e-mail (default on). */
   authEmailCode: boolean;
@@ -83,6 +87,7 @@ export function loadConfig(env = process.env): Config {
     edition: env.NAVIRACK_EDITION === 'cloud' ? 'cloud' : 'self-hosted',
     wafAvailable: env.NAVIRACK_WAF === 'on',
     trustProxy: parseTrustProxy(env.NAVIRACK_TRUST_PROXY),
+    trustProxyExplicit: (env.NAVIRACK_TRUST_PROXY ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     requireStaff2fa: (env.REQUIRE_STAFF_2FA ?? (env.NODE_ENV === 'production' ? 'true' : 'false')) === 'true',
     authEmailCode: onOff(env.AUTH_EMAIL_CODE, true),
     authPassword: onOff(env.AUTH_PASSWORD, true),
