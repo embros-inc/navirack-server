@@ -168,6 +168,7 @@ export const fr: Record<string, string> = {
   "already handled": "déjà traité",
   "Already handled": "Déjà traité",
   "Already used by another site: {value}": "Déjà utilisé par un autre site : {value}",
+  "Reserved for the platform itself: {value}": "Réservé à la plateforme elle-même : {value}",
   "Always on in the cloud edition": "Toujours actif dans l'édition cloud",
   "An automatic version of the code is saved at the end of each session.": "Une version automatique du code est enregistrée à la fin de chaque session.",
   "An export or import is already running for this mailbox": "Un export ou un import est déjà en cours pour cette boîte",

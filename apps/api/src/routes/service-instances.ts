@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { defaultServicesDir, SCREENSHOT } from '../lib/service-catalog.js';
 import { createDeployment } from '../services/operations.js';
 import { normalizeDomain } from './domains.js';
+import { assertDomainsFree } from '../lib/domain-claims.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -84,8 +85,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   async function checkDomain(domain: string, exceptId: number | null) {
     if (!DOMAIN.test(domain)) throw new HttpError(422, t('Invalid domain name'));
-    if ((await db.query(`SELECT 1 FROM environments WHERE domains ? $1`, [domain])).rows.length) throw new HttpError(409, t('This domain is already used by a site'));
-    if ((await db.query(`SELECT 1 FROM service_instances WHERE domain=$1 AND status <> 'removed' AND id <> $2`, [domain, exceptId ?? 0])).rows.length) throw new HttpError(409, t('This domain is already used by another service'));
+    await assertDomainsFree(db, ctx.cfg.publicUrl, [domain], { serviceId: exceptId });
   }
 
   /** Connects an environment: checks the scope, picks the alias and the variables, writes them, joins the network (live). */
