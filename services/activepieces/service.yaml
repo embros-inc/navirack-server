@@ -16,7 +16,7 @@ variables:
 - key: DB_PASSWORD
   generate: password
 - key: ENCRYPTION_KEY
-  generate: hex:16
+  generate: hex:32
 - key: JWT_SECRET
   generate: hex:32
 containers:

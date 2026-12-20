@@ -22,7 +22,7 @@ resale: true                # false when the licence forbids selling it as a man
 
 variables:                  # generated once and kept (encrypted), or asked at installation
 - key: PASSWORD
-  generate: password        # password | hex:N | laravel-key | uuid
+  generate: password        # password | hex:N (N hexadecimal characters, not bytes) | laravel-key | uuid
 - key: ADMIN_EMAIL
   label: Administrator e-mail
   required: true

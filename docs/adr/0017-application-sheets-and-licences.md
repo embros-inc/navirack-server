@@ -25,7 +25,7 @@ the panel already followed the installed theme, but not when installed from the 
   a customer sees the sheet with « On request to the hosting team » and `POST /api/services` answers 403; a hidden
   application answers 404 to a customer. The rule applies to every customer, a reseller's customers included.
 - **Wave 1 reaches 50 applications**: Plausible, Activepieces, Adminer, phpMyAdmin, pgAdmin, Chatwoot, Twenty,
-  InvoiceShelf, Mautic, Formbricks, Docmost, Cal.com, GLPI, authentik, Stirling PDF, Wiki.js, Mattermost, Odoo,
+  InvoiceShelf, Mautic, LimeSurvey, Docmost, Cal.com, GLPI, authentik, Stirling PDF, Wiki.js, Mattermost, Odoo,
   IT Tools, ntfy, changedetection.io, SearXNG join the 28. Versions are pinned to tags read from their registries on
   2026-12-19. Licences under BSL, SSPL, Elastic or FSL stay out (Typebot, Directus, Outline…).
 - **Database tools in the theme**: the new built-in placeholder `{{panel}}` (the panel's public address) lets the
@@ -50,7 +50,17 @@ privileges, memory and process limits, restart policy) and probed on their web p
   Paperless, authentik, Adminer), memory (Metabase, NocoDB, Activepieces), pgvector for Activepieces, the public URL
   for authentik, no ClickHouse init for Plausible, and in the agent NET_BIND_SERVICE for every container: an image
   running as a plain user with a file capability on its server (GLPI's apache2) could not start without it.
-- 4 could not be checked in the test machine, which has no IPv6 at all and goes through a proxy: Activepieces,
-  BookStack and InvoiceShelf listen on `::` with no setting to change it, Formbricks downloads its package manager at
-  start. They are to be checked on the staging server. A host booted with IPv6 disabled would hit the same limit for
-  the first three.
+- 3 could not be checked in the test machine, which has no IPv6 at all: Activepieces, BookStack and InvoiceShelf
+  listen on `::` with no setting to change it. A host booted with IPv6 disabled would hit the same limit.
+
+## Staging server (2026-12-20)
+
+On the staging server (latest dev-env), through the panel itself:
+
+- Activepieces, BookStack and InvoiceShelf start and stay up.
+- Activepieces refused to start: `hex:N` makes N characters, not N bytes, and its key must be 32 hex characters
+  (`hex:16` gave 16). Same for Cal.com's encryption key. Both now use `hex:32`; the test script used bytes, which hid
+  it, and now follows the panel. The ten apps with a generated hex secret were installed again.
+- Formbricks is replaced by LimeSurvey (forms and surveys, GPL-2.0). Formbricks runs `pnpm` through corepack at every
+  start, so it downloads its package manager from the npm registry before it can migrate: it stayed stuck there on
+  the staging server and fails on a host without that access.
