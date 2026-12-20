@@ -195,6 +195,24 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
   // --- Settings (hosting team) ------------------------------------------------------------------
 
+  // The installation's theme dressed for a database tool installed from the catalogue on its own domain (Adminer,
+  // phpMyAdmin): the tool's container imports it from the panel. Colours and fonts only, the same for everyone,
+  // so it needs no session (docs/adr/0017-application-sheets-and-licences.md).
+  app.get('/api/catalog-theme/:file', async (req, reply) => {
+    const m = /^(adminer|phpmyadmin)\.css$/.exec(String((req.params as any).file ?? ''));
+    if (!m) return reply.code(404).send('Not found');
+    const row = (await db.query(`SELECT palettes FROM themes WHERE is_default LIMIT 1`)).rows[0];
+    const palettes: { light: Palette; dark: Palette } = row?.palettes ?? NAVIRACK;
+    return reply.header('content-type', 'text/css; charset=utf-8').header('cache-control', 'public, max-age=600').header('access-control-allow-origin', '*')
+      .send(themeVariables({ ...palettes, mode: null }, fontFaces('/api/catalog-theme/')) + TOOL_CSS[m[1] as DbToolId]);
+  });
+  app.get('/api/catalog-theme/navirack-font/:name', async (req, reply) => {
+    const name = String((req.params as any).name ?? '');
+    const file = FONT_RE.test(name) ? fontFile(name) : null;
+    if (!file) return reply.code(404).send('Not found');
+    return reply.header('content-type', 'font/woff2').header('cache-control', 'public, max-age=86400').header('access-control-allow-origin', '*').send(createReadStream(file));
+  });
+
   app.get('/api/db-tools', async (req) => {
     requireStaff(me(req));
     const s = await getSettings(db);

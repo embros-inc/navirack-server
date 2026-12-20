@@ -1,0 +1,89 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mautic
+name: Mautic
+category: email
+description: 'Marketing automatisé : campagnes e-mail, segments, formulaires, scores de prospects.'
+details: Envoyez des newsletters et des séquences automatiques, segmentez vos contacts selon leur comportement, créez des formulaires et des pages d'atterrissage. Une alternative libre à HubSpot Marketing
+  et Mailchimp.
+tags:
+- newsletter
+- emailing
+- marketing
+- mailchimp
+website: https://www.mautic.org
+license: GPL-3.0
+variables:
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: DB_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_DATABASE: mautic
+    MARIADB_USER: mautic
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: mautic/mautic:7.2.4-apache
+  env:
+    MAUTIC_DB_HOST: db
+    MAUTIC_DB_PORT: '3306'
+    MAUTIC_DB_DATABASE: mautic
+    MAUTIC_DB_USER: mautic
+    MAUTIC_DB_PASSWORD: '{{DB_PASSWORD}}'
+    MAUTIC_MESSENGER_DSN_EMAIL: doctrine://default
+    MAUTIC_MESSENGER_DSN_HIT: doctrine://default
+    MAUTIC_TRUSTED_PROXIES: '["0.0.0.0/0"]'
+    DOCKER_MAUTIC_ROLE: mautic_web
+  volumes: &id001
+  - name: config
+    path: /var/www/html/config
+  - name: logs
+    path: /var/www/html/var/logs
+  - name: media
+    path: /var/www/html/docroot/media
+  memory_mb: 512
+  cpu: 1
+- name: cron
+  image: mautic/mautic:7.2.4-apache
+  env:
+    MAUTIC_DB_HOST: db
+    MAUTIC_DB_PORT: '3306'
+    MAUTIC_DB_DATABASE: mautic
+    MAUTIC_DB_USER: mautic
+    MAUTIC_DB_PASSWORD: '{{DB_PASSWORD}}'
+    MAUTIC_MESSENGER_DSN_EMAIL: doctrine://default
+    MAUTIC_MESSENGER_DSN_HIT: doctrine://default
+    MAUTIC_TRUSTED_PROXIES: '["0.0.0.0/0"]'
+    DOCKER_MAUTIC_ROLE: mautic_cron
+  volumes: *id001
+  memory_mb: 256
+  cpu: 0.25
+- name: worker
+  image: mautic/mautic:7.2.4-apache
+  env:
+    MAUTIC_DB_HOST: db
+    MAUTIC_DB_PORT: '3306'
+    MAUTIC_DB_DATABASE: mautic
+    MAUTIC_DB_USER: mautic
+    MAUTIC_DB_PASSWORD: '{{DB_PASSWORD}}'
+    MAUTIC_MESSENGER_DSN_EMAIL: doctrine://default
+    MAUTIC_MESSENGER_DSN_HIT: doctrine://default
+    MAUTIC_TRUSTED_PROXIES: '["0.0.0.0/0"]'
+    DOCKER_MAUTIC_ROLE: mautic_worker
+  volumes: *id001
+  memory_mb: 256
+  cpu: 0.25
+web:
+  container: app
+  port: 80
+  domain: required
+notes: L'assistant d'installation s'ouvre à la première visite ; la base est déjà prête.

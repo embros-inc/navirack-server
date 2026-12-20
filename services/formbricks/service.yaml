@@ -1,0 +1,64 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: formbricks
+name: Formbricks
+category: productivity
+description: 'Formulaires et enquêtes : satisfaction, NPS, questionnaires sur vos sites.'
+details: Créez des formulaires et des enquêtes avec logique conditionnelle, intégrez-les à vos sites ou partagez un lien, analysez les réponses. Une alternative libre à Typeform et Google Forms.
+tags:
+- formulaire
+- enquête
+- typeform
+- nps
+website: https://formbricks.com
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: NEXTAUTH_SECRET
+  generate: hex:32
+- key: ENCRYPTION_KEY
+  generate: hex:32
+- key: CRON_SECRET
+  generate: hex:32
+containers:
+- name: db
+  image: pgvector/pgvector:0.8.7-pg17
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: formbricks
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: redis
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: redis
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: app
+  image: ghcr.io/formbricks/formbricks:v3.16.1
+  env:
+    WEBAPP_URL: '{{url}}'
+    NEXTAUTH_URL: '{{url}}'
+    DATABASE_URL: postgresql://postgres:{{DB_PASSWORD}}@db:5432/formbricks?schema=public
+    NEXTAUTH_SECRET: '{{NEXTAUTH_SECRET}}'
+    ENCRYPTION_KEY: '{{ENCRYPTION_KEY}}'
+    CRON_SECRET: '{{CRON_SECRET}}'
+    REDIS_URL: redis://redis:6379
+    EMAIL_VERIFICATION_DISABLED: '1'
+    PASSWORD_RESET_DISABLED: '1'
+    TELEMETRY_DISABLED: '1'
+  volumes:
+  - name: uploads
+    path: /home/nextjs/apps/web/uploads
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

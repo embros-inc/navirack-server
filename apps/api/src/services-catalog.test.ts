@@ -4,7 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { buildSpec, connectionVariables, loadCatalog, resolveVariables } from './lib/service-catalog.js';
+import { buildSpec, connectionVariables, loadCatalog, parseManifest, resolveVariables, templateOf } from './lib/service-catalog.js';
 import { importCompose, importImage } from './lib/compose-import.js';
 
 describe('service catalogue', () => {
@@ -16,7 +16,7 @@ describe('service catalogue', () => {
       for (const c of e.containers) expect(c.image, `${e.id}/${c.name}`).toMatch(/:[A-Za-z0-9._-]+$/);
       expect(e.containers.some((c) => /latest$/.test(c.image)), e.id).toBe(false);
       // Every secret-looking value is a placeholder, never a literal in the manifest.
-      for (const c of e.containers) for (const [k, v] of Object.entries(c.env ?? {})) if (/PASSWORD|SECRET|_KEY$/.test(k) && v) expect(v, `${e.id} ${k}`).toMatch(/\{\{/);
+      for (const c of e.containers) for (const [k, v] of Object.entries(c.env ?? {})) if (/PASSWORD|SECRET|_KEY$/.test(k) && !/_(DISABLED|ENABLED)$/.test(k) && v) expect(v, `${e.id} ${k}`).toMatch(/\{\{/);
     }
     const n8n = entries.find((e) => e.id === 'n8n')!;
     expect(n8n.resale).toBe(false);
@@ -252,5 +252,71 @@ describe('services from the panel', () => {
     // Another client sees the service but not the first client's connection.
     expect((await other.call('GET', `/api/services/${r.body.id}`)).body.connections).toEqual([]);
     expect((await admin.call('GET', `/api/services/${r.body.id}`)).body.connections.length).toBe(1);
+  });
+});
+
+describe('application sheets and licences (plan 2.0, lane 2C, lot 4)', () => {
+  it('has the 50 applications of wave 1, with a sheet for the new ones', async () => {
+    const { entries, errors } = await loadCatalog();
+    expect(errors).toEqual([]);
+    expect(entries.length).toBeGreaterThanOrEqual(50);
+    const pg = entries.find((e) => e.id === 'pgadmin')!;
+    expect(pg.ask).toEqual(['ADMIN_EMAIL']);
+    expect(pg.details).toBeTruthy();
+    // Sheet fields never reach what is installed.
+    expect(templateOf(pg)).not.toHaveProperty('details');
+    expect(templateOf(pg)).not.toHaveProperty('ask');
+  });
+
+  it('refuses to ask for a generated variable', () => {
+    expect(() => parseManifest({ navirack: 1, id: 'x', name: 'X', category: 'other', description: 'x', ask: ['PW'],
+      variables: [{ key: 'PW', generate: 'password' }], containers: [{ name: 'app', image: 'nginx:1.29.4' }] })).toThrow(/generated/);
+  });
+
+  it('a licence that forbids resale keeps the application for the team, until the superadmin confirms its own licence', async () => {
+    const list = async (who: ReturnType<typeof actor>) => (await who.call('GET', '/api/service-catalog')).body.services as any[];
+    expect((await list(owner)).find((s) => s.id === 'n8n')).toMatchObject({ resale: false, installable: false });
+    expect((await list(admin)).find((s) => s.id === 'n8n')).toMatchObject({ installable: true, offered: false, hidden: false });
+    const refused = await owner.call('POST', '/api/services', { catalog_id: 'n8n', domain: 'auto.atelier.test' });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toMatch(/licen/i);
+    // Only the superadmin sets the policy.
+    expect((await owner.call('PUT', '/api/settings/catalog-policy', { hidden: [], offered: ['n8n'] })).status).toBe(403);
+    const set = await admin.call('PUT', '/api/settings/catalog-policy', { hidden: ['ghost', 'nope'], offered: ['n8n'] });
+    expect(set.status).toBe(200);
+    expect(set.body.hidden).toEqual(['ghost']);
+    expect(set.body.offered.n8n.by).toBeGreaterThan(0);
+    expect((await list(owner)).find((s) => s.id === 'n8n').installable).toBe(true);
+    // A hidden application disappears for customers and cannot be installed by them; the team still sees it.
+    expect((await list(owner)).some((s) => s.id === 'ghost')).toBe(false);
+    expect((await owner.call('POST', '/api/services', { catalog_id: 'ghost', domain: 'blog.atelier.test' })).status).toBe(404);
+    expect((await list(admin)).find((s) => s.id === 'ghost').hidden).toBe(true);
+    const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='settings.catalog_policy' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(JSON.stringify(log.details)).toContain('ghost');
+    await admin.call('PUT', '/api/settings/catalog-policy', { hidden: [], offered: [] });
+  });
+
+  it('serves only the screenshots of a catalogue folder', async () => {
+    expect((await owner.call('GET', '/api/service-catalog/n8n/screenshots/..%2F..%2Fservice.yaml')).status).toBeGreaterThanOrEqual(400);
+    expect((await owner.call('GET', '/api/service-catalog/n8n/screenshots/9.webp')).status).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe('database tools from the catalogue dressed in the theme', () => {
+  it('serves the theme stylesheet without a session, for the two tools only', async () => {
+    const r = await app.inject({ method: 'GET', url: '/api/catalog-theme/adminer.css' });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['content-type']).toContain('text/css');
+    expect(r.body).toContain('--nv-');
+    expect((await app.inject({ method: 'GET', url: '/api/catalog-theme/phpmyadmin.css' })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/catalog-theme/..%2Fsecrets.css' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/catalog-theme/navirack-font/..%2F..%2Fetc%2Fpasswd' })).statusCode).toBe(404);
+  });
+
+  it('gives the tools the panel address to load it from', async () => {
+    const entry = (await loadCatalog()).entries.find((e) => e.id === 'adminer')!;
+    const spec = buildSpec(templateOf(entry), {}, 'db.atelier.test', [], 'https://panel.example.com/');
+    expect(spec.containers[0].command.join(' ')).toContain('https://panel.example.com');
+    expect(spec.containers[0].command.join(' ')).not.toContain('{{panel}}');
   });
 });

@@ -28,6 +28,7 @@ containers:
   image: ghost:6.84.0
   env:
     url: '{{url}}'
+    server__host: 0.0.0.0
     NODE_ENV: production
     database__client: mysql
     database__connection__host: db

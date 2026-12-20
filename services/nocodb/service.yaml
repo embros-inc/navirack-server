@@ -20,7 +20,7 @@ containers:
   volumes:
   - name: data
     path: /usr/app/data
-  memory_mb: 384
+  memory_mb: 768
   cpu: 0.5
 web:
   container: app
