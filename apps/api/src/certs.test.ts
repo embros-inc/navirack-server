@@ -54,6 +54,12 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('X.509 without dependencies', () => {
+  it('every issued certificate parses: the serial number is a minimal positive DER integer', () => {
+    const ca = newKey(), k = newKey();
+    const spki = spkiFromCsr(csr(k.key, ['serial.ci']));
+    // 600 serials: with the old encoding, about 1 in 128 started with a zero byte and was refused.
+    for (let i = 0; i < 600; i++) expect(() => new X509Certificate(issue(ca.key, spki, ['serial.ci'], 30))).not.toThrow();
+  });
   it('certificate request and certificate readable by node:crypto, key kept', () => {
     const k = newKey(), ca = newKey();
     const req = csr(k.key, ['kouadio.ci', 'www.kouadio.ci']);

@@ -83,7 +83,9 @@ export function spkiFromCsr(csrPem: string): Buffer {
 /** Certificate for the key of subject (a key, or a public key in DER), signed by signer (simulated Origin CA). */
 export function issue(signer: KeyObject, subject: KeyObject | Buffer, hosts: string[], days: number, issuer = 'Navirack simulated Origin CA', now = new Date()): string {
   const serial = createHash('sha256').update(`${hosts.join(',')}${now.getTime()}${Math.random()}`).digest().subarray(0, 16);
-  serial[0] &= 0x7f;
+  // Positive and minimal in DER: no top bit, and never a leading zero byte (OpenSSL refuses a non-minimal INTEGER,
+  // which made 1 certificate in 128 unreadable).
+  serial[0] = (serial[0] & 0x7f) || 0x01;
   const tbs = seq(ctx(0, int(2)), int(serial), ECDSA_SHA256, name(issuer),
     seq(time(new Date(now.getTime() - 60_000)), time(new Date(now.getTime() + days * 86400_000))), name(hosts[0]),
     Buffer.isBuffer(subject) ? subject : spki(subject), ctx(3, seq(san(hosts))));
