@@ -387,11 +387,15 @@ http:
   routers:
     navirack-panel:
       rule: "Host(\`$1\`)"
+      # Above every site router (the longest rule wins by default): a site can never take this address.
+      priority: 1000000
       entryPoints: [websecure]
       service: navirack-panel
 $(panel_tls)
     navirack-panel-http:
       rule: "Host(\`$1\`)"
+      # Above every site router (the longest rule wins by default): a site can never take this address.
+      priority: 1000000
       entryPoints: [web]
       middlewares: [navirack-panel-https]
       service: navirack-panel
@@ -417,12 +421,16 @@ http:
   routers:
     navirack-webmail:
       rule: "Host(\`webmail.$MAIL_HOSTNAME\`)"
+      # Above every site router (the longest rule wins by default): a site can never take this address.
+      priority: 1000000
       entryPoints: [websecure]
       service: navirack-webmail
       tls:
         certResolver: navirackle
     navirack-webmail-http:
       rule: "Host(\`webmail.$MAIL_HOSTNAME\`)"
+      # Above every site router (the longest rule wins by default): a site can never take this address.
+      priority: 1000000
       entryPoints: [web]
       middlewares: [navirack-webmail-https]
       service: navirack-webmail
