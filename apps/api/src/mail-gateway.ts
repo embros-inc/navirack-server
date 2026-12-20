@@ -55,9 +55,11 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
     authMethods: ['PLAIN', 'LOGIN'],
     size: maxBytes,
     logger: false,
-    async onAuth(auth, _session, cb) {
+    async onAuth(auth, session, cb) {
       try {
-        const r = await hook('/mail/auth', { username: auth.username ?? '', password: auth.password ?? '' });
+        // The sending address goes with the guess: the panel limits guesses per address (routes/mail.ts).
+        const r = await hook('/mail/auth', { username: auth.username ?? '', password: auth.password ?? '', ip: session.remoteAddress ?? '' });
+        if (r.throttled) return cb(new SmtpError('Too many failed authentications: try again later', 454));
         if (!r.ok) return cb(new SmtpError('Invalid credentials', 535));
         cb(null, { user: auth.username });
       } catch (e) { cb(new SmtpError(`Temporary failure: ${(e as Error).message}`, 454)); }

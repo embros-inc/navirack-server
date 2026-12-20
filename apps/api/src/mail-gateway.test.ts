@@ -67,6 +67,21 @@ describe('sending the sites\' e-mail', () => {
     expect((await app.inject({ method: 'POST', url: '/hooks/mail/auth', payload: { username: smtp.user, password: smtp.password } })).statusCode).toBe(401);
   });
 
+  it('limits password guesses per sending address, even in a parallel burst, without locking the site out from its own address', async () => {
+    const attacker = '172.30.0.66', site = '172.30.0.10';
+    const guesses = await Promise.all(Array.from({ length: 25 }, (_, i) => hook('/hooks/mail/auth', { username: smtp.user, password: `guess-${i}`, ip: attacker })));
+    expect(guesses.every((g) => g.body.ok === false)).toBe(true);
+    // 10 guesses on one account from one address, then refused without checking the password, even the right one.
+    expect(guesses.filter((g) => g.body.throttled).length).toBe(15);
+    expect((await hook('/hooks/mail/auth', { username: smtp.user, password: smtp.password, ip: attacker })).body).toEqual({ ok: false, throttled: true });
+    // The site itself, from its own address, still signs in.
+    expect((await hook('/hooks/mail/auth', { username: smtp.user, password: smtp.password, ip: site })).body.ok).toBe(true);
+    // Spraying many accounts from one address stops at the per-address limit.
+    const spray = await Promise.all(Array.from({ length: 40 }, (_, i) => hook('/hooks/mail/auth', { username: `u${i}`, password: 'x', ip: '172.30.0.67' })));
+    expect(spray.filter((g) => g.body.throttled).length).toBe(10);
+    await ctx.db.query(`DELETE FROM auth_throttle WHERE kind LIKE 'mail_auth_%'`);
+  });
+
   it('never accepts a parent domain of the site, and checks the From: header against the envelope', async () => {
     const parent = await hook('/hooks/mail/policy', { username: smtp.user, sender: 'ceo@exemple.ci', recipients: ['x@y.test'] });
     expect(parent.body.action).toBe('reject');
