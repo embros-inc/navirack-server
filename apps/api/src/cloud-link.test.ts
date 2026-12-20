@@ -4,12 +4,32 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { buildHeartbeat, cloudLinkState, sendHeartbeat, startCloudLink } from './services/cloud-link.js';
+import { applyCommand, buildHeartbeat, cloudLinkState, cloudReadOnlyRefuses, loadCloudReadOnly, sendHeartbeat, startCloudLink } from './services/cloud-link.js';
 
 let app: any, ctx: any;
+const agent = new FakeAgent();
+function actor() {
+  let cookie = '';
+  const call = async (method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) => {
+    const r = await app.inject({ method, url, payload, headers: { cookie, ...headers } });
+    const set = r.headers['set-cookie'];
+    if (set) cookie = (Array.isArray(set) ? set : [set]).map((c: string) => c.split(';')[0]).join('; ');
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  };
+  return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
+}
+const admin = actor(), owner = actor();
+let clientId = 0;
+const CLOUD = { NAVIRACK_CLOUD_URL: 'https://console.cloud.test', NAVIRACK_CLOUD_TOKEN: 'nvk_panel_1_secret' };
+const answer = (body: any) => async () => ({ ok: true, status: 200, json: async () => body });
 beforeAll(async () => {
-  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', publicUrl: 'https://panel.example.ci/' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', publicUrl: 'https://panel.example.ci/' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+  await admin.login('admin@navirack.test', 'admin-password-123');
+  const plan = (await admin.call('GET', '/api/plans')).body[0];
+  const c = await admin.call('POST', '/api/clients', { name: 'Kouadio', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kouadio.ci' } });
+  clientId = c.body.client.id;
+  await owner.login('awa@kouadio.ci', c.body.initialPassword);
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
@@ -52,5 +72,67 @@ describe('Navirack Cloud link', () => {
   it('keeps the error when the Cloud refuses the key', async () => {
     await sendHeartbeat(ctx, { NAVIRACK_CLOUD_URL: 'https://console.cloud.test', NAVIRACK_CLOUD_TOKEN: 'nvk_panel_1_bad' }, async () => ({ ok: false, status: 401, json: async () => ({ code: 'invalid_panel_token' }) }));
     expect(cloudLinkState.lastError).toMatch(/401/);
+  });
+
+  it('applies the read-only order: sites keep running, changes are refused, signing in and data export stay open', async () => {
+    cloudLinkState.readOnly = false; cloudLinkState.results = [];
+    await sendHeartbeat(ctx, CLOUD, answer({ read_only: false, commands: [{ id: 11, kind: 'read_only', payload: { enabled: true }, created_at: 'x' }] }));
+    expect(cloudLinkState.readOnly).toBe(true);
+    expect((await ctx.db.query(`SELECT value FROM navirack_meta WHERE key='cloud_read_only'`)).rows[0].value).toBe('1');
+    expect(cloudLinkState.results).toMatchObject([{ id: 11, kind: 'read_only', ok: true }]);
+
+    const refused = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'php', mode: 'files' });
+    expect(refused.status).toBe(423);
+    expect(refused.body.details?.reason ?? refused.body.reason).toBe('cloud_read_only');
+    expect((await admin.call('POST', '/api/clients', { name: 'X', owner: { name: 'X', email: 'x@x.ci' } })).status).toBe(423);
+    expect((await owner.call('GET', '/api/sites')).status).toBe(200);
+    expect((await owner.call('GET', '/api/me')).body.cloudReadOnly).toBe(true);
+    expect((await owner.call('PUT', '/api/me/preferences', { ui_mode: 'full' })).status).not.toBe(423);
+    expect(cloudReadOnlyRefuses('POST', '/api/auth/logout')).toBe(false);
+    expect(cloudReadOnlyRefuses('POST', '/api/me/password')).toBe(false);
+    expect(cloudReadOnlyRefuses('POST', '/api/mailboxes/4/exports')).toBe(false);
+    expect(cloudReadOnlyRefuses('POST', '/api/agent/poll')).toBe(false);
+    expect(cloudReadOnlyRefuses('POST', '/api/me/tokens')).toBe(true);
+    expect(cloudReadOnlyRefuses('DELETE', '/api/sites/3')).toBe(true);
+    expect(cloudReadOnlyRefuses('POST', '/api/auth/../sites')).toBe(true);
+  });
+
+  it('keeps the switch across a restart and sends the results once', async () => {
+    cloudLinkState.readOnly = false;
+    expect(await loadCloudReadOnly(ctx.db)).toBe(true);
+    const bodies: any[] = [];
+    const fetchFn = async (_u: string, init: any) => { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ read_only: true, commands: [] }) }; };
+    await sendHeartbeat(ctx, CLOUD, fetchFn);
+    await sendHeartbeat(ctx, CLOUD, fetchFn);
+    expect(bodies[0].command_results).toEqual([{ id: 11, ok: true, message: null }]);
+    expect(bodies[1].command_results).toEqual([]);
+  });
+
+  it('follows the state the Cloud holds when an order was missed, and lifts the switch', async () => {
+    await sendHeartbeat(ctx, CLOUD, answer({ read_only: false, commands: [] }));
+    expect(cloudLinkState.readOnly).toBe(false);
+    expect((await ctx.db.query(`SELECT value FROM navirack_meta WHERE key='cloud_read_only'`)).rows[0].value).toBe('0');
+    expect((await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Blog', runtime_pack: 'php', mode: 'files' })).status).toBe(200);
+  });
+
+  it('starts the update the Cloud orders only towards the newest reachable release', async () => {
+    const bad = await applyCommand(ctx, { id: 20, kind: 'upgrade', payload: { version: '1.0.1' }, created_at: 'x' });
+    expect(bad).toMatchObject({ ok: false });
+    expect(bad.message).toMatch(/1\.1\.0/);
+    expect((await applyCommand(ctx, { id: 21, kind: 'upgrade', payload: { version: (await import('./db/index.js')).APP_VERSION }, created_at: 'x' })).message).toMatch(/already/);
+    const ok = await applyCommand(ctx, { id: 22, kind: 'upgrade', payload: { version: '1.1.0' }, created_at: 'x' });
+    expect(ok).toMatchObject({ ok: true });
+    expect((await agent.panelUpdateInfo()).running).toBeTruthy();
+    const again = await applyCommand(ctx, { id: 23, kind: 'upgrade', payload: { version: '1.1.0' }, created_at: 'x' });
+    expect(again.ok).toBe(false);
+    const j = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='panel.update_started' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(j.details).toMatchObject({ via: 'navirack-cloud', command: 22 });
+  });
+
+  it('restarts gracefully on order', async () => {
+    let restarted = 0;
+    await sendHeartbeat(ctx, CLOUD, answer({ read_only: false, commands: [{ id: 30, kind: 'restart', payload: {}, created_at: 'x' }] }), { restart: () => { restarted++; } });
+    expect(restarted).toBe(1);
+    expect(cloudLinkState.results.at(-1)).toMatchObject({ id: 30, kind: 'restart', ok: true });
   });
 });

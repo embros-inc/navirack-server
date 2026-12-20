@@ -2,12 +2,18 @@
  * Link to Navirack Cloud. When NAVIRACK_CLOUD_URL and NAVIRACK_CLOUD_TOKEN are set (written by the install command
  * shown in the customer's Navirack Cloud area), the panel reports itself every minute: version, public address and
  * its servers (status, sites, local host load). Navirack Cloud bills the servers it receives and answers with
- * orders (read-only switch, update, restart), which are recorded here and shown to the administrator.
+ * orders, which the panel applies and reports back in the next heartbeat (command_results):
+ * - read_only: the account is suspended (unpaid invoice). Sites keep running; every change made through the API is
+ *   refused, except signing in and out, the account's own security and taking one's data out. Kept in navirack_meta
+ *   so that a restart does not lift it.
+ * - upgrade: `navirack update` to the version the Cloud names, when it is the release the installation can reach.
+ * - restart: a graceful stop (operations in progress drain); the container's restart policy starts it again.
  *
  * Nothing is sent when the variables are absent: a self-hosted panel stays fully independent.
  */
 import type { Ctx } from '../app-context.js';
-import { APP_VERSION } from '../db/index.js';
+import { APP_VERSION, type Queryable } from '../db/index.js';
+import { audit } from '../lib/core.js';
 
 export interface CloudCommand { id: number; kind: 'upgrade' | 'restart' | 'read_only'; payload: Record<string, unknown>; created_at: string }
 export interface CloudLinkState {
@@ -18,11 +24,82 @@ export interface CloudLinkState {
   lastError: string | null;
   readOnly: boolean;
   commands: CloudCommand[];
+  /** Outcome of each order applied, sent with the next heartbeat then forgotten. */
+  results: CloudCommandResult[];
 }
+export interface CloudCommandResult { id: number; kind: CloudCommand['kind']; ok: boolean; message: string | null; at: string }
 
 type FetchFn = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
 
-export const cloudLinkState: CloudLinkState = { enabled: false, url: null, lastAttemptAt: null, lastOkAt: null, lastError: null, readOnly: false, commands: [] };
+export const cloudLinkState: CloudLinkState = { enabled: false, url: null, lastAttemptAt: null, lastOkAt: null, lastError: null, readOnly: false, commands: [], results: [] };
+
+const READ_ONLY_KEY = 'cloud_read_only';
+
+/**
+ * Writes still allowed while Navirack Cloud holds the panel read-only: signing in and out, the account's own
+ * security and preferences, stopping AI accesses, refusing an AI request, taking mail data out (the data is deleted
+ * 90 days after the suspension) and the MCP endpoint itself (its tools re-enter the API and meet this check there).
+ */
+const READ_ONLY_ALLOWED = /^\/api\/(auth\/[a-z-]+(\/[a-z-]+)?|me\/(password|2fa\/(setup|enable|disable)|passkeys(\/register\/(options|verify)|\/\d+)?|preferences|notification-prefs|ai-access\/stop-all)|ai-approvals\/\d+\/deny|oauth\/deny|mailboxes\/\d+\/exports|mcp)$/;
+
+/** True when Navirack Cloud's read-only switch refuses this request. */
+export function cloudReadOnlyRefuses(method: string, url: string): boolean {
+  if (!cloudLinkState.readOnly || method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false;
+  const path = url.split('?')[0];
+  return path.startsWith('/api/') && !path.startsWith('/api/agent/') && !READ_ONLY_ALLOWED.test(path);
+}
+
+async function storeReadOnly(db: Queryable, on: boolean) {
+  await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [READ_ONLY_KEY, on ? '1' : '0']);
+}
+
+/** Reads the switch kept from the last heartbeat (a restart while suspended stays read-only). */
+export async function loadCloudReadOnly(db: Queryable): Promise<boolean> {
+  const r = (await db.query<{ value: string }>(`SELECT value FROM navirack_meta WHERE key=$1`, [READ_ONLY_KEY])).rows[0];
+  cloudLinkState.readOnly = r?.value === '1';
+  return cloudLinkState.readOnly;
+}
+
+export interface CloudLinkHooks {
+  /** Graceful restart of the panel (default: SIGTERM to itself, a few seconds later). */
+  restart?: () => void;
+}
+
+const defaultRestart = () => { setTimeout(() => process.kill(process.pid, 'SIGTERM'), 3_000).unref?.(); };
+
+/** Applies one order; never throws (the outcome goes back to the Cloud). */
+export async function applyCommand(ctx: Ctx, c: CloudCommand, hooks: CloudLinkHooks = {}): Promise<CloudCommandResult> {
+  const done = (ok: boolean, message: string | null = null): CloudCommandResult => ({ id: c.id, kind: c.kind, ok, message, at: new Date().toISOString() });
+  try {
+    if (c.kind === 'read_only') {
+      const on = c.payload?.enabled !== false;
+      cloudLinkState.readOnly = on;
+      await storeReadOnly(ctx.db, on);
+      await audit(ctx.db, { action: on ? 'cloud.read_only_on' : 'cloud.read_only_off', details: { command: c.id } });
+      return done(true);
+    }
+    if (c.kind === 'upgrade') {
+      const wanted = String(c.payload?.version ?? '').replace(/^v/, '');
+      if (wanted && wanted === APP_VERSION) return done(true, 'already on this version');
+      const check = await ctx.agent.panelUpdateCheck();
+      if (check.mode !== 'source') return done(false, 'this installation runs a ready-made image: update it from the host');
+      // A release installation only moves to the newest release it can reach; a branch installation follows its branch.
+      if (check.channel === 'tags' && wanted && check.latest !== wanted) return done(false, `version ${wanted} is not the newest release reachable here (${check.latest || 'none'})`);
+      if (check.diverged) return done(false, 'local changes on the sources: the update would lose them');
+      const run = await ctx.agent.panelUpdateStart('update', 'Navirack Cloud');
+      await audit(ctx.db, { action: 'panel.update_started', details: { run: run.id, from: run.from, via: 'navirack-cloud', command: c.id } });
+      return done(true, `update ${run.id} started`);
+    }
+    if (c.kind === 'restart') {
+      await audit(ctx.db, { action: 'panel.restart_requested', details: { via: 'navirack-cloud', command: c.id } });
+      (hooks.restart ?? defaultRestart)();
+      return done(true);
+    }
+    return done(false, 'unknown order');
+  } catch (e) {
+    return done(false, (e as Error).message.slice(0, 300));
+  }
+}
 
 /** A remote server is online when its agent spoke in the last 3 minutes; the local server is online while the panel runs. */
 const ONLINE_WINDOW_MS = 3 * 60_000;
@@ -52,7 +129,7 @@ export async function buildHeartbeat(ctx: Ctx, now = new Date()) {
 }
 
 /** One heartbeat. Exported for tests and for a manual "contact Navirack Cloud now". */
-export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.env, fetchFn: FetchFn = fetch as unknown as FetchFn) {
+export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.env, fetchFn: FetchFn = fetch as unknown as FetchFn, hooks: CloudLinkHooks = {}) {
   const url = (env.NAVIRACK_CLOUD_URL ?? '').replace(/\/+$/, '');
   const token = env.NAVIRACK_CLOUD_TOKEN ?? '';
   if (!url || !token) return null;
@@ -60,7 +137,8 @@ export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.e
   cloudLinkState.url = url;
   cloudLinkState.lastAttemptAt = new Date().toISOString();
   try {
-    const body = await buildHeartbeat(ctx);
+    const sent = cloudLinkState.results;
+    const body = { ...(await buildHeartbeat(ctx)), command_results: sent.map(({ id, ok, message }) => ({ id, ok, message })) };
     const res = await fetchFn(`${url}/api/ingest/heartbeat`, {
       method: 'POST',
       // A product user agent: the Cloud sits behind Cloudflare, which refuses generic script agents.
@@ -72,10 +150,18 @@ export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.e
     if (!res.ok) throw new Error(res.status === 401 ? 'Navirack Cloud refused the key (401): generate a new install command in your Navirack Cloud area' : `Navirack Cloud answered ${res.status}`);
     cloudLinkState.lastOkAt = new Date().toISOString();
     cloudLinkState.lastError = null;
-    cloudLinkState.readOnly = !!data?.read_only;
+    // The results were delivered: forget them (new ones may have been added meanwhile).
+    cloudLinkState.results = cloudLinkState.results.filter((r) => !sent.includes(r));
+    // The state the Cloud holds wins over a missed order (an order lost in transit, a panel restored from a backup).
+    if (typeof data?.read_only === 'boolean' && data.read_only !== cloudLinkState.readOnly) {
+      cloudLinkState.readOnly = data.read_only;
+      await storeReadOnly(ctx.db, data.read_only);
+    }
     for (const c of (data?.commands ?? []) as CloudCommand[]) {
       cloudLinkState.commands = [c, ...cloudLinkState.commands].slice(0, 20);
       console.info(`Navirack Cloud command received: ${c.kind} (#${c.id})`);
+      const r = await applyCommand(ctx, c, hooks);
+      cloudLinkState.results = [...cloudLinkState.results, r].slice(-20);
     }
     return data;
   } catch (e) {
@@ -87,7 +173,8 @@ export async function sendHeartbeat(ctx: Ctx, env: NodeJS.ProcessEnv = process.e
 /** Starts the minute heartbeat; returns the stop function. Does nothing without the two variables. */
 export function startCloudLink(ctx: Ctx, env: NodeJS.ProcessEnv = process.env, intervalMs = 60_000) {
   if (!env.NAVIRACK_CLOUD_URL || !env.NAVIRACK_CLOUD_TOKEN) return () => {};
-  void sendHeartbeat(ctx, env);
+  // The switch from before the restart applies at once, before the first heartbeat answers.
+  void loadCloudReadOnly(ctx.db).catch(() => {}).then(() => sendHeartbeat(ctx, env));
   const timer = setInterval(() => { void sendHeartbeat(ctx, env); }, intervalMs);
   timer.unref?.();
   return () => clearInterval(timer);

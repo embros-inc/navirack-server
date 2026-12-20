@@ -167,6 +167,9 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
           <div role="status" className={`px-4 py-2 text-sm lg:px-8 ${lic.state === 'grace' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-900'}`}>{lic.message} <a className="underline" href="/licence">{t('View the licence')}</a></div>
         )}
+        {me.cloudReadOnly && (
+          <div role="status" className="bg-red-100 px-4 py-2 text-sm text-red-900 lg:px-8">{t('Account suspended in Navirack Cloud: your sites keep running, but the panel is read-only until the invoice is paid.')}</div>
+        )}
         {me.impersonatorId && (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100 px-4 py-2 text-sm text-amber-900 lg:px-8">
             <span>{t('You are acting as')}{' '}<b>{me.name}</b> ({me.client?.name}).{' '}

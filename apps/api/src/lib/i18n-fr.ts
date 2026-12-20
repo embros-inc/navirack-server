@@ -1361,4 +1361,6 @@ export const fr: Record<string, string> = {
   "https:// link to a ZIP or tar archive of a PHP or static site": "Lien https:// vers une archive ZIP ou tar d'un site PHP ou statique",
   "State of a service created by a plan from a compose file: status, containers and last error (never its passwords).": "État d'un service créé par un plan depuis un fichier compose : statut, conteneurs et dernière erreur (jamais ses mots de passe).",
   "names and errors from the containers": "noms et erreurs venant des conteneurs",
+  "Account suspended by Navirack Cloud: the panel is read-only until the invoice is paid": "Compte suspendu par Navirack Cloud : le panneau est en lecture seule jusqu'au règlement de la facture",
+  "Account suspended by Navirack Cloud: the panel is read-only": "Compte suspendu par Navirack Cloud : le panneau est en lecture seule",
 };
