@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, HardDrive, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, Settings, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
+import { BadgeCheck, Bot, HardDrive, KeyRound, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, Settings, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
+import { Avatar } from './components/Avatar';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
 import '@fontsource/bai-jamjuree/600.css';
@@ -29,6 +30,8 @@ const ClientPage = page(() => import('./pages/Clients'), 'ClientPage');
 const CatalogPage = page(() => import('./pages/Catalog'), 'CatalogPage');
 const AuditPage = page(() => import('./pages/Audit'), 'AuditPage');
 const ProfilePage = page(() => import('./pages/Profile'), 'ProfilePage');
+const ApiTokensPage = page(() => import('./pages/ApiTokens'), 'ApiTokensPage');
+const AiAccessPage = page(() => import('./pages/AiAccess'), 'AiAccessPage');
 const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
 const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
@@ -103,7 +106,11 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const link = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${isActive ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
-  const initials = me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const links = [
+    (isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && ['/integrations', t('Integrations'), Webhook],
+    hasFeature(me, 'api_tokens') && ['/api-tokens', t('API tokens'), KeyRound],
+    hasFeature(me, 'ai_agents') && ['/ai-access', t('AI agents (MCP)'), Bot],
+  ].filter(Boolean) as [string, string, typeof Bot][];
   const sidebar = (
     <div className="flex h-full flex-col overflow-y-auto bg-shell px-3 py-4 text-shell-ink">
       <div className="mb-6 flex items-center gap-2.5 px-2">
@@ -123,11 +130,16 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
         {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
  {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
-        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && <NavLink to="/integrations" className={link}><Webhook className={ICON} />{t('Integrations')}</NavLink>}
         <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">{t('Security')}</span>{urgent > 0 && <span className="rounded-sm bg-red-100 px-1.5 text-[11px] font-semibold text-red-800">{urgent}</span>}</NavLink>
         {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />{t('My team')}</NavLink>}
         {extMain.map(extLink)}
       </nav>
+      {links.length > 0 && (
+        <>
+          <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">{t('API and integrations')}</div>
+          <nav className="space-y-0.5">{links.map(([to, label, I]) => <NavLink key={to} to={to} className={link}><I className={ICON} />{label}</NavLink>)}</nav>
+        </>
+      )}
       {isStaff(me) && (
         <>
           <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">Administration</div>
@@ -153,7 +165,7 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
       )}
       <div className="mt-auto rounded-lg bg-white/6 p-2.5 ring-1 ring-shell-line">
         <div className="flex items-center gap-2.5">
-          <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/12 text-xs font-semibold">{initials}</div>
+          <Avatar name={me.name} email={me.email} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium">{me.name}</div>
             <div className="truncate text-xs text-shell-muted">{me.email}</div>
@@ -270,7 +282,9 @@ function App() {
               <Route path="/backups/:tab?" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
-              <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/profile/:tab?" element={<ProfilePage />} />
+              <Route path="/api-tokens" element={<ApiTokensPage />} />
+              <Route path="/ai-access" element={<AiAccessPage />} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
               <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />

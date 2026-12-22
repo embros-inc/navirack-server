@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, ShieldAlert } from 'lucide-react';
 import { get, post, queryClient } from '../api';
 import { fmtDate } from './ui';
 import { t } from '../i18n';
 
-const FAMILY: Record<string, string> = { account: 'Compte', security: t('Security'), operations: 'Exploitation', sites: 'Sites' };
+const FAMILY: Record<string, string> = { account: t('Account'), security: t('Security'), server: t('Servers'), operations: t('Operations'), sites: t('Sites') };
 
 export function useNotifications() {
   return useQuery({ queryKey: ['notifications'], queryFn: () => get('/notifications'), refetchInterval: 30_000 });
@@ -68,6 +69,7 @@ export function NotificationBell({ tone = 'dark' }: { tone?: 'dark' | 'light' })
                 </li>
               ))}
             </ul>
+            <Link to="/profile/notifications" onClick={() => setOpen(false)} className="block border-t border-stone-100 px-4 py-2.5 text-xs font-medium text-stone-600 hover:bg-stone-50 hover:text-stone-900">{t('Choose what you are told about')}</Link>
           </div>
         </>,
         document.body,

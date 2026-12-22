@@ -25,9 +25,8 @@ export async function brandingFor(q: Queryable, clientId: number | null, host?: 
 }
 
 /** Footer appended to every platform mail, in the recipient's branding. */
-export async function mailFooter(q: Queryable, email: string): Promise<string> {
-  const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [email])).rows[0];
-  const b = await brandingFor(q, u?.client_id ?? null);
+export async function mailFooter(q: Queryable, clientId: number | null): Promise<string> {
+  const b = await brandingFor(q, clientId);
   return `\n—\n${b.product_name}${b.support_email ? ` · ${b.support_email}` : ''}${b.support_url ? ` · ${b.support_url}` : ''}\n`;
 }
 

@@ -1,5 +1,7 @@
 /**
- * Creates the first super-administrator and default plans.
+ * Creates the first super-administrator and default plans. The container runs it on every start with ADMIN_EMAIL: once
+ * the panel has an active administrator nothing is created, otherwise an administrator who changed their address would
+ * see the first one come back, with its first password, at the next restart.
  * Usage: ADMIN_EMAIL=… ADMIN_PASSWORD=… npm run seed -w apps/api
  */
 import './lib/legacy-env.js';
@@ -14,6 +16,8 @@ export async function seed(q: Queryable, admin: { email: string; password: strin
                  ON CONFLICT (name) DO NOTHING`);
   const exists = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [admin.email])).rows[0];
   if (exists) return exists.id as number;
+  const active = (await q.query(`SELECT id FROM users WHERE role='superadmin' AND NOT disabled AND NOT is_service ORDER BY id LIMIT 1`)).rows[0];
+  if (active) return active.id as number;
   assertStrongPassword(admin.password);
   const r = await q.query(`INSERT INTO users (email, name, password_hash, role) VALUES ($1,$2,$3,'superadmin') RETURNING id`,
     [admin.email, admin.name ?? 'Administrateur', await hashPassword(admin.password)]);
@@ -27,6 +31,6 @@ if (process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js')
   const email = process.env.ADMIN_EMAIL, password = process.env.ADMIN_PASSWORD;
   if (!email || !password) { console.error('ADMIN_EMAIL and ADMIN_PASSWORD are required'); process.exit(1); }
   const id = await seed(db, { email, password });
-  console.log(`Super-administrateur prêt (id ${id}) : ${email}`);
+  console.log(`Super-administrateur prêt (id ${id})`);
   await db.close();
 }

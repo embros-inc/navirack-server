@@ -48,6 +48,7 @@ import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
 import { registerFiles } from './routes/files.js';
 import { registerManage } from './routes/manage.js';
+import { registerProfile } from './routes/profile.js';
 import { registerDomains, type Resolver } from './routes/domains.js';
 import { registerCron } from './routes/cron.js';
 import { registerMail } from './routes/mail.js';
@@ -213,6 +214,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerSecurity(app, ctx);
   registerFiles(app, ctx);
   registerManage(app, ctx);
+  registerProfile(app, ctx);
   registerDomains(app, ctx, { resolver: opts.resolver });
   registerCron(app, ctx);
   registerMail(app, ctx, { txtResolver: opts.txtResolver, resolver: opts.resolver });
