@@ -34,7 +34,7 @@ export function ThemesPage() {
     <>
       <PageHeader
         title={t('Themes')}
-        subtitle={t('Themes installed here are offered to every user, in My profile. Each one keeps their mode: light, dark or the system one.')}
+        subtitle={t('Themes installed here are offered to every user, in My profile › Appearance. Each one keeps their mode: light, dark or the system one.')}
         actions={admin && (
           <>
             <a className="btn-ghost" href="/api/themes/navirack/file"><Download className="h-4 w-4" />{t('Theme template')}</a>

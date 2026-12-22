@@ -150,6 +150,18 @@ export function SecretOnce({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** On or off, applied at once. */
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (on: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+      className="inline-grid h-8 w-11 place-items-center rounded-md align-middle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 disabled:opacity-50">
+      <span aria-hidden className={`relative h-5 w-9 rounded-full transition-colors duration-150 ${checked ? 'bg-brand-600' : 'bg-stone-300'}`}>
+        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-[left] duration-150 motion-reduce:transition-none ${checked ? 'left-[18px]' : 'left-0.5'}`} />
+      </span>
+    </button>
+  );
+}
+
 /** Underlined tab bar that scrolls horizontally on small screens. */
 export function Tabs({ children }: { children: ReactNode }) {
   return <nav className="-mx-4 mb-6 flex gap-4 overflow-x-auto border-b border-stone-200 px-4 [scrollbar-width:none] lg:mx-0 lg:px-0">{children}</nav>;
