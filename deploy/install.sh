@@ -256,6 +256,14 @@ port_busy() {
 #             network and Coolify's Traefik routes them by their labels (interconnection, nothing changed in Coolify);
 #   none    : --no-proxy, or 80/443 held by another program → the sites run but are not published by Navirack.
 coolify_proxy_running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx coolify-proxy; }
+# Created but stopped (server just restarted, proxy being updated): 80/443 look free, they are still Coolify's.
+coolify_proxy_stopped() { ! coolify_proxy_running && docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx coolify-proxy; }
+# The sites are routed by Traefik labels, which Coolify's other proxy (Caddy) does not read.
+check_coolify_proxy_kind() {
+  case "$(docker inspect -f '{{.Config.Image}}' coolify-proxy 2>/dev/null)" in
+    *caddy*) die "le proxy de Coolify est Caddy : Navirack ne sait publier ses sites que par Traefik. Dans Coolify, page Servers > Proxy, passez à Traefik (ou relancez avec --no-proxy et publiez les sites vous-même). Le panneau n'a pas été installé." ;;
+  esac
+}
 own_proxy_exists() { docker ps -a --filter label=navirack.role=proxy --format '{{.Names}}' 2>/dev/null | grep -qx navirack-proxy; }
 # The proxy of a server set up before the rename to Navirack: the agent moves it (and its sites) to the current names
 # without requesting the certificates again, so its files are left as they are here.
@@ -263,9 +271,14 @@ legacy_proxy_exists() { [ "$(docker inspect -f '{{index .Config.Labels "gsm.role
 decide_proxy() {
   PROXY_MODE=navirack
   if [ "$WITH_PROXY" = 0 ]; then PROXY_MODE=none; return 0; fi
+  if ! own_proxy_exists && coolify_proxy_stopped; then
+    check_coolify_proxy_kind; PROXY_MODE=coolify
+    warn "Le proxy de Coolify est arrêté : les ports 80/443 lui sont laissés. Démarrez-le (Coolify > Servers > Proxy) pour publier le panneau et les sites."
+    return 0
+  fi
   if port_busy 80 || port_busy 443; then
     if own_proxy_exists; then PROXY_MODE=navirack                    # our own proxy (reinstallation)
-    elif coolify_proxy_running; then PROXY_MODE=coolify
+    elif coolify_proxy_running; then check_coolify_proxy_kind; PROXY_MODE=coolify
       ok "Ports 80/443 tenus par le proxy de Coolify : interconnexion (les sites passent par son Traefik, Coolify n'est pas modifié)."
     else PROXY_MODE=none
       warn "Ports 80/443 déjà utilisés par un autre programme : proxy Navirack non démarré. Les sites tourneront sans être publiés ;"
