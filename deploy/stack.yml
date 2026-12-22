@@ -20,7 +20,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 256m
+    # A ceiling, not a reservation (about 90 MB in use): a 50 MB SQL import takes several times its size while it runs.
+    mem_limit: 768m
     networks: [navirack]
     # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s

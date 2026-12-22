@@ -30,7 +30,7 @@ type Cmd struct {
 	// priority and in the idle I/O class, so the hosted sites keep the machine first.
 	Background bool
 	// OwnScope runs the command in a systemd scope of its own, out of the agent's unit: restic, ClamAV and
-	// dumps need far more memory than the agent's small limit (MemoryMax=96M), where the kernel killed them.
+	// dumps need far more memory than the agent's own limit (MemoryMax), where the kernel killed them.
 	// Background commands always get one.
 	OwnScope bool
 }

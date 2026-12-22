@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -112,8 +112,9 @@ export class HostAgent implements Agent {
   fsDelete(envSlug: string, path: string) { return this.call<void>('fsDelete', { envSlug, path }, 300_000); }
   fsStat(envSlug: string, path: string) { return this.call<FileEntry | null>('fsStat', { envSlug, path }, 60_000); }
   exec(envSlug: string, command: string, timeoutS: number) { return this.call<{ exitCode: number; output: string }>('exec', { envSlug, command, timeoutS }, (timeoutS + 60) * 1000); }
-  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }) {
-    return this.call<void>('syncEnvironment', { syncFrom: { slug: from.slug, db: from.db ?? '' }, syncTo: { slug: to.slug, db: to.db ?? '' }, files: what.files, database: what.database });
+  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }, access?: SyncAccess) {
+    return this.call<void>('syncEnvironment', { syncFrom: { slug: from.slug, db: from.db ?? '', url: access?.fromUrl ?? '' },
+      syncTo: { slug: to.slug, db: to.db ?? '', dbHost: access?.dbHost ?? '', dbUser: access?.dbUser ?? '', dbPassword: access?.dbPassword ?? '', url: access?.toUrl ?? '' }, files: what.files, database: what.database });
   }
   wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
   usage(envSlug: string) { return this.call<{ cpuPct: number; memMb: number; diskMb: number }>('usage', { envSlug }, 180_000); }
