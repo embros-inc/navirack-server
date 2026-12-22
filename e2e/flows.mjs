@@ -371,7 +371,7 @@ try {
   step = 'import';
   await page.goto(B + '/environments/1/import'); await page.waitForSelector('h2:has-text("Importer un site existant")');
   await page.fill('#imp-source', 'https://ancien-hebergeur.ci/dl/cpmove-vitrine.tar.gz?signature=abc'); await page.fill('#imp-confirm', 'production');
-  await page.click('button:has-text("Importer")'); await toast('Import lancé');
+  await page.click('main button:text-is("Importer") >> visible=true'); await toast('Import lancé');
   await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
   // Private hosting providers module (resellers, white label): its flow lives in the module (navirack-pro/e2e), run only when
