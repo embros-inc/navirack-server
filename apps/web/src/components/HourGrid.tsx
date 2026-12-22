@@ -12,7 +12,7 @@ export function HourGrid({ hours, onChange, disabled, max = 24, label }: { hours
   return (
     <div>
       <div className="mb-1 text-xs text-stone-500">{label ?? t('Hours (your local time): click to add or remove')}</div>
-      <div className="grid grid-cols-6 gap-1 sm:grid-cols-12">{Array.from({ length: 24 }, (_, h) => (
+      <div className="grid grid-cols-6 gap-1 sm:grid-cols-8">{Array.from({ length: 24 }, (_, h) => (
         <button key={h} type="button" disabled={disabled} aria-pressed={hours.includes(h)} onClick={() => toggle(h)}
           className={`rounded px-1 py-1 text-xs tabular-nums ${hours.includes(h) ? 'bg-brand-600 text-brand-ink' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'}`}>{localHour(h)}</button>
       ))}</div>
