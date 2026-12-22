@@ -45,6 +45,9 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 		l["traefik.http.routers.navirack-vitrine-http.entrypoints"] != "http" || l["traefik.http.routers.navirack-vitrine-https.tls.certresolver"] != "letsencrypt" {
 		t.Fatalf("interconnection labels: %v", l)
 	}
+	if l["coolify.managed"] != "false" {
+		t.Fatal("next to Coolify a site container says it is not Coolify's (its image label would say otherwise)")
+	}
 	if _, ok := l["traefik.http.routers.navirack-vitrine-http.middlewares"]; ok {
 		t.Fatal("no chain: no middlewares label")
 	}
@@ -125,6 +128,13 @@ func TestBuildAndGitArgs(t *testing.T) {
 	_, args = buildArgs(EngineConfig{Builder: "navirack-builder"}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
 	if strings.Join(args[:5], " ") != "buildx build --builder navirack-builder --load" {
 		t.Fatalf("%v", args)
+	}
+	if contains(args, "coolify.managed=true") {
+		t.Fatalf("no Coolify label without Coolify: %v", args)
+	}
+	_, args = buildArgs(EngineConfig{ProxyMode: "coolify"}.withDefaults(), "boutique", "navirack-site/boutique:j1", "/ctx")
+	if !contains(args, "coolify.managed=true") || args[len(args)-1] != "/ctx" {
+		t.Fatalf("next to Coolify the image is kept from its nightly cleanup: %v", args)
 	}
 	hard := gitHTTPSHardening("https://token@github.com/a/b.git", []net.IP{net.ParseIP("140.82.114.4")})
 	g := gitFetchArgs("/ctx", "https://token@github.com/a/b.git", "v1.2", hard)
