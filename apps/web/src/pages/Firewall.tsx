@@ -131,7 +131,7 @@ export function FirewallSection({ serverId, canEdit }: { serverId: number; canEd
           <h4 className="text-[13px] font-semibold text-stone-700">{t('Port rules')}</h4>
           <span className="text-xs text-stone-500">{t('In order: the first rule that matches decides.')}</span>
         </div>
-        <div className="overflow-x-auto rounded-lg border border-stone-200">
+        <div className="relative overflow-x-auto rounded-lg border border-stone-200">
           <table className="w-full min-w-[760px] text-sm">
             <thead className="bg-stone-50"><tr>
               <th className="th">{t('Ports')}</th><th className="th">{t('Protocol')}</th><th className="th">{t('Action')}</th><th className="th">{t('From')}</th><th className="th">{t('Note')}</th><th className="th"><span className="sr-only">{t('Order')}</span></th>

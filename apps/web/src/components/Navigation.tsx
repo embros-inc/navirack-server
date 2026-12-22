@@ -1,15 +1,15 @@
 /**
  * Side menu, grouped by what people come to do: host sites, handle domains and e-mail, serve customers, run the
- * infrastructure, keep things safe, customise the panel. Groups fold so the menu stays short; the group of the page
+ * infrastructure, connect tools, administer the panel. Groups fold so the menu stays short; the group of the page
  * being viewed is always open, and a folded group still shows its badges (urgent alerts, available updates).
  * A client with few entries sees plain headings, without folding: nothing to learn.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { NavLink, matchPath, useLocation } from 'react-router';
+import { Link, NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
-  ArrowLeftRight, BadgeCheck, Bell, Blocks, Bot, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Flag, Globe, HardDrive, KeyRound, Layers, LayoutDashboard, LogOut,
-  Cpu, LifeBuoy, Mail, Megaphone, Monitor, Moon, Network, Package, Palette, Puzzle, Scale, ScrollText, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Sun, UserCog, Users, Webhook,
+  ArrowLeft, ArrowLeftRight, Bell, Blocks, Bot, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Globe, HardDrive, KeyRound, LayoutDashboard, LogOut,
+  Cpu, LifeBuoy, Mail, Megaphone, Monitor, Moon, Network, Package, Puzzle, ScrollText, Settings, ShieldCheck, SlidersHorizontal, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { api, post, queryClient } from '../api';
@@ -18,10 +18,11 @@ import { NAV_ICONS, type ExtensionNav } from '../extensions';
 import { storedMode, useAppearance, useSetAppearance, type Mode } from '../theme';
 import { t } from '../i18n';
 import { Avatar } from './Avatar';
+import type { Area } from '../areas';
 import { BUTTON_ICONS, fillUrl, useView, type PanelButton } from '../view';
 
-export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'security' | 'access' | 'customize' | 'account' | 'shortcuts';
-export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number; badgeTone?: 'alert' | 'accent'; badgeTitle?: string; external?: boolean; /** Other paths of the same subject: the entry stays lit on them. */ also?: string[] }
+export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'access' | 'admin' | 'customize' | 'account' | 'shortcuts';
+export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number; badgeTone?: 'alert' | 'accent'; badgeTitle?: string; external?: boolean; /** Other paths of the same subject: the entry stays lit on them. */ also?: string[]; /** Extra words for the quick search. */ keywords?: string }
 export interface NavGroup { id: GroupId; label: string | null; items: NavItem[] }
 
 export interface NavInputs {
@@ -29,8 +30,6 @@ export interface NavInputs {
   urgent: number;
   updatesBehind: number;
   extMain: ExtensionNav[];
-  extAdmin: ExtensionNav[];
-  licenceShown: boolean;
   moduleLinks: { id: string; label: string; url: string }[];
   /** Simple view: advanced entries are left out (the person can switch to the full view at any time). */
   simple?: boolean;
@@ -44,19 +43,25 @@ const GROUP_LABEL: Record<GroupId, string | null> = {
   domains: t('Domains and e-mail'),
   customers: t('Customers and offers'),
   infrastructure: t('Infrastructure'),
-  security: t('Security and compliance'),
   access: t('API and integrations'),
-  customize: t('Customisation'),
+  admin: t('Administration'),
+  customize: t('Modules'),
   account: t('My account'),
   shortcuts: t('Shortcuts'),
 };
 
-/** The menu for this person: only what their role and plan give them. */
-export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licenceShown, moduleLinks, simple = false, shortcuts = [] }: NavInputs): NavGroup[] {
+/** Groups a module may ask for that the menu has since merged into another one. */
+const MERGED: Record<string, GroupId> = { security: 'infrastructure' };
+
+/**
+ * The menu for this person: only what their role and plan give them. It stays short: what belongs to the settings, to
+ * the security, to one server or to one environment is in the menu of that area (areas.tsx).
+ */
+export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks, simple = false, shortcuts = [] }: NavInputs): NavGroup[] {
   const staff = isStaff(me);
   const owner = staff || me.clientRole === 'owner';
-  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], security: [], access: [], customize: [], account: [], shortcuts: [] };
-  const securityItem: NavItem = { to: '/security', label: t('Security'), icon: ShieldCheck, badge: urgent, badgeTone: 'alert', badgeTitle: t('{n} urgent alert(s)', { n: urgent }) };
+  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], access: [], admin: [], customize: [], account: [], shortcuts: [] };
+  const securityItem: NavItem = { to: '/security', label: t('Security'), icon: ShieldCheck, badge: urgent, badgeTone: 'alert', badgeTitle: t('{n} urgent alert(s)', { n: urgent }), also: ['/compliance', '/abuse'] };
 
   g.main.push({ to: '/', label: t('Dashboard'), icon: LayoutDashboard, end: true });
   g.hosting.push({ to: '/sites', label: t('Sites'), icon: Globe }, { to: '/services', label: t('Services'), icon: Boxes });
@@ -64,54 +69,47 @@ export function buildNav({ me, urgent, updatesBehind, extMain, extAdmin, licence
   if (owner && hasFeature(me, 'dns')) g.domains.push({ to: '/dns', label: 'DNS', icon: Network });
   if ((owner || me.mailAccess) && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
   // Integrations (forges, registries, webhooks) are for developers: not in a customer's simple view.
-  const integrations: NavItem | null = owner && !(simple && !staff) && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git')) ? { to: '/integrations', label: t('Integrations'), icon: Webhook } : null;
+  if (owner && !(simple && !staff) && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git'))) g.access.push({ to: '/integrations', label: t('Integrations'), icon: Webhook });
   // What opens the panel to programs, apart from the profile, which is about the person.
-  const apiTokens: NavItem | null = hasFeature(me, 'api_tokens') && !(simple && !staff) ? { to: '/api-tokens', label: t('API tokens'), icon: KeyRound } : null;
-  const aiAgents: NavItem | null = hasFeature(me, 'ai_agents') && !me.impersonatorId ? { to: '/ai-access', label: t('AI agents (MCP)'), icon: Bot, also: ['/ai-activity', '/ai-approvals'] } : null;
-  const programs = [integrations, apiTokens, aiAgents].filter((i): i is NavItem => !!i);
+  if (hasFeature(me, 'api_tokens') && !(simple && !staff)) g.access.push({ to: '/api-tokens', label: t('API tokens'), icon: KeyRound });
+  if (hasFeature(me, 'ai_agents') && !me.impersonatorId) g.access.push({ to: '/ai-access', label: t('AI agents (MCP)'), icon: Bot, also: ['/ai-activity', '/ai-approvals'] });
 
   if (staff) {
     g.customers.push(
       { to: '/clients', label: t('Customers'), icon: Users },
       { to: '/plans', label: t('Plans'), icon: Package },
-      ...(simple ? [] : [{ to: '/catalog', label: t('Version catalogue'), icon: Layers }]),
       { to: '/announcements', label: t('Announcements'), icon: Megaphone },
     );
-    if (licenceShown) g.customers.push({ to: '/licence', label: t('Licence'), icon: BadgeCheck });
     g.infrastructure.push(
       { to: '/servers', label: t('Servers'), icon: HardDrive },
-      ...(simple ? [] : [{ to: '/software', label: t('Software'), icon: Cpu }]),
+      ...(simple ? [] : [{ to: '/software', label: t('Software'), icon: Cpu, also: ['/catalog'] }]),
       { to: '/backups', label: t('Backups'), icon: DatabaseBackup },
-      { to: '/updates', label: t('Updates'), icon: Sparkles, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }) },
+      securityItem,
     );
-    g.security.push(securityItem);
-    if (me.compliance) g.security.push({ to: '/compliance', label: t('Compliance'), icon: Scale }, { to: '/abuse', label: t('Abuse reports'), icon: Flag });
-    // Who runs the panel, next to what they did.
-    g.security.push({ to: '/team', label: t('Team'), icon: UserCog }, { to: '/audit', label: t('Audit log'), icon: ScrollText });
-    g.access.push(...programs);
-    if (!simple) g.customize.push({ to: '/modules', label: t('Modules'), icon: Puzzle });
-    if (me.role === 'superadmin') g.customize.push({ to: '/themes', label: t('Themes'), icon: Palette });
-    g.customize.push({ to: '/settings', label: t('Settings'), icon: Settings });
+    // Who runs the panel, what they did, and how the panel is set up.
+    g.admin.push(
+      { to: '/team', label: t('Team'), icon: UserCog },
+      { to: '/audit', label: t('Audit log'), icon: ScrollText },
+      { to: '/settings', label: t('Settings'), icon: Settings, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }), also: ['/updates', '/themes', '/modules', '/licence'] },
+    );
   } else {
-    g.account.push(securityItem);
     if (me.clientRole === 'owner') g.account.push({ to: `/clients/${me.clientId}`, label: t('My team'), icon: Users });
-    g.account.push(...programs);
+    g.account.push(securityItem);
   }
 
-  const ext = (n: ExtensionNav, fallback: GroupId) => {
-    const id = (n.group && n.group in g ? n.group : fallback) as GroupId;
+  extMain.forEach((n) => {
+    const asked = n.group ? MERGED[n.group] ?? n.group : null;
+    const id = (asked && asked in g ? asked : staff ? 'customize' : 'account') as GroupId;
     g[id].push({ to: n.path, label: n.label, icon: (n.icon && NAV_ICONS[n.icon]) || Puzzle });
-  };
-  extMain.forEach((n) => ext(n, staff ? 'customize' : 'account'));
-  extAdmin.forEach((n) => ext(n, 'customize'));
+  });
   moduleLinks.forEach((m) => g.customize.push({ to: m.url, label: m.label, icon: ExternalLink, external: true }));
   // Buttons with placeholders of a site or environment have no meaning in the menu: only plain addresses show here.
   shortcuts.filter((b) => [...b.url.matchAll(/\{([a-z_]+)\}/g)].every((m) => m[1] === 'client' || m[1] === 'client_id'))
     .forEach((b) => g.shortcuts.push({ to: fillUrl(b.url, { client: me.client?.slug ?? '', client_id: me.clientId ?? '' }), label: b.label, icon: BUTTON_ICONS[b.icon] ?? ExternalLink, external: true }));
 
   const order: GroupId[] = staff
-    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'security', 'access', 'customize', 'shortcuts']
-    : ['main', 'hosting', 'domains', 'account', 'shortcuts'];
+    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'access', 'admin', 'customize', 'shortcuts']
+    : ['main', 'hosting', 'domains', 'account', 'access', 'shortcuts'];
   return order.filter((id) => g[id].length).map((id) => ({ id, label: GROUP_LABEL[id], items: g[id] }));
 }
 
@@ -132,7 +130,7 @@ function readOpen(): Partial<Record<GroupId, boolean>> {
 }
 
 const linkCls = (active: boolean) =>
-  `group/link relative flex items-center gap-2.5 rounded-lg px-3 py-[7px] text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${active ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
+  `group/link relative scroll-my-10 flex items-center gap-2.5 rounded-lg px-3 py-[7px] text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${active ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
 
 function Badge({ item }: { item: NavItem }) {
   if (!item.badge) return null;
@@ -172,6 +170,50 @@ export function SideNav({ groups }: { groups: NavGroup[] }) {
     </nav>
   );
 }
+
+/** Menu of the area you are in, in place of the main one: the way back, what you are in, then its pages. */
+export function AreaNav({ area }: { area: Area }) {
+  const { pathname } = useLocation();
+  const nav = useRef<HTMLElement>(null);
+  // A long menu keeps the page you are on in sight (opened from a link, the quick search or a phone's button).
+  useEffect(() => { nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }); }, [pathname, area.id]);
+  return (
+    <nav ref={nav} aria-label={area.title} className="animate-[nv-area_180ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none" key={area.id}>
+      <Link to={area.back.to} className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] text-shell-muted transition-colors duration-150 hover:bg-white/8 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+        <ArrowLeft aria-hidden className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{area.back.label}</span>
+      </Link>
+      <div className="mb-3 mt-2 border-b border-shell-line px-3 pb-3 font-display text-[15px] font-semibold leading-snug [overflow-wrap:anywhere]">{area.title}</div>
+      <div className="space-y-2">
+        {area.groups.map((gr) => (
+          <div key={gr.label ?? 'main'} role="group" aria-label={gr.label ?? undefined}>
+            {gr.label && <div aria-hidden className="px-3 pb-1 pt-1.5 text-[12.5px] font-semibold tracking-[0.01em] text-shell-muted/85">{gr.label}</div>}
+            <div className="space-y-0.5">{gr.items.map((i) => <Item key={i.to} item={i} path={pathname} />)}</div>
+          </div>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+/** Same height as an area's menu while its name is being read: the main menu does not flash in between. */
+export const AreaNavLoading = () => (
+  <div aria-hidden className="space-y-3 px-3 pt-2">{[24, 40, 32, 36, 28, 40, 30].map((w, i) => <div key={i} className="h-4 rounded bg-white/8" style={{ width: `${w * 2}%` }} />)}</div>
+);
+
+/** On phones the menu is folded: this button says which page of the area is open and unfolds the others. */
+export function AreaButton({ area, onOpen }: { area: Area; onOpen: () => void }) {
+  const { pathname } = useLocation();
+  const current = areaItem(area, pathname);
+  const I = current?.icon ?? Settings;
+  return (
+    <button type="button" onClick={onOpen} className="mb-5 flex w-full items-center gap-2.5 rounded-lg bg-surface px-3 py-2.5 text-left text-sm ring-1 ring-stone-200 transition-colors duration-150 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-brand-500 lg:hidden">
+      <I aria-hidden className="h-4 w-4 shrink-0 text-brand-700" />
+      <span className="min-w-0 flex-1 truncate"><span className="font-semibold">{current?.label ?? area.title}</span><span className="sr-only"> · {t('Open the other pages of {name}', { name: area.title })}</span></span>
+      <ChevronsUpDown aria-hidden className="h-4 w-4 shrink-0 text-stone-400" />
+    </button>
+  );
+}
+export const areaItem = (area: Area, path: string) => area.groups.flatMap((g) => g.items).find((i) => isActive(i, path));
 
 function Group({ group, open, foldable, onToggle, path }: { group: NavGroup; open: boolean; foldable: boolean; onToggle: () => void; path: string }) {
   const id = useId();

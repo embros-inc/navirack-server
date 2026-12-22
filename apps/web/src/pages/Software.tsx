@@ -8,6 +8,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
+import { SoftwareTabs } from '../components/SoftwareTabs';
 import { t } from '../i18n';
 
 const FAMILIES: [string, string][] = [
@@ -48,6 +49,7 @@ export function SoftwarePage() {
     <>
       <PageHeader title={t('Software')} subtitle={t('What is installed on your servers. Each piece of software serves the whole server, one client or one application, and declares what it provides.')}
         actions={admin && <button className="btn-primary" onClick={() => setAdding(true)}>{t('Add outside the catalogue')}</button>} />
+      <SoftwareTabs active="installed" />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {(servers.data ?? []).length > 1 && (
           <select aria-label={t('Server')} className="input w-auto" value={server} onChange={(e) => setServer(e.target.value)}>

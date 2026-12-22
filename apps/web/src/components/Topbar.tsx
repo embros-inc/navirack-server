@@ -10,7 +10,8 @@ import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ChevronRight, Clock, History, Loader2, XCircle } from 'lucide-react';
 import { get } from '../api';
 import { NotificationBell } from './Notifications';
-import { activeGroup, isActive, type NavGroup } from './Navigation';
+import { activeGroup, areaItem, isActive, type NavGroup } from './Navigation';
+import type { Area } from '../areas';
 import { t } from '../i18n';
 
 const SlotCtx = createContext<HTMLElement | null>(null);
@@ -29,13 +30,24 @@ export function TopbarProvider({ children }: { children: (setSlot: (el: HTMLElem
 /** Separator between breadcrumb levels. */
 export const CrumbSep = () => <ChevronRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-stone-300" />;
 
-function DefaultCrumbs({ groups }: { groups: NavGroup[] }) {
+function DefaultCrumbs({ groups, area }: { groups: NavGroup[]; area: Area | null }) {
   const { pathname } = useLocation();
   const gid = activeGroup(groups, pathname);
   const group = groups.find((g) => g.id === gid);
   const item = group?.items.find((i) => isActive(i, pathname));
   // The profile is opened from the account menu, not from the side menu.
   if (pathname.startsWith('/profile')) return <div className="truncate text-sm font-medium text-stone-800">{t('My profile')}</div>;
+  // Inside an area: what it is (or the list it comes from, then its name), then the page.
+  if (area) {
+    const page = areaItem(area, pathname);
+    const levels = [...(area.back.to === '/' ? [] : [area.back]), { to: area.groups[0].items[0].to, label: area.title }];
+    return (
+      <ol className="flex min-w-0 items-center gap-1.5 text-sm">
+        {levels.map((l) => [<li key={l.to} className="truncate text-stone-500"><Link to={l.to} className="rounded-sm hover:underline">{l.label}</Link></li>, <li key={`${l.to}-sep`} aria-hidden><CrumbSep /></li>])}
+        <li className="truncate font-medium text-stone-800" aria-current="page">{page?.label}</li>
+      </ol>
+    );
+  }
   if (!group?.label && !item) return null;
   return (
     <ol className="flex min-w-0 items-center gap-1.5 text-sm">
@@ -46,14 +58,14 @@ function DefaultCrumbs({ groups }: { groups: NavGroup[] }) {
   );
 }
 
-export function Topbar({ groups, setSlot }: { groups: NavGroup[]; setSlot: (el: HTMLElement | null) => void }) {
+export function Topbar({ groups, area, setSlot }: { groups: NavGroup[]; area: Area | null; setSlot: (el: HTMLElement | null) => void }) {
   return (
     <div className="z-20 flex min-h-11 items-center gap-3 border-b border-stone-200 bg-surface px-4 lg:sticky lg:top-0 lg:h-12 lg:bg-surface/85 lg:px-8 lg:backdrop-blur-md">
       {/* On phones the indigo bar already holds the activity and the bell; the breadcrumb scrolls sideways. */}
       <nav aria-label={t('Breadcrumb')} className="flex min-w-0 flex-1 items-center overflow-x-auto py-2 [scrollbar-width:none] lg:overflow-visible lg:py-0">
         {/* The page's breadcrumb when it gives one, the menu position otherwise. */}
         <div ref={setSlot} className="peer flex min-w-0 items-center empty:hidden max-lg:shrink-0" />
-        <div className="min-w-0 peer-[:not(:empty)]:hidden"><DefaultCrumbs groups={groups} /></div>
+        <div className="min-w-0 peer-[:not(:empty)]:hidden"><DefaultCrumbs groups={groups} area={area} /></div>
       </nav>
       <div className="hidden items-center gap-1 lg:flex">
         <ActivityIndicator />
@@ -83,7 +95,7 @@ export const activityLabel = (i: ActivityItem) => i.type === 'service' ? t('Inst
 export function activityHref(i: ActivityItem): string {
   if (i.type === 'service') return `/services/${i.service_id}`;
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
-  if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : '/security';
+  if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'scan-server' ? '/security/antivirus' : '/security';
   switch (i.kind) {
     case 'deploy': return i.deployment_id ? `${e}/deployments/${i.deployment_id}` : `${e}/deployments`;
     case 'backup': case 'restore': case 'restore-path': case 'restore-revert': case 'backup-verify': return `${e}/backups`;

@@ -1,22 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Download, Lock, Store, Users } from 'lucide-react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
-import { ExtensionSlot } from '../extensions';
+import { ExtensionSlot, useHasSlot } from '../extensions';
+import { SectionTabs, type SectionTab } from '../components/SectionTabs';
 import { ExportsPanel } from '../components/Exports';
 import { t } from '../i18n';
 import { AccessModal, AccessPicker, accessBody, presetLabel, SupportSessionModal, type AccessValue } from '../components/MemberAccess';
 
-function ComplianceSetting() {
+export function ComplianceSetting() {
   const toast = useToast();
   const q = useQuery({ queryKey: ['compliance-setting'], queryFn: () => get('/settings/compliance') });
   const set = useMutation({ mutationFn: (enabled: boolean) => api('PUT', '/settings/compliance', { enabled }), onSuccess: () => { toast(t('Setting saved')); queryClient.invalidateQueries({ queryKey: ['compliance-setting'] }); queryClient.invalidateQueries({ queryKey: ['me'] }); } });
   if (!q.data) return null;
   return (
-    <section className="card mt-8 space-y-2 p-4" aria-labelledby="cmp-h">
+    <section className="card max-w-3xl space-y-2 p-4" aria-labelledby="cmp-h">
       <h2 id="cmp-h" className="text-sm font-semibold">{t('Compliance and reports')}</h2>
       {q.data.locked ? <p className="text-sm text-stone-600">Toujours actifs dans l'édition cloud.</p> : <>
         <p className="text-sm text-stone-600">{t('Legal checks, public report form (/signaler) and report handling. On your own server, you are responsible for it: useful as soon as you host sites of third-party customers.')}</p>
@@ -56,7 +57,6 @@ export function ClientsPage() {
         </table></div>
       )}
       <ExtensionSlot name="clients.list.after" />
-      {me.role === 'superadmin' && <ComplianceSetting />}
       <Modal open={open} onClose={() => setOpen(false)} title="Nouveau client">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
           <div><label className="label">{t('Customer name')}</label><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></div>
@@ -83,7 +83,9 @@ export function ClientsPage() {
 }
 
 export function ClientPage() {
-  const id = Number(useParams().id);
+  const { id: param, tab = '' } = useParams();
+  const id = Number(param);
+  const resaleSlot = useHasSlot('client.resale');
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['client', id], queryFn: () => get(`/clients/${id}`) });
@@ -115,6 +117,16 @@ export function ClientPage() {
   const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
   // Private customer seen by the team: the account only (plan, state, users' names to reach them), no management.
   const sealed = isStaff(me) && c.private && me.clientId !== id;
+  const ownerHere = !isStaff(me) && me.clientRole === 'owner';
+  const base = `/clients/${id}`;
+  const tabs: SectionTab[] = [
+    { key: '', label: t('Users'), to: base, icon: Users },
+    // One level of resale: a reseller's own client cannot become one.
+    ...(isStaff(me) && resaleSlot && !c.parent_id ? [{ key: 'resale', label: t('Resale'), to: `${base}/resale`, icon: Store }] : []),
+    ...(!sealed && (isStaff(me) || (ownerHere && !me.impersonatorId)) ? [{ key: 'privacy', label: t('Privacy'), to: `${base}/privacy`, icon: Lock }] : []),
+    ...(ownerHere ? [{ key: 'exports', label: t('Data export'), to: `${base}/exports`, icon: Download }] : []),
+  ];
+  const active = tabs.some((x) => x.key === tab) ? tab : '';
   const siteCount = sealed ? c.sites_count ?? '—' : clientSites.length;
   return (
     <>
@@ -129,9 +141,12 @@ export function ClientPage() {
         actions={isStaff(me) && (c.status === 'active'
           ? <button className="btn-danger" onClick={() => { if (confirm(t('Suspend this customer? Their sites will be stopped and their access cut.'))) status.mutate('suspended'); }}>{t('Suspend')}</button>
           : <button className="btn-primary" onClick={() => status.mutate('active')}>{t('Reactivate')}</button>)} />
-      {!isStaff(me) && me.clientRole === 'owner' && <ExportsPanel />}
-      <PrivacyCard client={c} sealed={sealed} canLift={!isStaff(me) && me.clientRole === 'owner' && !me.impersonatorId} />
-      <h2 className="mb-2 text-sm font-semibold">Utilisateurs</h2>
+      {tabs.length > 1 && <SectionTabs tabs={tabs} active={active} />}
+      {active === 'exports' && <ExportsPanel />}
+      {active === 'resale' && <ExtensionSlot name="client.resale" clientId={id} client={c} />}
+      {/* A private customer's notice explains what is missing: it stays in sight on the users too. */}
+      {(active === 'privacy' || (sealed && !active)) && <PrivacyCard client={c} sealed={sealed} canLift={ownerHere && !me.impersonatorId} />}
+      {!active && <>
       <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">{t('Name')}</th><th className="th">E-mail</th><th className="th">{t('Role')}</th><th className="th" /></tr></thead>
         <tbody>{c.users.map((x: any) => (
@@ -156,10 +171,11 @@ export function ClientPage() {
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>}
+      </>}
       <PermissionsModal user={permFor} sites={clientSites} clientId={id} onClose={() => setPermFor(null)} />
       <AccessModal user={accessFor} clientId={id} sites={clientSites} current={perms.data ?? []} onClose={() => setAccessFor(null)} onCustom={() => { setPermFor(accessFor); setAccessFor(null); }} />
       <SupportSessionModal user={supportFor} onClose={() => setSupportFor(null)} />
-      <ExtensionSlot name="client.detail.after" clientId={id} client={c} />
+      {!active && <ExtensionSlot name="client.detail.after" clientId={id} client={c} />}
     </>
   );
 }

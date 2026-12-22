@@ -24,7 +24,7 @@ try {
   await shot('usage');
   await page.goto(B + '/'); await page.waitForSelector('text=Plus gros consommateurs', { timeout: 20000 }); ok('ressources : jauges par environnement, plus gros consommateurs');
   step = 'database';
-  await page.goto(B + '/environments/1');
+  await page.goto(B + '/environments/1/database');
   const [dump] = await Promise.all([page.waitForEvent('download'), page.click('a:has-text("Exporter (.sql.gz)")')]);
   if (!dump.suggestedFilename().endsWith('.sql.gz')) throw new Error('bad dump name ' + dump.suggestedFilename());
   nextPrompt = 'production';
@@ -47,7 +47,7 @@ try {
   await page.click('[role=tab]:has-text("Accès")'); await page.fill('[aria-label="Filtrer les logs"]', 'wp-login'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => { const t = document.querySelector('[aria-label="Lignes de log"]')?.textContent ?? ''; return t.includes('wp-login') && !t.includes('/contact'); });
   await page.waitForSelector('text=Disponibilité').catch(() => {});
-  await shot('logs'); await page.click('button:has-text("Activité du panneau")'); await page.waitForSelector('ol li');
+  await shot('logs'); await page.goto(B + '/environments/1/activity'); await page.waitForSelector('ol li');
   ok('logs du site : erreurs, accès filtrés, activité du panneau');
   step = 'palette';
   await page.keyboard.press('Control+k'); await page.waitForSelector('[aria-label="Recherche rapide"]');
@@ -105,6 +105,7 @@ try {
   await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
   await page.fill('#new-env-name', 'preprod'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
   await page.waitForSelector('a:has-text("preprod")'); await page.click('a:has-text("preprod")');
+  await page.waitForURL(/\/environments\/\d+$/); await page.goto(page.url() + '/manage');
   await page.waitForSelector('text=Supprimer cet environnement', { timeout: 20000 });
   await page.click('button:has-text("Supprimer l\'environnement")');
   await page.fill('#confirm-name', 'prepro'); if (await page.locator('button:has-text("Supprimer définitivement")').isEnabled()) throw new Error('confirm enabled with wrong name');
@@ -168,6 +169,7 @@ try {
   await toast('Domaines enregistrés'); await page.waitForSelector('text=boulangerie-kouadio.ci');
   await page.waitForSelector('text=Aucun enregistrement DNS', { timeout: 20000 }); await shot('domains'); ok('ajout d\'un domaine (normalisé), état DNS, redéploiement');
   step = 'web rules';
+  await page.goto(B + '/environments/1/web-rules');
   await page.selectOption('#canonical', 'apex');
   await page.click('button:has-text("Ajouter une redirection")'); await page.fill('[aria-label="Ancienne adresse"]', '/ancien-catalogue'); await page.fill('[aria-label="Nouvelle adresse"]', '/catalogue');
   await page.fill('#ip-allow', '999.0.0.1'); await page.click('button:has-text("Enregistrer et appliquer")'); await page.waitForSelector('text=Adresse IP ou plage CIDR invalide');
@@ -215,7 +217,7 @@ try {
   step = 'sync';
   await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
   await page.fill('#new-env-name', 'recette'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
-  await page.goto(B + '/environments/1'); await page.click('button:has-text("Copier depuis…")');
+  await page.goto(B + '/environments/1/manage'); await page.click('button:has-text("Copier depuis…")');
   await page.selectOption('#sync-from', { label: 'recette' });
   if (await page.locator('button:has-text("Lancer la copie")').isEnabled()) throw new Error('production copy allowed without confirmation');
   await page.fill('#sync-confirm', 'production'); await shot('sync');
@@ -224,6 +226,7 @@ try {
     const r = await Promise.race([page.waitForSelector('text=Copie lancée', { timeout: 4000 }).then(() => 'ok'), page.waitForSelector('.fixed [role=alert]', { timeout: 4000 }).then(() => 'busy')]).catch(() => 'busy');
     if (r === 'ok') break; await page.waitForTimeout(1500);
   }
+  await page.goto(B + '/environments/1');
   await page.waitForSelector('li:has-text("Copie d\'environnement") >> text=Réussi', { timeout: 30000 });
   ok('copie recette → production avec confirmation, sauvegarde de sécurité');
   step = 'notifications';
@@ -279,17 +282,17 @@ try {
   if (await page.locator('[role=status]:has-text("Mise à jour du serveur")').count()) throw new Error('banner not dismissed');
   await page.goto(B + '/announcements'); await page.click('button:has-text("Terminer")'); await toast('Annonce terminée'); await page.waitForSelector('text=terminée');
   step = 'noindex';
-  await page.goto(B + '/environments/1/domains'); await page.waitForSelector('#noindex');
+  await page.goto(B + '/environments/1/web-rules'); await page.waitForSelector('#noindex');
   if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
   ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
   step = 'webhooks';
-  await page.goto(B + '/integrations'); await page.click('[role=tab]:has-text("Webhooks")'); await page.fill('#wh-url', 'https://hooks.exemple.ci/navirack'); await page.click('button:has-text("Déploiements")');
+  await page.goto(B + '/integrations/webhooks'); await page.fill('#wh-url', 'https://hooks.exemple.ci/navirack'); await page.click('button:has-text("Déploiements")');
   await page.click('button:has-text("Ajouter")'); await page.waitForSelector('text=Secret de signature');
   await page.waitForSelector('text=hooks.exemple.ci/navirack'); await page.click('button:has-text("Tester")'); await toast('Événement de test envoyé'); await shot('webhooks');
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'intrusions';
-  await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=198.51.100.7');
+  await page.goto(B + '/security/blocked'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=198.51.100.7');
   await shot('intrusions'); await page.click('li:has-text("198.51.100.7") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
   await page.waitForSelector('li:has-text("198.51.100.7") >> button:has-text("Débloquer")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
@@ -319,9 +322,9 @@ try {
   ok('sauvegardes : destination R2 testée, kit de reprise, sauvegarde globale, restauration de tous les sites gardée');
   step = 'monitoring';
   await page.goto(B + '/servers'); await page.click('li:has-text("principal") a:has-text("Voir l\'état")');
-  await page.waitForURL(/\/servers\/\d+$/); await page.waitForSelector('text=Historique');
+  await page.waitForURL(/\/servers\/\d+/); await page.goto(B + '/servers/1/health'); await page.waitForSelector('text=Historique');
   await page.click('button[aria-pressed]:has-text("7 jours")'); await page.waitForSelector('button[aria-pressed="true"]:has-text("7 jours")');
-  await page.goto(B + '/security'); await page.waitForSelector('text=Accès SSH au serveur');
+  await page.goto(B + '/security/ssh'); await page.waitForSelector('text=Accès SSH au serveur');
   await page.waitForSelector('td:has-text("203.0.113.45")', { timeout: 70000 }); await page.waitForSelector('text=Connexions réussies');
   await shot('ssh-access');
   ok('monitoring : historique du serveur, tentatives SSH par adresse, connexions réussies');
@@ -408,13 +411,13 @@ try {
   await page.click('button:has-text("Ajouter un serveur")'); await page.fill('#srv-name', 'VPS Abidjan 2'); await page.selectOption('#srv-ref', { label: 'vps-abidjan-2 (203.0.113.20)' });
   await page.fill('#srv-mem', '16384'); await page.click('.fixed button:has-text("Créer")');
   await page.waitForSelector('text=--join'); await page.waitForSelector('main >> text=déconnecté'); await shot('servers');
-  // Databases and caches now come from the environment's Services tab (catalogue), reached from the variables page.
-  await page.goto(B + '/environments/1/variables'); await page.click('a:has-text("Ouvrir l\'onglet Services"), button:has-text("Ouvrir l\'onglet Services")');
+  // Databases and caches come from the environment's Services page (catalogue), one click away in its menu.
+  await page.goto(B + '/environments/1/variables'); await page.click('nav a[href="/environments/1/services"] >> visible=true');
   await page.waitForURL('**/environments/1/services'); await shot('services');
   await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
   await page.click('.fixed [aria-label=Fermer]');
-  ok('serveurs : ajout avec commande de liaison, état déconnecté ; bases et caches dans l\'onglet Services ; destination S3 de Coolify reprise');
+  ok('serveurs : ajout avec commande de liaison, état déconnecté ; bases et caches dans la page Services ; destination S3 de Coolify reprise');
 } catch (e) { issues.push(`[${step}] FAILED ${e.message.split('\n')[0]}`); await shot('failure'); }
 console.log(issues.length ? issues.join('\n') : 'ALL FLOWS OK');
 await browser.close();

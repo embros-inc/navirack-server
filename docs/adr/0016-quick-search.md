@@ -20,7 +20,7 @@ search the fastest way around the panel.
   (and their domains); mail only for the owner and members with mail access; DNS for the owner. The search is never a
   way to learn a name that the page would hide (`search.test.ts`).
 - **Pages come from the person's own menu** (`buildNav`), so modules, custom buttons and the simple view are followed
-  without a second list. Settings sections live in `pages/settings-sections.ts`, shared by the Settings page and the
+  without a second list. The pages of an area (settings, security…) come from `areas.tsx`, shared by its menu and the
   palette.
 - **Actions**: new site (`/sites?new=1`), install a service (`/services`, and `/services?app=<id>` opens the installer
   of one application), invite a member, add a server, new customer, simple/full view, light/dark appearance. On an

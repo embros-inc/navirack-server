@@ -4,18 +4,18 @@
  * GET /api/search, which applies the visibility of each list page (docs/adr/0016-quick-search.md).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   AtSign, Bell, Boxes, Building2, CornerDownLeft, DatabaseBackup, ExternalLink, Eye, FileText, Globe, HardDrive, Inbox, Layers, Moon, Network,
-  Plus, Search, Server, Settings2, Sun, User, Zap, type LucideIcon,
+  Plus, Search, Server, Sun, User, Zap, type LucideIcon,
 } from 'lucide-react';
 import { get } from '../api';
 import { isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { useView } from '../view';
 import { storedMode, useAppearance, useSetAppearance } from '../theme';
-import { SETTINGS_SECTIONS } from '../pages/settings-sections';
+import { securityArea, type Area } from '../areas';
 import type { NavGroup } from './Navigation';
 
 type Section = 'here' | 'sites' | 'results' | 'actions' | 'pages' | 'settings';
@@ -53,13 +53,6 @@ export function rank(label: string, query: string) {
   return l.startsWith(q) ? 0 : l.split(/[\s›·.@-]+/).some((w) => w.startsWith(q)) ? 1 : 2;
 }
 
-/** Tabs of an environment, offered while one is open ("logs", "files"… without leaving the keyboard). */
-const ENV_TABS: [string, string, string][] = [
-  ['', 'Overview', 'home summary'], ['deployments', 'Deploys', 'deploy build history'], ['domains', 'Domains', 'dns ssl certificate'],
-  ['services', 'Services', 'database cache'], ['settings', 'Configuration', 'variables env php cron'], ['files', 'Files', 'sftp upload editor'],
-  ['backups', 'Backups', 'restore snapshot'], ['monitoring', 'Monitoring', 'logs metrics cpu memory'], ['security', 'Security', 'firewall waf ban'],
-];
-
 /** Tabs of the platform's Backups page (team). */
 const BACKUP_TABS: [string, string, string][] = [
   ['', 'Overview', 'automatic switch on off pause disable stop'], ['settings', 'Settings', 'schedule hours retention rotation'], ['destinations', 'Destinations', 's3 r2 storage recovery kit'],
@@ -72,10 +65,9 @@ function useDebounced<T>(value: T, ms: number) {
   return v;
 }
 
-export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; onClose: () => void; groups?: NavGroup[] }) {
+export function CommandPalette({ open, onClose, groups = [], area = null, settings = null }: { open: boolean; onClose: () => void; groups?: NavGroup[]; area?: Area | null; settings?: Area | null }) {
   const me = useMe();
   const nav = useNavigate();
-  const loc = useLocation();
   const view = useView();
   const appearance = useAppearance();
   const setAppearance = useSetAppearance();
@@ -97,10 +89,10 @@ export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; 
 
   const base = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [];
-    const envId = /^\/environments\/(\d+)/.exec(loc.pathname)?.[1];
-    if (envId) for (const [key, label, kw] of ENV_TABS) {
-      out.push({ id: `here${key}`, label: t('This environment › {tab}', { tab: t(label) }), icon: Layers, section: 'here', keywords: `${t(label)} ${label} ${kw}`, to: `/environments/${envId}${key ? `/${key}` : ''}` });
-    }
+    // Pages of the area you are in come first; those of the other areas are found by name.
+    const pagesOf = (a: Area, section: Section, label: (i: string) => string) => a.groups.flatMap((g) => g.items)
+      .forEach((i) => out.push({ id: `${a.id}${i.to}`, label: label(i.label), icon: i.icon, section, keywords: `${a.title} ${i.keywords ?? ''}`, to: i.to }));
+    if (area) pagesOf(area, 'here', (page) => (area.id === 'environment' ? t('This environment › {tab}', { tab: page }) : `${area.title} › ${page}`));
     if (owner) out.push({ id: 'a-site', label: t('New site'), icon: Plus, section: 'actions', keywords: 'create add site wordpress git', to: '/sites?new=1' });
     if (owner) out.push({ id: 'a-service', label: t('Install a service'), icon: Boxes, section: 'actions', keywords: 'app database add catalogue', to: '/services' });
     if (me.clientRole === 'owner') out.push({ id: 'a-member', label: t('Invite a member'), icon: User, section: 'actions', keywords: 'team collaborator access', to: `/clients/${me.clientId}` });
@@ -111,10 +103,8 @@ export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; 
     for (const g of groups) for (const i of g.items) {
       out.push({ id: `p${i.to}`, label: i.label, hint: g.label, icon: i.external ? ExternalLink : (i.icon as LucideIcon) ?? FileText, section: 'pages', to: i.to, external: i.external });
     }
-    for (const s of SETTINGS_SECTIONS) {
-      if (!isStaff(me) || (s.superadmin && me.role !== 'superadmin')) continue;
-      out.push({ id: `set${s.id}`, label: t('Settings › {section}', { section: s.label }), icon: Settings2, section: 'settings', keywords: s.keywords, to: `/settings/${s.id}` });
-    }
+    if (settings && area?.id !== 'settings') pagesOf(settings, 'settings', (page) => t('Settings › {section}', { section: page }));
+    if (isStaff(me) && area?.id !== 'security') pagesOf(securityArea(me), 'settings', (page) => `${t('Security')} › ${page}`);
     if (isStaff(me)) for (const [tab, label, keywords] of BACKUP_TABS) {
       out.push({ id: `bk${tab}`, label: t('Backups › {tab}', { tab: t(label) }), icon: DatabaseBackup, section: 'settings', keywords, to: `/backups${tab ? `/${tab}` : ''}` });
     }
@@ -122,7 +112,7 @@ export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; 
       { id: 'set-appearance', label: t('My profile › {tab}', { tab: t('Appearance') }), icon: Sun, section: 'settings', keywords: 'theme dark light mode view', to: '/profile/appearance' },
       { id: 'set-notifications', label: t('My profile › {tab}', { tab: t('Notifications') }), icon: Bell, section: 'settings', keywords: 'email alert mute bell', to: '/profile/notifications' });
     return out;
-  }, [groups, loc.pathname, me, owner, view, dark, setAppearance]);
+  }, [groups, area, settings, me, owner, view, dark, setAppearance]);
 
   const results = useMemo<PaletteItem[]>(() => {
     const query = q.trim();

@@ -3,10 +3,12 @@
  * registries) and the webhooks that tell your tools what happens. Secrets are typed once and never shown again.
  */
 import { useState } from 'react';
+import { Navigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { GitBranch, KeyRound, Package, Webhook } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ErrorBox, fmtDate, Loading, PageHeader, useToast } from '../components/ui';
+import { SectionTabs, type SectionTab } from '../components/SectionTabs';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { WebhooksPage } from './Webhooks';
@@ -78,33 +80,37 @@ function AccessList({ title, icon: Icon, path, describe, empty }: { title: strin
   );
 }
 
+/** One tab per kind of connection, each with its address. */
 export function IntegrationsPage() {
   const me = useMe();
   const staff = isStaff(me);
   const canGit = staff || hasFeature(me, 'git');
   const canHooks = staff || hasFeature(me, 'webhooks');
-  const [tab, setTab] = useState<'code' | 'webhooks'>(canGit ? 'code' : 'webhooks');
+  const tabs: SectionTab[] = [
+    ...(canGit ? [
+      { key: 'git', label: t('Git sources'), to: '/integrations/git', icon: GitBranch },
+      { key: 'registries', label: t('Image registries'), to: '/integrations/registries', icon: Package },
+    ] : []),
+    ...(canHooks ? [{ key: 'webhooks', label: 'Webhooks', to: '/integrations/webhooks', icon: Webhook }] : []),
+  ];
+  const { tab } = useParams();
+  if (tabs.length && !tabs.some((x) => x.key === tab)) return <Navigate to={tabs[0].to} replace />;
   return (
     <>
       <PageHeader title={t('Integrations')} subtitle={t('The accounts and accesses Navirack uses for your sites, and the webhooks that keep your tools informed.')} />
-      {canGit && canHooks && (
-        <div className="mb-4 inline-flex rounded-lg bg-stone-100 p-1 text-sm" role="tablist">
-          {(['code', 'webhooks'] as const).map((k) => (
-            <button key={k} role="tab" aria-selected={tab === k} className={`rounded-md px-3 py-1.5 ${tab === k ? 'bg-surface font-medium shadow-sm' : 'text-stone-600'}`} onClick={() => setTab(k)}>
-              {k === 'code' ? t('Code and images') : <span className="inline-flex items-center gap-1.5"><Webhook className="h-3.5 w-3.5" aria-hidden />Webhooks</span>}
-            </button>
-          ))}
-        </div>
-      )}
-      {tab === 'code' && canGit ? (
+      {tabs.length > 0 && <SectionTabs tabs={tabs} active={tab!} />}
+      {tab === 'git' && canGit && (
         <div className="space-y-4">
           <ForgeConnections />
           <AccessList title={t('Git accesses')} icon={KeyRound} path="/git-credentials" empty={t('No Git access yet: they are made when you create a site from a private repository.')}
             describe={(c) => `${c.host} · ${c.kind === 'ssh_key' ? t('deploy key') : t('access token')}`} />
-          <AccessList title={t('Image registries')} icon={Package} path="/registry-credentials" empty={t('No registry access yet: add one when a site uses a private image.')}
-            describe={(c) => `${c.host} · ${c.username}`} />
         </div>
-      ) : canHooks && <WebhooksPage embedded />}
+      )}
+      {tab === 'registries' && canGit && (
+        <AccessList title={t('Image registries')} icon={Package} path="/registry-credentials" empty={t('No registry access yet: add one when a site uses a private image.')}
+          describe={(c) => `${c.host} · ${c.username}`} />
+      )}
+      {tab === 'webhooks' && canHooks && <WebhooksPage embedded />}
     </>
   );
 }

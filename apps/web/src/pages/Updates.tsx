@@ -413,7 +413,7 @@ function History({ runs, current, onOpen }: { runs: Run[]; current: string | nul
     <section className="card overflow-hidden" aria-label={t('History')}>
       <div className="flex items-center gap-2 p-5 pb-3"><HistoryIcon aria-hidden className="h-4 w-4 text-stone-500" /><h2 className="text-base font-semibold">{t('History')}</h2></div>
       {rows.length === 0 ? <p className="px-5 pb-5 text-sm text-stone-500">{t('No update has been run from the panel yet.')}</p> : (
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full">
             <thead><tr><th className="th">{t('Date')}</th><th className="th">{t('Action')}</th><th className="th">{t('Versions')}</th><th className="th">{t('By')}</th><th className="th">{t('Duration')}</th><th className="th">{t('Result')}</th><th className="th"><span className="sr-only">{t('Log')}</span></th></tr></thead>
             <tbody>

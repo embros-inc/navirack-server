@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { Navigate, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { LineChart } from '../components/LineChart';
 import { CheckCircle2, CircleAlert } from 'lucide-react';
@@ -8,6 +8,7 @@ import { fmtDate, Loading, PageHeader } from '../components/ui';
 import { Gauge } from './Mail';
 import { Bar, InstallState, JoinCommand, ServerAdmin, STATUS } from './Servers';
 import { useMe } from '../me';
+import { serverArea } from '../areas';
 import { t } from '../i18n';
 import { ResourcesSection } from './Resources';
 import { ServerMailRelay } from './MailRelay';
@@ -17,7 +18,7 @@ import { SecurityTools } from './SecurityTools';
 import { FirewallSection } from './Firewall';
 import { HealthMonitor, HostServices, ServerUpkeep } from './ServerUpkeep';
 
-const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks') };
+const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks'), 'backup-drills': t('Restore tests'), 'backup-integrity': t('Integrity check of the backups'), 'cert-renew': t('Certificate renewal'), 'db-tools-idle': t('Stop of the idle database managers'), 'docker-cleanup': t('Docker cleanup'), 'ip-bans': t('Bans on the servers'), 'maintenance-end': t('End of planned maintenance'), 'panel-backup': t('Nightly backup of the panel'), 'panel-update-check': t('Search for panel updates'), 'scans-check': t('Follow-up of the scans') };
 
 /** Old address of the main server's page: now /servers/<id>. */
 export function LegacyServerRedirect() {
@@ -27,33 +28,41 @@ export function LegacyServerRedirect() {
   return <Navigate to={local ? `/servers/${local.id}` : '/servers'} replace />;
 }
 
-/** One server: placement and administration, then the machine's health. */
+/** One server, one subject per page: the menu of the area (areas.tsx) lists them. */
 export function ServerPage() {
-  const { id } = useParams();
+  const { id, page = '' } = useParams();
   const me = useMe();
   const [join, setJoin] = useState<any>(null);
   const q = useQuery({ queryKey: ['servers', id], queryFn: () => get(`/servers/${id}`), refetchInterval: (query) => ((query.state.data as any)?.server?.install_status === 'running' ? 5_000 : 30_000) });
   if (!q.data) return <Loading error={q.error} />;
   const s = q.data.server;
+  const canEdit = me.role === 'superadmin';
+  const pages = serverArea(me, s).groups.flatMap((g) => g.items);
+  if (page && !pages.some((x) => x.to === `/servers/${s.id}/${page}`)) return <Navigate to={`/servers/${s.id}`} replace />;
   return (
     <>
-      <div className="mb-1 text-xs text-stone-500"><Link to="/servers" className="hover:underline">{t('Servers')}</Link> /</div>
       <PageHeader title={<>{s.name}{s.is_local && <span className="ml-2 align-middle rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-600">principal</span>}</>}
         subtitle={`${STATUS[s.status]} · ${s.is_local ? 'héberge le panneau' : s.agent_ok ? `agent ${s.agent_version ?? '—'} connecté` : s.agent_seen_at ? `agent déconnecté depuis le ${fmtDate(s.agent_seen_at)}` : 'agent jamais connecté'}`}
-        actions={me.role === 'superadmin' && <div className="flex flex-wrap items-center gap-1"><ServerAdmin s={s} onJoin={setJoin} /></div>} />
+        actions={canEdit && !page && <div className="flex flex-wrap items-center gap-1"><ServerAdmin s={s} onJoin={setJoin} /></div>} />
       {join && <JoinCommand join={join} />}
-      {!s.is_local && s.install_status && <div className="card mb-4 p-4"><InstallState s={s} /></div>}
-      <section className="card mb-6 grid gap-x-8 gap-y-3 p-4 md:grid-cols-2" aria-label={t('Site placement')}>
-        <Bar label={t('Environments placed here')} used={s.sites} max={s.capacity_sites} unit="" />
-        <Bar label={t('Memory reserved by plans')} used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />
-      </section>
-      {(s.is_local || s.agent_ok) && <SecurityTools serverId={s.id} canEdit={me.role === 'superadmin'} />}
-      {(s.is_local || s.agent_ok) && <FirewallSection serverId={s.id} canEdit={me.role === 'superadmin'} />}
-      {(s.is_local || s.agent_ok) && <ServerUpkeep serverId={s.id} canEdit={me.role === 'superadmin'} />}
-      {(s.is_local || s.agent_ok) && <HostServices serverId={s.id} canEdit={me.role === 'superadmin'} />}
-      <ServerMailRelay serverId={s.id} isLocal={s.is_local} />
-      {me.role === 'superadmin' && (s.is_local || s.agent_ok) && <ServerTerminal serverId={s.id} />}
-      {s.is_local ? <LocalHealth /> : <RemoteHealth d={q.data} />}
+      {page === '' && <>
+        {!s.is_local && s.install_status && <div className="card mb-4 p-4"><InstallState s={s} /></div>}
+        <section className="card mb-6 grid gap-x-8 gap-y-3 p-4 md:grid-cols-2" aria-label={t('Site placement')}>
+          <Bar label={t('Environments placed here')} used={s.sites} max={s.capacity_sites} unit="" />
+          <Bar label={t('Memory reserved by plans')} used={s.memory_mb} max={s.capacity_memory_mb} unit=" Mo" />
+        </section>
+        {s.is_local ? <LocalOverview /> : <RemoteHealth d={q.data} />}
+      </>}
+      {page === 'health' && <><HealthMonitor canEdit={canEdit} /><History /></>}
+      {page === 'firewall' && <FirewallSection serverId={s.id} canEdit={canEdit} />}
+      {page === 'security-tools' && <SecurityTools serverId={s.id} canEdit={canEdit} />}
+      {page === 'upkeep' && <ServerUpkeep serverId={s.id} canEdit={canEdit} />}
+      {page === 'resources' && <ResourcesSection />}
+      {page === 'database-managers' && <DbToolsSection />}
+      {page === 'email' && <ServerMailRelay serverId={s.id} isLocal={s.is_local} />}
+      {page === 'services' && <><HostServices serverId={s.id} canEdit={canEdit} />{s.is_local && <LinkedServices />}</>}
+      {page === 'tasks' && <AutomaticTasks />}
+      {page === 'terminal' && <ServerTerminal serverId={s.id} />}
     </>
   );
 }
@@ -104,10 +113,11 @@ function RemoteHealth({ d }: { d: any }) {
   );
 }
 
-/** The panel's own host: machine, panel internals, history, services and scheduled jobs. */
-function LocalHealth() {
-  const me = useMe();
-  const q = useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
+const useLocalServer = () => useQuery({ queryKey: ['server'], queryFn: () => get('/server'), refetchInterval: 15_000 });
+
+/** The panel's own host: machine, panel internals, what it hosts and its system. */
+function LocalOverview() {
+  const q = useLocalServer();
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data;
   return (
@@ -131,30 +141,39 @@ function LocalHealth() {
           </dl>
         </section>
       </div>
-      <HealthMonitor canEdit={me.role === 'superadmin'} />
-      <History />
-      <ResourcesSection />
-      <DbToolsSection />
       <SystemSection system={d.system} />
-      <div className="grid gap-4 md:grid-cols-2">
-        <section><h3 className="mb-2 text-sm font-semibold">{t('Linked services')}</h3>
-          <div className="card divide-y divide-stone-100">{d.services.map((s: any) => (
-            <div key={s.name} className="flex items-center gap-3 p-3 text-sm">
-              {s.ok ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" /> : <CircleAlert className="h-5 w-5 shrink-0 text-red-600" />}
-              <div className="min-w-0"><div className="font-medium">{s.name} <span className="font-normal text-stone-400">({s.driver})</span></div>{s.detail && <div className="truncate text-xs text-stone-500">{s.detail}</div>}</div>
-            </div>
-          ))}</div>
-        </section>
-        <section><h3 className="mb-2 text-sm font-semibold">{t('Automatic tasks (last run)')}</h3>
-          <div className="card divide-y divide-stone-100 text-sm">{d.scheduler.length === 0 ? <div className="p-3 text-stone-500">Aucune exécution pour l'instant.</div> : d.scheduler.map((j: any) => (
-            <div key={j.job} className="flex justify-between gap-3 p-3"><span>{JOBS[j.job] ?? j.job}</span><span className="text-xs text-stone-500">{fmtDate(j.last_run)}</span></div>
-          ))}</div>
-        </section>
-      </div>
     </>
   );
 }
 
+/** What the panel itself relies on: engine, agent, mail, database. */
+function LinkedServices() {
+  const q = useLocalServer();
+  if (!q.data) return <Loading error={q.error} />;
+  return (
+    <section><h3 className="mb-2 text-sm font-semibold">{t('Linked services')}</h3>
+      <div className="card divide-y divide-stone-100">{q.data.services.map((s: any) => (
+        <div key={s.name} className="flex items-center gap-3 p-3 text-sm">
+          {s.ok ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" /> : <CircleAlert className="h-5 w-5 shrink-0 text-red-600" />}
+          <div className="min-w-0"><div className="font-medium">{s.name} <span className="font-normal text-stone-400">({s.driver})</span></div>{s.detail && <div className="truncate text-xs text-stone-500">{s.detail}</div>}</div>
+        </div>
+      ))}</div>
+    </section>
+  );
+}
+
+function AutomaticTasks() {
+  const q = useLocalServer();
+  if (!q.data) return <Loading error={q.error} />;
+  const jobs = q.data.scheduler;
+  return (
+    <section><h3 className="mb-2 text-sm font-semibold">{t('Automatic tasks (last run)')}</h3>
+      <div className="card divide-y divide-stone-100 text-sm">{jobs.length === 0 ? <div className="p-3 text-stone-500">Aucune exécution pour l'instant.</div> : jobs.map((j: any) => (
+        <div key={j.job} className="flex justify-between gap-3 p-3"><span>{JOBS[j.job] ?? j.job}</span><span className="text-xs text-stone-500">{fmtDate(j.last_run)}</span></div>
+      ))}</div>
+    </section>
+  );
+}
 
 const RANGES: [string, string][] = [['24h', '24 heures'], ['7d', '7 jours'], ['30d', '30 jours']];
 

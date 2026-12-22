@@ -8,13 +8,13 @@ import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
-import { EnvironmentSecurity } from './Security';
+import { EnvironmentProtection, EnvironmentSecurity } from './Security';
 import { FileManager } from './Files';
-import { DomainsTab, VariablesTab } from './Domains';
+import { DomainsTab, VariablesTab, WebRulesSection } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
 import { LineChart } from '../components/LineChart';
-import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
+import { SiteLogs, UptimeCard } from './Observability';
 import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
@@ -22,9 +22,9 @@ import { ServicesSection } from '../components/Services';
 import { EnvironmentServicesTab } from './Services';
 import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
-import { SectionTabs, type SectionTab, type SubTab } from '../components/SectionTabs';
+import { MaintenanceCard } from '../components/MaintenanceCard';
+import { canDeleteEnv, environmentArea } from '../areas';
 import { SiteTrail } from '../components/Crumbs';
-import { Activity as ActivityIcon, Blocks, Boxes, DatabaseBackup, FolderOpen, Globe, LayoutGrid, Rocket, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { PlaceButtons, useView } from '../view';
@@ -62,29 +62,12 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const canImport = can('files') && can('database') && ['php', 'static'].includes(e.runtime_pack);
-  // Sections, each with its pages: 10 entries instead of 13, the rarely used ones grouped (URLs unchanged).
-  const sub_ = (key: string, label: string, show = true): SubTab | null => (show ? { key, label, to: `${base}/${key}` } : null);
-  const kids = (...l: (SubTab | null)[]) => l.filter((x): x is SubTab => !!x);
-  const SECTIONS: (SectionTab & { perm: string })[] = [
-    { key: '', label: t('Overview'), to: base, icon: LayoutGrid, perm: 'view' },
-    { key: 'deployments', label: t('Deploys'), to: `${base}/deployments`, icon: Rocket, perm: 'view' },
-    { key: 'domains', label: t('Domains'), to: `${base}/domains`, icon: Globe, perm: 'view' },
-    { key: 'services', label: t('Services'), to: `${base}/services`, icon: Boxes, perm: 'view' },
-    ...(e.wordpress && hasFeature(me, 'wordpress') ? [{ key: 'wordpress', label: 'WordPress', to: `${base}/wordpress`, icon: Blocks, perm: 'view' }] : []),
-    { key: 'settings', label: t('Configuration'), to: `${base}/settings`, icon: SlidersHorizontal, perm: 'view',
-      children: kids(sub_('settings', t('Runtime')), sub_('variables', t('Variables and sleep'), can('settings') && !simple), sub_('cron', t('Scheduled tasks'), hasFeature(me, 'cron') && !simple), sub_('mail', t('E-mails'), hasFeature(me, 'site_mail'))) },
-    { key: 'files', label: t('Files'), to: `${base}/files`, icon: FolderOpen, perm: 'files',
-      children: kids(sub_('files', t('File manager')), sub_('access', t('SFTP / SSH accounts'), !simple), sub_('terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh') && !simple), sub_('import', t('Import a site'), canImport)) },
-    { key: 'backups', label: t('Backups'), to: `${base}/backups`, icon: DatabaseBackup, perm: 'backups.read' },
-    { key: 'monitoring', label: t('Monitoring'), to: `${base}/monitoring`, icon: ActivityIcon, perm: 'view',
-      children: kids(sub_('monitoring', t('Availability and alerts')), sub_('journal', t('Activity log'))) },
-    { key: 'security', label: t('Security'), to: `${base}/security`, icon: ShieldCheck, perm: 'view' },
-  ];
-  const TABS = SECTIONS.filter((x) => can(x.perm));
-  // Pages grouped under a section (their own URLs still work).
-  const GROUP: Record<string, string> = { variables: 'settings', cron: 'settings', mail: 'settings', access: 'files', terminal: 'files', import: 'files', journal: 'monitoring' };
-  const active = GROUP[sub[0]] ?? sub[0];
+  // One subject per page; the menu of the environment (areas.tsx) lists the ones this person may open.
+  const page = sub[0] ?? '';
+  const items = environmentArea(me, e, simple).groups.flatMap((g) => g.items);
+  // The simple view only folds pages away: their addresses keep working.
+  const allowed = environmentArea(me, e).groups.some((g) => g.items.some((i) => i.to === (page ? `${base}/${page}` : base)));
+  const folded = simple && !items.some((i) => i.to === (page ? `${base}/${page}` : base));
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
@@ -102,28 +85,36 @@ export function EnvironmentPage() {
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
-      <SectionTabs tabs={TABS} active={active} activeSub={sub[0]} />
-      {simple && <p className="-mt-2 mb-4 text-xs text-stone-500">{t('Simple view: variables, scheduled tasks, SFTP accounts and the terminal are folded away.')}{' '}
+      {(folded || (simple && !page)) && <p className="-mt-2 mb-4 text-xs text-stone-500">{t('Simple view: variables, scheduled tasks, SFTP accounts and the terminal are folded away.')}{' '}
         <button type="button" className="text-brand-700 underline" onClick={() => view.setMode('full')}>{t('Show everything')}</button></p>}
       <CanCtx.Provider value={can}>
-      {!TABS.some((x) => x.key === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
-      {sub[0] === '' && <Overview env={e} />}
-      {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-      {sub[0] === 'settings' && <Settings envId={id} ownContainer={['dockerfile', 'image', 'inline'].includes(e.build_mode)} />}
-      {sub[0] === 'domains' && <DomainsTab envId={id} />}
-      {sub[0] === 'services' && <EnvironmentServicesTab envId={id} canEdit={can('settings')} />}
-      {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
-      {sub[0] === 'wordpress' && <WordPressTab envId={id} view={sub[1]} />}
-      {sub[0] === 'cron' && <CronTab envId={id} />}
-      {sub[0] === 'mail' && <MailTab envId={id} />}
-      {sub[0] === 'import' && canImport && <ImportTab envId={id} envName={e.name} />}
-      {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
-      {sub[0] === 'access' && can('files') && <Access envId={id} />}
-      {sub[0] === 'terminal' && can('ssh') && hasFeature(me, 'ssh') && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
-      {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
-      {sub[0] === 'monitoring' && <MonitoringTab envId={id} />}
-      {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
-      {sub[0] === 'journal' && <Journal envId={id} />}
+      {!allowed && <div className="card p-6 text-sm text-stone-600">{t('This page is not available for this environment, or your rights do not include it. The owner of the account can extend them.')}</div>}
+      {allowed && <>
+        {page === '' && <Overview env={e} />}
+        {page === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
+        {page === 'services' && <><EnvironmentServicesTab envId={id} canEdit={can('settings')} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
+        {page === 'wordpress' && <WordPressTab envId={id} view={sub[1]} />}
+        {page === 'domains' && <DomainsTab envId={id} />}
+        {page === 'web-rules' && <WebRulesSection envId={id} />}
+        {page === 'maintenance' && <MaintenanceCard envId={id} canEdit={can('settings')} />}
+        {page === 'settings' && <Settings envId={id} ownContainer={['dockerfile', 'image', 'inline'].includes(e.build_mode)} />}
+        {page === 'build' && <BuildPage env={e} />}
+        {page === 'variables' && <VariablesTab envId={id} env={e} />}
+        {page === 'cron' && <CronTab envId={id} />}
+        {page === 'mail' && <MailTab envId={id} />}
+        {page === 'files' && <FileManager envId={id} />}
+        {page === 'database' && <DatabasePage env={e} />}
+        {page === 'access' && <Access envId={id} />}
+        {page === 'terminal' && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
+        {page === 'import' && <ImportTab envId={id} envName={e.name} />}
+        {page === 'backups' && <Backups envId={id} />}
+        {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
+        {page === 'journal' && <SiteLogs envId={id} />}
+        {page === 'activity' && <Activity envId={id} />}
+        {page === 'security' && <EnvironmentSecurity envId={id} />}
+        {page === 'protection' && <EnvironmentProtection envId={id} />}
+        {page === 'manage' && <ManagePage env={e} />}
+      </>}
       </CanCtx.Provider>
     </>
   );
@@ -227,20 +218,8 @@ function DeployCommandsCard({ env }: { env: any }) {
   );
 }
 
+/** The state of the environment at a glance; every setting has its own page. */
 function Overview({ env }: { env: any }) {
-  const can = useCan();
-  const toast = useToast();
-  const me = useMe();
-  const nav = useNavigate();
-  const site = useQuery({ queryKey: ['site', env.site_id], queryFn: () => get(`/sites/${env.site_id}`) });
-  const [deleting, setDeleting] = useState(false);
-  const del = useMutation({
-    mutationFn: () => api('DELETE', `/environments/${env.id}`, { confirm: env.name }),
-    onSuccess: () => { toast(t('Environment deleted. A final backup was kept.')); queryClient.invalidateQueries({ queryKey: ['site', env.site_id] }); nav(`/sites/${env.site_id}`); },
-  });
-  const canDelete = (isStaff(me) || me.clientRole === 'owner') && (site.data?.environments.length ?? 1) > 1;
-  const [secret, setSecret] = useState<any>(null);
-  const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   const ops = useQuery({ queryKey: ['env', env.id, 'operations'], queryFn: () => get(`/environments/${env.id}/operations`) });
   const rt = env.runtime;
   return (
@@ -254,9 +233,8 @@ function Overview({ env }: { env: any }) {
           <dt className="text-stone-500">{t('End of support')}</dt><dd>{rt?.eol_at ?? '—'}</dd>
           <dt className="text-stone-500">Mode</dt><dd>{env.mode === 'git' ? `Git — ${env.git_repo ?? ''} (${env.git_branch ?? 'main'})` : 'Fichiers'}</dd>
         </dl>
-        {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis l'onglet Configuration.</p>}
+        {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis la page Exécution.</p>}
       </div>
-      {env.build_mode === 'image' || env.build_mode === 'inline' ? <OwnContainerCard env={env} /> : env.mode === 'git' && <BuildModeCard env={env} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">{t('Last deploy')}</h3>
         {env.lastDeployment ? (
@@ -275,8 +253,31 @@ function Overview({ env }: { env: any }) {
           ))}
         </ul>
       </div>
-      {env.database && (
-        <div className="card p-4">
+      <div className="md:col-span-2"><UptimeCard env={env} /></div>
+      <div className="md:col-span-2"><UsageCard env={env} /></div>
+    </div>
+  );
+}
+
+/** How the site is built and what runs around a deploy: source, commands, webhook. */
+function BuildPage({ env }: { env: any }) {
+  return (
+    <div className="max-w-3xl space-y-4">
+      {env.build_mode === 'image' || env.build_mode === 'inline' ? <OwnContainerCard env={env} /> : env.mode === 'git' && <BuildModeCard env={env} />}
+      {env.runtime_pack !== 'wordpress' && <DeployCommandsCard env={env} />}
+      {env.mode === 'git' && <WebhookCard envId={env.id} />}
+    </div>
+  );
+}
+
+function DatabasePage({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const [secret, setSecret] = useState<any>(null);
+  const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
+  return (
+    <div className="max-w-3xl">
+      <div className="card p-4">
           <h3 className="mb-3 text-sm font-semibold">{t('Database')}</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-sm">
             <dt className="text-stone-500">Moteur</dt><dd>{env.database.engine}</dd>
@@ -293,22 +294,28 @@ function Overview({ env }: { env: any }) {
           )}
           {secret && <div className="mt-3"><SecretOnce label={t('Database password')} value={secret.password} /><p className="mt-1 text-xs text-stone-500">{t('Redeploy so the site uses the new password.')}</p></div>}
         </div>
-      )}
-      {env.mode === 'git' && <WebhookCard envId={env.id} />}
-      {env.runtime_pack !== 'wordpress' && <DeployCommandsCard env={env} />}
-      <div className="card p-4">
-        <h3 className="mb-3 text-sm font-semibold">{t('Connection')}</h3>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 [&_dd]:break-words [&_dd]:min-w-0 gap-y-2 text-sm">
-          <dt className="text-stone-500">SFTP</dt><dd className="font-mono text-xs">{env.connection.sftp.host}:{env.connection.sftp.port}</dd>
-          <dt className="text-stone-500">SSH</dt><dd className="font-mono text-xs">{env.connection.ssh.host}:{env.connection.ssh.port}</dd>
-        </dl>
-        <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">{t('Manage the accounts →')}</Link>
-      </div>
-      <div className="md:col-span-2"><UptimeCard env={env} /></div>
-      <div className="md:col-span-2"><HttpCheckCard env={env} /></div>
-      <div className="md:col-span-2"><UsageCard env={env} /></div>
-      {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
-      {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text={t('The application, its files and its database are deleted after a final backup.')} action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
+    </div>
+  );
+}
+
+/** What acts on the whole environment: replace its content with another one's, or delete it. */
+function ManagePage({ env }: { env: any }) {
+  const toast = useToast();
+  const me = useMe();
+  const nav = useNavigate();
+  const site = useQuery({ queryKey: ['site', env.site_id], queryFn: () => get(`/sites/${env.site_id}`) });
+  const [deleting, setDeleting] = useState(false);
+  const del = useMutation({
+    mutationFn: () => api('DELETE', `/environments/${env.id}`, { confirm: env.name }),
+    onSuccess: () => { toast(t('Environment deleted. A final backup was kept.')); queryClient.invalidateQueries({ queryKey: ['site', env.site_id] }); nav(`/sites/${env.site_id}`); },
+  });
+  if (!site.data) return <Loading error={site.error} />;
+  const others = site.data.environments.filter((x: any) => x.id !== env.id);
+  if (!others.length) return <Empty>{t('This is the only environment of the site: there is nothing to copy from, and it is deleted with the site.')}</Empty>;
+  return (
+    <div className="max-w-3xl space-y-4">
+      <SyncCard env={env} others={others} />
+      {canDeleteEnv(me) && <DangerZone title="Supprimer cet environnement" text={t('The application, its files and its database are deleted after a final backup.')} action="Supprimer l'environnement" onClick={() => setDeleting(true)} />}
       <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer l'environnement" name={env.name} action={t('Delete for good')}
         description={<>L'environnement <b>{env.name}</b> de {env.site_name} sera arrêté puis supprimé. Une sauvegarde finale est faite juste avant.</>}
         pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
@@ -468,7 +475,7 @@ function Settings({ envId, ownContainer = false }: { envId: number; ownContainer
           <div className="text-sm"><span className="text-stone-500">Version :</span> <b>{s.runtime.branch}</b> · {s.runtime.variant} · {s.runtime.policy === 'track' ? 'correctifs suivis' : t('pinned {pinned_patch}', { pinned_patch: s.runtime.pinned_patch })}</div>
           {can('settings') && <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>{t('Change version')}</button>}
         </div>
-        {ownContainer && <p className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">{t('This site runs your own container (see Build in the overview): the pack settings below are not used by its build.')}</p>}
+        {ownContainer && <p className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">{t('This site runs your own container (see Build and deploy): the pack settings below are not used by its build.')}</p>}
         {!can('settings') && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Lecture seule : vous n'avez pas le droit de modifier la configuration.</p>}
         {can('settings') && s.presets.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -901,20 +908,6 @@ const ACTIONS: Record<string, string> = {
   'access.created': t('Access account created'), 'access.updated': t('Access account changed'), 'access.deleted': t('Access account deleted'), 'access.password_reset': t('Access password regenerated'),
   'terminal.opened': 'Terminal ouvert', 'terminal.closed': t('Terminal closed'), 'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': t('Database password regenerated'),
 };
-function Journal({ envId }: { envId: number }) {
-  const [view, setView] = useState<'activity' | 'logs'>('logs');
-  return (
-    <div className="space-y-4">
-      <div className="flex gap-4 border-b border-stone-100 text-sm">
-        {([['logs', t('Site logs')], ['activity', t('Panel activity')]] as const).map(([k, l]) => (
-          <button key={k} className={`-mb-px border-b-2 pb-2 ${view === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500'}`} onClick={() => setView(k)}>{l}</button>
-        ))}
-      </div>
-      {view === 'logs' ? <SiteLogs envId={envId} /> : <Activity envId={envId} />}
-    </div>
-  );
-}
-
 function Activity({ envId }: { envId: number }) {
   const q = useQuery({ queryKey: ['env', envId, 'journal'], queryFn: () => get(`/environments/${envId}/journal`) });
   if (!q.data) return <Loading error={q.error} />;
