@@ -6,6 +6,10 @@
 services:
   panel:
     networks: [navirack, coolify]
+    # Coolify's Traefik sends nothing to a container until its first successful check: check often, so that the panel is
+    # back a few seconds after a restart instead of 30.
+    healthcheck:
+      interval: 5s
     labels:
       - traefik.enable=true
       - traefik.docker.network=coolify
