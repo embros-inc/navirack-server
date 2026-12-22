@@ -65,6 +65,11 @@ describe('runtime catalog', () => {
     // LSPHP loads its extensions itself: listing them again only produced startup warnings.
     expect(art.iniFile!.content).not.toContain('extension=');
     expect(art.dockerfile).toContain('lsphp85');
+    // Extensions compiled in the official PHP image are not loaded a second time.
+    const ini = (runtime_branch: string) => buildArtifacts(php, plan, { runtime_branch, runtime_variant: 'fpm', version_policy: 'track', pinned_patch: null, settings: { 'php.extensions': ['mbstring', 'opcache', 'gd'] }, env_vars: {} }).iniFile!.content;
+    expect(ini('8.5')).toContain('extension=gd');
+    expect(ini('8.5')).not.toMatch(/mbstring|zend_extension/);
+    expect(ini('8.4')).toContain('zend_extension=opcache');
     // OpenLiteSpeed gets its own configuration: port, document root, PHP workers, .htaccess watcher.
     expect(art.dockerfile).not.toMatch(/^USER /m);
     expect(art.files!.map((f) => f.path)).toEqual(['navirack/ols/httpd_config.conf', 'navirack/ols/vhconf.conf', 'navirack/ols/watch-htaccess.sh']);
