@@ -1152,3 +1152,6 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS notification_deliveries_queue ON notification_deliveries (status, next_at);
+-- v38: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
+-- switch and the platform hours live in navirack_meta « backup-policy ».
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;

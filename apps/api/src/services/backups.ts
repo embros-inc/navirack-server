@@ -5,6 +5,7 @@
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { decryptSecret } from '../lib/core.js';
+import { getBackupPolicy, hoursOf } from './backup-policy.js';
 import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 
 /** Days during which a restore can be reverted before it is kept automatically. */
@@ -20,34 +21,35 @@ export async function targetSpec(ctx: Ctx, targetId: number | null | undefined):
   };
 }
 
-/** Hours (UTC) at which an environment is backed up: explicit list, or the single legacy hour. */
-export const hoursOf = (env: { backup_hours?: number[] | null; backup_hour: number }) => env.backup_hours?.length ? env.backup_hours : [env.backup_hour];
-
 /** Spreads n backups evenly over the day starting at `first`. */
 export const spread = (n: number, first = 2) => [...new Set(Array.from({ length: n }, (_, i) => (first + Math.round((i * 24) / n)) % 24))].sort((a, b) => a - b);
 
-/** Scheduled backups due this hour (one per environment per hour slot). */
+/** Scheduled backups due this hour (one per environment per hour slot), unless they are switched off (everywhere or for the site). */
 export async function scheduleBackups(ctx: Ctx, now: Date, enqueue: (q: Queryable, envId: number, kind: any, payload: any, by: number | null) => Promise<unknown>) {
+  const policy = await getBackupPolicy(ctx.db, now);
+  if (!policy.enabled) return 0;
   const hourStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()));
   const { rows } = await ctx.db.query(
-    `SELECT e.id, e.backup_target_id FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL
-        AND $1 = ANY(COALESCE(NULLIF(e.backup_hours, '{}'), ARRAY[e.backup_hour]))
-        AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.kind='scheduled' AND b.created_at >= $2)`,
-    [now.getUTCHours(), hourStart.toISOString()]);
-  for (const r of rows) {
+    `SELECT e.id, e.backup_target_id, e.backup_hours, e.backup_hour, p.backups_per_day_max
+       FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
+      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off
+        AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.kind='scheduled' AND b.created_at >= $1)`, [hourStart.toISOString()]);
+  const due = rows.filter((e: any) => hoursOf(e, policy, e.backups_per_day_max).includes(now.getUTCHours()));
+  for (const r of due) {
     const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, target_id, created_at) VALUES ($1,'scheduled','Sauvegarde programmée',$2,$3) RETURNING id`, [r.id, r.backup_target_id, now.toISOString()])).rows[0];
     await enqueue(ctx.db, r.id, 'backup', { backupId: b.id }, null);
   }
-  return rows.length;
+  return due.length;
 }
 
 /**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
  * number of days; safety backups of a restore that is still to decide are kept. Expired snapshots are
- * forgotten on their destination so the space is really freed.
+ * forgotten on their destination so the space is really freed. Where automatic backups are switched off, the latest
+ * backup of the site never expires: no newer one would replace it.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
+  const { enabled } = await getBackupPolicy(ctx.db, now);
   await ctx.db.query(
     `UPDATE backups SET status='expired' WHERE id IN (
        SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
@@ -56,7 +58,9 @@ export async function applyRetention(ctx: Ctx, now: Date) {
   await ctx.db.query(
     `UPDATE backups SET status='expired' WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
        AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)
-       AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))`, [now.toISOString()]);
+       AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
+       AND id NOT IN (SELECT max(b.id) FROM backups b JOIN environments e ON e.id=b.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
+                       WHERE b.status='succeeded' AND b.kind <> 'evidence' AND c.status='active' AND (e.backup_off OR NOT $2::boolean) GROUP BY b.environment_id)`, [now.toISOString(), enabled]);
   const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL LIMIT 500`)).rows;
   const byTarget = new Map<number | null, any[]>();
   for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
