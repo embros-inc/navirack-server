@@ -9,7 +9,8 @@ services:
       - ${NAVIRACK_DATA}/secrets.env
       - ${NAVIRACK_HOME}/navirack.env
     environment:
-      DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@postgres:5432/navirack
+      # Never "postgres" alone: next to Coolify the panel also joins the "coolify" network, where that name is Coolify's own database.
+      DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@navirack-postgres:5432/navirack
       NAVIRACK_VERSION: ${NAVIRACK_VERSION}
       NAVIRACK_SFTP_PORT: ${NAVIRACK_SFTP_PORT:-2022}   # the port the panel shows for SFTP is the one published below
       NAVIRACK_DATA: ${NAVIRACK_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
@@ -104,7 +105,9 @@ services:
       timeout: 5s
       retries: 20
     mem_limit: 192m
-    networks: [navirack]
+    networks:
+      navirack:
+        aliases: [navirack-postgres]
 
 networks:
   navirack:
