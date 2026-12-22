@@ -1,20 +1,163 @@
-import { useState } from 'react';
-import { Link } from 'react-router';
-import { useMutation } from '@tanstack/react-query';
-import { ApiError, api, get, post, queryClient } from '../api';
-import { useQuery } from '@tanstack/react-query';
-import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
-import { hasFeature, useMe } from '../me';
+import { useState, type ReactNode } from 'react';
+import { useParams } from 'react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser';
-import { passkeyError } from './Login';
-import { PERM_LABELS } from './Clients';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { Bell, CircleUser, Monitor, Moon, Palette, Sun } from 'lucide-react';
+import { ApiError, api, get, post, queryClient } from '../api';
+import { Avatar } from '../components/Avatar';
+import { SectionTabs } from '../components/SectionTabs';
 import { ThemePreview } from '../components/ThemePreview';
+import { ErrorBox, fmtDate, Modal, PageHeader, Switch, useToast } from '../components/ui';
+import { isStaff, useMe } from '../me';
 import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
 import { t } from '../i18n';
 import { useView, type UiMode } from '../view';
+import { passkeyError } from './Login';
 
+const TABS = [
+  { key: 'account', label: t('Profile'), to: '/profile', icon: CircleUser },
+  { key: 'appearance', label: t('Appearance'), to: '/profile/appearance', icon: Palette },
+  { key: 'notifications', label: t('Notifications'), to: '/profile/notifications', icon: Bell },
+];
+
+/** The signed-in person: who they are and how they sign in, how the panel looks for them, what they are told about. */
 export function ProfilePage({ forced = false }: { forced?: boolean }) {
+  const me = useMe();
+  const { tab = 'account' } = useParams();
+  if (forced) return (
+    <div className="max-w-2xl space-y-4">
+      <PageHeader title={t('Protect your account')} subtitle={`${me.name} · ${me.email}`} />
+      <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">{t('Your role gives access to every customer: two-factor authentication (an authenticator app or a passkey) is required before going further.')}</p>
+      <TwoFactor /><Passkeys />
+    </div>
+  );
+  const active = TABS.some((x) => x.key === tab) ? tab : 'account';
+  return (
+    <div className="max-w-2xl">
+      <PageHeader title={t('My profile')} />
+      <SectionTabs tabs={TABS} active={active} />
+      <div className="space-y-4">
+        {active === 'account' && <><Identity />{!me.impersonatorId && <PasswordForm />}<TwoFactor /><Passkeys />{me.role === 'client' && <SupportAccess />}</>}
+        {active === 'appearance' && <><AppearanceSection /><ViewSection /></>}
+        {active === 'notifications' && <NotificationPrefs />}
+      </div>
+    </div>
+  );
+}
+
+interface ProfileView { name: string; email: string; pending_email: { new_email: string; expires_at: string } | null; can_mail: boolean }
+const refreshProfile = () => { for (const k of ['me', 'profile', 'team']) queryClient.invalidateQueries({ queryKey: [k] }); };
+
+function Identity() {
+  const me = useMe();
+  const toast = useToast();
+  const own = !me.impersonatorId;
+  const q = useQuery<ProfileView>({ queryKey: ['profile'], queryFn: () => get('/me/profile'), enabled: own });
+  const [name, setName] = useState(me.name);
+  const [dialog, setDialog] = useState<'ask' | 'code' | null>(null);
+  const save = useMutation({
+    mutationFn: () => api('PATCH', '/me/profile', { name }),
+    onSuccess: () => { toast(t('Name saved')); refreshProfile(); },
+  });
+  const cancel = useMutation({ mutationFn: () => api('DELETE', '/me/email'), onSuccess: () => { toast(t('Change cancelled')); refreshProfile(); } });
+  const pending = q.data?.pending_email;
+  return (
+    <section className="card p-5" aria-label={t('Identity')}>
+      <div className="flex items-center gap-4">
+        <Avatar name={name} email={me.email} size="lg" />
+        <div className="min-w-0">
+          <div className="truncate text-lg font-semibold leading-tight">{me.name}</div>
+          <div className="truncate text-sm text-stone-500">{me.email}</div>
+        </div>
+      </div>
+      {own && <>
+        <form className="mt-5" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <label className="label" htmlFor="pf-name">{t('Name')}</label>
+          <div className="flex gap-2">
+            <input id="pf-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={80} required />
+            <button className="btn-primary shrink-0" disabled={save.isPending || name.trim() === me.name || name.trim().length < 2}>{t('Save')}</button>
+          </div>
+          <ErrorBox error={save.error} />
+        </form>
+        <div className="mt-4">
+          <div className="label" id="pf-email">{t('E-mail address')}</div>
+          <div className="flex items-center gap-2">
+            <div aria-labelledby="pf-email" role="group" className="min-w-0 flex-1 truncate rounded-md border border-stone-200 bg-stone-50 px-3 py-1.5 text-sm">{me.email}</div>
+            <button type="button" className="btn-ghost shrink-0" onClick={() => setDialog('ask')}>{t('Change')}</button>
+          </div>
+          <p className="mt-1.5 text-xs text-stone-500">{t('Used to sign in and to receive your e-mails.')}</p>
+          {pending && (
+            <div role="status" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
+              <span className="min-w-0 break-words">{t('Waiting for the code sent to {email}.', { email: pending.new_email })}</span>
+              <span className="flex gap-1">
+                <button type="button" className="btn-ghost" onClick={() => setDialog('code')}>{t('Enter the code')}</button>
+                <button type="button" className="btn-ghost" disabled={cancel.isPending} onClick={() => cancel.mutate()}>{t('Cancel')}</button>
+              </span>
+            </div>
+          )}
+          <ErrorBox error={cancel.error ?? q.error} />
+        </div>
+      </>}
+      {dialog && <EmailDialog start={dialog} pendingTo={pending?.new_email} canMail={q.data?.can_mail ?? true} onClose={() => setDialog(null)} />}
+    </section>
+  );
+}
+
+/** New address, proof that it is really them, then the code received at the new address. */
+function EmailDialog({ start, pendingTo, canMail, onClose }: { start: 'ask' | 'code'; pendingTo?: string; canMail: boolean; onClose: () => void }) {
+  const me = useMe();
+  const toast = useToast();
+  const [step, setStep] = useState(start);
+  const [email, setEmail] = useState('');
+  const [proof, setProof] = useState<'password' | 'code'>('password');
+  const [secret, setSecret] = useState('');
+  const [code, setCode] = useState('');
+  const done = (address: string) => { toast(t('Your address is now {email}. Your other sessions were closed.', { email: address })); refreshProfile(); onClose(); };
+  const ask = useMutation<{ email: string; confirm: boolean }>({
+    mutationFn: () => post('/me/email', { email, [proof]: secret }),
+    onSuccess: (r) => { if (!r.confirm) return done(r.email); setSecret(''); setCode(''); setStep('code'); refreshProfile(); },
+  });
+  const confirm = useMutation<{ email: string }>({ mutationFn: () => post('/me/email/confirm', { code }), onSuccess: (r) => done(r.email) });
+  const blocked = !canMail && !isStaff(me);
+  return (
+    <Modal open onClose={onClose} title={t('Change my e-mail address')}>
+      {blocked ? <p className="text-sm text-stone-600">{t('The panel cannot send e-mail yet: ask your host to change your address.')}</p> : step === 'ask' ? (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); ask.mutate(); }}>
+          <div><label className="label" htmlFor="em-new">{t('New address')}</label>
+            <input id="em-new" className="input" type="email" autoComplete="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
+          <div>
+            <div className="flex items-baseline justify-between gap-2">
+              <label className="label" htmlFor="em-proof">{proof === 'password' ? t('Your password') : t('Two-factor code')}</label>
+              {me.totp && <button type="button" className="text-xs text-brand-700 hover:underline" onClick={() => { setProof(proof === 'password' ? 'code' : 'password'); setSecret(''); }}>{proof === 'password' ? t('Use a two-factor code') : t('Use my password')}</button>}
+            </div>
+            {proof === 'password'
+              ? <input key="password" id="em-proof" className="input" type="password" autoComplete="current-password" value={secret} onChange={(e) => setSecret(e.target.value)} required />
+              : <input key="code" id="em-proof" className="input w-40 font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" value={secret} onChange={(e) => setSecret(e.target.value.replace(/\D/g, '').slice(0, 6))} required />}
+          </div>
+          {canMail
+            ? <p className="text-sm text-stone-600">{t('We send a 6-digit code to the new address. Your current address stays valid until you enter it.')}</p>
+            : <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">{t('This panel does not send e-mail yet, so the address changes at once, without a code. Check it carefully: you will sign in with it.')}</p>}
+          <ErrorBox error={ask.error} />
+          <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
+            <button className="btn-primary" disabled={ask.isPending || !secret}>{canMail ? t('Send the code') : t('Change the address')}</button></div>
+        </form>
+      ) : (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); confirm.mutate(); }}>
+          <p className="text-sm text-stone-600">{t('Enter the code sent to {email}. It is valid for 15 minutes.', { email: ask.data?.email ?? pendingTo ?? '' })}</p>
+          <div><label className="label" htmlFor="em-code">{t('Code received')}</label>
+            <input id="em-code" className="input w-40 font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" autoFocus value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required /></div>
+          <ErrorBox error={confirm.error} />
+          <div className="flex flex-wrap justify-between gap-2">
+            <button type="button" className="btn-ghost" onClick={() => { confirm.reset(); setStep('ask'); }}>{t('Another address or a new code')}</button>
+            <button className="btn-primary" disabled={confirm.isPending || code.length !== 6}>{t('Confirm')}</button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
+function TwoFactor() {
   const me = useMe();
   const toast = useToast();
   const [setup, setSetup] = useState<any>(null);
@@ -25,62 +168,88 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
     onSuccess: () => { toast(t('Two-factor authentication on')); queryClient.invalidateQueries({ queryKey: ['me'] }); setSetup(null); },
   });
   return (
-    <>
-      <PageHeader title="Mon profil" subtitle={`${me.name} · ${me.email}`} />
-      {forced && <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900">Votre rôle donne accès à tous les clients : la double authentification (application d'authentification ou clé d'accès) est obligatoire avant de continuer.</p>}
-      {!forced && <AppearanceSection />}
-      {!forced && <ViewSection />}
-      <section className={`card max-w-xl p-5 ${forced ? '' : 'mt-4'}`}>
-        <h2 className="mb-1 font-semibold">Double authentification</h2>
-        {me.totp ? <p className="text-sm text-emerald-700">Active. Un code (ou une clé d'accès) vous est demandé à chaque connexion par mot de passe ou par code e-mail.</p> : !setup ? (
-          <>
-            <p className="mb-3 text-sm text-stone-600">{t('Use an app such as Google Authenticator, Microsoft Authenticator or Aegis.')}</p>
-            <button className="btn-primary" onClick={() => start.mutate()} disabled={start.isPending}>Configurer</button>
-            <ErrorBox error={start.error} />
-          </>
-        ) : (
-          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); enable.mutate(); }}>
-            <p className="text-sm text-stone-600">{t('1. Scan this code with your app.')}</p>
-            <img src={setup.qr} alt={t('Setup QR code')} className="h-44 w-44 rounded border border-stone-200" />
-            <p className="text-xs text-stone-500">{t('Or enter the key:')}{' '}<code className="font-mono">{setup.secret}</code></p>
-            <label className="label" htmlFor="totp">{t('2. Enter the 6-digit code shown')}</label>
-            <input id="totp" className="input w-40 font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
-            <ErrorBox error={enable.error} />
-            <button className="btn-primary" disabled={enable.isPending || code.length !== 6}>{t('Turn on')}</button>
-          </form>
-        )}
-      </section>
-      <Passkeys />
-      {!forced && !me.impersonatorId && <PasswordForm />}
-      {!forced && <NotificationPrefs />}
-      {!forced && hasFeature(me, 'api_tokens') && <ApiTokens />}
-      {!forced && !me.impersonatorId && hasFeature(me, 'ai_agents') && <><AiAccesses /><AiJournal /></>}
-      {!forced && me.role === 'client' && <SupportAccess />}
-    </>
+    <section className="card p-5">
+      <h2 className="mb-1 font-semibold">{t('Two-factor authentication')}</h2>
+      {me.totp ? <p className="text-sm text-emerald-700">{t('On. A code (or a passkey) is asked at each sign-in with a password or an e-mail code.')}</p> : !setup ? (
+        <>
+          <p className="mb-3 text-sm text-stone-600">{t('Use an app such as Google Authenticator, Microsoft Authenticator or Aegis.')}</p>
+          <button className="btn-primary" onClick={() => start.mutate()} disabled={start.isPending}>{t('Set up')}</button>
+          <ErrorBox error={start.error} />
+        </>
+      ) : (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); enable.mutate(); }}>
+          <p className="text-sm text-stone-600">{t('1. Scan this code with your app.')}</p>
+          <img src={setup.qr} alt={t('Setup QR code')} className="h-44 w-44 rounded border border-stone-200" />
+          <p className="text-xs text-stone-500">{t('Or enter the key:')}{' '}<code className="font-mono">{setup.secret}</code></p>
+          <label className="label" htmlFor="totp">{t('2. Enter the 6-digit code shown')}</label>
+          <input id="totp" className="input w-40 font-mono tracking-widest" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required />
+          <ErrorBox error={enable.error} />
+          <button className="btn-primary" disabled={enable.isPending || code.length !== 6}>{t('Turn on')}</button>
+        </form>
+      )}
+    </section>
   );
 }
 
-/** Sessions the hosting team opened on this account (« sign in as »): when, who, why, and what they changed. */
-function SupportAccess() {
-  const q = useQuery({ queryKey: ['support-access'], queryFn: () => get('/me/support-access') });
+interface Pref { family: string; label: string; locked: boolean; email: boolean; in_app: boolean }
+const FAMILY_HINT: Record<string, string> = {
+  security: t('Flaws, malware, blocked e-mail sending, certificates, server sign-ins, suspended tokens.'),
+  server: t('Disk almost full, memory, load.'),
+  operations: t('Deployments, failed backups and scheduled tasks.'),
+  sites: t('Site down or back up, disk quota, suspension, announcements.'),
+  account: t('New sign-in, new passkey.'),
+};
+
+/** What this person is told about, by e-mail and in the panel. A member of the team may turn everything off. */
+function NotificationPrefs() {
+  const me = useMe();
+  const toast = useToast();
+  const q = useQuery<{ families: Pref[]; other_security_recipients: number | null }>({ queryKey: ['notification-prefs'], queryFn: () => get('/me/notification-prefs') });
+  const m = useMutation({
+    mutationFn: (p: { family?: string; email?: boolean; in_app?: boolean }) => api('PUT', '/me/notification-prefs', p),
+    onSuccess: () => { toast(t('Preference saved')); for (const k of ['notification-prefs', 'team', 'notifications']) queryClient.invalidateQueries({ queryKey: [k] }); },
+  });
+  const families = q.data?.families ?? [];
+  const free = families.filter((f) => !f.locked);
+  const anyOn = free.some((f) => f.email || f.in_app);
+  const securityOff = families.some((f) => f.family === 'security' && !f.email);
+  const others = q.data?.other_security_recipients ?? null;
+  const off = m.isPending || !!me.impersonatorId;
+  const cell = (f: Pref, channel: 'email' | 'in_app', label: string): ReactNode => f.locked
+    ? <span className="text-xs text-stone-500">{t('Always on')}</span>
+    : <Switch checked={f[channel]} disabled={off} label={`${f.label} · ${label}`} onChange={(on) => m.mutate({ family: f.family, [channel]: on })} />;
   return (
-    <section className="card mt-4 max-w-3xl p-5" aria-labelledby="support-h">
-      <h2 id="support-h" className="mb-1 font-semibold">{t('Access by your host\'s team')}</h2>
-      <p className="mb-3 text-sm text-stone-600">{t('Each time a member of the team signs in to your account to help you, it shows here with its reason. Their actions are in your activity log.')}</p>
-      {!q.data ? null : q.data.length === 0 ? <p className="text-sm text-stone-500">{t('No access so far.')}</p> : (
-        <div className="overflow-x-auto"><table className="w-full text-sm">
-          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Team member')}</th><th className="th">{t('Account')}</th><th className="th">{t('Reason')}</th><th className="th">{t('Changes')}</th></tr></thead>
-          <tbody>{q.data.map((r: any) => (
-            <tr key={r.id}>
-              <td className="td whitespace-nowrap">{fmtDate(r.at)}</td>
-              <td className="td">{r.staff ?? '—'}</td>
-              <td className="td text-stone-600">{r.user}</td>
-              <td className="td">{r.reason ?? '—'}</td>
-              <td className="td tabular-nums">{r.read_only ? t('read-only') : r.changes}</td>
+    <section className="card p-5" aria-labelledby="notif-h">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <h2 id="notif-h" className="font-semibold">{t('What you are told about')}</h2>
+          <p className="mt-1 text-sm text-stone-600">{isStaff(me) ? t('These choices are yours only, and each change is written to the audit log.') : t('Security and account messages always reach you.')}</p>
+        </div>
+        {free.length > 0 && <button type="button" className="btn-ghost" disabled={off} onClick={() => m.mutate({ email: !anyOn, in_app: !anyOn })}>{anyOn ? t('Turn everything off') : t('Turn everything on')}</button>}
+      </div>
+      {securityOff && others !== null && (
+        <p role="status" className={`mt-4 rounded-md p-3 text-sm ${others ? 'bg-stone-50 text-stone-700' : 'bg-amber-50 text-amber-900'}`}>
+          {others ? t('You no longer receive security alerts by e-mail. {n} other team member(s) still do.', { n: others }) : t('Nobody in the team receives security alerts by e-mail any more. Look at the Security page regularly.')}
+        </p>
+      )}
+      {families.length > 0 && (
+        <table className="mt-4 w-full text-sm">
+          <thead><tr className="text-xs text-stone-500">
+            <th scope="col" className="pb-2 text-left font-medium"><span className="sr-only">{t('Family')}</span></th>
+            <th scope="col" className="w-20 pb-2 text-center font-medium">{t('E-mail')}</th>
+            <th scope="col" className="w-20 pb-2 text-center font-medium">{t('Panel')}</th>
+          </tr></thead>
+          <tbody className="divide-y divide-stone-100 border-t border-stone-100">{families.map((f) => (
+            <tr key={f.family}>
+              <th scope="row" className="py-3 pr-3 text-left font-normal"><span className="font-medium">{f.label}</span>{FAMILY_HINT[f.family] && <span className="block text-xs text-stone-500">{FAMILY_HINT[f.family]}</span>}</th>
+              <td className="py-3 text-center align-middle">{cell(f, 'email', t('E-mail'))}</td>
+              <td className="py-3 text-center align-middle">{cell(f, 'in_app', t('Panel'))}</td>
             </tr>
           ))}</tbody>
-        </table></div>
+        </table>
       )}
+      <p className="mt-3 text-xs text-stone-500">{t('Sign-in codes, invitations and password links are always sent: without them you could no longer sign in.')}</p>
+      <ErrorBox error={m.error ?? q.error} />
     </section>
   );
 }
@@ -93,7 +262,7 @@ function PasswordForm() {
     onSuccess: () => { toast(t('Password changed. Your other sessions were closed.')); setF({ current: '', next: '', confirm: '' }); },
   });
   return (
-    <section className="card mt-4 max-w-xl p-5">
+    <section className="card p-5">
       <h2 className="mb-3 font-semibold">{t('Password')}</h2>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
         <div><label className="label" htmlFor="pw-cur">{t('Current password')}</label><input id="pw-cur" className="input" type="password" autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} required /></div>
@@ -104,84 +273,6 @@ function PasswordForm() {
         <ErrorBox error={m.error} />
         <button className="btn-primary" disabled={m.isPending}>{t('Change the password')}</button>
       </form>
-    </section>
-  );
-}
-
-function NotificationPrefs() {
-  const toast = useToast();
-  const q = useQuery({ queryKey: ['notification-prefs'], queryFn: () => get('/me/notification-prefs') });
-  const m = useMutation({
-    mutationFn: (p: { family: string; email: boolean }) => api('PUT', '/me/notification-prefs', p),
-    onSuccess: () => { toast(t('Preference saved')); queryClient.invalidateQueries({ queryKey: ['notification-prefs'] }); },
-  });
-  return (
-    <section className="card mt-4 max-w-xl p-5">
-      <h2 className="mb-1 font-semibold">{t('E-mail notifications')}</h2>
-      <p className="mb-3 text-sm text-stone-600">{t('Every alert stays visible in the panel (bell). Security and account e-mails cannot be turned off.')}</p>
-      <ul className="space-y-2">
-        {(q.data ?? []).map((p: any) => (
-          <li key={p.family}><label className={`flex items-center justify-between gap-3 text-sm ${p.locked ? 'text-stone-500' : ''}`}>
-            <span>{p.label}</span>
-            <input type="checkbox" className="h-4 w-4" checked={p.email} disabled={p.locked || m.isPending} onChange={(e) => m.mutate({ family: p.family, email: e.target.checked })} aria-label={`E-mails : ${p.label}`} />
-          </label></li>
-        ))}
-      </ul>
-      <ErrorBox error={m.error} />
-    </section>
-  );
-}
-
-function ApiTokens() {
-  const toast = useToast();
-  const q = useQuery({ queryKey: ['tokens'], queryFn: () => get('/me/tokens') });
-  const [name, setName] = useState('');
-  const [write, setWrite] = useState(false);
-  const [days, setDays] = useState('90');
-  const [created, setCreated] = useState<any>(null);
-  const create = useMutation<any>({
-    mutationFn: () => post('/me/tokens', { name, read_only: !write, expires_days: days === 'never' ? null : Number(days) }),
-    onSuccess: (t) => { setCreated(t); setName(''); setWrite(false); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
-  });
-  const resume = useMutation({
-    mutationFn: (id: number) => post(`/me/tokens/${id}/resume`),
-    onSuccess: () => { toast(t('Token reactivated')); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
-  });
-  const revoke = useMutation({
-    mutationFn: (id: number) => api('DELETE', `/me/tokens/${id}`),
-    onSuccess: () => { toast(t('Token revoked')); queryClient.invalidateQueries({ queryKey: ['tokens'] }); },
-  });
-  return (
-    <section className="card mt-4 max-w-xl p-5">
-      <h2 className="mb-1 font-semibold">Jetons d'API</h2>
-      <p className="mb-3 text-sm text-stone-600">{t('For your scripts and tools: header')}{' '}<code className="text-xs">Authorization: Bearer nvk_pat_…</code>{t('. A token has your rights, never more, and cannot change your account. For an MCP-compatible AI agent: server')}{' '}<code className="text-xs">{window.location.origin}/api/mcp</code> avec ce même en-tête (actions possibles seulement si le jeton autorise les modifications). Chaque jeton est limité en nombre de requêtes, et suspendu s'il est refusé trop souvent : vous êtes alors prévenu par e-mail.</p>
-      {created && <div className="mb-3"><SecretOnce label={t('Token “{name}”: copy it now', { name: created.name })} value={created.token} /></div>}
-      <form className="mb-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
-        <input className="input" placeholder={t('Token name (e.g. Monitoring script)')} value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label={t('Token name')} />
-        <select className="input" value={days} onChange={(e) => setDays(e.target.value)} aria-label={t('Validity')}>
-          <option value="30">30 jours</option><option value="90">90 jours</option><option value="365">1 an</option>{!write && <option value="never">{t('No expiry')}</option>}
-        </select>
-        <button className="btn-primary" disabled={create.isPending}>{t('Create')}</button>
-        <label className="flex items-center gap-2 text-sm sm:col-span-3"><input type="checkbox" checked={write} onChange={(e) => { setWrite(e.target.checked); if (e.target.checked && days === 'never') setDays('90'); }} />{' '}{t('Allow changes (otherwise read-only; such a token always expires)')}</label>
-      </form>
-      <ErrorBox error={create.error ?? revoke.error ?? resume.error} />
-      {q.data?.length ? (
-        <ul className="divide-y divide-stone-100 text-sm">{q.data.map((tok: any) => (
-          <li key={tok.id} className="flex items-center justify-between gap-3 py-2">
-            <div className="min-w-0">
-              <div className="font-medium">{tok.name} <span className="font-mono text-xs font-normal text-stone-400">{tok.prefix}…</span>
-                <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${tok.read_only ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>{tok.read_only ? 'lecture seule' : t('read and write')}</span>
-                {tok.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">{t('expired')}</span>}
-                {tok.suspended_at && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700" title={tok.suspended_reason ?? undefined}>suspendu</span>}</div>
-              <div className="text-xs text-stone-500">{tok.expires_at ? t('Expires on {value}', { value: fmtDate(tok.expires_at) }) : t('No expiry')} · {tok.last_used_at ? t('used on {value}', { value: fmtDate(tok.last_used_at) }) : t('never used')}</div>
-            </div>
-            <div className="flex shrink-0 gap-1">
-            {tok.suspended_at && <button className="btn-ghost" disabled={resume.isPending} onClick={() => { if (confirm(t('Reactivate the token “{name}”? It was suspended on {value} ({value2}). Only reactivate it if you recognise this activity.', { name: tok.name, value: fmtDate(tok.suspended_at), value2: tok.suspended_reason ?? 'trop de refus' }))) resume.mutate(tok.id); }}>{t('Reactivate')}</button>}
-            <button className="btn-ghost text-red-700" onClick={() => { if (confirm(t('Revoke the token “{name}”? Scripts that use it will stop working.', { name: tok.name }))) revoke.mutate(tok.id); }}>{t('Revoke')}</button>
-            </div>
-          </li>
-        ))}</ul>
-      ) : <p className="text-sm text-stone-500">Aucun jeton.</p>}
     </section>
   );
 }
@@ -209,7 +300,7 @@ function Passkeys() {
     onSuccess: () => { toast(t('Passkey deleted')); refresh(); },
   });
   return (
-    <section className="card mt-4 max-w-xl p-5">
+    <section className="card p-5">
       <h2 className="mb-1 font-semibold">Clés d'accès</h2>
       <p className="mb-3 text-sm text-stone-600">Connectez-vous sans mot de passe avec l'empreinte, le visage ou le code de votre appareil, ou avec une clé de sécurité. Une clé d'accès vaut aussi second facteur : dès qu'elle est enregistrée, la connexion par mot de passe ou par code e-mail la demande (ou le code de l'application).</p>
       {me.impersonatorId ? <p className="text-sm text-stone-500">{t('Not available while signed in “as” someone else.')}</p>
@@ -239,7 +330,32 @@ function Passkeys() {
   );
 }
 
-const MODE_CHOICES: [Mode, string, typeof Sun][] = [['light', 'Clair', Sun], ['dark', 'Sombre', Moon], ['system', t('System'), Monitor]];
+/** Sessions the hosting team opened on this account (« sign in as »): when, who, why, and what they changed. */
+function SupportAccess() {
+  const q = useQuery({ queryKey: ['support-access'], queryFn: () => get('/me/support-access') });
+  return (
+    <section className="card p-5" aria-labelledby="support-h">
+      <h2 id="support-h" className="mb-1 font-semibold">{t('Access by your host\'s team')}</h2>
+      <p className="mb-3 text-sm text-stone-600">{t('Each time a member of the team signs in to your account to help you, it shows here with its reason. Their actions are in your activity log.')}</p>
+      {!q.data ? null : q.data.length === 0 ? <p className="text-sm text-stone-500">{t('No access so far.')}</p> : (
+        <div className="overflow-x-auto"><table className="w-full text-sm">
+          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Team member')}</th><th className="th">{t('Account')}</th><th className="th">{t('Reason')}</th><th className="th">{t('Changes')}</th></tr></thead>
+          <tbody>{q.data.map((r: any) => (
+            <tr key={r.id}>
+              <td className="td whitespace-nowrap">{fmtDate(r.at)}</td>
+              <td className="td">{r.staff ?? '—'}</td>
+              <td className="td text-stone-600">{r.user}</td>
+              <td className="td">{r.reason ?? '—'}</td>
+              <td className="td tabular-nums">{r.read_only ? t('read-only') : r.changes}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+    </section>
+  );
+}
+
+const MODE_CHOICES: [Mode, string, typeof Sun][] = [['light', t('Light'), Sun], ['dark', t('Dark'), Moon], ['system', t('System'), Monitor]];
 
 /** Mode and theme, saved on the account: they follow the user from one device to another. */
 function AppearanceSection() {
@@ -250,8 +366,8 @@ function AppearanceSection() {
   const dark = typeof document !== 'undefined' && document.documentElement.dataset.mode === 'dark';
   const selected = ap.data?.choice ?? themes.data?.find((t) => t.is_default)?.slug;
   return (
-    <section className="card max-w-xl p-5" aria-labelledby="appearance">
-      <h2 id="appearance" className="mb-3 font-semibold">Apparence</h2>
+    <section className="card p-5" aria-labelledby="appearance">
+      <h2 id="appearance" className="mb-3 font-semibold">{t('Appearance')}</h2>
       <div role="radiogroup" aria-label="Mode" className="inline-flex rounded-md border border-line-strong/60 p-0.5">
         {MODE_CHOICES.map(([m, label, Icon]) => (
           <button key={m} role="radio" aria-checked={mode === m} onClick={() => set.mutate({ mode: m })}
@@ -281,136 +397,6 @@ function AppearanceSection() {
   );
 }
 
-const AI_LEVELS = [
-  { level: 0, label: t('N0 · Read only'), hint: t('Read the state, logs and activity. No action.') },
-  { level: 1, label: t('N1 · Harmless actions'), hint: t('Back up, restart, run a cron job or a scan, deploy outside production.') },
-  { level: 2, label: t('N2 · Reversible actions'), hint: t('Deploy to production, roll back, change the configuration, stop.') },
-  { level: 3, label: t('N3 · Sensitive actions, each approved by you'), hint: t('Domains, variables, cron jobs, DNS… Each action waits until you approve it in the panel with your passkey or two-factor code.') },
-];
-
-/** AI accesses: tokens for an AI agent, narrowed to a level, sites, permissions, IPs and a daily budget. */
-function AiAccesses() {
-  const toast = useToast();
-  const q = useQuery<any>({ queryKey: ['ai-access'], queryFn: () => get('/me/ai-access') });
-  const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites') });
-  const staff = !!q.data?.staff;
-  const clients = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: staff });
-  const [name, setName] = useState('');
-  const [level, setLevel] = useState(0);
-  const [perms, setPerms] = useState<string[]>(['view', 'logs']);
-  const [siteIds, setSiteIds] = useState<number[]>([]);
-  const [clientIds, setClientIds] = useState<number[]>([]);
-  const [nonProd, setNonProd] = useState(true);
-  const [days, setDays] = useState('30');
-  const [ips, setIps] = useState('');
-  const [budget, setBudget] = useState('20');
-  const [created, setCreated] = useState<any>(null);
-  const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
-  const create = useMutation<any>({
-    mutationFn: () => post('/me/ai-access', {
-      name, max_level: level, permissions: perms, site_ids: siteIds, client_ids: clientIds, non_production: nonProd,
-      expires_days: Number(days), daily_budget: Number(budget), allowed_ips: ips.split(/[\s,]+/).filter(Boolean),
-    }),
-    onSuccess: (res) => { setCreated(res); setName(''); queryClient.invalidateQueries({ queryKey: ['ai-access'] }); },
-  });
-  const revoke = useMutation({
-    mutationFn: (id: number) => api('DELETE', `/me/ai-access/${id}`),
-    onSuccess: () => { toast(t('AI access revoked')); queryClient.invalidateQueries({ queryKey: ['ai-access'] }); },
-  });
-  const siteName = (id: number) => sites.data?.find((s) => s.id === id)?.name ?? `#${id}`;
-  const clientName = (id: number) => clients.data?.find((c) => c.id === id)?.name ?? `#${id}`;
-  const visibleSites = (sites.data ?? []).filter((s) => !staff || !clientIds.length || clientIds.includes(s.client_id));
-  const connections = (q.data?.accesses ?? []).filter((x: any) => x.oauth_client);
-  const manual = (q.data?.accesses ?? []).filter((x: any) => !x.oauth_client);
-  const row = (x: any) => (
-    <li key={x.id} className="flex items-center justify-between gap-3 py-2">
-      <div className="min-w-0">
-        <div className="font-medium">{x.oauth_client ?? x.name} {!x.oauth_client && <span className="font-mono text-xs font-normal text-stone-400">{x.prefix}…</span>}
-          <span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${x.max_level === 0 ? 'bg-stone-100 text-stone-600' : 'bg-amber-50 text-amber-800'}`}>N{x.max_level}</span>
-          {x.non_production && <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 text-xs text-stone-600">{t('outside production')}</span>}
-          {x.expired && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700">{t('expired')}</span>}
-          {x.suspended_at && <span className="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-700" title={x.suspended_reason ?? undefined}>{t('suspended')}</span>}</div>
-        <div className="text-xs text-stone-500">
-          {x.site_ids?.length ? x.site_ids.map(siteName).join(', ') : x.client_ids?.length ? t('Clients: {list}', { list: x.client_ids.map(clientName).join(', ') }) : t('All sites you can reach')}
-          {' · '}{x.permissions?.map((p: string) => PERM_LABELS[p] ?? p).join(', ')}
-          {' · '}{t('{n} actions/day', { n: x.daily_budget })}{x.allowed_ips?.length ? ` · IP : ${x.allowed_ips.join(', ')}` : ''}
-        </div>
-        <div className="text-xs text-stone-500">{t('Expires on {date}', { date: fmtDate(x.expires_at) })} · {x.last_used_at ? (x.last_used_ip ? t('used on {date} from {ip}', { date: fmtDate(x.last_used_at), ip: x.last_used_ip }) : t('used on {date}', { date: fmtDate(x.last_used_at) })) : t('never used')}</div>
-      </div>
-      <button className="btn-ghost shrink-0 text-red-700" onClick={() => { if (confirm(t('Revoke the AI access “{name}”? The agent using it loses access at once.', { name: x.oauth_client ?? x.name }))) revoke.mutate(x.id); }}>{t('Revoke')}</button>
-    </li>
-  );
-  return (
-    <section className="card mt-4 max-w-xl p-5">
-      <h2 className="mb-1 font-semibold">{t('AI accesses')}</h2>
-      <p className="mb-3 text-sm text-stone-600">{t('Connected assistants (Claude, ChatGPT…) appear here once you approve them. You can also create an access by hand for an agent that takes a token, with the header Authorization: Bearer nvk_ai_… on the MCP server:')} <code className="text-xs">{window.location.origin}/api/mcp</code>. {t('An agent can only do what you allow here, never more than you. Sensitive actions (N3: restore, variables, domains, DNS, files) stay with humans for now, and some (N4: deletion, SSH, accounts, billing) always will. Any new IP address is reported to you by e-mail.')}</p>
-      {connections.length > 0 && <>
-        <h3 className="label mb-1">{t('Connected assistants')}</h3>
-        <ul className="mb-4 divide-y divide-stone-100 text-sm">{connections.map(row)}</ul>
-      </>}
-      {created && <div className="mb-3"><SecretOnce label={t('AI access “{name}”: copy it now', { name: created.name })} value={created.token} /></div>}
-      <form className="mb-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
-        <input className="input" placeholder={t('Name (e.g. Claude Code, Marie\'s computer)')} value={name} onChange={(e) => setName(e.target.value)} minLength={2} maxLength={60} required aria-label={t('Name of the AI access')} />
-        <fieldset>
-          <legend className="label">{t('Highest level')}</legend>
-          {AI_LEVELS.filter((l) => l.level <= (q.data?.maxLevel ?? 0)).map((l) => (
-            <label key={l.level} className="flex items-start gap-2 py-0.5 text-sm"><input type="radio" name="ai-level" className="mt-1" checked={level === l.level} onChange={() => setLevel(l.level)} />
-              <span><span className="font-medium">{l.label}</span> <span className="text-stone-500">{l.hint}</span></span></label>
-          ))}
-        </fieldset>
-        <fieldset>
-          <legend className="label">{t('Permissions')}</legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">{(q.data?.permissions ?? []).map((p: string) => (
-            <label key={p} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={perms.includes(p)} onChange={() => setPerms(toggle(perms, p))} />{PERM_LABELS[p] ?? p}</label>
-          ))}</div>
-        </fieldset>
-        {staff && (
-          <fieldset>
-            <legend className="label">{level >= 1 ? t('Clients (required to act)') : t('Clients (none: read the whole platform)')}</legend>
-            <div className="flex max-h-32 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">{(clients.data ?? []).map((c) => (
-              <label key={c.id} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={clientIds.includes(c.id)} onChange={() => setClientIds(toggle(clientIds, c.id))} />{c.name}</label>
-            ))}{clients.data?.length === 0 && <span className="text-sm text-stone-500">{t('No client.')}</span>}</div>
-          </fieldset>
-        )}
-        <fieldset>
-          <legend className="label">{staff ? t('Sites (none: every site of the chosen clients)') : t('Sites (at least one)')}</legend>
-          <div className="flex max-h-32 flex-wrap gap-x-4 gap-y-1 overflow-y-auto">{visibleSites.map((s) => (
-            <label key={s.id} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={siteIds.includes(s.id)} onChange={() => setSiteIds(toggle(siteIds, s.id))} />{s.name}{staff && <span className="text-xs text-stone-400">{s.client_name}</span>}</label>
-          ))}{sites.data && !visibleSites.length && <span className="text-sm text-stone-500">{t('No site.')}</span>}</div>
-        </fieldset>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={nonProd} onChange={(e) => setNonProd(e.target.checked)} /> {t('Outside production only (recommended)')}</label>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="text-sm">{t('Lifetime')}
-            <select className="input mt-1" value={days} onChange={(e) => setDays(e.target.value)}>
-              <option value="7">{t('{n} days', { n: 7 })}</option><option value="30">{t('{n} days', { n: 30 })}</option>{!staff && <option value="90">{t('{n} days', { n: 90 })}</option>}
-            </select></label>
-          <label className="text-sm">{t('Actions per day')}
-            <input className="input mt-1" type="number" min={1} max={200} value={budget} onChange={(e) => setBudget(e.target.value)} /></label>
-        </div>
-        <label className="text-sm">{t('Allowed IP addresses (optional, comma-separated; IPv4 ranges accepted)')}
-          <input className="input mt-1 font-mono" placeholder="203.0.113.7, 198.51.100.0/24" value={ips} onChange={(e) => setIps(e.target.value)} /></label>
-        <button className="btn-primary justify-self-start" disabled={create.isPending}>{t('Create the AI access')}</button>
-      </form>
-      <ErrorBox error={create.error ?? revoke.error} />
-      {manual.length ? <ul className="divide-y divide-stone-100 text-sm">{manual.map(row)}</ul>
-        : <p className="text-sm text-stone-500">{t('No AI access created by hand.')}</p>}
-    </section>
-  );
-}
-
-/** Link to the AI activity page: journal, actions waiting for approval, emergency stop. */
-function AiJournal() {
-  return (
-    <section className="card mt-4 flex max-w-xl items-center justify-between gap-3 p-5">
-      <div className="min-w-0">
-        <h2 className="font-semibold">{t('AI activity')}</h2>
-        <p className="text-sm text-stone-600">{t('What your agents did, actions waiting for your approval, emergency stop.')}</p>
-      </div>
-      <Link className="btn-ghost shrink-0" to="/ai-activity">{t('Open')}</Link>
-    </section>
-  );
-}
-
 /** Simple or full view: the same panel with fewer or more details. */
 function ViewSection() {
   const view = useView();
@@ -420,7 +406,7 @@ function ViewSection() {
     ['full', t('Full view'), t('Every page and every advanced setting, for developers.')],
   ];
   return (
-    <section className="card mt-4 max-w-xl p-5" aria-labelledby="view-h">
+    <section className="card p-5" aria-labelledby="view-h">
       <h2 id="view-h" className="mb-1 font-semibold">{t('Level of detail')}</h2>
       {me.impersonatorId && <p className="mb-2 text-xs text-stone-500">{t('In a support session the choice applies to you only, for this session.')}</p>}
       <div className="mt-2 space-y-2">{opts.map(([k, label, hint]) => (

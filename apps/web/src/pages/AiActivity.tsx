@@ -3,8 +3,9 @@ import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ShieldAlert } from 'lucide-react';
 import { api, get, queryClient } from '../api';
-import { ErrorBox, Modal, PageHeader, fmtDate, useToast } from '../components/ui';
+import { ErrorBox, Modal, fmtDate, useToast } from '../components/ui';
 import { t } from '../i18n';
+import { AiHeader } from './AiAccess';
 
 /**
  * What the user's AI agents did and what waits for the user: actions to approve, the chained journal (with its
@@ -12,8 +13,8 @@ import { t } from '../i18n';
  */
 export function AiActivityPage() {
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
-      <PageHeader title={t('AI activity')} />
+    <div className="max-w-3xl space-y-4">
+      <AiHeader active="activity" />
       <Pending />
       <Journal />
       <EmergencyStop />

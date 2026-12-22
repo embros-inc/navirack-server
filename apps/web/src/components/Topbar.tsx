@@ -10,7 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ChevronRight, Clock, History, Loader2, XCircle } from 'lucide-react';
 import { get } from '../api';
 import { NotificationBell } from './Notifications';
-import { activeGroup, type NavGroup } from './Navigation';
+import { activeGroup, isActive, type NavGroup } from './Navigation';
 import { t } from '../i18n';
 
 const SlotCtx = createContext<HTMLElement | null>(null);
@@ -33,7 +33,9 @@ function DefaultCrumbs({ groups }: { groups: NavGroup[] }) {
   const { pathname } = useLocation();
   const gid = activeGroup(groups, pathname);
   const group = groups.find((g) => g.id === gid);
-  const item = group?.items.find((i) => !i.external && (pathname === i.to || (i.to !== '/' && pathname.startsWith(`${i.to}/`))));
+  const item = group?.items.find((i) => isActive(i, pathname));
+  // The profile is opened from the account menu, not from the side menu.
+  if (pathname.startsWith('/profile')) return <div className="truncate text-sm font-medium text-stone-800">{t('My profile')}</div>;
   if (!group?.label && !item) return null;
   return (
     <ol className="flex min-w-0 items-center gap-1.5 text-sm">

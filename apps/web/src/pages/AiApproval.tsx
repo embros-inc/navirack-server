@@ -67,7 +67,7 @@ export function AiApprovalPage() {
           {a.status === 'used' && <p>{t('Approved and done.')}</p>}
           {a.status === 'denied' && <p>{t('Refused: your agent cannot do it.')}</p>}
           {a.status === 'pending' && a.expired && <p>{t('Expired: your agent has to ask again.')}</p>}
-          <Link className="mt-3 inline-block underline" to="/profile">{t('My AI accesses')}</Link>
+          <Link className="mt-3 inline-block underline" to="/ai-access">{t('My AI accesses')}</Link>
         </div>
       )}
     </div>

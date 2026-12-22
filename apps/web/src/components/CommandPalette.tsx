@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
-  AtSign, Boxes, Building2, CornerDownLeft, ExternalLink, Eye, FileText, Globe, HardDrive, Inbox, Layers, Moon, Network,
+  AtSign, Bell, Boxes, Building2, CornerDownLeft, ExternalLink, Eye, FileText, Globe, HardDrive, Inbox, Layers, Moon, Network,
   Plus, Search, Server, Settings2, Sun, User, Zap, type LucideIcon,
 } from 'lucide-react';
 import { get } from '../api';
@@ -109,7 +109,9 @@ export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; 
       if (!isStaff(me) || (s.superadmin && me.role !== 'superadmin')) continue;
       out.push({ id: `set${s.id}`, label: t('Settings › {section}', { section: s.label }), icon: Settings2, section: 'settings', keywords: s.keywords, to: `/settings/${s.id}` });
     }
-    out.push({ id: 'set-profile', label: t('My profile'), icon: User, section: 'settings', keywords: 'password 2fa tokens appearance sessions', to: '/profile' });
+    out.push({ id: 'set-profile', label: t('My profile'), icon: User, section: 'settings', keywords: 'name email address password 2fa passkey avatar', to: '/profile' },
+      { id: 'set-appearance', label: t('My profile › {tab}', { tab: t('Appearance') }), icon: Sun, section: 'settings', keywords: 'theme dark light mode view', to: '/profile/appearance' },
+      { id: 'set-notifications', label: t('My profile › {tab}', { tab: t('Notifications') }), icon: Bell, section: 'settings', keywords: 'email alert mute bell', to: '/profile/notifications' });
     return out;
   }, [groups, loc.pathname, me, owner, view, dark, setAppearance]);
 

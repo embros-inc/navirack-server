@@ -14,7 +14,7 @@ await page.goto(B + '/login');
 await page.fill('#email', email); await page.fill('#pw', pw);
 await page.click('button:has-text("Se connecter")');
 await page.waitForTimeout(1500);
-const routes = ['/', '/sites', '/mail', '/wordpress', '/security', '/clients', '/plans', '/servers', '/backups', '/announcements', '/integrations', '/catalog', '/compliance', '/abuse', '/audit', '/profile'];
+const routes = ['/', '/sites', '/mail', '/wordpress', '/security', '/clients', '/plans', '/servers', '/backups', '/announcements', '/integrations', '/catalog', '/compliance', '/abuse', '/audit', '/team', '/profile', '/profile/appearance', '/profile/notifications', '/api-tokens', '/ai-access', '/ai-activity'];
 const envs = await page.evaluate(async () => { const s = await (await fetch('/api/sites')).json(); const out = []; for (const x of (Array.isArray(s) ? s : [])) { const d = await (await fetch('/api/sites/' + x.id)).json(); for (const e of d.environments ?? []) out.push(e.id); out.push('site:' + x.id); } return out; });
 for (const e of envs) {
   if (String(e).startsWith('site:')) { routes.push('/sites/' + String(e).slice(5)); continue; }

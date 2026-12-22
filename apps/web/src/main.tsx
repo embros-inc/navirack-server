@@ -33,6 +33,8 @@ const ClientPage = page(() => import('./pages/Clients'), 'ClientPage');
 const CatalogPage = page(() => import('./pages/Catalog'), 'CatalogPage');
 const AuditPage = page(() => import('./pages/Audit'), 'AuditPage');
 const ProfilePage = page(() => import('./pages/Profile'), 'ProfilePage');
+const ApiTokensPage = page(() => import('./pages/ApiTokens'), 'ApiTokensPage');
+const AiAccessPage = page(() => import('./pages/AiAccess'), 'AiAccessPage');
 const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
 const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
@@ -238,7 +240,9 @@ function App() {
               <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
-              <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/profile/:tab?" element={<ProfilePage />} />
+              <Route path="/api-tokens" element={<ApiTokensPage />} />
+              <Route path="/ai-access" element={<AiAccessPage />} />
               <Route path="/ai-approvals/:id" element={<Suspense fallback={<Loading />}><AiApprovalPage /></Suspense>} />
               <Route path="/ai-activity" element={<Suspense fallback={<Loading />}><AiActivityPage /></Suspense>} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
