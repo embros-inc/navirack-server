@@ -16,7 +16,7 @@ import type { Queryable } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { getBackupPolicy } from './backup-policy.js';
-import { targetSpec } from './backups.js';
+import { targetSpec, storedOn } from './backups.js';
 import { queueMail } from './mail.js';
 
 /** The team members who hear about failed drills and checks. */
@@ -91,7 +91,7 @@ export async function runBackupVerify(ctx: Ctx, env: any, p: { backupId: number;
   const s = await getVerifySettings(ctx.db);
   const hasDb = (await ctx.db.query(`SELECT 1 FROM databases WHERE environment_id=$1`, [env.id])).rows.length > 0;
   try {
-    const r = await ctx.agent.verifyBackup(env.slug, b.snapshot_ref, hasDb && s.importDatabase, await targetSpec(ctx, b.target_id));
+    const r = await ctx.agent.verifyBackup(env.slug, b.snapshot_ref, hasDb && s.importDatabase, await storedOn(ctx, b.target_id));
     await ctx.db.query(`UPDATE backups SET verified_at=now(), verify_status='ok', verify_detail=$2 WHERE id=$1`, [b.id, JSON.stringify(r)]);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.verified', details: { backupId: b.id, files: r.files, bytes: r.bytes, tables: r.tables, durationMs: r.durationMs } });
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: b.id, verify: 'ok' } });

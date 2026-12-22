@@ -18,7 +18,7 @@ import (
 // filesRoot is the directory of the site files inside a snapshot (the volume path at backup time).
 func filesRoot(s snapshotInfo) (string, error) {
 	for _, p := range s.Paths {
-		if !strings.HasSuffix(p, "/db.sql") {
+		if !strings.HasSuffix(p, "/db.sql") && !strings.HasSuffix(p, "/"+pgDumpName) {
 			return p, nil
 		}
 	}

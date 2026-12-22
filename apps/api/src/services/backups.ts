@@ -23,6 +23,13 @@ export async function targetSpec(ctx: Ctx, targetId: number | null | undefined):
   };
 }
 
+/**
+ * Destination a finished backup was written to. No destination recorded means the agent's own repository on this
+ * server, even when external storage became the default since.
+ */
+export const storedOn = (ctx: Ctx, targetId: number | null | undefined): Promise<TargetSpec | null> =>
+  targetId ? targetSpec(ctx, targetId) : Promise.resolve(null);
+
 /** Spreads n backups evenly over the day starting at `first`. */
 export const spread = (n: number, first = 2) => [...new Set(Array.from({ length: n }, (_, i) => (first + Math.round((i * 24) / n)) % 24))].sort((a, b) => a - b);
 
@@ -147,7 +154,7 @@ export async function applyRetention(ctx: Ctx, now: Date) {
   for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
   for (const [tid, list] of byTarget) {
     try {
-      await ctx.agent.forget(list.map((b) => b.snapshot_ref), await targetSpec(ctx, tid));
+      await ctx.agent.forget(list.map((b) => b.snapshot_ref), await storedOn(ctx, tid));
       await ctx.db.query(`UPDATE backups SET snapshot_ref=NULL WHERE id = ANY($1)`, [list.map((b) => b.id)]);
     } catch { /* destination unreachable: retried at the next run */ }
   }

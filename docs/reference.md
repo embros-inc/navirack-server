@@ -97,7 +97,7 @@ Le panneau dialogue avec deux abstractions :
   - `kubernetes` (moteur pris en charge n°2) : les sites tournent dans un cluster Kubernetes, un espace de noms par client (voir « Kubernetes (support n°2) »). Pour les hébergeurs qui exploitent déjà un cluster.
   - `coolify` : **connecteur optionnel**, les sites deviennent des applications Coolify (API Coolify).
   - `fake` : simulation (développement, tests, démonstration).
-- **Agent serveur** (`agent/`, Go, bibliothèque standard uniquement, binaire de ~9 Mo, mémoire limitée à 96 Mo par systemd) : tourne sur l'hôte en root, écoute sur `/run/navirack/agent.sock` (monté seulement dans le conteneur du panneau, jeton `AGENT_TOKEN` exigé, aucun port réseau). Il exécute :
+- **Agent serveur** (`agent/`, Go, bibliothèque standard uniquement, binaire de ~9 Mo, mémoire limitée à 512 Mo par systemd, environ 15 Mo utilisés) : tourne sur l'hôte en root, écoute sur `/run/navirack/agent.sock` (monté seulement dans le conteneur du panneau, jeton `AGENT_TOKEN` exigé, aucun port réseau). Il exécute :
   - sauvegardes restic (locales ou S3/R2) et dumps MariaDB ;
   - fichiers des volumes (résolution sous la racine, liens symboliques sortants refusés, écritures atomiques) ;
   - WP-CLI dans un conteneur d'outils qui partage les volumes et le réseau du site (non-root, sans capacités, secrets passés par l'entrée standard) ;
@@ -323,7 +323,7 @@ Après `navirack uninstall` (données conservées), relancer `install.sh` repren
 
 ### Ressources
 
-Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 256 Mo (panneau) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
+Mesuré avec PostgreSQL 16 pendant la suite complète de tests navigateur : panneau **82 Mo au repos, 97 Mo au pic** (mémoire réellement occupée, PSS) ; PostgreSQL **43 à 52 Mo** pour l'ensemble de ses processus ; environ une requête par seconde au repos. Plafonds : 768 Mo (panneau, pour les imports SQL de 50 Mo) et 192 Mo (base). Interface : chargée page par page et précompressée (Brotli) — 90 Ko transférés au premier affichage au lieu de 502 Ko.
 
 Tests de l'installation : `sh e2e/install/test-install.sh` (96 vérifications : installation, moteur natif et proxy Navirack, interconnexion avec le proxy de Coolify, refus et confirmation, désinstallation avec et sans données, reprise depuis une version antérieure, mise à jour défaillante avec retour, mise à jour pendant une opération puis `navirack rollback`, migration d'une installation antérieure au renommage (`navirack` → `navirack`), protection contre la rétrogradation, port occupé, proxy Coolify, messagerie et rôle en lecture seule). Les conteneurs y sont simulés par des processus locaux (PostgreSQL réel, application construite). Passage d'un serveur antérieur au nom Navirack avec un vrai Docker (site nginx, base PostgreSQL et proxy Traefik sous les anciens noms, puis l'agent actuel) : `sh e2e/rename/test-rename.sh` (12 vérifications : plus aucun objet sous l'ancien nom, fichiers et lignes identiques, site servi pendant et après le passage, certificats gardés).
 
