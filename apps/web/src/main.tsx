@@ -3,7 +3,7 @@ import { Menu, Search, Sparkles, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
-import { AccountMenu, buildNav, SideNav } from './components/Navigation';
+import { AccountMenu, AreaButton, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
 import { ActivityIndicator, Topbar, TopbarProvider } from './components/Topbar';
 import '@fontsource/bai-jamjuree/600.css';
 import '@fontsource-variable/gantari/wght.css';
@@ -18,7 +18,8 @@ import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
 import { BrandLogo, useBranding } from './components/Brand';
 import { bootTheme, useAppearance } from './theme';
-import { ExtensionPage, ExtensionsProvider, useExtensionNav, useExtensions } from './extensions';
+import { useArea, settingsArea } from './areas';
+import { ExtensionPage, ExtensionsProvider, useExtensionNav, useExtensions, useHasSlot } from './extensions';
 import { t } from './i18n';
 import { usePanelLinks, ViewCtx, type UiMode } from './view';
 import { PanelStatusBanner } from './components/PanelStatusBanner';
@@ -116,13 +117,18 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
   const upd = useQuery<{ version: string; behind: number; latest: string | null }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');
+  const brandShown = useHasSlot('settings.brand');
   const lic = useExtensions().answer?.licence;
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
   const groups = buildNav({
-    me, urgent, updatesBehind: upd.data?.behind ?? 0, extMain, extAdmin,
-    licenceShown: !!lic && (lic.state !== 'none' || !!lic.module_present), moduleLinks: modMenu.data ?? [],
+    me, urgent, updatesBehind: upd.data?.behind ?? 0, extMain, moduleLinks: modMenu.data ?? [],
     simple: mode === 'simple', shortcuts: (links.data?.buttons ?? []).filter((b) => b.place === 'menu'),
   });
+  const settingsInputs = {
+    simple: mode === 'simple', updatesBehind: upd.data?.behind ?? 0, extAdmin, brandShown,
+    licenceShown: !!lic && (lic.state !== 'none' || !!lic.module_present),
+  };
+  const { area, loading: areaLoading } = useArea(me, { ...settingsInputs, urgent });
   const sidebar = (
     <div className="flex h-full flex-col bg-shell text-shell-ink">
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-4 [scrollbar-width:thin]">
@@ -134,7 +140,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/6 px-3 py-2 text-sm text-shell-muted ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/10 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
           <Search className="h-4 w-4" /><span className="flex-1 text-left">{t('Search…')}</span><kbd className="rounded bg-white/10 px-1.5 text-[11px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
         </button>
-        <SideNav groups={groups} />
+        {area ? <AreaNav area={area} /> : areaLoading ? <AreaNavLoading /> : <SideNav groups={groups} />}
       </div>
       <div className="border-t border-shell-line px-3 py-2.5"><AccountMenu me={me} help={links.data?.help ?? []} /></div>
     </div>
@@ -161,9 +167,9 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
           </div>
         </div>
       )}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} groups={groups} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} groups={groups} area={area} settings={isStaff(me) ? settingsArea(me, settingsInputs) : null} />
       <main className="min-w-0 flex-1">
-        <Topbar groups={groups} setSlot={setSlot} />
+        <Topbar groups={groups} area={area} setSlot={setSlot} />
         <AnnouncementBanner />
         <PanelStatusBanner />
         {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
@@ -180,7 +186,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>{t('Back to my account')}</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8"><Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
+        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8">{area && !me.require2fa && <AreaButton area={area} onOpen={() => setOpen(true)} />}<Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
       </main>
     </div>
     </ViewCtx.Provider>
@@ -231,12 +237,12 @@ function App() {
               <Route path="/services/:id" element={<ServicePage />} />
               <Route path="/environments/:id/*" element={<EnvironmentPage />} />
               <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
-              <Route path="/clients/:id" element={<ClientPage />} />
+              <Route path="/clients/:id/:tab?" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/team" element={<StaffOnly><TeamPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
-              <Route path="/integrations" element={<IntegrationsPage />} />
+              <Route path="/integrations/:tab?" element={<IntegrationsPage />} />
               <Route path="/backups/:tab?" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
@@ -248,14 +254,14 @@ function App() {
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
               <Route path="/software" element={<StaffOnly><SoftwarePage /></StaffOnly>} />
-              <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/servers/:id/:page?" element={<StaffOnly><ServerPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
               <Route path="/updates" element={<StaffOnly><UpdatesPage /></StaffOnly>} />
               <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
               <Route path="/settings/:section?" element={<StaffOnly><SettingsPage /></StaffOnly>} />
-              <Route path="/security" element={<SecurityPage />} />
+              <Route path="/security/:page?" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />
               <Route path="/mail/:id" element={<MailDomainPage />} />

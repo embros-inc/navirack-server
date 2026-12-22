@@ -44,7 +44,7 @@ await page.waitForSelector('text=Déploiement #1 en ligne', { timeout: 30000 });
 await shot('05-deployed');
 
 // settings
-await page.click('nav >> text=Configuration');
+await page.click('nav a[href$="/settings"][href^="/environments/"] >> visible=true');
 await page.waitForSelector('text=Mémoire maximale par script');
 await shot('06-settings');
 const mem = page.locator('label:has-text("Mémoire maximale par script")').locator('xpath=..').locator('input');
@@ -58,7 +58,7 @@ await page.waitForSelector('text=Révision 2');
 await shot('08-settings-saved');
 
 // access
-await envTab('files'); await page.click('a:has-text("Comptes SFTP / SSH")');
+await page.click('nav a:has-text("Comptes SFTP / SSH") >> visible=true');
 await page.click('button:has-text("Nouveau compte")');
 const af = page.locator('form').last();
 await af.locator('select').first().selectOption('ssh');
@@ -67,9 +67,8 @@ await af.locator('button:has-text("Créer")').click();
 await page.waitForSelector('text=affiché une seule fois');
 await shot('09-access');
 
-// overview + journal
-await envTab('journal');
-await page.click('button:has-text("Activité du panneau")');
+// activity of the panel, on its own page
+await envTab('activity');
 await page.waitForSelector('text=Configuration modifiée');
 await shot('10-journal');
 await page.goto(B + '/catalog');
@@ -93,7 +92,7 @@ await envTab('files');
 await page.waitForSelector('text=Déploiement…', { state: 'detached', timeout: 90000 }).catch(() => {});
 await page.waitForSelector('text=wp-config.php');
 await page.click('button:has-text("wp-content")');
-await page.click('button:has-text("themes")'); await page.click('button:has-text("vitrine")');
+await page.click('button:has-text("themes")'); await page.click('button:text-is("vitrine") >> visible=true');
 await page.click('button:has-text("style.css")');
 await page.waitForSelector('textarea');
 await page.click('textarea'); await page.keyboard.press('Control+End'); await page.keyboard.type('h1 { color: teal; }');

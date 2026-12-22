@@ -1,43 +1,37 @@
 import type { ReactNode } from 'react';
-import { Navigate, NavLink, useParams } from 'react-router';
+import { Navigate, useParams } from 'react-router';
 import { PageHeader } from '../components/ui';
+import { ExtensionSlot } from '../extensions';
 import { t } from '../i18n';
-import { MailSettings } from './MailRelay';
-import { SitesDefaults } from './SitesDefaults';
-import { PanelLinksSettings } from './PanelLinks';
-import { CatalogPolicySettings } from './CatalogPolicy';
 import { useMe } from '../me';
-import { SETTINGS_SECTIONS } from './settings-sections';
+import { CatalogPolicySettings } from './CatalogPolicy';
+import { ComplianceSetting } from './Clients';
+import { MailSettings } from './MailRelay';
+import { PanelLinksSettings } from './PanelLinks';
+import { SitesDefaults } from './SitesDefaults';
 
-/** Platform-wide settings, one section per entry of the side list (more sections join it over time). */
-const RENDER: Record<string, () => ReactNode> = {
-  email: () => <MailSettings />,
-  sites: () => <SitesDefaults />,
-  links: () => <PanelLinksSettings />,
-  applications: () => <CatalogPolicySettings />,
+/**
+ * Platform-wide settings, one page per subject; the menu of the area (areas.tsx) lists them with the themes, the
+ * updates, the modules and the licence, which have pages of their own.
+ */
+const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
+  sites: { title: t('Sites'), subtitle: t('Defaults of the sites created on this platform.'), render: () => <SitesDefaults /> },
+  email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
+  applications: { title: t('Applications offered'), subtitle: t('Which ready-made applications your customers can install.'), superadmin: true, render: () => <CatalogPolicySettings /> },
+  compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
+  links: { title: t('Links and buttons'), subtitle: t('Your help pages and your own tools, inside the panel.'), superadmin: true, render: () => <PanelLinksSettings /> },
+  brand: { title: t('Brand'), subtitle: t('Name, logo and colour of the panel.'), render: () => <ExtensionSlot name="settings.brand" /> },
 };
-const SECTIONS = SETTINGS_SECTIONS.map((s) => ({ ...s, render: RENDER[s.id] }));
 
 export function SettingsPage() {
-  const { section } = useParams();
+  const { section = '' } = useParams();
   const me = useMe();
-  const sections = SECTIONS.filter((s) => !s.superadmin || me.role === 'superadmin');
-  const current = sections.find((s) => s.id === section);
-  if (!current) return <Navigate to={`/settings/${sections[0].id}`} replace />;
+  const page = Object.hasOwn(PAGES, section) ? PAGES[section] : undefined;
+  if (!page || (page.superadmin && me.role !== 'superadmin')) return <Navigate to="/settings/sites" replace />;
   return (
     <>
-      <PageHeader title={t('Settings')} subtitle={t('Defaults for the whole platform. A server can override some of them from its own page.')} />
-      <div className="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)]">
-        <nav aria-label={t('Settings')} className="flex gap-1 md:flex-col">
-          {sections.map((s) => (
-            <NavLink key={s.id} to={`/settings/${s.id}`}
-              className={({ isActive }) => `flex items-center gap-2 rounded-md px-3 py-2 text-sm ${isActive ? 'bg-brand-50 font-medium text-brand-800' : 'text-stone-700 hover:bg-stone-100'}`}>
-              <s.icon className="h-4 w-4" aria-hidden="true" />{s.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="min-w-0">{current.render()}</div>
-      </div>
+      <PageHeader title={page.title} subtitle={page.subtitle} />
+      {page.render()}
     </>
   );
 }

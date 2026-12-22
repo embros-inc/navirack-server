@@ -76,6 +76,11 @@ export function ExtensionSlot({ name, ...props }: { name: SlotName } & Record<st
   return <>{modules.map((m, i) => { const C = m.slots?.[name]; return C ? <C key={i} {...props} /> : null; })}</>;
 }
 
+/** True when a loaded module fills this place: a page made only of it is then worth a menu entry. */
+export function useHasSlot(name: SlotName): boolean {
+  return useExtensions().modules.some((m) => !!m.slots?.[name]);
+}
+
 /** Page of a module matching the current path, else `fallback` (shown once the modules are known). */
 export function ExtensionPage({ fallback }: { fallback: ReactNode }) {
   const { modules, ready } = useExtensions();

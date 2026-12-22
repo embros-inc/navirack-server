@@ -23,3 +23,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0016](0016-quick-search.md) | Quick search (Ctrl+K): names by visibility, pages from the menu, actions | Accepted (no schema change) |
 | [0017](0017-application-sheets-and-licences.md) | Application sheets, licences that forbid resale, wave 1 (50 applications), tools in the theme | Accepted (no schema change) |
 | [0018](0018-isolation-matrix.md) | Customer isolation matrix over every route (anonymous, other customer, read-only collaborator) | Accepted (no schema change) |
+| [0019](0019-areas-and-one-subject-per-page.md) | Areas with their own menu, one subject per page | Accepted (no schema change) |

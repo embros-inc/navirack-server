@@ -39,13 +39,13 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
   // Automatic IP bans.
   const bans = await getBanSettings(db);
   add('ip-bans', bans.enabled ? 'ok' : 'warn', t('Banning after failed sign-ins'),
-    bans.enabled ? t('On: addresses that keep failing are banned on the panel and every server.') : t('Off: password guessing on SFTP, SSH and WordPress is not stopped.'), '/security#ip-bans');
+    bans.enabled ? t('On: addresses that keep failing are banned on the panel and every server.') : t('Off: password guessing on SFTP, SSH and WordPress is not stopped.'), '/security/blocked');
   const syncRaw = (await db.query(`SELECT value, updated_at FROM navirack_meta WHERE key='ip-bans-sync'`)).rows[0];
   if (bans.enabled && syncRaw) {
     let servers: Record<string, string> = {};
     try { servers = JSON.parse(syncRaw.value).servers ?? {}; } catch { /* none */ }
     const behind = Object.entries(servers).filter(([, v]) => !/^\d+$/.test(String(v)) && v !== 'offline');
-    if (behind.length) add('ip-bans-sync', 'warn', t('Bans on the servers'), t('Not applied on: {servers}.', { servers: behind.map(([k, v]) => `${k} (${v})`).join(', ') }), '/security#ip-bans');
+    if (behind.length) add('ip-bans-sync', 'warn', t('Bans on the servers'), t('Not applied on: {servers}.', { servers: behind.map(([k, v]) => `${k} (${v})`).join(', ') }), '/security/blocked');
   }
 
   // Domains: none of the platform's own hosts on a site or service, no host served twice (lib/domain-claims.ts).
@@ -58,7 +58,7 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
   await loadEgressPolicy(db);
   const wide = egressPolicy().allowNetworks.filter((s) => { const x = parseNetwork(s); return x && x.prefix < (x.family === 'ipv4' ? 16 : 48); });
   add('egress', wide.length ? 'warn' : 'ok', t('Outgoing requests'),
-    wide.length ? t("Wide private networks are open to customers' webhooks: {networks}.", { networks: wide.join(', ') }) : t('Webhooks and checks cannot reach your internal network.'), '/security#egress');
+    wide.length ? t("Wide private networks are open to customers' webhooks: {networks}.", { networks: wide.join(', ') }) : t('Webhooks and checks cannot reach your internal network.'), '/security/egress');
 
   // Open vulnerabilities and malware.
   const crit = n(await db.query(`SELECT count(*)::int AS n FROM findings WHERE status IN ('open','fixing') AND kind='vulnerability' AND priority IN ('P0','P1')`));

@@ -338,7 +338,7 @@ function SupportAccess() {
       <h2 id="support-h" className="mb-1 font-semibold">{t('Access by your host\'s team')}</h2>
       <p className="mb-3 text-sm text-stone-600">{t('Each time a member of the team signs in to your account to help you, it shows here with its reason. Their actions are in your activity log.')}</p>
       {!q.data ? null : q.data.length === 0 ? <p className="text-sm text-stone-500">{t('No access so far.')}</p> : (
-        <div className="overflow-x-auto"><table className="w-full text-sm">
+        <div className="relative overflow-x-auto"><table className="w-full text-sm">
           <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Team member')}</th><th className="th">{t('Account')}</th><th className="th">{t('Reason')}</th><th className="th">{t('Changes')}</th></tr></thead>
           <tbody>{q.data.map((r: any) => (
             <tr key={r.id}>

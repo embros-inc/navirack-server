@@ -200,7 +200,7 @@ export function HostServices({ serverId, canEdit }: { serverId: number; canEdit:
       )}
       {open && q.error && <p className="mt-3 text-red-700">{(q.error as Error).message}</p>}
       {open && q.data && (
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-3 relative overflow-x-auto">
           <table className="w-full text-left">
             <thead className="text-xs text-stone-500"><tr><th className="py-1 pr-3">{t('Service')}</th><th className="pr-3">{t('State')}</th><th className="pr-3">{t('At start-up')}</th><th /></tr></thead>
             <tbody className="divide-y divide-stone-100">
