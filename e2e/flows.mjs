@@ -357,8 +357,8 @@ try {
     await page.waitForSelector('text=WordPress en cours d\'installation'); await shot('app-install');
     await page.click('button:has-text("suivre le déploiement")'); await page.waitForURL('**/deployments/**');
     const envUrl = page.url().replace(/\/deployments\/.*/, '');
-    await page.goto(envUrl); await page.waitForSelector('main a:has-text("WordPress")', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
-  ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, onglet WordPress');
+    await page.goto(envUrl); await page.waitForSelector('nav a[href$="/wordpress"][href^="/environments/"] >> visible=true', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
+  ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, page WordPress');
   step = 'transfer';
   await page.goto(B + '/sites'); await page.click('a:has-text("Blog Kouadio")'); await page.click('button:has-text("Transférer…")');
   await page.selectOption('#transfer-client', { label: 'Garage Bamba' }); await page.fill('#confirm-name', 'Blog Kouadio'); await shot('transfer');
@@ -387,7 +387,9 @@ try {
     await page.waitForSelector('text=Secret de signature'); const secret = (await page.locator('main code').first().innerText()).trim();
     await new Promise((r) => mod.close(r)); mod = createModule(secret); await new Promise((r) => mod.listen(8099, '127.0.0.1', r));
     await page.click('li:has-text("Garde des envois") >> label:has-text("Activé") >> input'); await toast('Module mis à jour'); await page.waitForSelector('li:has-text("Garde des envois") >> input[type=checkbox]:checked');
-    await page.waitForSelector('nav a:has-text("Garde des envois")'); await shot('modules');
+    await shot('modules'); await page.goto(B + '/'); // the main menu, not the one of the settings
+    if (await page.locator('nav button[aria-expanded=false]:has-text("Modules") >> visible=true').count()) await page.click('nav button:has-text("Modules") >> visible=true');
+    await page.waitForSelector('nav a:has-text("Garde des envois") >> visible=true');
     const r = await page.request.put(B + '/api/environments/1/files/content', { data: { path: '/porte.php', content: '<?php system($_GET["c"]);' } });
     if (r.status() !== 403 || !(await r.text()).includes('porte dérobée')) throw new Error('web shell not refused: ' + r.status());
     await page.goto(B + '/environments/1/files'); await page.waitForSelector('main');
