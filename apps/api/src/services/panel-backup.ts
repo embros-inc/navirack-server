@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
+import { getBackupPolicy } from './backup-policy.js';
 import { nudgeWorker } from './operations.js';
 
 export const PANEL_BACKUP_KEY = 'panel-backup-schedule';
@@ -33,7 +34,7 @@ export async function setPanelBackupSchedule(db: Queryable, s: PanelBackupSchedu
 /** Queues tonight's panel backup when its hour has come and none ran in the last 20 hours. Returns its id. */
 export async function schedulePanelBackup(ctx: Ctx, now: Date): Promise<number | null> {
   const s = await getPanelBackupSchedule(ctx.db);
-  if (!s.enabled || now.getUTCHours() !== s.hour) return null;
+  if (!s.enabled || now.getUTCHours() !== s.hour || !(await getBackupPolicy(ctx.db, now)).enabled) return null;
   const recent = (await ctx.db.query(
     `SELECT 1 FROM platform_backups WHERE status IN ('queued','running') OR (scheduled AND created_at > $1::timestamptz - interval '20 hours') LIMIT 1`, [now.toISOString()])).rows.length;
   if (recent) return null;

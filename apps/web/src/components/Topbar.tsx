@@ -83,7 +83,7 @@ export const activityLabel = (i: ActivityItem) => i.type === 'service' ? t('Inst
 export function activityHref(i: ActivityItem): string {
   if (i.type === 'service') return `/services/${i.service_id}`;
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
-  if (!e) return i.kind === 'platform-backup' ? '/backups' : '/security';
+  if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : '/security';
   switch (i.kind) {
     case 'deploy': return i.deployment_id ? `${e}/deployments/${i.deployment_id}` : `${e}/deployments`;
     case 'backup': case 'restore': case 'restore-path': case 'restore-revert': case 'backup-verify': return `${e}/backups`;

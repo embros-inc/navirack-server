@@ -1381,4 +1381,11 @@ export const fr: Record<string, string> = {
   "Servers": "Serveurs",
   "Sites": "Sites",
   "Account": "Compte",
+  "The date of the restart must be in the future": "La date de reprise doit être dans le futur",
+  "Choose at least one hour": "Choisissez au moins une heure",
+  "Your host does not let you switch the automatic backups off": "Votre hébergeur ne permet pas de désactiver les sauvegardes automatiques",
+  "Automatic backups": "Sauvegardes automatiques",
+  "Automatic backups are switched off for the whole platform: nothing new is saved.": "Les sauvegardes automatiques sont désactivées pour toute la plateforme : plus rien de nouveau n'est sauvegardé.",
+  "{count} running site environment(s) have their automatic backups switched off.": "{count} environnement(s) en marche ont leurs sauvegardes automatiques désactivées.",
+  "Automatic backups are on for every running site.": "Les sauvegardes automatiques sont actives pour tous les sites en marche.",
 };

@@ -237,7 +237,7 @@ function App() {
               <Route path="/team" element={<StaffOnly><TeamPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
               <Route path="/integrations" element={<IntegrationsPage />} />
-              <Route path="/backups" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
+              <Route path="/backups/:tab?" element={<StaffOnly><BackupsAdminPage /></StaffOnly>} />
               <Route path="/announcements" element={<StaffOnly><AnnouncementsPage /></StaffOnly>} />
               <Route path="/audit" element={<StaffOnly><AuditPage /></StaffOnly>} />
               <Route path="/profile/:tab?" element={<ProfilePage />} />

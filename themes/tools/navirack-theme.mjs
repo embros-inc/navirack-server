@@ -1382,7 +1382,14 @@ var fr = {
   "Security": "S\xE9curit\xE9",
   "Servers": "Serveurs",
   "Sites": "Sites",
-  "Account": "Compte"
+  "Account": "Compte",
+  "The date of the restart must be in the future": "La date de reprise doit \xEAtre dans le futur",
+  "Choose at least one hour": "Choisissez au moins une heure",
+  "Your host does not let you switch the automatic backups off": "Votre h\xE9bergeur ne permet pas de d\xE9sactiver les sauvegardes automatiques",
+  "Automatic backups": "Sauvegardes automatiques",
+  "Automatic backups are switched off for the whole platform: nothing new is saved.": "Les sauvegardes automatiques sont d\xE9sactiv\xE9es pour toute la plateforme : plus rien de nouveau n'est sauvegard\xE9.",
+  "{count} running site environment(s) have their automatic backups switched off.": "{count} environnement(s) en marche ont leurs sauvegardes automatiques d\xE9sactiv\xE9es.",
+  "Automatic backups are on for every running site.": "Les sauvegardes automatiques sont actives pour tous les sites en marche."
 };
 
 // apps/api/src/lib/i18n.ts
