@@ -43,58 +43,74 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'account.invitation': (v) => ({ subject: t('Your access to the site manager'), text: t('Hello {name},\n\nAn account was created for you. Set your password with this link (valid for 48 h):\n{link}\n', { name: v.name, link: v.link }), critical: true }),
   'account.team_added': (v) => ({ subject: t('You joined the team'), text: t('Hello {name},\n\n{by} added you to the team of the site manager. Sign in with your usual account:\n{link}\n\nYou can switch between the team space and your customer space from the menu.\nIf you did not expect this, contact them.\n', { name: v.name, by: v.by, link: v.link }), critical: true }),
   'account.login_code': (v) => ({ subject: t('Your sign-in code'), text: t('Hello {name},\n\nYour sign-in code: {code}\n\nIt is valid for 10 minutes and works only once. Do not share it with anyone: our team will never ask you for it.\nIf you did not ask for this code, ignore this message: without it, nobody can sign in in your place.\n', { name: v.name, code: v.code }), critical: true }),
+  'account.email_change_code': (v) => ({ subject: t('Confirm your new e-mail address'), text: t('Hello {name},\n\nYou asked to use this address for your account. Enter this code in the panel to confirm it: {code}\n\nIt is valid for 15 minutes. Until then, your account keeps its current address.\nIf you did not ask for this, ignore this message.\n', { name: v.name, code: v.code }), critical: true }),
+  'account.email_changed': (v) => ({ subject: t('The e-mail address of your account changed'), text: t('Hello {name},\n\nYour account now uses {email} to sign in and to receive its e-mails. This address no longer opens it.\nIf this was not you, contact your administrator right away.\n', { name: v.name, email: v.email }), critical: true }),
   'account.passkey_added': (v) => ({ subject: t('New passkey on your account'), text: t('Hello {name},\n\nA passkey “{passkey}” was added to your account from {ip}.\nIf this was not you, delete it from the “My profile” page and change your password.\n', { name: v.name, passkey: v.passkey, ip: v.ip }), critical: true }),
   'account.new_login': (v) => ({ subject: t('New sign-in to your account'), text: t('Sign-in from {ip} on {at}.\nIf this was not you, change your password right away.', { ip: v.ip, at: v.at }), critical: true }),
   'deployment.failed': (v) => ({ subject: t('Deploy #{number} failed: {env}', { number: v.number, env: v.env }), text: t('Deploy #{number} of {env} failed. The site keeps running on the previous version.\n\nLog: {link}', { number: v.number, env: v.env, link: v.link }), critical: true }),
   'deployment.succeeded': (v) => ({ subject: t('Deploy #{number} succeeded: {env}', { number: v.number, env: v.env }), text: t('Deploy #{number} of {env} is online.\n{link}', { number: v.number, env: v.env, link: v.link }) }),
   'backup.failed': (v) => ({ subject: t('Backup failed: {env}', { env: v.env }), text: t('The backup of {env} failed: {error}', { env: v.env, error: v.error }), critical: true }),
   'site.suspended': (v) => ({ subject: t('Site suspended: {site}', { site: v.site }), text: t('The site {site} was suspended. Reason: {reason}', { site: v.site, reason: v.reason }), critical: true }),
-  'security.token_suspended': (v) => ({ subject: t('API token suspended: {token}', { token: v.token }), text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis « Mon profil ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
-  'security.ai_new_ip': (v) => ({ subject: t('AI access used from a new address: {access}', { access: v.access }), text: t('Hello {name},\n\nYour AI access “{access}” was just used from {ip}, an address never seen for this access.\n\nIf this was not you or your agent, revoke it right away from “My profile” and check your account\'s AI activity.\n', { name: v.name, access: v.access, ip: v.ip }), critical: true }),
+  'security.token_suspended': (v) => ({ subject: t('API token suspended: {token}', { token: v.token }), text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis la page « Jetons d'API ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
+  'security.ai_new_ip': (v) => ({ subject: t('AI access used from a new address: {access}', { access: v.access }), text: t('Hello {name},\n\nYour AI access “{access}” was just used from {ip}, an address never seen for this access.\n\nIf this was not you or your agent, revoke it right away from the “AI agents” page and check your account\'s AI activity.\n', { name: v.name, access: v.access, ip: v.ip }), critical: true }),
   'security.alert': (v) => ({ subject: t('Security alert: {count} site(s)', { count: v.count }), text: t('{summary}\n\nDetails: {link}', { summary: v.summary, link: v.link }), critical: true }),
 };
 
-/** Notification families. Account and security mails cannot be turned off (contract, incident duties). */
+/**
+ * Notification families. `locked`: cannot be turned off by customers (contract, incident duties). A member of the team
+ * may turn any family off, for e-mail and for the panel's bell: it is their call, and it is written to the audit log.
+ */
 export const FAMILIES: Record<string, { label: string; locked: boolean }> = {
-  account: { label: t('Account and sign-in'), locked: true },
-  security: { label: t('Security (flaws, malicious files, blocked sending)'), locked: true },
-  operations: { label: t('Operations (deploys, backups, scheduled tasks)'), locked: false },
-  sites: { label: t('Sites (suspension, version changes)'), locked: false },
+  security: { label: t('Security'), locked: true },
+  server: { label: t('Servers'), locked: false },
+  operations: { label: t('Operations'), locked: false },
+  sites: { label: t('Sites'), locked: false },
+  account: { label: t('Account'), locked: true },
 };
 export function familyOf(template: string): string {
   if (template.startsWith('account.')) return 'account';
   if (template.startsWith('security.') || template === 'mail.blocked') return 'security';
   if (template.startsWith('site.')) return 'sites';
+  if (template.startsWith('server.')) return 'server';
   return 'operations';
 }
 
 /**
- * No in-app copy of invitations, password resets and sign-in codes: they concern someone not (yet) logged in,
- * and a sign-in code must only ever reach the mailbox.
+ * No in-app copy of invitations, password resets and one-time codes: they concern someone not (yet) logged in,
+ * and a code must only ever reach the mailbox.
  */
-const NO_IN_APP_COPY = ['account.invitation', 'account.password_reset', 'account.login_code'];
+const NO_IN_APP_COPY = ['account.invitation', 'account.password_reset', 'account.login_code', 'account.email_change_code'];
+/** Not notifications but steps of something the person (or an administrator) just asked for: sent whatever the preferences. */
+const ALWAYS_SENT = [...NO_IN_APP_COPY, 'account.team_added', 'account.email_changed'];
 /** Mails carrying a one-time secret: their body is masked in the outbox once delivered. */
-const MASK_AFTER_SEND = ['account.login_code'];
+const MASK_AFTER_SEND = ['account.login_code', 'account.email_change_code'];
+
+/** What a person receives for a family. Locked families only follow the preferences of a member of the team. */
+export function wantedBy(family: string, staff: boolean, pref?: { email: boolean; in_app: boolean }) {
+  if (!pref || (FAMILIES[family]?.locked && !staff)) return { email: true, in_app: true };
+  return { email: pref.email, in_app: pref.in_app };
+}
 
 /**
- * Queues a mail and, when the address belongs to a user, an in-app notification.
- * A user may opt out of e-mails of non-locked families; critical alerts still reach them in the panel.
+ * Queues a mail and, when the address belongs to a user, an in-app notification, both within that person's
+ * preferences. `clientId`: whose branding applies when the address is not (or no longer) the one of a user.
  */
-export async function queueMail(q: Queryable, to: string, template: string, vars: Record<string, any>) {
+export async function queueMail(q: Queryable, to: string, template: string, vars: Record<string, any>, opts: { clientId?: number | null } = {}) {
   const t = TEMPLATES[template];
   if (!t) throw new Error(`unknown mail template ${template}`);
   const m = t(vars);
   const family = familyOf(template);
-  const user = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
-  if (user && !NO_IN_APP_COPY.includes(template)) {
+  const user = (await q.query(`SELECT id, client_id, (role <> 'client' OR staff_role IS NOT NULL) AS staff FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
+  const pref = user && !ALWAYS_SENT.includes(template)
+    ? (await q.query(`SELECT email, in_app FROM notification_prefs WHERE user_id=$1 AND family=$2`, [user.id, family])).rows[0] : undefined;
+  const wanted = wantedBy(family, !!user?.staff, pref);
+  if (user && wanted.in_app && !NO_IN_APP_COPY.includes(template)) {
     await q.query(`INSERT INTO notifications (user_id, family, title, body, critical) VALUES ($1,$2,$3,$4,$5)`, [user.id, family, m.subject, m.text.slice(0, 2000), !!m.critical]);
   }
-  if (user && !FAMILIES[family].locked) {
-    const pref = (await q.query(`SELECT email FROM notification_prefs WHERE user_id=$1 AND family=$2`, [user.id, family])).rows[0];
-    if (pref && pref.email === false) return;
-  }
-  await q.query(`INSERT INTO mail_outbox (to_address, template, subject, body, critical) VALUES ($1,$2,$3,$4,$5)`,
-    [to, template, m.subject, m.text + await mailFooter(q, to), !!m.critical]);
+  if (!wanted.email) return;
+  const clientId = user ? user.client_id : opts.clientId ?? null;
+  await q.query(`INSERT INTO mail_outbox (to_address, template, subject, body, critical, client_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [to, template, m.subject, m.text + await mailFooter(q, clientId), !!m.critical, clientId]);
 }
 
 /**
@@ -112,7 +128,7 @@ export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publ
   for (const m of rows) {
     try {
       const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [m.to_address])).rows[0];
-      const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u?.client_id ?? null), publicUrl);
+      const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u ? u.client_id : m.client_id), publicUrl);
       await mailer.send({ to: m.to_address, subject: m.subject, text: m.body, html });
       await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1, locked_until=NULL,
                        body=CASE WHEN template = ANY($2::text[]) THEN $3 ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND, t('[content hidden after sending: one-time code]')]);

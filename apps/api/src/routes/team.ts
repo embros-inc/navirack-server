@@ -54,6 +54,7 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     const rows = (await db.query(
       `SELECT u.id, u.name, u.email, COALESCE(u.staff_role, u.role) AS role, u.disabled, u.created_at, inv.name AS invited_by,
               c.name AS customer_name,
+              COALESCE((SELECT np.email FROM notification_prefs np WHERE np.user_id=u.id AND np.family='security'), TRUE) AS security_email,
               (u.totp_confirmed OR EXISTS (SELECT 1 FROM passkeys pk WHERE pk.user_id=u.id)) AS mfa,
               (SELECT max(s.created_at) FROM sessions s WHERE s.user_id=u.id AND s.impersonator_id IS NULL) AS last_seen_at,
               EXISTS (SELECT 1 FROM password_links pl WHERE pl.user_id=u.id AND pl.used_at IS NULL AND pl.expires_at > now()) AS invitation_pending

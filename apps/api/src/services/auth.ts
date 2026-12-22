@@ -75,7 +75,7 @@ export const LOGIN_LIMIT = { perIp: 20, perAccount: 10, windowSeconds: 900 };
  * an empty counter (each one is ranked by its reservation). Throws 429 past a limit. The caller keeps the reservation
  * when the guess fails and releases it when it succeeds or did not count.
  */
-export async function reserveAttempt(q: Queryable, limits: { kind: string; key: string; max: number }[], windowSeconds: number) {
+export async function reserveAttempt(q: Queryable, limits: { kind: string; key: string; max: number }[], windowSeconds: number, message = t('Too many failed sign-ins: try again in a few minutes')) {
   const ids: number[] = [];
   const release = async () => { if (ids.length) await q.query(`DELETE FROM auth_throttle WHERE id = ANY($1::bigint[])`, [ids]); };
   for (const l of limits) {
@@ -83,7 +83,7 @@ export async function reserveAttempt(q: Queryable, limits: { kind: string; key: 
     ids.push(id);
     const rank = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND id <= $3 AND at > now() - ($4 || ' seconds')::interval`,
       [l.kind, l.key, id, String(windowSeconds)])).rows[0].n);
-    if (rank > l.max) { await release(); throw new HttpError(429, t('Too many failed sign-ins: try again in a few minutes')); }
+    if (rank > l.max) { await release(); throw new HttpError(429, message); }
   }
   return { release };
 }
@@ -260,7 +260,7 @@ export async function actorFromApiToken(q: Queryable, token: string, ip: string 
   const u = rows[0];
   // A token's kind must match its prefix: a personal token cannot pass for an AI access, nor the reverse.
   if (!u || (u.kind === 'ai') !== ai) return null;
-  if (u.suspended_at) throw new HttpError(403, t('This token is suspended after a series of refused accesses: its owner can reactivate it from “My profile”'), { suspended: true });
+  if (u.suspended_at) throw new HttpError(403, t('This token is suspended after a series of refused accesses: its owner can reactivate it from the “API tokens” page'), { suspended: true });
   if (ai && !ipAllowed(ip, u.allowed_ips ?? [])) {
     await audit(q, { actorId: u.id, clientId: u.client_id, ip, action: 'ai.ip_refused', details: { access: u.token_name, token: u.token_id } });
     throw new HttpError(403, t('This AI access is not allowed from this IP address'));

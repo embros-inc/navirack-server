@@ -222,7 +222,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
         const grant = (await db.query(
           `SELECT id, oauth_client_id, suspended_at FROM api_tokens WHERE refresh_hash=$1 AND kind='ai' AND expires_at > now()`, [sha256(b.refresh_token)])).rows[0];
         if (!grant || grant.oauth_client_id !== client.client_id) return oauthError(reply, 400, 'invalid_grant', t('Invalid refresh token'));
-        if (grant.suspended_at) return oauthError(reply, 400, 'invalid_grant', t('This access is suspended: its owner can reactivate it from “My profile”'));
+        if (grant.suspended_at) return oauthError(reply, 400, 'invalid_grant', t('This access is suspended: its owner can reactivate it from the “AI agents” page'));
         return reply.header('cache-control', 'no-store').send(await issue(grant.id));
       }
       return oauthError(reply, 400, 'unsupported_grant_type', t('Only authorization_code and refresh_token are supported'));

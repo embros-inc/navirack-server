@@ -1489,3 +1489,15 @@ ALTER TABLE users DROP CONSTRAINT IF EXISTS users_view_mode;
 ALTER TABLE users ADD CONSTRAINT users_view_mode CHECK (view_mode IS NULL OR view_mode IN ('simple','full'));
 -- A reseller's own help links and buttons (hosting providers module), same shape as « panel-links ».
 ALTER TABLE brandings ADD COLUMN IF NOT EXISTS links JSONB;
+-- v59: own profile. email_changes: the new address someone asked for, applied once the code sent to it is entered (one
+-- pending change per user, 5 attempts, 15 minutes). notification_prefs.in_app: the panel's bell, next to e-mail.
+-- mail_outbox.client_id: whose branding a mail carries when its address belongs to no user (yet, or any more).
+CREATE TABLE IF NOT EXISTS email_changes (
+  user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  new_email   TEXT NOT NULL,
+  code_hash   TEXT NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE notification_prefs ADD COLUMN IF NOT EXISTS in_app BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;

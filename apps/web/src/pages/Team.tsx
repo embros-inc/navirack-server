@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
+import { Avatar } from '../components/Avatar';
 import { ErrorBox, fmtDate, Loading, Modal, PageHeader, useToast } from '../components/ui';
 import { t } from '../i18n';
 
@@ -39,9 +40,12 @@ export function TeamPage() {
         <tbody>{members.map((m: any) => (
           <tr key={m.id} className={m.disabled ? 'opacity-60' : ''}>
             <td className="td">
+              <div className="flex items-start gap-3"><Avatar name={m.name} email={m.email} quiet={!m.me} /><div className="min-w-0">
               <div className="font-medium">{m.name}{m.me && <span className="ml-2 text-xs font-normal text-stone-500">({t('you')})</span>}</div>
               <div className="text-xs text-stone-500">{m.email}{m.invited_by && <> · {t('added by {name}', { name: m.invited_by })}</>}</div>
               {m.customer_name && <div className="mt-0.5 text-xs text-stone-500">{t('Also a customer: {name}', { name: m.customer_name })}</div>}
+              {!m.security_email && <div className="mt-0.5 text-xs text-amber-800">{t('Security e-mails off')}</div>}
+              </div></div>
             </td>
             <td className="td">
               {canManage && !m.me

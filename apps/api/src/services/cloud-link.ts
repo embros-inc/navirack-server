@@ -42,7 +42,7 @@ const READ_ONLY_KEY = 'cloud_read_only';
  * security and preferences, stopping AI accesses, refusing an AI request, taking mail data out (the data is deleted
  * 90 days after the suspension) and the MCP endpoint itself (its tools re-enter the API and meet this check there).
  */
-const READ_ONLY_ALLOWED = /^\/api\/(auth\/[a-z-]+(\/[a-z-]+)?|me\/(password|2fa\/(setup|enable|disable)|passkeys(\/register\/(options|verify)|\/\d+)?|preferences|notification-prefs|ai-access\/stop-all)|ai-approvals\/\d+\/deny|oauth\/deny|mailboxes\/\d+\/exports|mcp)$/;
+const READ_ONLY_ALLOWED = /^\/api\/(auth\/[a-z-]+(\/[a-z-]+)?|me\/(profile|email(\/confirm)?|password|2fa\/(setup|enable|disable)|passkeys(\/register\/(options|verify)|\/\d+)?|preferences|notification-prefs|ai-access\/stop-all)|ai-approvals\/\d+\/deny|oauth\/deny|mailboxes\/\d+\/exports|mcp)$/;
 
 /** True when Navirack Cloud's read-only switch refuses this request. */
 export function cloudReadOnlyRefuses(method: string, url: string): boolean {
