@@ -5,7 +5,7 @@
  * string is ever evaluated and a strict Content-Security-Policy (script-src 'self') keeps working.
  */
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { matchPath, useLocation } from 'react-router';
+import { matchPath, Route, Routes, useLocation } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Building2, CreditCard, Globe, KeyRound, Palette, Plug, Store, Users, type LucideIcon } from 'lucide-react';
 import { get } from './api';
@@ -87,7 +87,10 @@ export function ExtensionPage({ fallback }: { fallback: ReactNode }) {
   const loc = useLocation();
   for (const m of modules) {
     for (const r of m.routes ?? []) {
-      if (matchPath({ path: r.path, end: true }, loc.pathname)) { const C = r.component; return <C />; }
+      if (matchPath({ path: r.path, end: true }, loc.pathname)) {
+        // Its own <Routes>, so that useParams() gives the page the parameters of its path ("/reseller/:id").
+        const C = r.component; return <Routes><Route path={r.path} element={<C />} /></Routes>;
+      }
     }
   }
   if (!ready) return null;
