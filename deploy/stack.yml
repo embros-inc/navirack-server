@@ -23,6 +23,8 @@ services:
         condition: service_healthy
     mem_limit: 256m
     networks: [navirack]
+    # The image says "true" next to Coolify, so that its nightly cleanup keeps it; the containers are not Coolify's.
+    labels: [coolify.managed=false]
     # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s
 
@@ -46,6 +48,7 @@ services:
       retries: 3
     depends_on: [panel]
     mem_limit: 96m
+    labels: [coolify.managed=false]
     networks:
       navirack: {}
       edge:

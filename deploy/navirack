@@ -744,7 +744,7 @@ cmd_update() {
     if [ "$target" = "$prev" ] && [ "$LAYOUT" = current ]; then ok "Déjà à jour ($prev)."; progress_done true "Déjà à jour ($prev)."; return 0; fi
     from_src=1
     stage build "Construction de l'image $NAVIRACK_IMAGE:$target (quelques minutes)"
-    long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
+    long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) $([ "${NAVIRACK_COOLIFY:-0}" = 1 ] && echo --label coolify.managed=true) -t "$NAVIRACK_IMAGE:$target" "$NAVIRACK_SOURCE_DIR" || die "construction impossible : $prev reste en place."
   fi
   say "Mise à jour $prev → $target"
   progress "\"event\":\"version\",\"from\":\"$(json_esc "$prev")\",\"to\":\"$(json_esc "$target")\""
@@ -1020,7 +1020,7 @@ cmd_tools_build() {
   esac
   src=${NAVIRACK_SOURCE_DIR:-$NAVIRACK_HOME}
   [ -f "$src/tools/Dockerfile" ] || die "tools/Dockerfile introuvable dans $src"
-  docker build -q --build-arg BASE="$base" --build-arg TOOLS_USER="$user" -t "navirack/tools-$pack:$ver" "$src/tools" >/dev/null || die "construction de navirack/tools-$pack:$ver impossible"
+  docker build -q $([ "${NAVIRACK_COOLIFY:-0}" = 1 ] && echo --label coolify.managed=true) --build-arg BASE="$base" --build-arg TOOLS_USER="$user" -t "navirack/tools-$pack:$ver" "$src/tools" >/dev/null || die "construction de navirack/tools-$pack:$ver impossible"
   ok "Image du terminal prête : navirack/tools-$pack:$ver (zsh, complétion, historique)"
 }
 
