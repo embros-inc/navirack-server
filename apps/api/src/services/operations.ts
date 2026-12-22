@@ -319,6 +319,17 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
   }
 }
 
+/**
+ * Puts an environment back as its safety backup recorded it, after an operation that failed. The snapshot is read from
+ * the destination it was written to (the default one may be external storage), never from the agent's local repository.
+ */
+export async function restoreSafety(ctx: Ctx, slug: string, backupId: number, dbName: string | null) {
+  const b = (await ctx.db.query(`SELECT snapshot_ref, target_id FROM backups WHERE id=$1`, [backupId])).rows[0];
+  if (!b?.snapshot_ref) return;
+  const { storedOn } = await import('./backups.js');
+  await ctx.agent.restore(slug, b.snapshot_ref, dbName, await storedOn(ctx, b.target_id));
+}
+
 async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | null, platformRestoreId: number | null = null) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
@@ -328,10 +339,10 @@ async function runRestore(ctx: Ctx, env: any, backupId: number, by: number | nul
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
     [env.id, t('Before restoring backup #{backupId}', { backupId }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
-  const { DECIDE_DAYS, targetSpec } = await import('./backups.js');
+  const { DECIDE_DAYS, storedOn } = await import('./backups.js');
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await targetSpec(ctx, b.target_id));
+  await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await storedOn(ctx, b.target_id));
   const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before)
                                   VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days') RETURNING id`, [env.id, backupId, pre.id, platformRestoreId])).rows[0];
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId: r.id, status: 'to_decide' } });
@@ -345,8 +356,8 @@ async function runRestorePath(ctx: Ctx, env: any, p: { backupId: number; path: s
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
     [env.id, t('Before restoring {value}', { value: p.path.slice(0, 150) }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id);
-  const { targetSpec } = await import('./backups.js');
-  await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await targetSpec(ctx, b.target_id));
+  const { storedOn } = await import('./backups.js');
+  await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await storedOn(ctx, b.target_id));
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: p.path, safetyBackupId: pre.id } });
 }
 
@@ -358,9 +369,9 @@ async function runRestoreRevert(ctx: Ctx, env: any, restoreId: number, by: numbe
     const keep = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
       [env.id, t('Restored state discarded (restore #{restoreId})', { restoreId }), by, r.target_id])).rows[0];
     await runBackup(ctx, env, keep.id);
-    const { targetSpec } = await import('./backups.js');
+    const { storedOn } = await import('./backups.js');
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await targetSpec(ctx, r.target_id));
+    await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await storedOn(ctx, r.target_id));
     await ctx.db.query(`UPDATE restores SET status='reverted', decided_at=now() WHERE id=$1`, [restoreId]);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restore_reverted', details: { restoreId } });
   } catch (e) {
@@ -410,8 +421,7 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
     for (const u of todo) await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest);
     if (!(await ctx.agent.healthCheck(env.slug))) throw new Error(t('the site no longer answers after the update'));
   } catch (e) {
-    const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
-    if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbName);
+    await restoreSafety(ctx, env.slug, pre.id, dbName);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.update_rolled_back', details: { items: todo.map((u) => `${u.type}:${u.slug}`), error: (e as Error).message } });
     throw new Error(t('Update cancelled, previous state restored: {value}', { value: (e as Error).message }));
   }
@@ -486,8 +496,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
       await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.imported',
         details: { kind: report.kind, files: report.files, sql: !!report.sqlFile, replacements: report.replacements, safetyBackupId: pre.id } });
     } catch (e) {
-      const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
-      if (snap?.snapshot_ref) await ctx.agent.restore(env.slug, snap.snapshot_ref, dbRow?.name ?? null);
+      await restoreSafety(ctx, env.slug, pre.id, dbRow?.name ?? null);
       throw new Error(t('Import cancelled, previous state restored: {value}', { value: (e as Error).message }));
     }
   } catch (e) {
@@ -509,24 +518,25 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
     [target.id, t('Before copying from “{name}”', { name: source.name }), by])).rows[0];
   await runBackup(ctx, target, pre.id);
-  const dbOf = async (id: number) => (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [id])).rows[0]?.name ?? null;
-  const [srcDb, dstDb] = [await dbOf(source.id), await dbOf(target.id)];
+  const dbOf = async (id: number) => (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [id])).rows[0] ?? null;
+  const [srcRow, dstRow] = [await dbOf(source.id), await dbOf(target.id)];
+  const [srcDb, dstDb]: (string | null)[] = [srcRow?.name ?? null, dstRow?.name ?? null];
+  const main = (d: string[]) => d.find((x) => !x.endsWith('.localhost')) ?? d[0];
+  const [from, to] = [main(source.domains), main(target.domains)];
   const database = p.database && !!srcDb && !!dstDb;
   try {
-    await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database });
+    await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
+      dstRow && from && to ? { dbHost: 'mariadb', dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
     let replaced = 0;
-    if (database && target.runtime_pack === 'php') {
-      // The copied database still contains the source URLs: rewrite them to the target's main domain.
-      const main = (d: string[]) => d.find((x) => !x.endsWith('.localhost')) ?? d[0];
-      const [from, to] = [main(source.domains), main(target.domains)];
-      if (from && to && from !== to) replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
+    if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
+      // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
+      replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
     }
     if (!(await ctx.agent.healthCheck(target.slug))) throw new Error(t('the site no longer answers after the copy'));
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.synced',
       details: { from: source.name, files: p.files, database, urlReplacements: replaced, safetyBackupId: pre.id } });
   } catch (e) {
-    const snap = (await ctx.db.query(`SELECT snapshot_ref FROM backups WHERE id=$1`, [pre.id])).rows[0];
-    if (snap?.snapshot_ref) await ctx.agent.restore(target.slug, snap.snapshot_ref, dstDb);
+    await restoreSafety(ctx, target.slug, pre.id, dstDb);
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.sync_rolled_back', details: { from: source.name, error: (e as Error).message } });
     throw new Error(t('Copy cancelled, previous state restored: {value}', { value: (e as Error).message }));
   }

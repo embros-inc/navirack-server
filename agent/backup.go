@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,16 @@ func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte
 	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: len(args) == 0 || args[0] != "restore", OwnScope: true})
 }
 
+// dropStaleLocks removes the locks left by a restic that was killed (power cut, crash, reboot). One left by a prune
+// stops every later backup; one left by a backup stops every later prune, and the disk fills up. "restic unlock" only
+// removes locks whose process is gone or that were not refreshed for 30 minutes: work in progress keeps its own.
+func (a *Agent) dropStaleLocks(t *Target) {
+	if _, err := a.restic(t, 2*time.Minute, "unlock", "--quiet"); err != nil {
+		log.Printf("backup repository %s: stale locks not checked: %v", t.Repository, err)
+	}
+}
+
+// target returns the destination to work with (the agent's own repository by default), free of stale locks.
 func (a *Agent) target(t *Target) (*Target, error) {
 	if t == nil || t.Repository == "" {
 		d, err := a.defaultTarget()
@@ -58,8 +69,10 @@ func (a *Agent) target(t *Target) (*Target, error) {
 		if _, err := a.ensureRepo(d); err != nil {
 			return nil, err
 		}
+		a.dropStaleLocks(d)
 		return d, nil
 	}
+	a.dropStaleLocks(t)
 	return t, nil
 }
 
@@ -132,7 +145,8 @@ func (a *Agent) stagingDir(name string) (string, error) {
 	return d, nil
 }
 
-// backup saves the environment volume and, when there is one, a dump of its database.
+// backup saves the environment volume and, when there are some, a dump of its MariaDB database and of its own
+// PostgreSQL database (the one added next to the site). Redis is a cache: it is not saved.
 func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, error) {
 	vol, err := a.volumePath(slug)
 	if err != nil {
@@ -153,6 +167,20 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 			return snapshotResult{}, err
 		}
 		defer os.Remove(dump)
+		paths = append(paths, dump)
+	}
+	if has, err := a.hasPostgres(slug); err != nil {
+		return snapshotResult{}, err
+	} else if has {
+		st, err := a.stagingDir(slug)
+		if err != nil {
+			return snapshotResult{}, err
+		}
+		dump := filepath.Join(st, pgDumpName)
+		defer os.Remove(dump)
+		if err := a.dumpPostgres(slug, dump); err != nil {
+			return snapshotResult{}, err
+		}
 		paths = append(paths, dump)
 	}
 	args := append([]string{"backup", "--json", "--host", "navirack", "--tag", "navirack", "--tag", "env=" + slug}, paths...)
@@ -208,11 +236,14 @@ func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
 	if _, err := a.restic(tg, 6*time.Hour, "restore", ref, "--target", tmp); err != nil {
 		return err
 	}
-	var filesSrc, dumpSrc string
+	var filesSrc, dumpSrc, pgSrc string
 	for _, p := range snap.Paths {
-		if strings.HasSuffix(p, "/db.sql") {
+		switch {
+		case strings.HasSuffix(p, "/db.sql"):
 			dumpSrc = filepath.Join(tmp, p)
-		} else {
+		case strings.HasSuffix(p, "/"+pgDumpName):
+			pgSrc = filepath.Join(tmp, p)
+		default:
 			filesSrc = filepath.Join(tmp, p)
 		}
 	}
@@ -243,6 +274,9 @@ func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
 		if err := a.importStream(dbName, f); err != nil {
 			return err
 		}
+	}
+	if pgSrc != "" {
+		return a.restorePostgres(slug, pgSrc)
 	}
 	return nil
 }

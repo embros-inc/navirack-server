@@ -276,6 +276,44 @@ func (a *Agent) installApp(slug string, s appSpec) (string, error) {
 type envRef struct {
 	Slug string `json:"slug"`
 	DB   string `json:"db"`
+	// Database access of a copy's target, and its address: used to write the WordPress settings of a target that has none.
+	DBHost     string `json:"dbHost"`
+	DBUser     string `json:"dbUser"`
+	DBPassword string `json:"dbPassword"`
+	URL        string `json:"url"`
+}
+
+// syncWpConfig: the target of a copy keeps its own wp-config.php. When it has none (a new, empty environment), it gets the
+// source's with its own database and address: without it the copied WordPress cannot start. When the tables are copied
+// too, a target with another table prefix takes the source's, or WordPress would not find them.
+func (a *Agent) syncWpConfig(src, dst string, from, to envRef, database bool) error {
+	const name = "wp-config.php"
+	b, err := readFileNoFollow(filepath.Join(src, name))
+	if err != nil {
+		return nil // not a WordPress site
+	}
+	target := filepath.Join(dst, name)
+	own, err := readFileNoFollow(target)
+	switch {
+	case err == nil:
+		m, n := prefixDefRe.FindSubmatch(b), prefixDefRe.FindSubmatch(own)
+		if !database || m == nil || n == nil || string(m[1]) == string(n[1]) {
+			return nil
+		}
+		b = prefixDefRe.ReplaceAllLiteral(own, m[0])
+	case errors.Is(err, os.ErrNotExist) && to.DB != "" && to.DBUser != "":
+		b, _ = rewriteWpConfig(b, map[string]string{"DB_NAME": to.DB, "DB_USER": to.DBUser, "DB_PASSWORD": to.DBPassword, "DB_HOST": to.DBHost})
+		// WP_HOME and WP_SITEURL written in the file would send the visitors of the copy to the source.
+		if from.URL != "" && to.URL != "" {
+			b = []byte(strings.ReplaceAll(string(b), from.URL, to.URL))
+		}
+	default:
+		return nil
+	}
+	if err := writeFileNoFollow(target, b, 0o640); err != nil {
+		return err
+	}
+	return os.Lchown(target, a.cfg.SiteUID, a.cfg.SiteUID)
 }
 
 // syncEnvironment copies files (keeping the target's own configuration) and/or the database.
@@ -294,6 +332,9 @@ func (a *Agent) syncEnvironment(from, to envRef, files, database bool) error {
 			return err
 		}
 		if err := copyTree(src, dst, keep); err != nil {
+			return err
+		}
+		if err := a.syncWpConfig(src, dst, from, to, database); err != nil {
 			return err
 		}
 	}

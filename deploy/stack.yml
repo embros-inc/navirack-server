@@ -21,7 +21,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    mem_limit: 256m
+    # A ceiling, not a reservation (about 90 MB in use): a 50 MB SQL import takes several times its size while it runs.
+    mem_limit: 768m
     networks: [navirack]
     # The image says "true" next to Coolify, so that its nightly cleanup keeps it; the containers are not Coolify's.
     labels: [coolify.managed=false]
