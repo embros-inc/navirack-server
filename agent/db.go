@@ -111,3 +111,43 @@ func (a *Agent) importStream(dbName string, r io.Reader) error {
 }
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
+
+// recreateDatabase empties a database by dropping and creating it again with the same character set and collation.
+// The site user's grants are kept (MariaDB keeps database-level privileges when the database is dropped).
+func (a *Agent) recreateDatabase(name string) error {
+	if !identRe.MatchString(name) {
+		return errors.New("invalid database name")
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "-N", "-B"},
+		Stdin: strings.NewReader(fmt.Sprintf("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s;\n", sqlString(name))), Timeout: time.Minute})
+	if err != nil {
+		return err
+	}
+	charset, collation := "utf8mb4", "utf8mb4_unicode_ci"
+	if f := strings.Fields(string(out)); len(f) == 2 && identRe.MatchString(f[0]) && identRe.MatchString(f[1]) {
+		charset, collation = f[0], f[1]
+	}
+	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET %s COLLATE %s;\n", name, name, charset, collation), "")
+}
+
+// dumpCompleted is the last line mariadb-dump writes: without it the dump was cut short.
+var dumpCompleted = []byte("-- Dump completed")
+
+// dumpIsComplete: mariadb-dump writes "-- Dump completed" last; a dump cut short lacks it. The reader is put back at
+// its start.
+func dumpIsComplete(f *os.File) (bool, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	off := st.Size() - 4096
+	if off < 0 {
+		off = 0
+	}
+	tail := make([]byte, st.Size()-off)
+	if _, err := f.ReadAt(tail, off); err != nil && err != io.EOF {
+		return false, err
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	return bytes.Contains(tail, dumpCompleted), err
+}
