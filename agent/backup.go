@@ -44,7 +44,9 @@ func (a *Agent) resticEnv(t *Target) []string {
 
 func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
 	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
-	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: len(args) == 0 || args[0] != "restore"})
+	// restic's memory grows with the repository (index, pack buffers): far beyond the agent's limit, so it always
+	// runs in a scope of its own.
+	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: len(args) == 0 || args[0] != "restore", OwnScope: true})
 }
 
 func (a *Agent) target(t *Target) (*Target, error) {
@@ -69,7 +71,7 @@ type checkResult struct {
 
 // ensureRepo opens the repository, creating it when the location is empty.
 func (a *Agent) ensureRepo(t *Target) (bool, error) {
-	r, err := a.run.Run(Cmd{Name: "restic", Args: []string{"cat", "config"}, Env: a.resticEnv(t), Timeout: 2 * time.Minute})
+	r, err := a.run.Run(Cmd{Name: "restic", Args: []string{"cat", "config"}, Env: a.resticEnv(t), Timeout: 2 * time.Minute, OwnScope: true})
 	if err != nil {
 		return false, err
 	}
@@ -229,6 +231,15 @@ func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
 			return err
 		}
 		defer f.Close()
+		// Emptied first, so that tables, views and routines created since the backup do not stay. Only with a
+		// complete dump; the panel has taken a safety backup of the current state before.
+		if complete, err := dumpIsComplete(f); err != nil {
+			return err
+		} else if complete {
+			if err := a.recreateDatabase(dbName); err != nil {
+				return err
+			}
+		}
 		if err := a.importStream(dbName, f); err != nil {
 			return err
 		}
@@ -260,19 +271,33 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	var dump bytes.Buffer
-	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", a.cfg.PanelDB, a.cfg.PanelDB}, Stdout: &dump, Timeout: time.Hour}); err != nil {
+	// The dump goes to a file, never to the agent's memory: a large panel database got the agent killed.
+	st, err := a.stagingDir("panel")
+	if err != nil {
 		return snapshotResult{}, err
 	}
-	if dump.Len() == 0 {
+	dumpPath := filepath.Join(st, "navirack.dump")
+	df, err := os.OpenFile(dumpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	defer os.Remove(dumpPath)
+	defer df.Close()
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", a.cfg.PanelDB, a.cfg.PanelDB}, Stdout: df, Timeout: time.Hour}); err != nil {
+		return snapshotResult{}, err
+	}
+	if fi, err := df.Stat(); err != nil || fi.Size() == 0 {
 		return snapshotResult{}, errors.New("empty panel database dump")
+	}
+	if _, err := df.Seek(0, 0); err != nil {
+		return snapshotResult{}, err
 	}
 	secrets, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "secrets.env"))
 	if err != nil {
 		return snapshotResult{}, err
 	}
 	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "db", "--stdin", "--stdin-filename", "navirack.dump"}, Background: true,
-		Env: a.resticEnv(tg), Stdin: bytes.NewReader(dump.Bytes()), Timeout: time.Hour})
+		Env: a.resticEnv(tg), Stdin: df, Timeout: time.Hour})
 	if err != nil {
 		return snapshotResult{}, err
 	}
