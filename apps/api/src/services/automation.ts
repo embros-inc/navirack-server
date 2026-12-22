@@ -222,7 +222,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   }
   if (await due(ctx.db, 'backup-integrity', 7 * 24 * 60 * min, now)) {
     const { scheduleIntegrity } = await import('./backup-verify.js');
-    if (await scheduleIntegrity(ctx)) ran.push('backup-integrity');
+    if (await scheduleIntegrity(ctx, now)) ran.push('backup-integrity');
   }
   // Maintenance windows that reached their end: the site is served again (checked every minute).
   if (await due(ctx.db, 'maintenance-end', min, now)) {

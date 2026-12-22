@@ -6,6 +6,7 @@
 import type { Ctx } from '../app-context.js';
 import { t } from '../lib/i18n.js';
 import { egressPolicy, loadEgressPolicy, parseNetwork } from '../lib/egress.js';
+import { getBackupPolicy } from './backup-policy.js';
 import { getBanSettings } from './ip-bans.js';
 import { domainConflicts } from '../lib/domain-claims.js';
 
@@ -67,7 +68,12 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
   add('malware', malware ? 'fail' : 'ok', t('Suspicious files'),
     malware ? t('{count} suspicious file(s) found and not handled yet.', { count: malware }) : t('No suspicious file waiting.'), '/security');
 
-  // Backups: recent, and stored off the server.
+  // Backups: switched on, recent, and stored off the server.
+  const policy = await getBackupPolicy(db);
+  const off = n(await db.query(`SELECT count(*)::int AS n FROM environments WHERE status='running' AND backup_off`));
+  add('backups-automatic', !policy.enabled ? 'fail' : off ? 'warn' : 'ok', t('Automatic backups'),
+    !policy.enabled ? t('Automatic backups are switched off for the whole platform: nothing new is saved.')
+      : off ? t('{count} running site environment(s) have their automatic backups switched off.', { count: off }) : t('Automatic backups are on for every running site.'), '/backups');
   const stale = n(await db.query(
     `SELECT count(*)::int AS n FROM environments e WHERE e.status='running'
         AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.status='succeeded' AND b.created_at > now() - interval '48 hours')`));

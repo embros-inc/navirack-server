@@ -90,7 +90,8 @@ try {
   await page.waitForSelector('text=Restauration à confirmer', { state: 'detached', timeout: 20000 });
   ok('sauvegarde, restauration avec sauvegarde de sécurité, retour à l\'état d\'avant');
   step = 'backup-schedule';
-  await page.click('section:has-text("Planning") button:has-text("4")');
+  await page.click('main button:has-text("Planning")'); await page.click('[role=dialog] label:has-text("Mes propres heures")');
+  await page.click('[role=dialog] button[aria-pressed]:text-is("4")');
   await page.click('button:has-text("Enregistrer le planning")'); await toast('Planning des sauvegardes enregistré');
   await page.waitForSelector('text=4 sauvegarde(s) par jour'); await shot('backup-schedule');
   ok('planning : 4 sauvegardes par jour');
@@ -293,7 +294,7 @@ try {
   await page.waitForSelector('li:has-text("198.51.100.7") >> button:has-text("Débloquer")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
   step = 'backups-admin';
-  await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
+  await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.selectOption('#t-provider', 'r2'); await page.fill('#t-name', 'R2 principal');
   await page.fill('#t-endpoint', 'abc123.r2.cloudflarestorage.com'); await page.fill('#t-bucket', 'sauvegardes');
   await page.fill('#t-ak', 'cle-acces-test'); await page.fill('#t-sk', 'cle-secrete-test');
@@ -301,6 +302,13 @@ try {
   { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Télécharger le kit de reprise")')]);
     const kit = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!kit.includes('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/navirack')) throw new Error('kit'); }
   await page.click('.fixed button:has-text("Fermer")'); await page.waitForSelector('text=par défaut');
+  await page.goto(B + '/backups');
+  await page.click('main button:has-text("Désactiver")'); await shot('backups-switch-off'); await page.click('[role=dialog] button.btn-danger');
+  await page.waitForSelector('h2:has-text("Sauvegardes automatiques désactivées")'); await shot('backups-off');
+  await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=L\'interrupteur général les a arrêtées'); await shot('env-backups-off');
+  await page.goto(B + '/backups'); await page.click('button:has-text("Réactiver")'); await page.waitForSelector('h2:has-text("Sauvegardes automatiques actives")');
+  ok('interrupteur général : sauvegardes automatiques désactivées puis réactivées');
+  await page.goto(B + '/backups/platform');
   await page.click('button:has-text("Sauvegarder toute la plateforme")'); await toast('Sauvegarde globale lancée');
   await page.waitForSelector('tbody >> text=Réussi', { timeout: 60000 }); await shot('backups-admin');
   await page.click('button:has-text("Restaurer tous les sites")'); await page.fill('#confirm-restore', 'RESTAURER');
@@ -403,7 +411,7 @@ try {
   // Databases and caches now come from the environment's Services tab (catalogue), reached from the variables page.
   await page.goto(B + '/environments/1/variables'); await page.click('a:has-text("Ouvrir l\'onglet Services"), button:has-text("Ouvrir l\'onglet Services")');
   await page.waitForURL('**/environments/1/services'); await shot('services');
-  await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
+  await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
   await page.click('.fixed [aria-label=Fermer]');
   ok('serveurs : ajout avec commande de liaison, état déconnecté ; bases et caches dans l\'onglet Services ; destination S3 de Coolify reprise');

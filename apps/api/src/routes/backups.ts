@@ -7,8 +7,10 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
 import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js';
-import { getLocalRotation, hoursOf, LOCAL_ROTATION_DEFAULTS, saveLocalRotation, targetSpec } from '../services/backups.js';
+import { backupMode, cancelWaiting, getBackupPolicy, hoursOf, saveBackupPolicy } from '../services/backup-policy.js';
+import { getLocalRotation, LOCAL_ROTATION_DEFAULTS, saveLocalRotation, targetSpec } from '../services/backups.js';
 import { enqueue } from '../services/operations.js';
+import { hoursSchema } from '../lib/scan-schedule.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -23,6 +25,39 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const a = req.actor; if (!a) throw new HttpError(401, t('Not signed in')); requireStaff(a);
     if (!ctx.orch.listS3Storages) return [];
     try { return await ctx.orch.listS3Storages(); } catch (e) { throw new HttpError(502, (e as Error).message); }
+  });
+
+  // ------------------------------------------------------------------ general switch and platform schedule
+  app.get('/api/backup-policy', async (req) => {
+    requireStaff(me(req));
+    const policy = await getBackupPolicy(db);
+    const envs = (await db.query(`SELECT backup_off, backup_hours, backup_hour FROM environments WHERE orchestrator_ref IS NOT NULL`)).rows;
+    const count = (m: string) => envs.filter((e: any) => backupMode(e) === m).length;
+    const last = (await db.query(`SELECT max(finished_at) FILTER (WHERE status='succeeded') AS ok_at,
+                                         count(*) FILTER (WHERE status='failed' AND created_at > now() - interval '24 hours')::int AS failed_24h,
+                                         count(*) FILTER (WHERE status IN ('succeeded') AND created_at > now() - interval '24 hours')::int AS ok_24h,
+                                         COALESCE(sum(size_bytes) FILTER (WHERE status='succeeded'), 0)::bigint AS bytes,
+                                         count(*) FILTER (WHERE status='succeeded')::int AS kept FROM backups`)).rows[0];
+    const { getPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const { getVerifySettings } = await import('../services/backup-verify.js');
+    const [panel, verify] = [await getPanelBackupSchedule(db), await getVerifySettings(db)];
+    const change = (await db.query(`SELECT a.at, u.name AS by FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.action IN ('backup.automatic_on','backup.automatic_off') ORDER BY a.id DESC LIMIT 1`)).rows[0] ?? null;
+    return { ...policy, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
+      activity: { ...last, bytes: Number(last.bytes) }, panel: { enabled: panel.enabled, hour: panel.hour }, tests: { enabled: verify.enabled, hour: verify.hour }, last_change: change };
+  });
+  app.put('/api/backup-policy', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const before = await getBackupPolicy(db);
+    const { policy, cancelled } = await saveBackupPolicy(db, req.body ?? {});
+    const who = { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip };
+    if (before.enabled !== policy.enabled || before.resumeAt !== policy.resumeAt) {
+      await audit(db, { ...who, action: policy.enabled ? 'backup.automatic_on' : 'backup.automatic_off', details: { resumeAt: policy.resumeAt, cancelled } });
+    }
+    const pick = (p: typeof policy) => ({ hours: p.hours, clientsMayDisable: p.clientsMayDisable });
+    if (JSON.stringify(pick(before)) !== JSON.stringify(pick(policy))) {
+      await audit(db, { ...who, action: 'backup.policy_updated', details: { ...pick(policy), ...auditChanges(pick(before), pick(policy)) } });
+    }
+    return { policy, cancelled };
   });
 
   // ------------------------------------------------------------------ destinations (staff)
@@ -158,8 +193,12 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const target = (await db.query(env.backup_target_id ? `SELECT provider FROM backup_targets WHERE id=$1` : `SELECT provider FROM backup_targets WHERE is_default LIMIT 1`,
       env.backup_target_id ? [env.backup_target_id] : [])).rows[0];
     const storage = !target || target.provider === 'local' ? 'local' : 'external';
-    return { hours: hoursOf(env), keep_last: env.backup_keep_last, target_id: isStaff(a) ? env.backup_target_id : undefined,
-      max_per_day: isStaff(a) ? 24 : plan.backups_per_day_max, retention_days: plan.backup_retention_days,
+    const policy = await getBackupPolicy(db);
+    const max = isStaff(a) ? 24 : plan.backups_per_day_max;
+    return { mode: backupMode(env), hours: hoursOf(env, policy, plan.backups_per_day_max), platform_hours: policy.hours.slice(0, plan.backups_per_day_max),
+      may_disable: isStaff(a) || policy.clientsMayDisable, platform_enabled: policy.enabled, platform_resume_at: policy.resumeAt,
+      keep_last: env.backup_keep_last, target_id: isStaff(a) ? env.backup_target_id : undefined,
+      max_per_day: max, retention_days: plan.backup_retention_days,
       storage, rotation: storage === 'local' ? await getLocalRotation(db) : null };
   };
   app.get('/api/environments/:id/backup-settings', async (req) => {
@@ -171,18 +210,28 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const env = await envFor(db, a, pid(req), 'backups.restore');
     const cur = await settings(env, a);
     const b = z.object({
-      hours: z.array(z.number().int().min(0).max(23)).min(1).max(24).transform((h) => [...new Set(h)].sort((x, y) => x - y)),
+      // Left out by callers written before the switch: their hours are the site's own.
+      mode: z.enum(['default', 'custom', 'off']).default('custom'),
+      hours: hoursSchema.optional(),
       keep_last: z.number().int().min(1).max(500).nullable(),
       target_id: z.number().int().positive().nullable().optional(),
     }).parse(req.body);
-    if (b.hours.length > cur.max_per_day) throw new HttpError(422, t('Your plan allows at most {max_per_day} backup(s) per day', { max_per_day: cur.max_per_day }));
+    if (b.mode === 'custom' && !b.hours) throw new HttpError(422, t('Choose at least one hour'));
+    if (b.mode === 'custom' && b.hours!.length > cur.max_per_day) throw new HttpError(422, t('Your plan allows at most {max_per_day} backup(s) per day', { max_per_day: cur.max_per_day }));
+    if (b.mode === 'off' && cur.mode !== 'off' && !cur.may_disable) throw new HttpError(403, t('Your host does not let you switch the automatic backups off'));
     if (b.target_id !== undefined && !isStaff(a)) throw new HttpError(403, t('Only the team chooses the backup destination'));
     if (b.target_id && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [b.target_id])).rows.length) throw notFound('Destination');
-    await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END WHERE id=$1`,
-      [env.id, b.hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { hours: b.hours, keep_last: b.keep_last,
-      ...auditChanges({ hours: cur.hours, keep_last: cur.keep_last, target_id: env.backup_target_id }, { hours: b.hours, keep_last: b.keep_last, target_id: b.target_id === undefined ? env.backup_target_id : b.target_id }) } });
-    return settings({ ...env, backup_hours: b.hours, backup_keep_last: b.keep_last, backup_target_id: b.target_id ?? env.backup_target_id }, a);
+    // Switched off, a site keeps the hours it had for the day its backups come back.
+    const next = b.mode === 'off' ? { backup_off: true, backup_hours: env.backup_hours ?? null, backup_hour: env.backup_hour }
+      : { backup_off: false, backup_hours: b.mode === 'custom' ? b.hours! : null, backup_hour: b.mode === 'custom' ? env.backup_hour : 2 };
+    await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END, backup_off=$6, backup_hour=$7 WHERE id=$1`,
+      [env.id, next.backup_hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null, next.backup_off, next.backup_hour]);
+    if (b.mode === 'off') await cancelWaiting(db, env.id);
+    const target_id = b.target_id === undefined ? env.backup_target_id : b.target_id;
+    const after = await settings({ ...env, ...next, backup_keep_last: b.keep_last, backup_target_id: target_id }, a);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { mode: after.mode, hours: after.hours, keep_last: b.keep_last,
+      ...auditChanges({ mode: cur.mode, hours: cur.hours, keep_last: cur.keep_last, target_id: env.backup_target_id }, { mode: after.mode, hours: after.hours, keep_last: b.keep_last, target_id }) } });
+    return after;
   });
 
   // ------------------------------------------------------------------ keep or revert a restore

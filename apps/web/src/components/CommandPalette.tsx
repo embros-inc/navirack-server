@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
-  AtSign, Bell, Boxes, Building2, CornerDownLeft, ExternalLink, Eye, FileText, Globe, HardDrive, Inbox, Layers, Moon, Network,
+  AtSign, Bell, Boxes, Building2, CornerDownLeft, DatabaseBackup, ExternalLink, Eye, FileText, Globe, HardDrive, Inbox, Layers, Moon, Network,
   Plus, Search, Server, Settings2, Sun, User, Zap, type LucideIcon,
 } from 'lucide-react';
 import { get } from '../api';
@@ -60,6 +60,12 @@ const ENV_TABS: [string, string, string][] = [
   ['backups', 'Backups', 'restore snapshot'], ['monitoring', 'Monitoring', 'logs metrics cpu memory'], ['security', 'Security', 'firewall waf ban'],
 ];
 
+/** Tabs of the platform's Backups page (team). */
+const BACKUP_TABS: [string, string, string][] = [
+  ['', 'Overview', 'automatic switch on off pause disable stop'], ['settings', 'Settings', 'schedule hours retention rotation'], ['destinations', 'Destinations', 's3 r2 storage recovery kit'],
+  ['tests', 'Restore tests', 'verify integrity'], ['platform', 'Platform backups', 'whole everything restore'],
+];
+
 function useDebounced<T>(value: T, ms: number) {
   const [v, setV] = useState(value);
   useEffect(() => { const h = setTimeout(() => setV(value), ms); return () => clearTimeout(h); }, [value, ms]);
@@ -108,6 +114,9 @@ export function CommandPalette({ open, onClose, groups = [] }: { open: boolean; 
     for (const s of SETTINGS_SECTIONS) {
       if (!isStaff(me) || (s.superadmin && me.role !== 'superadmin')) continue;
       out.push({ id: `set${s.id}`, label: t('Settings › {section}', { section: s.label }), icon: Settings2, section: 'settings', keywords: s.keywords, to: `/settings/${s.id}` });
+    }
+    if (isStaff(me)) for (const [tab, label, keywords] of BACKUP_TABS) {
+      out.push({ id: `bk${tab}`, label: t('Backups › {tab}', { tab: t(label) }), icon: DatabaseBackup, section: 'settings', keywords, to: `/backups${tab ? `/${tab}` : ''}` });
     }
     out.push({ id: 'set-profile', label: t('My profile'), icon: User, section: 'settings', keywords: 'name email address password 2fa passkey avatar', to: '/profile' },
       { id: 'set-appearance', label: t('My profile › {tab}', { tab: t('Appearance') }), icon: Sun, section: 'settings', keywords: 'theme dark light mode view', to: '/profile/appearance' },

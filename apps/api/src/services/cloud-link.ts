@@ -8,6 +8,7 @@
  *   refused, except signing in and out, the account's own security and taking one's data out. Kept in navirack_meta
  *   so that a restart does not lift it.
  * - upgrade: `navirack update` to the version the Cloud names, when it is the release the installation can reach.
+ * - backups: the general switch of the automatic backups, on or off (until a date, or until switched on again).
  * - restart: a graceful stop (operations in progress drain); the container's restart policy starts it again.
  *
  * Nothing is sent when the variables are absent: a self-hosted panel stays fully independent.
@@ -15,9 +16,10 @@
 import type { Ctx } from '../app-context.js';
 import { APP_VERSION, type Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
-import { cloudReport } from './cloud-report.js';
+import { saveBackupPolicy } from './backup-policy.js';
+import { cloudReport, forgetCloudReport } from './cloud-report.js';
 
-export interface CloudCommand { id: number; kind: 'upgrade' | 'restart' | 'read_only'; payload: Record<string, unknown>; created_at: string }
+export interface CloudCommand { id: number; kind: 'upgrade' | 'restart' | 'read_only' | 'backups'; payload: Record<string, unknown>; created_at: string }
 export interface CloudLinkState {
   enabled: boolean;
   url: string | null;
@@ -91,6 +93,13 @@ export async function applyCommand(ctx: Ctx, c: CloudCommand, hooks: CloudLinkHo
       const run = await ctx.agent.panelUpdateStart('update', 'Navirack Cloud');
       await audit(ctx.db, { action: 'panel.update_started', details: { run: run.id, from: run.from, via: 'navirack-cloud', command: c.id } });
       return done(true, `update ${run.id} started`);
+    }
+    if (c.kind === 'backups') {
+      if (typeof c.payload?.enabled !== 'boolean') return done(false, 'incomplete order');
+      const { policy } = await saveBackupPolicy(ctx.db, { enabled: c.payload.enabled, resumeAt: c.payload.resume_at ?? null });
+      forgetCloudReport();
+      await audit(ctx.db, { action: policy.enabled ? 'backup.automatic_on' : 'backup.automatic_off', details: { resumeAt: policy.resumeAt, via: 'navirack-cloud', command: c.id } });
+      return done(true);
     }
     if (c.kind === 'restart') {
       await audit(ctx.db, { action: 'panel.restart_requested', details: { via: 'navirack-cloud', command: c.id } });

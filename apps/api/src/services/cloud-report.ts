@@ -8,6 +8,7 @@
  * Each part is read on its own: one that fails is left out instead of stopping the heartbeat.
  */
 import type { Ctx } from '../app-context.js';
+import { getBackupPolicy } from './backup-policy.js';
 import { healthChecks } from './monitoring.js';
 import { securityAdvice } from './security-advisor.js';
 
@@ -18,6 +19,8 @@ export interface CloudReport {
     last_ok_at: string | null; failed_24h: number;
     verify_failed_7d: number; last_verified_at: string | null;
     panel_backup_ok_at: string | null; panel_backup_failed: boolean;
+    /** Automatic backups switched on; when off, the date they come back by themselves, if any. */
+    automatic: boolean; resume_at: string | null;
   };
   security?: { bans_active: number; advisor_score: number | null; advisor_failed: number; advisor_warned: number };
   sites?: { environments: number; maintenance: number };
@@ -51,6 +54,7 @@ export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<Clou
       return { status, checks: checks.map(({ kind, status, value, threshold }) => ({ kind, status, value, threshold })), disk_full_in_days: forecast?.value ?? null };
     }),
     part(async () => {
+      const policy = await getBackupPolicy(db, now);
       const r = (await db.query(
         `SELECT (SELECT count(*)::int FROM environments) AS environments,
                 (SELECT count(DISTINCT environment_id)::int FROM backups WHERE status='succeeded' AND created_at > $1::timestamptz - interval '8 days') AS protected,
@@ -65,6 +69,7 @@ export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<Clou
         environments: r.environments, protected: r.protected, last_ok_at: iso(r.last_ok_at), failed_24h: r.failed_24h,
         verify_failed_7d: r.verify_failed_7d, last_verified_at: iso(r.last_verified_at),
         panel_backup_ok_at: iso(r.panel_ok_at), panel_backup_failed: r.panel_last === 'failed' || r.panel_last === 'partial',
+        automatic: policy.enabled, resume_at: iso(policy.resumeAt),
       };
     }),
     part(async () => {

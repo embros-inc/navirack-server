@@ -1501,3 +1501,6 @@ CREATE TABLE IF NOT EXISTS email_changes (
 );
 ALTER TABLE notification_prefs ADD COLUMN IF NOT EXISTS in_app BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
+-- v60: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
+-- switch and the platform hours live in navirack_meta « backup-policy ».
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;

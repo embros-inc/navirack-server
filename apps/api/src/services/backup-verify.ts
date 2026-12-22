@@ -15,6 +15,7 @@ import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
+import { getBackupPolicy } from './backup-policy.js';
 import { targetSpec } from './backups.js';
 import { queueMail } from './mail.js';
 
@@ -56,7 +57,7 @@ export async function saveVerifySettings(db: Queryable, change: unknown): Promis
 /** Environments due for tonight's drills: latest usable backup each, verified longest ago (never first). */
 export async function scheduleDrills(ctx: Ctx, now: Date): Promise<number> {
   const s = await getVerifySettings(ctx.db);
-  if (!s.enabled || now.getUTCHours() !== s.hour) return 0;
+  if (!s.enabled || now.getUTCHours() !== s.hour || !(await getBackupPolicy(ctx.db, now)).enabled) return 0;
   const { rows } = await ctx.db.query(
     `SELECT DISTINCT ON (b.environment_id) b.environment_id, b.id,
             (SELECT max(v.verified_at) FROM backups v WHERE v.environment_id=b.environment_id) AS last_verified
@@ -73,9 +74,9 @@ export async function scheduleDrills(ctx: Ctx, now: Date): Promise<number> {
 }
 
 /** Weekly integrity check of every destination (and of the built-in local repository). */
-export async function scheduleIntegrity(ctx: Ctx): Promise<number> {
+export async function scheduleIntegrity(ctx: Ctx, now = new Date()): Promise<number> {
   const s = await getVerifySettings(ctx.db);
-  if (!s.enabled || s.integritySubset === 0) return 0;
+  if (!s.enabled || s.integritySubset === 0 || !(await getBackupPolicy(ctx.db, now)).enabled) return 0;
   if ((await ctx.db.query(`SELECT 1 FROM operations WHERE kind='backup-integrity' AND status IN ('queued','running') LIMIT 1`)).rows.length) return 0;
   // Nothing stored yet: nothing to check.
   if (!(await ctx.db.query(`SELECT 1 FROM backups WHERE status='succeeded' AND snapshot_ref IS NOT NULL LIMIT 1`)).rows.length) return 0;
