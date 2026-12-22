@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
@@ -18,6 +18,7 @@ import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { HourGrid, localHour } from '../components/HourGrid';
 
 /** Statuses during which the page polls the server (see the environment query). */
 const BUSY = ['deploying', 'provisioning'];
@@ -643,8 +644,8 @@ function Backups({ envId }: { envId: number }) {
           )}
         </div>
       )}
-      <BackupSchedule envId={envId} canEdit={can('backups.restore')} staff={isStaff(me)} />
-      <div className="flex justify-end">{can('backups.read') && <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button>}</div>
+      <BackupSchedule envId={envId} canEdit={can('backups.restore')} staff={isStaff(me)}
+        action={can('backups.read') && <button className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>Sauvegarder maintenant</button>} />
       {q.data.length === 0 ? <Empty>Aucune sauvegarde.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">Type</th><th className="th">{t('Status')}</th><th className="th">Taille</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
@@ -666,56 +667,92 @@ function Backups({ envId }: { envId: number }) {
 const PER_DAY = [1, 2, 4, 6, 12, 24];
 const spread = (n: number, first = 2) => [...new Set(Array.from({ length: n }, (_, i) => (first + Math.round((i * 24) / n)) % 24))].sort((a, b) => a - b);
 
-function BackupSchedule({ envId, canEdit, staff }: { envId: number; canEdit: boolean; staff: boolean }) {
-  const toast = useToast();
+type BackupMode = 'default' | 'custom' | 'off';
+
+/** When the site is saved, in one line; the settings open in a dialog so that the list of backups stays in sight. */
+function BackupSchedule({ envId, canEdit, staff, action }: { envId: number; canEdit: boolean; staff: boolean; action: ReactNode }) {
   const q = useQuery({ queryKey: ['env', envId, 'backup-settings'], queryFn: () => get(`/environments/${envId}/backup-settings`) });
-  const targets = useQuery({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets'), enabled: staff });
-  const [f, setF] = useState<any>(null);
-  const save = useMutation({ mutationFn: () => api('PUT', `/environments/${envId}/backup-settings`, { hours: f.hours, keep_last: f.keep_last, ...(staff ? { target_id: f.target_id ?? null } : {}) }),
-    onSuccess: (r: any) => { toast(t('Backup schedule saved')); setF(null); queryClient.setQueryData(['env', envId, 'backup-settings'], r); } });
+  const [editing, setEditing] = useState(false);
   if (!q.data) return null;
-  const v = f ?? q.data;
-  const edit = (patch: any) => setF({ ...v, ...patch });
-  const toggle = (h: number) => { const hs = v.hours.includes(h) ? v.hours.filter((x: number) => x !== h) : [...v.hours, h].sort((a: number, b: number) => a - b); if (hs.length && hs.length <= v.max_per_day) edit({ hours: hs }); };
-  const local = (h: number) => new Date(Date.UTC(2026, 0, 1, h)).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const v = q.data;
+  const on = v.platform_enabled && v.mode !== 'off';
+  const kept = v.keep_last ? t('the last {keep_last} kept', { keep_last: v.keep_last }) : t('kept {retention_days} days', { retention_days: v.retention_days });
   return (
-    <section className="card space-y-3 p-4 text-sm">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold">Planning</h3>
-        <span className="text-xs text-stone-500">{v.hours.length} sauvegarde(s) par jour · {v.keep_last ? t('the last {keep_last} kept', { keep_last: v.keep_last }) : t('kept {retention_days} days', { retention_days: v.retention_days })}</span>
+    <section className={`card flex flex-wrap items-center justify-between gap-3 p-4 text-sm ${on ? '' : 'border-amber-300 bg-amber-50'}`} aria-labelledby="env-backup-title">
+      <div className="min-w-0">
+        <h3 id="env-backup-title" className="font-semibold">{on ? t('Automatic backups are on') : t('Automatic backups are off')}</h3>
+        <p className="mt-0.5 text-stone-600">
+          {!v.platform_enabled && staff ? <>
+            {v.platform_resume_at ? t('The general switch has stopped them for every site until {date}.', { date: fmtDate(v.platform_resume_at) }) : t('The general switch has stopped them for every site.')}{' '}
+            <Link to="/backups" className="font-medium underline">{t('See the switch')}</Link></>
+            : !v.platform_enabled ? (v.platform_resume_at ? t('Your host has paused them for every site until {date}. Backups by hand still work.', { date: fmtDate(v.platform_resume_at) }) : t('Your host has paused them for every site. Backups by hand still work.'))
+            : v.mode === 'off' ? t('This site is only saved by hand. Its latest backup is kept.')
+              : `${t('{n} backup(s) a day', { n: v.hours.length })} (${v.hours.map(localHour).join(', ')}) · ${kept}`}
+        </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-stone-600">{t('Per day:')}</span>
-        {PER_DAY.filter((n) => n <= v.max_per_day).map((n) => (
-          <button key={n} type="button" disabled={!canEdit} onClick={() => edit({ hours: spread(n, v.hours[0] ?? 2) })}
-            className={`rounded-full border px-3 py-1 text-xs ${v.hours.length === n ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{n}</button>
-        ))}
-        {v.max_per_day < 24 && <span className="text-xs text-stone-400">(forfait : {v.max_per_day} au plus)</span>}
+      <div className="flex flex-wrap gap-2">
+        {canEdit && <button className="btn-ghost" onClick={() => setEditing(true)}>{t('Schedule')}</button>}
+        {action}
       </div>
-      <div>
-        <div className="mb-1 text-xs text-stone-500">{t('Hours (your local time): click to add or remove')}</div>
-        <div className="grid grid-cols-8 gap-1 sm:grid-cols-12">{Array.from({ length: 24 }, (_, h) => (
-          <button key={h} type="button" disabled={!canEdit} aria-pressed={v.hours.includes(h)} onClick={() => toggle(h)}
-            className={`rounded px-1 py-1 text-xs tabular-nums ${v.hours.includes(h) ? 'bg-brand-600 text-brand-ink' : 'bg-stone-100 text-stone-500 hover:bg-stone-200'}`}>{local(h)}</button>
-        ))}</div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div><label className="label" htmlFor="keep-mode">Conservation</label>
-          <select id="keep-mode" className="input" disabled={!canEdit} value={v.keep_last ? 'count' : 'days'} onChange={(e) => edit({ keep_last: e.target.value === 'count' ? Math.max(v.hours.length * 7, 7) : null })}>
-            <option value="days">Selon le forfait ({v.retention_days} jours)</option><option value="count">{t('A number of backups')}</option>
-          </select></div>
-        {v.keep_last != null && <div><label className="label" htmlFor="keep-last">{t('Keep the last')}</label><input id="keep-last" type="number" min={1} max={500} className="input" disabled={!canEdit} value={v.keep_last} onChange={(e) => edit({ keep_last: Number(e.target.value) || 1 })} /></div>}
-        {staff && targets.data && (
-          <div><label className="label" htmlFor="bk-target">Destination</label>
-            <select id="bk-target" className="input" value={v.target_id ?? ''} onChange={(e) => edit({ target_id: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">{t('Default destination')}</option>
-              {targets.data.targets.map((t: any) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select></div>
-        )}
-      </div>
-      <ErrorBox error={save.error} />
-      {f && canEdit && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save the schedule')}</button><button className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>}
+      {editing && <BackupScheduleDialog envId={envId} current={v} staff={staff} onClose={() => setEditing(false)} />}
     </section>
+  );
+}
+
+function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: number; current: any; staff: boolean; onClose: () => void }) {
+  const toast = useToast();
+  const targets = useQuery({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets'), enabled: staff });
+  const [v, setV] = useState<any>(current);
+  const edit = (patch: any) => setV({ ...v, ...patch });
+  const save = useMutation({
+    mutationFn: () => api('PUT', `/environments/${envId}/backup-settings`, { mode: v.mode, ...(v.mode === 'custom' ? { hours: v.hours } : {}), keep_last: v.keep_last, ...(staff ? { target_id: v.target_id ?? null } : {}) }),
+    onSuccess: (r: any) => { toast(t('Backup schedule saved')); queryClient.setQueryData(['env', envId, 'backup-settings'], r); queryClient.invalidateQueries({ queryKey: ['env', envId, 'backups'] }); onClose(); },
+  });
+  const modes: [BackupMode, string, string][] = [
+    ['default', t('Platform schedule'), v.platform_hours.map(localHour).join(', ')],
+    ['custom', t('My own hours'), t('Up to {n} a day', { n: v.max_per_day })],
+    ...(v.may_disable || current.mode === 'off' ? [['off', t('No automatic backup'), t('Backups by hand only')] as [BackupMode, string, string]] : []),
+  ];
+  return (
+    <Modal open onClose={onClose} title={t('Backup schedule')}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <div role="radiogroup" aria-label={t('Backup schedule')} className="grid gap-2 sm:grid-cols-3">
+          {modes.map(([mode, label, hint]) => (
+            <label key={mode} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 ${v.mode === mode ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
+              <input type="radio" name={`backup-mode-${envId}`} className="mt-1" checked={v.mode === mode} onChange={() => edit({ mode })} />
+              <span><span className="block font-medium">{label}</span><span className="block text-xs text-stone-500">{hint}</span></span>
+            </label>
+          ))}
+        </div>
+        {v.mode === 'off' && <p className="text-amber-800">{t('If this site breaks or is hacked, only its older backups will be left. The safety backups before a restore or an update are still made.')}</p>}
+        {v.mode === 'custom' && <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-stone-600">{t('Per day:')}</span>
+            {PER_DAY.filter((n) => n <= v.max_per_day).map((n) => (
+              <button key={n} type="button" aria-pressed={v.hours.length === n} onClick={() => edit({ hours: spread(n, v.hours[0] ?? 2) })}
+                className={`rounded-full border px-3 py-1 text-xs ${v.hours.length === n ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{n}</button>
+            ))}
+          </div>
+          <HourGrid hours={v.hours} max={v.max_per_day} onChange={(hours) => edit({ hours })} />
+        </>}
+        {v.mode !== 'off' && <div className="grid gap-3 sm:grid-cols-2">
+          <div><label className="label" htmlFor="keep-mode">Conservation</label>
+            <select id="keep-mode" className="input" value={v.keep_last != null ? 'count' : 'days'} onChange={(e) => edit({ keep_last: e.target.value === 'count' ? Math.max(v.hours.length * 7, 7) : null })}>
+              <option value="days">Selon le forfait ({v.retention_days} jours)</option><option value="count">{t('A number of backups')}</option>
+            </select></div>
+          {v.keep_last != null && <div><label className="label" htmlFor="keep-last">{t('Keep the last')}</label><input id="keep-last" type="number" min={1} max={500} className="input" value={v.keep_last} onChange={(e) => edit({ keep_last: Number(e.target.value) || 1 })} /></div>}
+          {staff && targets.data && (
+            <div><label className="label" htmlFor="bk-target">{t('Destination')}</label>
+              <select id="bk-target" className="input" value={v.target_id ?? ''} onChange={(e) => edit({ target_id: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">{t('Default destination')}</option>
+                {targets.data.targets.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select></div>
+          )}
+        </div>}
+        <ErrorBox error={save.error} />
+        <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button><button className="btn-primary" disabled={save.isPending}>{t('Save the schedule')}</button></div>
+      </form>
+    </Modal>
   );
 }
 

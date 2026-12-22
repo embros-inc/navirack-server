@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert } from 'lucide-react';
+import { Navigate, useParams } from 'react-router';
+import { CheckCircle2, CircleAlert, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { api, get, post, queryClient, useLive } from '../api';
+import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { t } from '../i18n';
+import { BackupOverview, BackupsOffNotice, SitesBackupSchedule } from './BackupPolicy';
 
 const download = (text: string, name: string) => {
   const a = document.createElement('a');
@@ -11,31 +14,44 @@ const download = (text: string, name: string) => {
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
+const TABS = [
+  { key: 'overview', label: t('Overview'), to: '/backups', icon: ShieldCheck },
+  { key: 'settings', label: t('Settings'), to: '/backups/settings', icon: SlidersHorizontal },
+  { key: 'destinations', label: t('Destinations'), to: '/backups/destinations', icon: HardDriveDownload },
+  { key: 'platform', label: t('Platform backups'), to: '/backups/platform', icon: Layers },
+];
+const refresh = () => ['backup-targets', 'platform-backups', 'platform-restores', 'backup-policy'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+const useTargets = () => useQuery<any>({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets') });
+
+/** One subject per tab: state and general switch, hours, storages, whole-platform backups. */
 export function BackupsAdminPage() {
-  const toast = useToast();
-  const targets = useQuery({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets') });
-  const pb = useQuery({ queryKey: ['platform-backups'], queryFn: () => get('/platform-backups'), refetchInterval: (q) => (q.state.data as any[])?.some((p) => ['queued', 'running'].includes(p.status)) ? 3000 : false });
-  const pr = useQuery({ queryKey: ['platform-restores'], queryFn: () => get('/platform-restores'), refetchInterval: 10_000 });
-  const refresh = () => ['backup-targets', 'platform-backups', 'platform-restores'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+  const { tab } = useParams();
   useLive((e) => { if (e.type === 'backup.updated') refresh(); }, []);
-  const [adding, setAdding] = useState(false);
-  const [restoring, setRestoring] = useState<any>(null);
-  const [typed, setTyped] = useState('');
-  const check = useMutation<any, Error, number>({ mutationFn: (id) => post(`/backup-targets/${id}/check`), onSuccess: (r) => { toast(r.ok ? 'Destination accessible' : t('Failed: {detail}', { detail: r.detail }), r.ok ? undefined : 'error'); refresh(); } });
-  const setDefault = useMutation({ mutationFn: (id: number) => post(`/backup-targets/${id}/default`), onSuccess: () => { toast(t('Default destination changed')); refresh(); } });
-  const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/backup-targets/${id}`), onSuccess: () => { toast(t('Destination deleted')); refresh(); } });
-  const kit = useMutation({ mutationFn: async (target: any) => { const r = await fetch(`/api/backup-targets/${target.id}/recovery-kit`, { credentials: 'same-origin' }); if (!r.ok) throw new Error(t('Download failed')); download(await r.text(), `navirack-kit-de-reprise-${target.id}.txt`); } });
-  const startAll = useMutation({ mutationFn: () => post('/platform-backups', {}), onSuccess: () => { toast(t('Platform backup started')); refresh(); } });
-  const restoreAll = useMutation<any>({ mutationFn: () => post(`/platform-backups/${restoring.id}/restore`, { confirm: typed }),
-    onSuccess: (r) => { toast(t('Restore of {sites} site(s) started', { sites: r.sites })); setRestoring(null); setTyped(''); refresh(); } });
+  const active = tab ?? 'overview';
+  if (!TABS.some((x) => x.key === active) || tab === 'overview') return <Navigate to="/backups" replace />;
+  return (
+    <>
+      <PageHeader title={t('Backups')} subtitle={t('Everything that is saved on the platform. The backups of one site are in its own Backups tab.')} />
+      <SectionTabs tabs={TABS} active={active} />
+      <PendingRestores />
+      {active !== 'overview' && <BackupsOffNotice />}
+      {active === 'overview' && <BackupOverview />}
+      {active === 'settings' && <SitesBackupSchedule />}
+      {active === 'destinations' && <Destinations />}
+      {active === 'platform' && <PlatformBackups />}
+    </>
+  );
+}
+
+/** Whole-platform restores waiting for a decision, on every tab: they are kept by themselves after the deadline. */
+function PendingRestores() {
+  const toast = useToast();
+  const pr = useQuery({ queryKey: ['platform-restores'], queryFn: () => get('/platform-restores'), refetchInterval: 10_000 });
   const decideAll = useMutation<any, Error, { id: number; action: string }>({ mutationFn: ({ id, action }) => post(`/platform-restores/${id}/${action}`),
     onSuccess: (r, v) => { toast(v.action === 'keep' ? t('{sites} site(s) kept', { sites: r.sites }) : t('Rollback started on {sites} site(s)', { sites: r.sites })); refresh(); } });
-  if (!targets.data || !pb.data) return <Loading error={targets.error ?? pb.error} />;
-  const busy = pb.data.some((p: any) => ['queued', 'running'].includes(p.status));
   const pending = (pr.data ?? []).filter((x: any) => x.to_decide > 0);
   return (
     <>
-      <PageHeader title="Sauvegardes" subtitle={t('Destinations, backup and restore of the whole platform. Each site\'s schedule is set in its Backups tab.')} />
       {pending.map((x: any) => (
         <div key={x.id} role="status" className="card mb-4 flex flex-wrap items-center justify-between gap-3 border border-amber-200 bg-amber-50 p-4 text-sm">
           <div><b>{t('Platform restore to confirm')}</b> : {x.to_decide} site(s) restauré(s) depuis la sauvegarde globale #{x.platform_backup_id}. Sans décision, l'état restauré est gardé le {fmtDate(x.decide_before)}.</div>
@@ -46,9 +62,23 @@ export function BackupsAdminPage() {
         </div>
       ))}
       <ErrorBox error={decideAll.error} />
+    </>
+  );
+}
 
-      <section className="mb-6">
-        <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">Destinations</h2><button className="btn-primary" onClick={() => setAdding(true)}>{t('Add a destination')}</button></div>
+function Destinations() {
+  const toast = useToast();
+  const targets = useTargets();
+  const [adding, setAdding] = useState(false);
+  const check = useMutation<any, Error, number>({ mutationFn: (id) => post(`/backup-targets/${id}/check`), onSuccess: (r) => { toast(r.ok ? 'Destination accessible' : t('Failed: {detail}', { detail: r.detail }), r.ok ? undefined : 'error'); refresh(); } });
+  const setDefault = useMutation({ mutationFn: (id: number) => post(`/backup-targets/${id}/default`), onSuccess: () => { toast(t('Default destination changed')); refresh(); } });
+  const del = useMutation({ mutationFn: (id: number) => api('DELETE', `/backup-targets/${id}`), onSuccess: () => { toast(t('Destination deleted')); refresh(); } });
+  const kit = useMutation({ mutationFn: async (target: any) => { const r = await fetch(`/api/backup-targets/${target.id}/recovery-kit`, { credentials: 'same-origin' }); if (!r.ok) throw new Error(t('Download failed')); download(await r.text(), `navirack-kit-de-reprise-${target.id}.txt`); } });
+  if (!targets.data) return <Loading error={targets.error} />;
+  return (
+    <>
+      <section>
+        <div className="mb-2 flex items-center justify-between"><h2 className="font-semibold">{t('Where the backups go')}</h2><button className="btn-primary" onClick={() => setAdding(true)}>{t('Add a destination')}</button></div>
         {targets.data.targets.length === 0 ? <p className="card p-4 text-sm text-stone-600">{t('No destination: backups stay on the server disk. Add an external storage (S3, Cloudflare R2, Backblaze…) to survive the loss of the server.')}</p> : (
           <div className="card divide-y divide-stone-100">{targets.data.targets.map((target: any) => (
             <div key={target.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
@@ -71,7 +101,23 @@ export function BackupsAdminPage() {
         )}
         <ErrorBox error={check.error ?? setDefault.error ?? del.error ?? kit.error} />
       </section>
+      <AddTarget open={adding} onClose={() => setAdding(false)} providers={targets.data.providers} onDone={refresh} />
+    </>
+  );
+}
 
+function PlatformBackups() {
+  const toast = useToast();
+  const pb = useQuery({ queryKey: ['platform-backups'], queryFn: () => get('/platform-backups'), refetchInterval: (q) => (q.state.data as any[])?.some((p) => ['queued', 'running'].includes(p.status)) ? 3000 : false });
+  const [restoring, setRestoring] = useState<any>(null);
+  const [typed, setTyped] = useState('');
+  const startAll = useMutation({ mutationFn: () => post('/platform-backups', {}), onSuccess: () => { toast(t('Platform backup started')); refresh(); } });
+  const restoreAll = useMutation<any>({ mutationFn: () => post(`/platform-backups/${restoring.id}/restore`, { confirm: typed }),
+    onSuccess: (r) => { toast(t('Restore of {sites} site(s) started', { sites: r.sites })); setRestoring(null); setTyped(''); refresh(); } });
+  if (!pb.data) return <Loading error={pb.error} />;
+  const busy = pb.data.some((p: any) => ['queued', 'running'].includes(p.status));
+  return (
+    <>
       <section>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Sauvegardes globales</h2>
@@ -105,7 +151,6 @@ export function BackupsAdminPage() {
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setRestoring(null)}>{t('Cancel')}</button><button className="btn-danger" disabled={typed !== 'RESTAURER' || restoreAll.isPending}>Restaurer</button></div>
         </form>}
       </Modal>
-      <AddTarget open={adding} onClose={() => setAdding(false)} providers={targets.data.providers} onDone={refresh} />
     </>
   );
 }

@@ -967,7 +967,10 @@ var fr = {
   "Domain {value} not verified for sending yet: publish its SPF record (Mail tab) or point it to this server": "Le domaine {value} n'est pas encore v\xE9rifi\xE9 pour l'envoi : publiez son enregistrement SPF (onglet Mail) ou faites-le pointer vers ce serveur",
   "Sender header does not match the envelope sender": "L'en-t\xEAte d'exp\xE9diteur ne correspond pas \xE0 l'exp\xE9diteur de l'enveloppe",
   "Too many failed sign-ins: try again in a few minutes": "Trop d'\xE9checs de connexion : r\xE9essayez dans quelques minutes",
-  "Local or private Git server address refused": "Adresse de serveur Git locale ou priv\xE9e refus\xE9e"
+  "Local or private Git server address refused": "Adresse de serveur Git locale ou priv\xE9e refus\xE9e",
+  "Choose at least one hour": "Choisissez au moins une heure",
+  "The date of the restart must be in the future": "La date de reprise doit \xEAtre dans le futur",
+  "Your host does not let you switch the automatic backups off": "Votre h\xE9bergeur ne permet pas de d\xE9sactiver les sauvegardes automatiques"
 };
 
 // apps/api/src/lib/i18n.ts

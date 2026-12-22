@@ -966,4 +966,7 @@ export const fr: Record<string, string> = {
   "Sender header does not match the envelope sender": "L'en-tête d'expéditeur ne correspond pas à l'expéditeur de l'enveloppe",
   "Too many failed sign-ins: try again in a few minutes": "Trop d'échecs de connexion : réessayez dans quelques minutes",
   "Local or private Git server address refused": "Adresse de serveur Git locale ou privée refusée",
+  "Choose at least one hour": "Choisissez au moins une heure",
+  "The date of the restart must be in the future": "La date de reprise doit être dans le futur",
+  "Your host does not let you switch the automatic backups off": "Votre hébergeur ne permet pas de désactiver les sauvegardes automatiques",
 };
