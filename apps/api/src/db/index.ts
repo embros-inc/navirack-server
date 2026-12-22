@@ -90,6 +90,9 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     throw new DowngradeError(t('The data was created by a newer version (schema {from}) than this one (schema {SCHEMA_VERSION}).', { from, SCHEMA_VERSION })
       + t('Install a version at least as recent, or restore a compatible backup.'));
   }
+  // Server alerts got their own notification family together with notification_prefs.in_app: that column tells if it is
+  // done (the 1.x line brought it with its schema 37, so the version alone does not say).
+  const familiesSplit = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_prefs' AND column_name='in_app') AS t`)).rows[0].t;
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -103,7 +106,7 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
   }
   // v59: server alerts left the "operations" family for their own: who had turned operations off keeps both off.
-  if (from !== null && from < 59) {
+  if (from !== null && !familiesSplit) {
     await db.query(`INSERT INTO notification_prefs (user_id, family, email) SELECT user_id, 'server', email FROM notification_prefs WHERE family='operations' ON CONFLICT DO NOTHING`);
   }
   // The sites' mail gateway listens without TLS on the sites' private network: SMTP_SECURE "tls" made SMTP plugins

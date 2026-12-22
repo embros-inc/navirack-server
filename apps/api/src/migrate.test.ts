@@ -32,3 +32,23 @@ describe('migrations and recovery', () => {
     await db.close();
   });
 });
+
+describe('notification families', () => {
+  it('server alerts leave the operations family once: a later upgrade keeps what the person chose since', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    await db.query(`INSERT INTO users (id, email, name, password_hash, role) VALUES (901, 'a@a.test', 'A', 'x', 'superadmin')`);
+    await db.query(`INSERT INTO notification_prefs (user_id, family, email) VALUES (901, 'operations', FALSE)`);
+    const server = async () => (await db.query(`SELECT email FROM notification_prefs WHERE user_id=901 AND family='server'`)).rows;
+    // Before the split: no in_app column.
+    await db.query(`ALTER TABLE notification_prefs DROP COLUMN in_app`);
+    await db.query(`UPDATE navirack_meta SET value='36' WHERE key='schema_version'`);
+    await migrate(db);
+    expect(await server()).toEqual([{ email: false }]);
+    await db.query(`DELETE FROM notification_prefs WHERE family='server'`);
+    await db.query(`UPDATE navirack_meta SET value='36' WHERE key='schema_version'`);
+    await migrate(db);
+    expect(await server()).toEqual([]);
+    await db.close();
+  });
+});
