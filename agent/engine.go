@@ -38,9 +38,13 @@ const (
 	labelManaged = "navirack.managed"
 	labelEnv     = "navirack.env"
 	labelRole    = "navirack.role"
-	imageRepo    = "navirack-site/" // navirack-site/<slug>:<job id>
-	maxJobLines  = 3000
-	maxTailLines = 300 // last lines kept once the log is truncated: the error of a failed build is at the end
+	// Coolify's nightly cleanup removes every image no container uses, except those carrying this label: the images
+	// kept for rollbacks carry it on a server shared with Coolify. A container inherits its image's labels, and
+	// Coolify removes the stopped containers that say "true": the site containers say "false".
+	labelCoolifyManaged = "coolify.managed"
+	imageRepo           = "navirack-site/" // navirack-site/<slug>:<job id>
+	maxJobLines         = 3000
+	maxTailLines        = 300 // last lines kept once the log is truncated: the error of a failed build is at the end
 )
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
@@ -453,6 +457,9 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
+	if c.ProxyMode == "coolify" {
+		l[labelCoolifyManaged] = "false"
+	}
 	if r.SleepAfterMin > 0 {
 		l["navirack.sleep-after-min"] = strconv.Itoa(r.SleepAfterMin) // recorded only: no automatic sleep yet
 	}
@@ -592,7 +599,11 @@ func extraNetworks(c EngineConfig) []string {
 // dedicated builder (AGENT_BUILDER), the build steps also run in that builder's low CPU weight.
 func buildArgs(c EngineConfig, slug, image, dir string) (string, []string) {
 	common := []string{"--progress=plain", "-f", filepath.Join(dir, "Dockerfile.navirack"), "-t", image,
-		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, dir}
+		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug}
+	if c.ProxyMode == "coolify" {
+		common = append(common, "--label", labelCoolifyManaged+"=true")
+	}
+	common = append(common, dir)
 	if c.Builder != "" {
 		return "docker", append([]string{"buildx", "build", "--builder", c.Builder, "--load"}, common...)
 	}

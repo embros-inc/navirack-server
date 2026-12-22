@@ -827,8 +827,9 @@ fi
 # ------------------------------------------------------------------ start
 export NAVIRACK_HOME NAVIRACK_BIN
 if [ "$BUILD" = 1 ]; then
+  # coolify.managed: Coolify's nightly cleanup keeps the images carrying it (previous version, "navirack rollback").
   step "Construction de l'image $NAVIRACK_IMAGE:$VERSION depuis les sources (3 à 8 min la première fois)"
-  long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) -t "$NAVIRACK_IMAGE:$VERSION" "$SRC_DIR" || die "construction de l'image impossible (journal ci-dessus). Rien n'a été démarré."
+  long_run "Construction" docker build $(docker buildx version >/dev/null 2>&1 && echo --progress=plain) $([ "$COOLIFY" = 1 ] && echo --label coolify.managed=true) -t "$NAVIRACK_IMAGE:$VERSION" "$SRC_DIR" || die "construction de l'image impossible (journal ci-dessus). Rien n'a été démarré."
   ok "Image construite : $NAVIRACK_IMAGE:$VERSION"
 else
   step "Téléchargement de l'image $NAVIRACK_IMAGE:$VERSION"
