@@ -1,6 +1,5 @@
 # Added by install.sh / navirack only when Coolify's proxy serves this server and the webmail is installed: the webmail
 # joins Coolify's proxy network and is published on webmail.<MAIL_HOSTNAME> by Coolify's Traefik.
-# [P-1] Entrypoint ("https") and certificate resolver ("letsencrypt") names to check against Coolify's proxy configuration.
 services:
   webmail:
     networks: [navirack, coolify]
@@ -8,9 +7,18 @@ services:
       - traefik.enable=true
       - traefik.docker.network=coolify
       - traefik.http.routers.navirack-webmail.rule=Host(`webmail.${MAIL_HOSTNAME}`)
+      - traefik.http.routers.navirack-webmail.priority=1000000
       - traefik.http.routers.navirack-webmail.entrypoints=https
+      - traefik.http.routers.navirack-webmail.service=navirack-webmail
       - traefik.http.routers.navirack-webmail.tls=true
       - traefik.http.routers.navirack-webmail.tls.certresolver=letsencrypt
+      - traefik.http.routers.navirack-webmail-http.rule=Host(`webmail.${MAIL_HOSTNAME}`)
+      - traefik.http.routers.navirack-webmail-http.priority=1000000
+      - traefik.http.routers.navirack-webmail-http.entrypoints=http
+      - traefik.http.routers.navirack-webmail-http.service=navirack-webmail
+      - traefik.http.routers.navirack-webmail-http.middlewares=navirack-webmail-https
+      - traefik.http.middlewares.navirack-webmail-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.navirack-webmail-https.redirectscheme.permanent=true
       - traefik.http.services.navirack-webmail.loadbalancer.server.port=8888
 
 networks:

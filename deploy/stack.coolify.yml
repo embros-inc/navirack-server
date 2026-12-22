@@ -1,7 +1,8 @@
 # Added by install.sh when Coolify is present and --domain is given: the panel joins Coolify's proxy network
 # and is published on its domain by Coolify's Traefik (HTTPS), without opening another public port.
-# [P-1] Label names follow Traefik's documented syntax; the entrypoint ("https") and certificate resolver
-# ("letsencrypt") names must be checked against the Coolify proxy configuration of the target server.
+# Entrypoints ("http", "https") and certificate resolver ("letsencrypt"): the names of Coolify's default Traefik
+# configuration, checked with Coolify 4 and Traefik v3.8.
+# The priority puts the panel above every site router (the longest rule wins by default): a site can never take its address.
 services:
   panel:
     networks: [navirack, coolify]
@@ -9,9 +10,18 @@ services:
       - traefik.enable=true
       - traefik.docker.network=coolify
       - traefik.http.routers.navirack.rule=Host(`${NAVIRACK_DOMAIN}`)
+      - traefik.http.routers.navirack.priority=1000000
       - traefik.http.routers.navirack.entrypoints=https
+      - traefik.http.routers.navirack.service=navirack
       - traefik.http.routers.navirack.tls=true
       - traefik.http.routers.navirack.tls.certresolver=letsencrypt
+      - traefik.http.routers.navirack-http.rule=Host(`${NAVIRACK_DOMAIN}`)
+      - traefik.http.routers.navirack-http.priority=1000000
+      - traefik.http.routers.navirack-http.entrypoints=http
+      - traefik.http.routers.navirack-http.service=navirack
+      - traefik.http.routers.navirack-http.middlewares=navirack-panel-https
+      - traefik.http.middlewares.navirack-panel-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.navirack-panel-https.redirectscheme.permanent=true
       - traefik.http.services.navirack.loadbalancer.server.port=3001
 
 networks:
