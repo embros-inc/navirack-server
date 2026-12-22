@@ -235,7 +235,7 @@ function InstallWordPress({ compact = false, onPicked }: { compact?: boolean; on
   return (
     <>
       {compact ? choices : (
-        <section className="card grid gap-8 p-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:p-8">
+        <section className="card grid grid-cols-[minmax(0,1fr)] gap-8 p-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:p-8">
           <div>
             <span className="grid h-11 w-11 place-items-center rounded-xl bg-shell text-shell-ink"><LayoutTemplate className="h-5 w-5" /></span>
             <h2 className="mt-4 text-xl font-semibold leading-snug">{t('No WordPress site yet')}</h2>
