@@ -1155,3 +1155,15 @@ CREATE INDEX IF NOT EXISTS notification_deliveries_queue ON notification_deliver
 -- v38: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
 -- switch and the platform hours live in navirack_meta « backup-policy ».
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;
+-- v39: own profile. email_changes: the new address someone asked for, applied once the code sent to it is entered (one
+-- pending change per user, 5 attempts, 15 minutes). notification_prefs.in_app: the panel's bell, next to e-mail.
+-- mail_outbox.client_id: whose branding a mail carries when its address belongs to no user (yet, or any more).
+CREATE TABLE IF NOT EXISTS email_changes (
+  user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  new_email   TEXT NOT NULL,
+  code_hash   TEXT NOT NULL,
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE notification_prefs ADD COLUMN IF NOT EXISTS in_app BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;

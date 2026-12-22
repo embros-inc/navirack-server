@@ -107,7 +107,7 @@ export function OAuthConsentPage() {
         </select></label>
     </div>
 
-    <p className="rounded-md bg-stone-50 p-3 text-xs text-stone-600">{t('Deleting a site, changing a domain, restoring a backup or touching secrets always stays with you. Every action is recorded in “My profile”, where you can disconnect the assistant at any time.')}</p>
+    <p className="rounded-md bg-stone-50 p-3 text-xs text-stone-600">{t('Deleting a site, changing a domain, restoring a backup or touching secrets always stays with you. Every action is recorded on the “AI agents” page, where you can disconnect the assistant at any time.')}</p>
 
     <ErrorBox error={approve.error ?? deny.error} />
     <div className="flex gap-2">

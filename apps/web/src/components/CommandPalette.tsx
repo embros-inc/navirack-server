@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Building2, CornerDownLeft, FileText, Globe, Search, Server } from 'lucide-react';
 import { get } from '../api';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 
 type Item = { id: string; label: string; hint?: string; to: string; kind: 'page' | 'site' | 'env' | 'client'; keywords: string };
@@ -30,7 +30,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const items = useMemo<Item[]>(() => {
     const pages: Item[] = [
-      [t('Dashboard'), '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], [t('Security'), '/security'], ['Mon profil', '/profile'],
+      [t('Dashboard'), '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], [t('Security'), '/security'], ['Mon profil', '/profile'], [t('Notifications'), '/profile/notifications'], [t('Appearance'), '/profile/appearance'],
+      ...(hasFeature(me, 'api_tokens') ? [[t('API tokens'), '/api-tokens']] : []), ...(hasFeature(me, 'ai_agents') ? [[t('AI agents (MCP)'), '/ai-access']] : []),
       ...(isStaff(me) ? [[t('Servers'), '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], [t('Customers'), '/clients'], ['Forfaits', '/plans'], [t('Version catalogue'), '/catalog'], [t('Compliance'), '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
     ].map(([label, to]) => ({ id: `p${to}`, label, to, kind: 'page' as const, keywords: '' }));
     const out: Item[] = [...pages];

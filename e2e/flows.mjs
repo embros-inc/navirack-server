@@ -56,7 +56,7 @@ try {
   await page.keyboard.press('Control+k'); await page.keyboard.type('kouadio'); await page.waitForSelector('[role=option]:has-text("Boulangerie Kouadio")'); await page.keyboard.press('Escape');
   ok('recherche rapide Ctrl+K (sans accents, plusieurs mots, clavier)');
   step = 'api-tokens';
-  await page.goto(B + '/profile'); await page.fill('[aria-label="Nom du jeton"]', 'Script de suivi'); await page.click('button:has-text("Créer")');
+  await page.goto(B + '/api-tokens'); await page.fill('[aria-label="Nom du jeton"]', 'Script de suivi'); await page.click('button:has-text("Créer")');
   await page.waitForSelector('text=copiez-le maintenant');
   { const tok = await page.locator('.bg-amber-50 code').first().innerText();
     const r = await page.request.get(B + '/api/sites', { headers: { authorization: 'Bearer ' + tok.trim() } }); if (r.status() !== 200) throw new Error('token GET ' + r.status());
@@ -147,6 +147,11 @@ try {
   await page.fill('#email', 'admin@navirack.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('#code'); await page.fill('#code', totp(secret, Date.now() + 30000)); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('text=Bonjour'); ok('2FA : activation puis connexion avec code');
+  step = 'profile name and notifications';
+  await page.goto(B + '/profile'); await page.fill('#pf-name', 'Awa Traoré'); await page.click('form:has(#pf-name) button'); await toast('Nom enregistré');
+  await page.goto(B + '/profile/notifications'); await page.click('button:has-text("Tout désactiver")'); await toast('Préférence enregistrée');
+  if (await page.locator('[role=switch][aria-checked=true]').count()) throw new Error('a notification is still on');
+  await page.click('button:has-text("Tout activer")'); await toast('Préférence enregistrée'); ok('nom et notifications du profil');
   step = 'password change';
   await page.goto(B + '/profile');
   await page.fill('#pw-cur', 'admin-password-123'); await page.fill('#pw-new', 'nouveau-mot-de-passe-42'); await page.fill('#pw-conf', 'nouveau-mot-de-passe-42');
