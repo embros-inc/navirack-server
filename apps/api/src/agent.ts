@@ -50,6 +50,7 @@ export type HostServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disab
 export interface ValidationCheck { id: string; status: 'ok' | 'warn' | 'fail'; detail: string }
 export interface WebAuthFailure { ip: string; count: number; host: string; last: string }
 export interface ManagedVolume { name: string; env: string; role: string; inUse: boolean; created: string }
+export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string; fromUrl: string; toUrl: string }
 
 export interface Agent {
   readonly name: string;
@@ -105,7 +106,8 @@ export interface Agent {
   /** Runs a command in a tool container (same image, volume and variables as the site), non-root, time-limited. */
   exec(envSlug: string, command: string, timeoutS: number): Promise<{ exitCode: number; output: string }>;
   /** Copies files (rsync, excluding the target's own config) and/or the database (dump → import) from one environment to another. */
-  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }): Promise<void>;
+  /** `access` lets a WordPress target without wp-config.php get one, with its own database and address. */
+  syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }, access?: SyncAccess): Promise<void>;
   /** `wp search-replace <from> <to> --all-tables --precise` on the target (serialized-data safe). Returns the number of replacements. */
   wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
   /** Live container usage (docker stats) and volume size (du). CPU in % of one core; network in MiB since start. */
