@@ -292,7 +292,7 @@ try {
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'intrusions';
-  await page.goto(B + '/security/blocked'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=198.51.100.7');
+  await page.goto(B + '/security/blocked'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('li:has-text("198.51.100.7") >> button:has-text("Débloquer")');
   await shot('intrusions'); await page.click('li:has-text("198.51.100.7") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
   await page.waitForSelector('li:has-text("198.51.100.7") >> button:has-text("Débloquer")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
