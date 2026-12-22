@@ -18,8 +18,8 @@ RUN npm run build -w apps/web && npm run build -w apps/api \
  && mkdir -p apps/api/node_modules
 
 FROM node:24-bookworm-slim
-# Hard ceiling well under 250 MB; measured use is ~85 MB.
-ENV NODE_ENV=production PORT=3001 PACKS_DIR=/app/packs NODE_OPTIONS=--max-old-space-size=160
+# Measured use is ~85 MB; the ceiling leaves room for the largest upload the panel accepts (50 MB SQL import).
+ENV NODE_ENV=production PORT=3001 PACKS_DIR=/app/packs NODE_OPTIONS=--max-old-space-size=384
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tini curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/node_modules ./node_modules

@@ -585,7 +585,8 @@ EnvironmentFile=$NAVIRACK_DATA/agent.env
 ExecStart=$NAVIRACK_AGENT_BIN
 Restart=always
 RestartSec=5
-MemoryMax=96M
+# A ceiling, not a reservation (about 15 MB in use): uploads and SQL imports sent from the panel go through its memory.
+MemoryMax=512M
 # The sites come first: the agent and everything it starts (backups, scans, archives) get a small
 # share of CPU and disk when the machine is busy.
 Nice=10
@@ -884,7 +885,8 @@ EnvironmentFile=$NAVIRACK_DATA/agent.env
 ExecStart=$NAVIRACK_AGENT_BIN
 Restart=always
 RestartSec=3
-MemoryMax=96M
+# A ceiling, not a reservation (about 15 MB in use): uploads and SQL imports sent from the panel go through its memory.
+MemoryMax=512M
 # The sites come first: the agent and everything it starts (backups, scans, archives) get a small
 # share of CPU and disk when the machine is busy.
 Nice=10

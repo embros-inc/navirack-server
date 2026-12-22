@@ -500,6 +500,11 @@ refresh_agent() {
   { docker cp "$cid:/app/bin/navirack-agent" "$bin.new" >/dev/null 2>&1 || docker cp "$cid:/app/bin/gsm-agent" "$bin.new" >/dev/null 2>&1 || true; }
   if [ -s "$bin.new" ]; then
     install -m 755 "$bin.new" "$(readlink -f "$bin")"
+    # Former memory ceiling of the agent: a 20 MB upload or an SQL import from the panel got it killed.
+    if grep -qs '^MemoryMax=96M$' "$SYSTEMD_DIR/$unit.service"; then
+      sed -i 's/^MemoryMax=96M$/MemoryMax=512M/' "$SYSTEMD_DIR/$unit.service"
+      command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
+    fi
     command -v systemctl >/dev/null 2>&1 && systemctl restart "$unit" 2>/dev/null && ok "Agent serveur mis à jour ($($bin -version))."
   fi
   rm -f "$bin.new"; docker rm "$cid" >/dev/null 2>&1 || true

@@ -763,8 +763,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     await envFor(db, a, b.environment_id, 'backups.read');
     if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
     const q = parse(z.object({ path: pathField.default('/') }), req.query);
-    const { targetSpec } = await import('../services/backups.js');
-    try { return { path: q.path, entries: await ctx.agent.snapshotList(b.snapshot_ref, q.path, await targetSpec(ctx, b.target_id)) }; }
+    const { storedOn } = await import('../services/backups.js');
+    try { return { path: q.path, entries: await ctx.agent.snapshotList(b.snapshot_ref, q.path, await storedOn(ctx, b.target_id)) }; }
     catch (e) { throw new HttpError(502, t('Cannot read the backup: {value}', { value: (e as Error).message })); }
   });
   app.post('/api/backups/:id/restore-path', async (req) => {

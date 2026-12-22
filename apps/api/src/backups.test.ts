@@ -168,3 +168,24 @@ describe('navirack commands (in the container)', () => {
     expect((await ctx.db.query(`SELECT count(*)::int AS n FROM restores WHERE platform_restore_id=$1 AND status='to_decide'`, [r.platformRestoreId])).rows[0].n).toBe(2);
   });
 });
+
+describe('a backup is read back from where it was written', () => {
+  it('on this server for a backup made before external storage was added, on that storage for a safety backup', async () => {
+    const seen: { ref: string; target: number | null }[] = [];
+    const original = agent.restore.bind(agent);
+    agent.restore = async (slug: string, ref: string, _db?: string | null, target?: any) => { seen.push({ ref, target: target?.id ?? null }); return original(slug, ref); };
+    try {
+      const def = (await ctx.db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0].id;
+      const old = (await agent.backup((await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [envId])).rows[0].slug)).snapshotRef;
+      const b = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref, target_id, retain_until) VALUES ($1,'manual','succeeded',$2,NULL, now() + interval '9 days') RETURNING id`, [envId, old])).rows[0];
+      expect((await owner.call('POST', `/api/backups/${b.id}/restore`, { confirm: 'production' })).status).toBe(200);
+      await drain();
+      expect(seen).toEqual([{ ref: old, target: null }]);
+
+      agent.failNextImport = true;
+      const r = await owner.call('POST', `/api/environments/${envId}/database/import`, { dataBase64: Buffer.from('-- x\nCREATE TABL broken;').toString('base64'), filename: 'broken.sql', confirm: 'production' });
+      expect(r.status).toBe(422);
+      expect(seen[1].target).toBe(def);
+    } finally { agent.restore = original as any; }
+  });
+});
