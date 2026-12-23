@@ -90,3 +90,20 @@ func TestVerifyBackupWithRestic(t *testing.T) {
 		t.Fatal("subset 0 must be refused")
 	}
 }
+
+// restic before data_added_packed existed (Debian 12: 0.14) still says how much the backup added.
+func TestParseSummaryOfOlderRestic(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want int64
+	}{
+		{`{"message_type":"summary","data_added":600352,"total_bytes_processed":600000,"snapshot_id":"8a7e9eca"}`, 600352},
+		{`{"message_type":"summary","data_added":600352,"data_added_packed":1200,"total_bytes_processed":600000,"snapshot_id":"8a7e9eca"}`, 1200},
+		{`{"message_type":"summary","data_added":0,"data_added_packed":0,"total_bytes_processed":600000,"snapshot_id":"8a7e9eca"}`, 0},
+	} {
+		r, err := parseSummary([]byte(c.line + "\n"))
+		if err != nil || r.AddedBytes != c.want {
+			t.Fatalf("%s: got %+v, %v", c.line, r, err)
+		}
+	}
+}

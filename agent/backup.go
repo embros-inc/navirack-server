@@ -132,10 +132,16 @@ func parseSummary(out []byte) (snapshotResult, error) {
 			MessageType     string `json:"message_type"`
 			SnapshotID      string `json:"snapshot_id"`
 			TotalBytes      int64  `json:"total_bytes_processed"`
-			DataAddedPacked int64  `json:"data_added_packed"`
+			DataAdded       int64  `json:"data_added"`
+			DataAddedPacked *int64 `json:"data_added_packed"`
 		}
 		if json.Unmarshal(sc.Bytes(), &m) == nil && m.MessageType == "summary" && m.SnapshotID != "" {
-			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes, AddedBytes: m.DataAddedPacked}, nil
+			// Older restic (Debian 12 ships 0.14) only reports the size before compression.
+			added := m.DataAdded
+			if m.DataAddedPacked != nil {
+				added = *m.DataAddedPacked
+			}
+			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes, AddedBytes: added}, nil
 		}
 	}
 	return snapshotResult{}, errors.New("restic did not report a snapshot")
