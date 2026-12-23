@@ -28,7 +28,7 @@ services:
     # On stop (update, restart) the operation in progress gets up to 50 s to finish (NAVIRACK_STOP_DRAIN_MS).
     stop_grace_period: 60s
 
-  # Mail gateway of the sites (apps/api/src/mail-gateway.ts, same image): SMTP on the sites' network as "smtp-relay:587".
+  # Mail gateway of the sites (apps/api/src/mail-gateway.ts, same image): SMTP on the sites' network as "navirack-smtp-relay:587".
   # It checks each message with the panel (credentials, quotas, spoofing) then hands it to the server's SMTP relay
   # (Server page > E-mail sending, or SMTP_URL). Not published on the host; keeps no mail on disk.
   mail-gateway:
@@ -52,7 +52,7 @@ services:
     networks:
       navirack: {}
       edge:
-        aliases: [smtp-relay]
+        aliases: [navirack-smtp-relay, smtp-relay]   # the short name: sites created before
 
   # SFTP gateway of the sites (SFTPGo). Every login is asked to the panel (/hooks/sftpgo/auth: account, password or key,
   # expiry, allowed addresses, lock after 5 failures); SFTPGo keeps no account of its own and has no web admin here.

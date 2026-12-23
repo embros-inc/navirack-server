@@ -27,7 +27,7 @@ export const MAIL_AUTH_LIMIT = { perIp: 30, perAccount: 10, windowSeconds: 900 }
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 
-export const gateway = () => ({ host: process.env.MAIL_GATEWAY_HOST ?? 'smtp-relay', port: Number(process.env.MAIL_GATEWAY_PORT ?? 587) });
+export const gateway = () => ({ host: process.env.MAIL_GATEWAY_HOST ?? 'navirack-smtp-relay', port: Number(process.env.MAIL_GATEWAY_PORT ?? 587) });
 /** Variables injected into the site; managed by the platform (see SYSTEM_VARS). */
 export const MAIL_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', 'MAIL_FROM'];
 

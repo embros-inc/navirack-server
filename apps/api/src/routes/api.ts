@@ -13,7 +13,7 @@ import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession,
 import { MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
 import { levelOf } from '../lib/ai-policy.js';
 import { branchViews, defaults, effectiveSettings, levelAllows, resolveRef, validateSettings } from '../packs.js';
-import { createDeployment, enqueue } from '../services/operations.js';
+import { createDeployment, enqueue, SITE_DB_HOST } from '../services/operations.js';
 import { branchUsage } from '../services/automation.js';
 import { queueMail } from '../services/mail.js';
 import { brandingFor, disabledFeatures } from '../services/branding.js';
@@ -889,7 +889,7 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     await ctx.agent.createDatabase(dbName, user, pw);
     await ctx.db.query(`INSERT INTO databases (environment_id, name, username, password_enc) VALUES ($1,$2,$3,$4)`, [env.id, dbName, user, encryptSecret(ctx.cfg.appKey, pw)]);
     await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`,
-      [env.id, JSON.stringify({ DB_HOST: 'mariadb', DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
+      [env.id, JSON.stringify({ DB_HOST: SITE_DB_HOST, DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);
   }
   await ensureMailAccount(ctx.db, env);
   const deployment = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: a.id });

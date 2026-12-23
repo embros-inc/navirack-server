@@ -11,6 +11,12 @@ import { t } from '../lib/i18n.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path';
 
+/**
+ * The shared MariaDB as the site containers reach it: its container name. Never "mariadb" alone: next to Coolify the
+ * sites also join its "coolify" network, where a service of that name would answer instead.
+ */
+export const SITE_DB_HOST = 'navirack-mariadb';
+
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
     `INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES ($1,$2,$3,$4) RETURNING *`,
@@ -437,7 +443,7 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
     const { version } = await ctx.agent.installApp(env.slug, {
       app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email, tablePrefix: p.table_prefix ?? 'wp_',
       adminPassword: decryptSecret(ctx.cfg.appKey, p.password_enc),
-      db: { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
+      db: { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
     });
     const { refreshInventory, matchFindings } = await import('./security.js');
     await refreshInventory(ctx, env);
@@ -468,7 +474,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
     try {
       const report = await ctx.agent.importSite(env.slug, {
         source, url: `https://${main}`,
-        db: dbRow ? { host: 'mariadb', name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
+        db: dbRow ? { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
       });
       if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push(t('The site does not answer correctly yet: check the error log (PHP extensions, PHP version).'));
       await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
