@@ -147,6 +147,13 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 	}
 }
 
+// A deployment runs the new container beside the current one, behind the same service, before it answers: a connection
+// one of them refuses is tried again on the other, so that visitors never see the overlap (or a version that fails).
+const (
+	retryAttempts = "3"
+	retryInterval = "50ms"
+)
+
 // siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
 // router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
 // traefik.http.middlewares.navirack-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
@@ -181,9 +188,10 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 			}
 			out = append(out, m)
 		}
-		return out
+		return append(out, svc+"-retry")
 	}
 	root := yamlNode{}
+	root.set([]string{"http", "middlewares", svc + "-retry", "retry"}, yamlNode{"attempts": retryAttempts, "initialInterval": retryInterval})
 	router := func(name, rule, entry string, mw []string) yamlNode {
 		n := yamlNode{"rule": rule, "entryPoints": []string{entry}, "service": svc + "@docker"}
 		if len(mw) > 0 {

@@ -172,6 +172,12 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     await drain();
     expect((await call('GET', `/api/deployments/${rb.body.id}`)).body.status).toBe('succeeded');
     expect(agent.last('engineRollback')).toEqual([envSlug, first.image_tag]);
+    // Once three newer versions are online, the engine no longer holds that image: it is not offered any more.
+    for (let i = 0; i < 3; i++) { await call('POST', `/api/environments/${envId}/deployments`, {}); await drain(); }
+    const list = (await call('GET', `/api/environments/${envId}/deployments`)).body as { id: number; can_rollback: boolean }[];
+    expect(list.filter((d) => d.can_rollback)).toHaveLength(3);
+    expect(list.find((d) => d.id === first.id)!.can_rollback).toBe(false);
+    expect((await call('POST', `/api/deployments/${first.id}/rollback`)).status).toBe(409);
   });
 
   it('one-click Redis: container on the environment\'s private network, REDIS_URL points at it', async () => {

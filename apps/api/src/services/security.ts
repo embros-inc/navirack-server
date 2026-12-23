@@ -153,11 +153,14 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
   await ctx.db.query(`UPDATE findings SET status='fixing' WHERE id=$1`, [f.id]);
   const backup = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, status) VALUES ($1,'pre-change',$2,$3,'running') RETURNING id`,
     [f.environment_id, t('Before fix {component} {fixed_version}', { component: f.component, fixed_version: f.fixed_version }), by])).rows[0];
+  let snap: Awaited<ReturnType<typeof ctx.agent.backup>> | undefined;
+  let worked = false;
   try {
-    const snap = await ctx.agent.backup(f.slug, null);
+    snap = await ctx.agent.backup(f.slug, null);
     await ctx.db.query(`UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(), retain_until=now() + interval '14 days' WHERE id=$1`, [backup.id, snap.snapshotRef, snap.sizeBytes]);
+    worked = await ctx.agent.healthCheck(f.slug);
     await ctx.agent.wpUpdate(f.slug, type as WpComponent['type'], slug, f.fixed_version);
-    const healthy = f.orchestrator_ref ? (await ctx.orch.status(f.orchestrator_ref)) === 'running' && (await ctx.agent.healthCheck(f.slug)) : await ctx.agent.healthCheck(f.slug);
+    const healthy = f.orchestrator_ref ? (await ctx.orch.status(f.orchestrator_ref)) === 'running' && (!worked || await ctx.agent.healthCheck(f.slug)) : !worked || await ctx.agent.healthCheck(f.slug);
     if (!healthy) {
       await ctx.agent.restore(f.slug, snap.snapshotRef, null);
       await ctx.db.query(`UPDATE findings SET status='open', details = details || '{"last_fix":"rolled_back"}' WHERE id=$1`, [f.id]);
@@ -170,6 +173,8 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
     ctx.bus.publish({ type: 'environment.updated', clientId: f.client_id, environmentId: f.environment_id });
     return { ok: true };
   } catch (e) {
+    // An update that stops half-way can leave the site down.
+    if (snap && worked && !(await ctx.agent.healthCheck(f.slug).catch(() => true))) await ctx.agent.restore(f.slug, snap.snapshotRef, null);
     await ctx.db.query(`UPDATE findings SET status='open' WHERE id=$1`, [f.id]);
     await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=note || ' — ' || $2 WHERE id=$1 AND status='running'`, [backup.id, (e as Error).message]);
     return { ok: false, reason: (e as Error).message };
