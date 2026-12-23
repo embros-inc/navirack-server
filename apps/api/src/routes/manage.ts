@@ -11,6 +11,7 @@ import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '.
 import { assertStrongPassword, hashPassword, LOGIN_LIMIT, reserveAttempt, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
+import { targetSpec } from '../services/backups.js';
 import { t } from '../lib/i18n.js';
 import { grantNewSite } from '../lib/members.js';
 
@@ -139,7 +140,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   async function destroyEnvironment(a: Actor, env: any, ip: string) {
     const dbRow = (await db.query(`SELECT name, username FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     let snapshot: string | null = null;
-    try { snapshot = (await ctx.agent.backup(env.slug, dbRow?.name ?? null)).snapshotRef; }
+    try { snapshot = (await ctx.agent.backup(env.slug, dbRow?.name ?? null, await targetSpec(ctx, env.backup_target_id))).snapshotRef; }
     catch (e) { throw new HttpError(409, t('Final backup failed, deletion cancelled: {value}', { value: (e as Error).message })); }
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);

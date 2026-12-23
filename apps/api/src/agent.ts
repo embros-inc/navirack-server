@@ -40,7 +40,7 @@ export interface SvcContainerStatus { name: string; state: string; restarts: num
 export type RestoreScope = 'all' | 'files' | 'database';
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
-export type RestoreOpts = { scope?: RestoreScope; tables?: string[] };
+export type RestoreOpts = { scope?: RestoreScope; tables?: string[]; create?: boolean };
 /** One container of an environment, as docker stats measures it (network and block I/O in MiB since start). */
 export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
 export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
@@ -420,9 +420,12 @@ export class FakeAgent implements Agent {
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
   restoredRefs: string[] = [];
+  /** Sites whose files do not exist on the server (lost server): a restore with `create` brings them back. */
+  lost = new Set<string>();
   scopedRestores: { env: string; ref: string; scope: RestoreScope; tables: string[] }[] = [];
   snapshotTableNames = ['wp_options', 'wp_postmeta', 'wp_posts', 'wp_users'];
   async restore(envSlug: string, snapshotRef: string, _db?: string | null, _t?: TargetSpec | null, opts?: RestoreOpts) {
+    if (this.lost.has(envSlug)) { if (!opts?.create) throw new Error(`volume of ${envSlug} not found`); this.lost.delete(envSlug); }
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
     const tables = opts?.tables ?? [];
     const missing = tables.filter((x) => !this.snapshotTableNames.includes(x));
@@ -962,7 +965,7 @@ export class FakeAgent implements Agent {
   private entry(p: string, n: { type: 'file' | 'dir'; data: Buffer; mtime: Date }): FileEntry {
     return { name: baseOf(p) || '/', type: n.type, size: n.data.length, mtime: n.mtime.toISOString() };
   }
-  async fsStat(env: string, p: string) { const n = this.vol(env).get(p); return n ? this.entry(p, n) : null; }
+  async fsStat(env: string, p: string) { if (this.lost.has(env)) throw new Error(`volume of ${env} not found`); const n = this.vol(env).get(p); return n ? this.entry(p, n) : null; }
   async fsList(env: string, p: string) {
     const v = this.vol(env); const n = v.get(p);
     if (!n) throw enoent(p);

@@ -5,19 +5,17 @@ package main
 // verifyBackup restores a snapshot into a scratch folder (never over the site), with restic's own check of every
 // restored file against the repository (--verify), counts what came back, makes sure the database dump is complete
 // (mariadb-dump writes "-- Dump completed" last) and loads it into a throw-away database to prove it imports, then
-// compares the number of tables with the dump. Nothing of the site is touched; the scratch folder and the scratch
+// compares the number of tables with the dump. A dump of the site's own PostgreSQL is read in full by pg_restore. Nothing of the site is touched; the scratch folder and the scratch
 // database are removed whatever happens.
 //
 // checkRepository runs `restic check` on a destination, reading a part of the stored data (--read-data-subset) so
 // that damaged or missing packs are found without downloading the whole repository each time.
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,26 +61,7 @@ func (a *Agent) snapshotSize(tg *Target, ref string) (int64, error) {
 	return strconv.ParseInt(string(m[1]), 10, 64)
 }
 
-// tailOf reads the last n bytes of a file.
-func tailOf(path string, n int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > n {
-		if _, err := f.Seek(-n, io.SeekEnd); err != nil {
-			return nil, err
-		}
-	}
-	return io.ReadAll(f)
-}
-
-func (a *Agent) verifyBackup(ref string, withDB bool, t *Target) (verifyResult, error) {
+func (a *Agent) verifyBackup(slug, ref string, withDB bool, t *Target) (verifyResult, error) {
 	start := time.Now()
 	res := verifyResult{}
 	if !regexpHex.MatchString(ref) {
@@ -114,11 +93,15 @@ func (a *Agent) verifyBackup(ref string, withDB bool, t *Target) (verifyResult, 
 	if _, err := a.restic(tg, 6*time.Hour, "restore", ref, "--target", tmp, "--verify"); err != nil {
 		return res, fmt.Errorf("restore failed: %w", err)
 	}
-	var dumpPath string
+	var dumpPath, pgPath string
 	for _, p := range snap.Paths {
 		full := filepath.Join(tmp, p)
 		if strings.HasSuffix(p, "/db.sql") {
 			dumpPath = full
+			continue
+		}
+		if strings.HasSuffix(p, "/"+pgDumpName) {
+			pgPath = full
 			continue
 		}
 		if _, err := os.Lstat(full); err != nil {
@@ -140,16 +123,16 @@ func (a *Agent) verifyBackup(ref string, withDB bool, t *Target) (verifyResult, 
 			return res, errors.New("database dump missing from the restored copy")
 		}
 		res.DumpBytes = st.Size()
-		tail, err := tailOf(dumpPath, 4096)
-		if err != nil {
-			return res, err
-		}
-		if !bytes.Contains(tail, dumpCompleted) {
-			return res, errors.New("database dump is incomplete (no end marker)")
-		}
 		f, err := os.Open(dumpPath)
 		if err != nil {
 			return res, err
+		}
+		if complete, err := dumpIsComplete(f); err != nil || !complete {
+			f.Close()
+			if err != nil {
+				return res, err
+			}
+			return res, errors.New("database dump is incomplete (no end marker)")
 		}
 		tables, err := listDumpTables(f)
 		f.Close()
@@ -168,12 +151,46 @@ func (a *Agent) verifyBackup(ref string, withDB bool, t *Target) (verifyResult, 
 			}
 		}
 	}
+	if pgPath != "" {
+		if err := a.checkPostgresDump(slug, pgPath); err != nil {
+			return res, err
+		}
+		if st, err := os.Stat(pgPath); err == nil {
+			res.DumpBytes += st.Size()
+		}
+	}
 	res.DurationMs = time.Since(start).Milliseconds()
 	res.Detail = fmt.Sprintf("%d fichier(s), %d Mo restaurés et vérifiés", res.Files, res.Bytes>>20)
+	if pgPath != "" {
+		res.Detail += " ; sauvegarde PostgreSQL lue en entier"
+	}
 	if res.Imported {
 		res.Detail += fmt.Sprintf(" ; base importée (%d table(s))", res.Tables)
 	}
 	return res, nil
+}
+
+// checkPostgresDump has the site's own PostgreSQL read the whole dump, without writing anything to its database.
+func (a *Agent) checkPostgresDump(slug, file string) error {
+	st, err := os.Stat(file)
+	if err != nil || st.Size() == 0 {
+		return errors.New("PostgreSQL dump missing or empty in the restored copy")
+	}
+	has, err := a.hasPostgres(slug)
+	if err != nil || !has {
+		return err // the site no longer has this database: nothing here can read the dump
+	}
+	return a.withPostgres(slug, func(name string) error {
+		f, err := os.Open(file)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", name, "pg_restore", "-f", "/dev/null"}, Stdin: f, Timeout: time.Hour}); err != nil {
+			return fmt.Errorf("PostgreSQL dump unreadable: %w", err)
+		}
+		return nil
+	})
 }
 
 // importScratch loads a dump into a throw-away database and returns how many tables it holds; the database is

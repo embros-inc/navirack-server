@@ -2,6 +2,16 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "Panel": "Panneau",
+  "No recent backup: {count} item(s)": "Aucune sauvegarde r\xE9cente : {count} \xE9l\xE9ment(s)",
+  "These sites have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites n'ont aucune sauvegarde r\xE9ussie depuis deux jours, alors que leurs sauvegardes automatiques sont activ\xE9es :\n\n{list}\n\nD\xE9tail : {link}",
+  "{n} site(s) failed": "{n} site(s) en \xE9chec",
+  "Panel not saved: {error}": "Panneau non sauvegard\xE9 : {error}",
+  "Backup of the panel (scheduled)": "Sauvegarde du panneau (planifi\xE9e)",
+  "no usable backup of the sites": "aucune sauvegarde utilisable des sites",
+  "{kind} database of the site not created again: the variable {envVar} no longer holds its password": "base {kind} du site non recr\xE9\xE9e : la variable {envVar} ne contient plus son mot de passe",
+  "Site rebuilt on a new server from backup #{id}": "Site reconstruit sur un nouveau serveur depuis la sauvegarde #{id}",
+  "Data restored, but the site could not be deployed (deploy #{number}): correct the cause, then deploy it again": "Donn\xE9es restaur\xE9es, mais le site n'a pas pu \xEAtre d\xE9ploy\xE9 (d\xE9ploiement #{number}) : corrigez la cause, puis red\xE9ployez-le",
   "the forge refused anonymous reading (private repository, or request limit reached): connect your forge account in Integrations": "la forge refuse la lecture anonyme (d\xE9p\xF4t priv\xE9, ou limite de requ\xEAtes atteinte) : connectez votre compte de forge dans Int\xE9grations",
   "Invalid branch": "Branche invalide",
   "Unreadable YAML": "YAML illisible",

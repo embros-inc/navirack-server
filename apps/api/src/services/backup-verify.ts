@@ -17,11 +17,7 @@ import { audit, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { getBackupPolicy } from './backup-policy.js';
 import { targetSpec, storedOn } from './backups.js';
-import { queueMail } from './mail.js';
-
-/** The team members who hear about failed drills and checks. */
-const teamRecipients = async (db: Queryable) => (await db.query(
-  `SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`)).rows.map((r: any) => r.email as string);
+import { mailTeam } from './mail.js';
 
 export const VERIFY_KEY = 'backup-verify';
 export const verifySettingsSchema = z.object({
@@ -69,7 +65,7 @@ export async function scheduleDrills(ctx: Ctx, now: Date): Promise<number> {
   rows.sort((a: any, b: any) => (a.last_verified ? new Date(a.last_verified).getTime() : 0) - (b.last_verified ? new Date(b.last_verified).getTime() : 0));
   const { enqueue } = await import('./operations.js');
   const picked = rows.slice(0, s.perNight);
-  for (const r of picked) await enqueue(ctx.db, r.environment_id, 'backup-verify' as any, { backupId: r.id, automatic: true }, null);
+  for (const r of picked) await enqueue(ctx.db, r.environment_id, 'backup-verify', { backupId: r.id, automatic: true }, null);
   return picked.length;
 }
 
@@ -100,7 +96,7 @@ export async function runBackupVerify(ctx: Ctx, env: any, p: { backupId: number;
     await ctx.db.query(`UPDATE backups SET verified_at=now(), verify_status='failed', verify_detail=$2 WHERE id=$1`, [b.id, JSON.stringify({ error })]);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.verify_failed', details: { backupId: b.id, error } });
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: b.id, verify: 'failed' } });
-    for (const to of await teamRecipients(ctx.db)) await queueMail(ctx.db, to, 'backup.failed', { env: env.slug, error: t('restore drill failed: {error}', { error }) });
+    await mailTeam(ctx.db, 'backup.failed', { env: env.slug, error: t('restore drill failed: {error}', { error }) });
     throw e;
   }
 }
@@ -122,7 +118,7 @@ export async function runBackupIntegrity(ctx: Ctx, p: { subset?: number }) {
     if (!r.ok) failed.push(tg.name);
   }
   if (failed.length) {
-    for (const to of await teamRecipients(ctx.db)) await queueMail(ctx.db, to, 'backup.failed', { env: failed.join(', '), error: t('integrity check failed') });
+    await mailTeam(ctx.db, 'backup.failed', { env: failed.join(', '), error: t('integrity check failed') });
     throw new Error(t('integrity check failed: {value}', { value: failed.join(', ') }));
   }
 }

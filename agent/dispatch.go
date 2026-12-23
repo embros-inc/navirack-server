@@ -77,6 +77,8 @@ type Args struct {
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
 	GitHost string `json:"gitHost"`
 	GitPort int    `json:"gitPort"`
+	// restore: also makes the volume of a site the server does not have yet.
+	Create bool `json:"create"`
 }
 
 const maxFile = 64 << 20
@@ -108,9 +110,9 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "backup":
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
-		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables})
+		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables, Create: x.Create})
 	case "verifyBackup":
-		return a.verifyBackup(x.SnapshotRef, x.Database, x.Target)
+		return a.verifyBackup(x.EnvSlug, x.SnapshotRef, x.Database, x.Target)
 	case "checkRepository":
 		return a.checkRepository(x.Target, x.Subset)
 	case "snapshotTables":

@@ -95,7 +95,7 @@ export class HostAgent implements Agent {
   verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null) { return this.call<VerifyResult>('verifyBackup', { envSlug, snapshotRef, database: importDatabase, target: target ?? null }, 7 * 3600_000); }
   checkRepository(target: TargetSpec | null, subset: number) { return this.call<{ ok: boolean; detail: string; durationMs?: number }>('checkRepository', { target, subset }, 13 * 3600_000); }
   restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, opts?: RestoreOpts) {
-    return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null, scope: opts?.scope ?? 'all', tables: opts?.tables ?? [] });
+    return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null, scope: opts?.scope ?? 'all', tables: opts?.tables ?? [], create: opts?.create ?? false });
   }
   snapshotTables(envSlug: string, snapshotRef: string, target?: TargetSpec | null) { return this.call<string[]>('snapshotTables', { envSlug, snapshotRef, target: target ?? null }, 30 * 60_000); }
   forget(refs: string[], target?: TargetSpec | null) { return this.call<void>('forget', { refs, target: target ?? null }); }

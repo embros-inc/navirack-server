@@ -54,7 +54,7 @@ func TestVerifyBackupWithRestic(t *testing.T) {
 		t.Fatalf("an unchanged site must add (almost) nothing: first %d, second %d", snap.AddedBytes, again.AddedBytes)
 	}
 	os.WriteFile(filepath.Join(vol, "index.php"), []byte("live"), 0o644)
-	r, err := a.verifyBackup(snap.SnapshotRef, true, nil)
+	r, err := a.verifyBackup("boutique", snap.SnapshotRef, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestVerifyBackupWithRestic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.verifyBackup(bad.SnapshotRef, true, nil); err == nil || !strings.Contains(err.Error(), "incomplete") {
+	if _, err := a.verifyBackup("boutique", bad.SnapshotRef, true, nil); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("truncated dump must fail: %v", err)
 	}
 
@@ -105,5 +105,36 @@ func TestParseSummaryOfOlderRestic(t *testing.T) {
 		if err != nil || r.AddedBytes != c.want {
 			t.Fatalf("%s: got %+v, %v", c.line, r, err)
 		}
+	}
+}
+
+// Rebuilding a lost server: the site has no volume yet, it is created by the restore (only when asked to).
+func TestRestoreCreatesTheMissingVolume(t *testing.T) {
+	if _, err := exec.LookPath("restic"); err != nil {
+		t.Skip("restic not installed")
+	}
+	a, fr, vol := newTestAgent(t)
+	snap, err := a.backup("boutique", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(fr.volume, "navirack_vol_boutique")
+	fresh := t.TempDir()
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "volume" && c.Args[1] == "create" {
+			fr.volume[c.Args[len(c.Args)-1]] = fresh
+			return Result{}, true
+		}
+		return Result{}, false
+	}
+	if err := a.restore("boutique", snap.SnapshotRef, "", nil); err == nil {
+		t.Fatal("a plain restore must not create a site")
+	}
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "", nil, restoreOpts{Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(filepath.Join(vol, "index.php"))
+	if got, _ := os.ReadFile(filepath.Join(fresh, "index.php")); len(got) == 0 || string(got) != string(want) {
+		t.Fatalf("files not restored: %q", got)
 	}
 }
