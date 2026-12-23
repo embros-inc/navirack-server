@@ -978,7 +978,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!b) throw notFound('Sauvegarde');
     await envFor(db, a, b.environment_id, 'backups.read');
     if (b.status !== 'succeeded') throw new HttpError(409, t('This backup is not usable'));
-    const { targetSpec } = await import('../services/backups.js');
+    const { storedOn } = await import('../services/backups.js');
     try { return { tables: await ctx.agent.snapshotTables(b.slug, b.snapshot_ref, await storedOn(ctx, b.target_id)) }; }
     catch (e) { throw new HttpError(502, t('Cannot read the backup: {value}', { value: (e as Error).message })); }
   });

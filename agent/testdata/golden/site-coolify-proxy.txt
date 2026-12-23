@@ -44,12 +44,14 @@ traefik.docker.network=coolify
 traefik.enable=true
 traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme=https
 traefik.http.middlewares.navirack-boutique-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow
+traefik.http.middlewares.navirack-boutique-retry.retry.attempts=3
+traefik.http.middlewares.navirack-boutique-retry.retry.initialinterval=50ms
 traefik.http.routers.navirack-boutique-http.entrypoints=http
-traefik.http.routers.navirack-boutique-http.middlewares=navirack-boutique-noindex,navirack-boutique-https
+traefik.http.routers.navirack-boutique-http.middlewares=navirack-boutique-noindex,navirack-boutique-https,navirack-boutique-retry
 traefik.http.routers.navirack-boutique-http.rule=Host(`boutique.ci`)
 traefik.http.routers.navirack-boutique-http.service=navirack-boutique
 traefik.http.routers.navirack-boutique-https.entrypoints=https
-traefik.http.routers.navirack-boutique-https.middlewares=navirack-boutique-noindex
+traefik.http.routers.navirack-boutique-https.middlewares=navirack-boutique-noindex,navirack-boutique-retry
 traefik.http.routers.navirack-boutique-https.rule=Host(`boutique.ci`)
 traefik.http.routers.navirack-boutique-https.service=navirack-boutique
 traefik.http.routers.navirack-boutique-https.tls=true
@@ -67,15 +69,19 @@ traefik.http.services.navirack-boutique.loadbalancer.server.port=8080
       "headers":
         "customresponseheaders":
           "X-Robots-Tag": "noindex, nofollow"
+    "navirack-boutique-retry":
+      "retry":
+        "attempts": "3"
+        "initialInterval": "50ms"
   "routers":
     "navirack-boutique-http":
       "entryPoints": ["http"]
-      "middlewares": ["navirack-boutique-noindex","navirack-boutique-https"]
+      "middlewares": ["navirack-boutique-noindex","navirack-boutique-https","navirack-boutique-retry"]
       "rule": "Host(`boutique.ci`)"
       "service": "navirack-boutique@docker"
     "navirack-boutique-https-own":
       "entryPoints": ["https"]
-      "middlewares": ["navirack-boutique-noindex"]
+      "middlewares": ["navirack-boutique-noindex","navirack-boutique-retry"]
       "rule": "Host(`boutique.ci`)"
       "service": "navirack-boutique@docker"
       "tls":
