@@ -567,7 +567,7 @@ EOJ
     # Same settings as stack.mariadb.yml; on the sites' network so that the sites of this server reach it [P-1].
     net="--network $EDGE_NET --network-alias mariadb"
     mkdir -p "$NAVIRACK_DATA/mariadb"
-    docker run -d --name navirack-mariadb --restart unless-stopped --memory 512m $net --env-file "$NAVIRACK_DATA/mariadb.env" \
+    docker run -d --name navirack-mariadb --restart unless-stopped --log-opt max-size=20m --log-opt max-file=3 --memory 512m $net --env-file "$NAVIRACK_DATA/mariadb.env" \
       -v "$NAVIRACK_DATA/mariadb:/var/lib/mysql" mariadb:11.4 --innodb-buffer-pool-size=128M --max-connections=150 --performance-schema=OFF \
       --skip-name-resolve --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null || die "démarrage de MariaDB impossible"
     ok "MariaDB démarrée pour les sites de ce serveur."

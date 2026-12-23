@@ -163,9 +163,17 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'restore-path': return runRestorePath(ctx, env, op.payload as { backupId: number; path: string }, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
-      if (env.runtime_pack === 'php') { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); }
+      // The inventory is WordPress's: a PHP site without WordPress has none, and one WordPress cannot list (broken
+      // plugin) needs the malware scan all the more. That scan always runs, then the inventory's failure is reported.
+      let inventoryError: Error | null = null;
+      if (env.runtime_pack === 'php') {
+        try { await sec.refreshInventory(ctx, env); await sec.matchFindings(ctx, [env.id]); } catch (e) {
+          if (!/does not seem to be a WordPress install/.test((e as Error).message)) inventoryError = e as Error;
+        }
+      }
       await sec.runMalwareScan(ctx, env, op.requested_by);
       await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1, now()) ON CONFLICT (job) DO UPDATE SET last_run=now()`, [`scan:${env.id}`]);
+      if (inventoryError) throw inventoryError;
       return;
     }
     case 'security-fix': {

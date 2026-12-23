@@ -328,7 +328,7 @@ function recoveryKit(target: any, repoPassword: string) {
     ...(target.provider === 'local' ? [] : [`AWS_ACCESS_KEY_ID=${target.access_key}`, t('AWS_SECRET_ACCESS_KEY=<the secret key entered at creation>'), ...(target.region ? [`AWS_DEFAULT_REGION=${target.region}`] : [])]),
     '',
     t('On a new server: install Navirack, then'),
-    t('  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)'),
+    t('  navirack restore-platform --kit <this file>      (panel, then every site from its newest backup)'),
     t('or, by hand with restic:'),
     t('  restic snapshots --tag navirack-panel   (panel database backups)'),
     t('  restic snapshots --tag navirack         (site backups)'),

@@ -22,6 +22,10 @@ export async function queueRebuild(db: Queryable) {
     await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE status='queued'`);
     await db.query(`UPDATE platform_backups SET status='failed', finished_at=now(), error=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
   }
+  // The panel's copy is taken while its own backup runs: brought back from it, that backup did succeed.
+  await db.query(`UPDATE platform_backups p SET error=NULL, finished_at=COALESCE(finished_at, now()),
+                         status=CASE WHEN EXISTS (SELECT 1 FROM backups b WHERE b.platform_backup_id=p.id AND b.status='failed') THEN 'partial' ELSE 'succeeded' END
+                   WHERE id=(SELECT max(id) FROM platform_backups) AND panel_ref IS NULL AND status IN ('running','failed')`);
   const items = (await db.query(
     `SELECT DISTINCT ON (b.environment_id) b.id, b.environment_id, b.platform_backup_id
        FROM backups b JOIN environments e ON e.id=b.environment_id LEFT JOIN servers s ON s.id=e.server_id LEFT JOIN backup_targets d ON d.id=b.target_id
@@ -61,6 +65,19 @@ async function ensureDatabases(ctx: Ctx, env: any) {
   }
 }
 
+/**
+ * The version the site was serving: the last deploy that succeeded or, when that one went back to an older version, the
+ * version it went back to. The branch may hold newer commits that were never online, or that failed to deploy.
+ */
+async function versionOnline(ctx: Ctx, envId: number): Promise<{ git_ref: string | null; commit_sha: string | null } | null> {
+  return (await ctx.db.query(
+    `WITH RECURSIVE v AS (
+       (SELECT id, git_ref, commit_sha, rollback_of FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 1)
+       UNION ALL
+       SELECT d.id, d.git_ref, d.commit_sha, d.rollback_of FROM deployments d JOIN v ON d.id=v.rollback_of WHERE v.commit_sha IS NULL)
+     SELECT git_ref, commit_sha FROM v ORDER BY id LIMIT 1`, [envId])).rows[0] ?? null;
+}
+
 export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformRestoreId: number | null, by: number | null) {
   const { createDeployment, runBackup, runDeployment, setEnvStatus } = await import('./operations.js');
   const wasStopped = env.status === 'stopped' || (await ctx.db.query(`SELECT status FROM clients WHERE id=$1`, [env.client_id])).rows[0]?.status !== 'active';
@@ -81,8 +98,8 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
     [env.id, backup.id, safety, platformRestoreId])).rows[0];
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId: backup.id, safetyBackupId: safety, restoreId: r.id, rebuilt: !safety } });
   if (env.orchestrator_ref && (await ctx.orch.status(env.orchestrator_ref)) === 'unknown') {
-    const last = (await ctx.db.query(`SELECT git_ref FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 1`, [env.id])).rows[0];
-    const dep = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: by, gitRef: last?.git_ref ?? null, commitMessage: t('Site rebuilt on a new server from backup #{id}', { id: backup.id }), inline: true });
+    const last = await versionOnline(ctx, env.id);
+    const dep = await createDeployment(ctx, env.id, { trigger: 'manual', authorId: by, gitRef: last?.commit_sha ?? last?.git_ref ?? null, commitSha: last?.commit_sha ?? null, commitMessage: t('Site rebuilt on a new server from backup #{id}', { id: backup.id }), inline: true });
     await runDeployment(ctx, { ...env, status: 'provisioning' }, dep.id);
     if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [dep.id])).rows[0].status !== 'succeeded') {
       throw new Error(t('Data restored, but the site could not be deployed (deploy #{number}): correct the cause, then deploy it again', { number: dep.number }));

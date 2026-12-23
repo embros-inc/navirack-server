@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -218,6 +219,45 @@ func (a *Agent) snapshot(tg *Target, ref string) (snapshotInfo, error) {
 	return list[0], nil
 }
 
+// roomToRestore refuses a restore the disk cannot hold, before anything of the site is touched: the backup is first
+// copied aside, then takes the place of the site's files. Stopped halfway, it would leave the site without its files.
+func (a *Agent) roomToRestore(tg *Target, ref, vol string) error {
+	size, err := a.snapshotSize(tg, ref)
+	if err != nil {
+		return nil // no statistics: the restore itself will tell
+	}
+	_, current, err := treeStats(vol)
+	if err != nil {
+		current = 0 // a file of the running site went away meanwhile: count without what the restore frees
+	}
+	return roomFor(size, current, filepath.Join(a.cfg.DataDir, "agent"), vol)
+}
+
+// roomFor: size to restore, size the site has now, folder of the copy set aside, folder of the site.
+func roomFor(size, current int64, aside, vol string) error {
+	const margin = 512 << 20
+	grows := max(size-current, 0)
+	var needAside, needVol int64 = size + size/10 + margin, grows + margin
+	if sameFileSystem(aside, vol) {
+		needAside += grows
+		needVol = 0
+	}
+	for _, c := range []struct {
+		dir  string
+		need int64
+	}{{aside, needAside}, {vol, needVol}} {
+		if free, err := freeBytes(c.dir); err == nil && free < c.need {
+			return fmt.Errorf("not enough free disk to restore: %d MB needed, %d MB free (the site was not touched)", c.need>>20, free>>20)
+		}
+	}
+	return nil
+}
+
+func sameFileSystem(a, b string) bool {
+	var x, y syscall.Stat_t
+	return syscall.Stat(a, &x) == nil && syscall.Stat(b, &y) == nil && x.Dev == y.Dev
+}
+
 // restore puts the snapshot back in place of the current files (and database), on the same or a
 // new server: files are restored aside first, then swapped in. With create, the volume is made when it does not exist
 // (a lost server rebuilt on a new one: the site has not been deployed there yet).
@@ -243,6 +283,9 @@ func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error 
 	}
 	snap, err := a.snapshot(tg, ref)
 	if err != nil {
+		return err
+	}
+	if err := a.roomToRestore(tg, ref, vol); err != nil {
 		return err
 	}
 	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "agent"), "restore-")
@@ -271,6 +314,10 @@ func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error 
 		return err
 	}
 	if err := copyTree(filesSrc, vol, nil); err != nil {
+		return err
+	}
+	// The site's folder itself: in a volume just created it belongs to root, and the site could no longer write there.
+	if err := copyDirAccess(filesSrc, vol); err != nil {
 		return err
 	}
 	if dbName != "" && dumpSrc != "" {

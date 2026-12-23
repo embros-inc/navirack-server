@@ -813,6 +813,10 @@ cmd_restore_platform() {
   done
   [ -f "$kit" ] || die "kit de reprise introuvable : navirack restore-platform --kit <fichier>"
   command -v restic >/dev/null 2>&1 || die "restic est requis (Debian/Ubuntu : apt-get install restic)"
+  # Without its agent the panel only simulates: the sites would be reported as restored and nothing would exist.
+  [ "${NAVIRACK_TEST:-0}" = 1 ] || case "$(curl -fsS -m 10 "http://127.0.0.1:$NAVIRACK_PORT/healthz" 2>/dev/null)" in
+    *'"agent":"fake"'*) die "l'agent du serveur ne tourne pas (systemctl status navirack-agent) : démarrez-le, puis relancez la reprise." ;;
+  esac
   # Only the known variables are read from the kit (never executed).
   while IFS='=' read -r k v; do
     case "$k" in RESTIC_REPOSITORY|RESTIC_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_DEFAULT_REGION) export "$k=$v" ;; esac
@@ -829,7 +833,7 @@ cmd_restore_platform() {
     restic snapshots --json --tag "${t%%:*},db" --latest 1 2>/dev/null | grep -q '"id"' && { tag=${t%%:*} dumpname=${t#*:}; break; }
   done
   [ -n "$tag" ] || die "aucune sauvegarde du panneau dans $RESTIC_REPOSITORY (kit ou clés incorrects ?)"
-  warn "Les données ACTUELLES du panneau de ce serveur vont être remplacées par la dernière sauvegarde globale."
+  warn "Les données ACTUELLES du panneau de ce serveur vont être remplacées par sa dernière sauvegarde."
   if [ "${ASSUME_YES:-0}" != 1 ]; then
     [ -t 0 ] || die "confirmation requise : relancez avec --yes (non interactif) ou dans un terminal."
     printf 'Pour confirmer, tapez RESTAURER : '; read -r word || word=

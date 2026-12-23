@@ -187,6 +187,7 @@ func main() {
 	a := &Agent{cfg: cfg, run: execRunner{}}
 	a.startRename()
 	go a.startMetadataGuard()
+	go a.watchContainers(nil)
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
