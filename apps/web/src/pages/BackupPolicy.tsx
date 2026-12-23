@@ -2,7 +2,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ChevronRight, Globe, HardDriveDownload, Pause, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { ChevronRight, DatabaseBackup, FlaskConical, Globe, HardDriveDownload, Pause, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { api, get, queryClient } from '../api';
 import { HourGrid, localHour } from '../components/HourGrid';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, useToast } from '../components/ui';
@@ -13,6 +13,7 @@ export interface BackupPolicyView {
   enabled: boolean; resumeAt: string | null; hours: number[]; clientsMayDisable: boolean;
   environments: { total: number; default: number; custom: number; off: number };
   activity: { ok_at: string | null; ok_24h: number; failed_24h: number; bytes: number; kept: number };
+  panel: { enabled: boolean; hour: number }; tests: { enabled: boolean; hour: number };
   last_change: { at: string; by: string | null } | null;
 }
 
@@ -55,7 +56,7 @@ export function BackupOverview() {
             <div className="min-w-0">
               <h2 id="backup-switch" className="font-semibold">{p.enabled ? t('Automatic backups are on') : t('Automatic backups are off')}</h2>
               <p className="mt-0.5 max-w-prose text-sm text-stone-600">
-                {p.enabled ? t('The sites are saved by themselves, at the hours chosen in the settings.')
+                {p.enabled ? t('The sites and the panel are saved by themselves, at the hours chosen in the settings.')
                   : p.resumeAt ? t('Nothing is saved by itself until {date}, then everything starts again.', { date: fmtDate(p.resumeAt) })
                     : t('Nothing is saved by itself until you switch them on again. Backups by hand still work.')}
               </p>
@@ -73,6 +74,10 @@ export function BackupOverview() {
         <Row icon={Globe} to="/backups/settings" title={t('Sites')} off={!p.enabled || (p.environments.total > 0 && active === 0)}
           value={!p.enabled ? stopped : p.environments.total === 0 ? t('No site yet') : t('{active} of {total} site(s) saved automatically', { active, total: p.environments.total })}
           detail={[t('Platform schedule: {hours}', { hours: hoursText(p.hours) }), p.environments.custom ? t('{n} with their own hours', { n: p.environments.custom }) : null, p.environments.off ? t('{n} switched off', { n: p.environments.off }) : null].filter(Boolean).join(' · ')} />
+        <Row icon={DatabaseBackup} to="/backups/settings" title={t('Panel')} off={!p.enabled || !p.panel.enabled}
+          value={!p.enabled ? stopped : p.panel.enabled ? t('Every night at {hour}', { hour: localHour(p.panel.hour) }) : t('Off')} detail={t('Accounts, customers, settings and keys')} />
+        <Row icon={FlaskConical} to="/backups/tests" title={t('Restore tests')} off={!p.enabled || !p.tests.enabled}
+          value={!p.enabled ? stopped : p.tests.enabled ? t('Every night at {hour}', { hour: localHour(p.tests.hour) }) : t('Off')} detail={t('Proves that the backups can be restored')} />
         <Row icon={HardDriveDownload} to="/backups/destinations" title={t('Default destination')} off={false}
           value={def ? def.name : t('Server disk')} detail={!def || def.provider === 'local' ? t('On this server: lost with it. Add an external storage.') : t('Off the server')} />
       </section>
@@ -124,7 +129,7 @@ function SwitchOff({ onClose }: { onClose: () => void }) {
             </label>
           ))}
         </fieldset>
-        <div><b className="font-medium">{t('What stops, on every server:')}</b> {t('the scheduled backups of all the sites.')}</div>
+        <div><b className="font-medium">{t('What stops, on every server:')}</b> {t('the backups of all the sites, the nightly backup of the panel, the restore tests and the integrity checks.')}</div>
         <div><b className="font-medium">{t('What stays:')}</b> {t('the backups already made (the latest one of each site never expires), backups by hand, and the safety backup taken before a restore or an update.')}</div>
         <ErrorBox error={save.error} />
         <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button><button className="btn-danger" disabled={save.isPending}>{t('Switch off')}</button></div>

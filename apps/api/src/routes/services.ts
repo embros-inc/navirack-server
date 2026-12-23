@@ -15,10 +15,11 @@ import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
-const KINDS = {
+export const SERVICE_KINDS = {
   redis: { label: 'Redis (Valkey)', envVar: 'REDIS_URL', memoryMb: 128, url: (h: string, pw: string) => `redis://default:${encodeURIComponent(pw)}@${h}:6379/0` },
   postgresql: { label: 'PostgreSQL', envVar: 'DATABASE_URL', memoryMb: 256, url: (h: string, pw: string) => `postgres://app:${encodeURIComponent(pw)}@${h}:5432/app` },
 } as const;
+const KINDS = SERVICE_KINDS;
 
 export function registerServices(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;

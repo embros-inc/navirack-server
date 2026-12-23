@@ -5,6 +5,7 @@
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { decryptSecret } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
 import { getBackupPolicy, hoursOf } from './backup-policy.js';
 import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 
@@ -12,12 +13,12 @@ import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 export const DECIDE_DAYS = 7;
 
 export async function targetSpec(ctx: Ctx, targetId: number | null | undefined): Promise<TargetSpec | null> {
-  const t = (await ctx.db.query(
+  const d = (await ctx.db.query(
     targetId ? `SELECT * FROM backup_targets WHERE id=$1` : `SELECT * FROM backup_targets WHERE is_default LIMIT 1`, targetId ? [targetId] : [])).rows[0];
-  if (!t) return null; // agent's built-in local repository
+  if (!d) return null; // agent's built-in local repository
   return {
-    id: t.id, provider: t.provider, repository: repositoryOf(t), repoPassword: decryptSecret(ctx.cfg.appKey, t.repo_password_enc),
-    accessKey: t.access_key ?? undefined, secretKey: t.secret_enc ? decryptSecret(ctx.cfg.appKey, t.secret_enc) : undefined, region: t.region ?? undefined,
+    id: d.id, provider: d.provider, repository: repositoryOf(d), repoPassword: decryptSecret(ctx.cfg.appKey, d.repo_password_enc),
+    accessKey: d.access_key ?? undefined, secretKey: d.secret_enc ? decryptSecret(ctx.cfg.appKey, d.secret_enc) : undefined, region: d.region ?? undefined,
   };
 }
 
@@ -52,22 +53,29 @@ export async function scheduleBackups(ctx: Ctx, now: Date, enqueue: (q: Queryabl
 /**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
  * number of days; safety backups of a restore that is still to decide are kept. Expired snapshots are
- * forgotten on their destination so the space is really freed. Where automatic backups are switched off, the latest
- * backup of the site never expires: no newer one would replace it.
+ * forgotten on their destination so the space is really freed. The latest successful backup of a site never expires,
+ * nor the latest one that did not fail its restore test: when the new ones fail, or stop (customer suspended, backups
+ * switched off), it is the only way back.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
-  const { enabled } = await getBackupPolicy(ctx.db, now);
+  // Full backups first: a safety backup taken before a security fix holds the files only.
+  const latest = (await ctx.db.query(
+    `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence'
+      ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`)).rows;
+  const latestSound = (await ctx.db.query(
+    `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence' AND verify_status IS DISTINCT FROM 'failed'
+      ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`)).rows;
+  const keep = [...latest, ...latestSound].map((b: any) => b.id as number);
   await ctx.db.query(
     `UPDATE backups SET status='expired' WHERE id IN (
        SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
                          FROM backups b JOIN environments e ON e.id=b.environment_id
-                        WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k)`);
+                        WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($1)))`, [keep]);
   await ctx.db.query(
     `UPDATE backups SET status='expired' WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
        AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)
        AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
-       AND id NOT IN (SELECT max(b.id) FROM backups b JOIN environments e ON e.id=b.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-                       WHERE b.status='succeeded' AND b.kind <> 'evidence' AND c.status='active' AND (e.backup_off OR NOT $2::boolean) GROUP BY b.environment_id)`, [now.toISOString(), enabled]);
+       AND NOT (id = ANY($2))`, [now.toISOString(), keep]);
   const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL LIMIT 500`)).rows;
   const byTarget = new Map<number | null, any[]>();
   for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
@@ -81,14 +89,47 @@ export async function applyRetention(ctx: Ctx, now: Date) {
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now() WHERE status='to_decide' AND decide_before < $1`, [now.toISOString()]);
 }
 
-/** Platform backups finish when every site backup of the set has finished. */
+/**
+ * Platform backups: once every site of a set is done, queues its last step, the panel (runPlatformBackup). A set whose
+ * operation was cut short (restart) goes on at that step, or is closed as failed when it had not started.
+ */
 export async function finalizePlatformBackups(ctx: Ctx) {
-  const open = (await ctx.db.query(`SELECT * FROM platform_backups WHERE status='running'`)).rows;
+  const open = (await ctx.db.query(
+    `SELECT p.id, p.status, p.scope, p.created_by FROM platform_backups p
+      WHERE p.status IN ('queued','running')
+        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.kind='platform-backup' AND o.status IN ('queued','running') AND (o.payload->>'platformBackupId')::int = p.id)
+        AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.platform_backup_id=p.id AND b.status IN ('queued','running'))`)).rows;
   for (const p of open) {
-    const c = (await ctx.db.query(`SELECT count(*) FILTER (WHERE status IN ('queued','running'))::int AS pending, count(*) FILTER (WHERE status='failed')::int AS failed,
-                                          count(*)::int AS total FROM backups WHERE platform_backup_id=$1`, [p.id])).rows[0];
-    if (c.pending > 0) continue;
-    const status = c.failed === 0 ? 'succeeded' : c.failed === c.total ? 'failed' : 'partial';
-    await ctx.db.query(`UPDATE platform_backups SET status=$2, finished_at=now(), error=CASE WHEN $3::int > 0 THEN $3::int || ' site(s) en échec' END WHERE id=$1`, [p.id, status, c.failed]);
+    if (p.status === 'queued' || p.scope === 'panel') {
+      await ctx.db.query(`UPDATE platform_backups SET status='failed', finished_at=now(), error=$2 WHERE id=$1`, [p.id, t('Interrupted (server restart).')]);
+      continue;
+    }
+    await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'platform-backup',$1,$2)`, [JSON.stringify({ platformBackupId: p.id }), p.created_by]);
+    (await import('./operations.js')).nudgeWorker();
   }
+}
+
+/**
+ * Once a day, tells the team what is no longer saved although it should be: sites without a successful backup for two
+ * days, and the panel. One mail for all of them; a failure is also mailed to the customer when it happens.
+ */
+export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]> {
+  if (!(await getBackupPolicy(ctx.db, now)).enabled) return [];
+  const late = (await ctx.db.query(
+    `SELECT e.slug FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
+      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off AND e.created_at < $1::timestamptz - interval '48 hours'
+        AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.status='succeeded' AND b.kind <> 'evidence' AND b.finished_at > $1::timestamptz - interval '48 hours')
+      ORDER BY e.slug`, [now.toISOString()])).rows.map((r: any) => r.slug as string);
+  const { getPanelBackupSchedule } = await import('./panel-backup.js');
+  if ((await getPanelBackupSchedule(ctx.db)).enabled) {
+    const p = (await ctx.db.query(
+      `SELECT (SELECT min(created_at) FROM platform_backups) < $1::timestamptz - interval '48 hours' AS old,
+              EXISTS (SELECT 1 FROM platform_backups WHERE panel_ref IS NOT NULL AND finished_at > $1::timestamptz - interval '48 hours') AS fresh`, [now.toISOString()])).rows[0];
+    if (p.old && !p.fresh) late.unshift(t('Panel'));
+  }
+  if (late.length) {
+    const { mailTeam } = await import('./mail.js');
+    await mailTeam(ctx.db, 'backup.stale', { count: late.length, list: late.slice(0, 50).join('\n'), link: `${ctx.cfg.publicUrl}/backups` });
+  }
+  return late;
 }

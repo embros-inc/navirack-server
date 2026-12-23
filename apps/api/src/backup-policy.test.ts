@@ -78,9 +78,10 @@ describe('general switch of the automatic backups', () => {
     await applyRetention(ctx, at(20, 1));
     const left = (await ctx.db.query(`SELECT id FROM backups WHERE status='succeeded' ORDER BY id`)).rows.map((x: any) => x.id);
     expect(left).toEqual([before, b.body.id]);
+    // Nor once they are on again: it goes only when a newer one replaces it.
     await put({ enabled: true });
     await applyRetention(ctx, at(20, 2));
-    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM backups WHERE status='succeeded'`)).rows[0].n).toBe(0);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM backups WHERE status='succeeded'`)).rows[0].n).toBe(2);
   });
 
   it('off until a date: everything comes back by itself', async () => {

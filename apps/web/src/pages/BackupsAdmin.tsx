@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Navigate, useParams } from 'react-router';
-import { CheckCircle2, CircleAlert, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { CheckCircle2, CircleAlert, FlaskConical, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { api, get, post, queryClient, useLive } from '../api';
 import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { t } from '../i18n';
+import { useMe } from '../me';
 import { BackupOverview, BackupsOffNotice, SitesBackupSchedule } from './BackupPolicy';
 
 const download = (text: string, name: string) => {
@@ -18,12 +19,13 @@ const TABS = [
   { key: 'overview', label: t('Overview'), to: '/backups', icon: ShieldCheck },
   { key: 'settings', label: t('Settings'), to: '/backups/settings', icon: SlidersHorizontal },
   { key: 'destinations', label: t('Destinations'), to: '/backups/destinations', icon: HardDriveDownload },
+  { key: 'tests', label: t('Restore tests'), to: '/backups/tests', icon: FlaskConical },
   { key: 'platform', label: t('Platform backups'), to: '/backups/platform', icon: Layers },
 ];
 const refresh = () => ['backup-targets', 'platform-backups', 'platform-restores', 'backup-policy'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
 const useTargets = () => useQuery<any>({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets') });
 
-/** One subject per tab: state and general switch, hours, storages, whole-platform backups. */
+/** One subject per tab: state and general switch, hours, storages, restore tests, whole-platform backups. */
 export function BackupsAdminPage() {
   const { tab } = useParams();
   useLive((e) => { if (e.type === 'backup.updated') refresh(); }, []);
@@ -36,8 +38,9 @@ export function BackupsAdminPage() {
       <PendingRestores />
       {active !== 'overview' && <BackupsOffNotice />}
       {active === 'overview' && <BackupOverview />}
-      {active === 'settings' && <SitesBackupSchedule />}
+      {active === 'settings' && <><SitesBackupSchedule /><PanelBackupSchedule /></>}
       {active === 'destinations' && <Destinations />}
+      {active === 'tests' && <RestoreDrills />}
       {active === 'platform' && <PlatformBackups />}
     </>
   );
@@ -88,6 +91,7 @@ function Destinations() {
                   <div className="font-medium">{target.name} <span className="font-normal text-stone-500">· {targets.data.providers[target.provider]?.label}</span>{target.is_default && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs text-brand-800">{t('default')}</span>}</div>
                   <div className="truncate font-mono text-xs text-stone-500">{target.repository}</div>
                   <div className="text-xs text-stone-500">{target.backups} sauvegarde(s) · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
+                  {target.integrity_at && <div className={`text-xs ${target.integrity_ok ? 'text-emerald-700' : 'text-red-700'}`}>{target.integrity_ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(target.integrity_at)}{!target.integrity_ok && target.integrity_detail ? ` · ${target.integrity_detail.slice(-200)}` : ''}</div>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-1">
@@ -132,10 +136,10 @@ function PlatformBackups() {
               <tr key={p.id}>
                 <td className="td">{fmtDate(p.created_at)}{p.note && <div className="text-xs text-stone-500">{p.note}</div>}</td>
                 <td className="td"><Status task value={p.status === 'partial' ? 'failed' : p.status} />{p.status === 'partial' && <div className="text-xs text-amber-700">{p.error}</div>}</td>
-                <td className="td tabular-nums">{p.sites_ok} / {p.sites_total}</td>
+                <td className="td tabular-nums">{p.scope === 'panel' ? t('Panel only') : `${p.sites_ok} / ${p.sites_total}`}</td>
                 <td className="td tabular-nums">{fmtBytes(Number(p.sites_bytes) + Number(p.panel_bytes ?? 0))}</td>
                 <td className="td text-stone-500">{p.target_name ?? t('server disk')}</td>
-                <td className="td text-right">{['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}</td>
+                <td className="td text-right">{p.scope !== 'panel' && ['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -207,5 +211,103 @@ function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClos
         </form>
       )}
     </Modal>
+  );
+}
+
+/** Restore drills and integrity checks: a backup only counts once it has been restored. */
+function RestoreDrills() {
+  const me = useMe();
+  const toast = useToast();
+  const editable = me?.role === 'superadmin';
+  const q = useQuery<any>({ queryKey: ['backup-verify'], queryFn: () => get('/backup-verify') });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/backup-verify', f),
+    onSuccess: () => { toast(t('Restore tests saved')); setF(null); queryClient.invalidateQueries({ queryKey: ['backup-verify'] }); refresh(); },
+  });
+  const integrity = useMutation({ mutationFn: () => post('/backup-verify/integrity'), onSuccess: () => toast(t('Integrity check started')) });
+  if (!q.data) return null;
+  const v = f ?? q.data.settings;
+  const env = q.data.environments;
+  const set = (patch: any) => setF({ ...v, ...patch });
+  return (
+    <section className="card mb-6 space-y-3 p-4 text-sm" aria-labelledby="drills-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="drills-title" className="font-semibold">{t('Restore tests')}</h2>
+        <span className="text-xs text-stone-500">{t('{verified} of {total} site(s) restored successfully in the last 8 days', env)}{env.failed ? ` · ${t('{n} failure(s)', { n: env.failed })}` : ''}</span>
+      </div>
+      <p className="max-w-prose text-stone-600">{t('Each night, the latest backup of some sites is restored aside and checked: every file against the storage, and the database loaded into a scratch database. The sites are never touched. A failure is mailed to the team.')}</p>
+      {q.data.failures.length > 0 && (
+        <ul className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-800">
+          {q.data.failures.map((x: any) => <li key={x.id}><b>{x.site} › {x.environment}</b> · {fmtDate(x.verified_at)} · {x.error}</li>)}
+        </ul>
+      )}
+      <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <label className="flex items-center gap-2 sm:col-span-4"><input type="checkbox" disabled={!editable} checked={v.enabled} onChange={(e) => set({ enabled: e.target.checked })} />{t('Test the restores every night')}</label>
+        <label className="block"><span className="text-stone-700">{t('Hour (UTC)')}</span>
+          <input className="input mt-1 w-24" type="number" min={0} max={23} required disabled={!editable || !v.enabled} value={v.hour} onChange={(e) => set({ hour: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
+        <label className="block"><span className="text-stone-700">{t('Sites per night')}</span>
+          <input className="input mt-1 w-24" type="number" min={1} max={500} required disabled={!editable || !v.enabled} value={v.perNight} onChange={(e) => set({ perNight: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
+        <label className="block"><span className="text-stone-700">{t('Weekly integrity check')}</span>
+          <span className="mt-1 flex items-center gap-2"><input className="input w-24" type="number" min={0} max={100} required disabled={!editable || !v.enabled} value={v.integritySubset} onChange={(e) => set({ integritySubset: e.target.value === '' ? '' : Number(e.target.value) })} /><span className="text-xs text-stone-500">{t('% of the data read')}</span></span></label>
+        <label className="flex items-center gap-2 self-end"><input type="checkbox" disabled={!editable || !v.enabled} checked={v.importDatabase} onChange={(e) => set({ importDatabase: e.target.checked })} />{t('Load the database too')}</label>
+        {q.data.builtin_integrity && <p className={`text-xs sm:col-span-4 ${q.data.builtin_integrity.ok ? 'text-stone-500' : 'text-red-700'}`}>{t('Server disk')}: {q.data.builtin_integrity.ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(q.data.builtin_integrity.at)}</p>}
+        <div className="sm:col-span-4"><ErrorBox error={save.error ?? integrity.error} /></div>
+        {editable ? (
+          <div className="flex flex-wrap gap-2 sm:col-span-4">
+            {f && <><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></>}
+            <button type="button" className="btn-ghost" disabled={integrity.isPending} onClick={() => integrity.mutate()}>{t('Check the storages now')}</button>
+          </div>
+        ) : <p className="text-xs text-stone-500 sm:col-span-4">{t('Only the platform owner can change these settings.')}</p>}
+      </form>
+    </section>
+  );
+}
+
+/** Nightly backup of the panel alone (database and secrets): hour, destination, how long the rows are kept. */
+function PanelBackupSchedule() {
+  const targets = useTargets().data?.targets;
+  const me = useMe();
+  const toast = useToast();
+  const owner = me?.role === 'superadmin';
+  const q = useQuery({ queryKey: ['panel-backup-schedule'], queryFn: () => get('/platform-backups/schedule') });
+  const [f, setF] = useState<any>(null);
+  useEffect(() => { if (q.data && !f) setF(q.data.schedule); }, [q.data, f]);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/platform-backups/schedule', f),
+    onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] }); refresh(); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!q.data || !f) return null;
+  const last = q.data.last;
+  const list = Array.isArray(targets) ? targets : [];
+  const chosen = f.targetId ? list.find((x: any) => x.id === f.targetId) : list.find((x: any) => x.is_default);
+  const local = !chosen || chosen.provider === 'local';
+  return (
+    <section className="card mb-6 p-4 text-sm" aria-labelledby="panel-backup">
+      <h2 id="panel-backup" className="font-semibold">{t('Nightly backup of the panel')}</h2>
+      <p className="mb-3 mt-0.5 text-stone-600">{t('Accounts, customers, settings and keys, every night. With the recovery kit, a lost server is rebuilt on a new one.')}</p>
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="flex items-center gap-2"><input type="checkbox" disabled={!owner} checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />{t('Every night')}</label>
+        <div><label className="label" htmlFor="pb-hour">{t('At (UTC)')}</label>
+          <select id="pb-hour" className="input" disabled={!owner} value={f.hour} onChange={(e) => setF({ ...f, hour: Number(e.target.value) })}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
+          </select></div>
+        <div><label className="label" htmlFor="pb-target">{t('Destination')}</label>
+          <select id="pb-target" className="input" disabled={!owner} value={f.targetId ?? ''} onChange={(e) => setF({ ...f, targetId: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">{t('Default destination')}</option>
+            {list.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select></div>
+        <div><label className="label" htmlFor="pb-keep">{t('Keep (days)')}</label>
+          <input id="pb-keep" type="number" min={1} max={365} className="input w-24" disabled={!owner} value={f.keepDays} onChange={(e) => setF({ ...f, keepDays: Number(e.target.value) })} /></div>
+        {owner && <button type="button" className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button>}
+      </div>
+      {local && <p className="mt-2 text-xs text-amber-700">{t('This destination is on this server: if the server is lost, the backup is lost with it. Add an S3 destination.')}</p>}
+      <p className="mt-2 text-stone-600">
+        {!last ? t('No backup of the panel yet.') : last.status === 'failed'
+          ? t('Last attempt {at} failed: {error}', { at: fmtDate(last.created_at), error: last.error ?? '' })
+          : t('Last backup {at}, {size}, to {target}.', { at: fmtDate(last.created_at), size: fmtBytes(Number(last.panel_bytes ?? 0)), target: last.target_name ?? t('this server') })}
+      </p>
+    </section>
   );
 }

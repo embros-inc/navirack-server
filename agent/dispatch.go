@@ -49,6 +49,8 @@ type Args struct {
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
+	Subset      int                          `json:"subset"`
+	Create      bool                         `json:"create"`
 }
 
 const maxFile = 64 << 20
@@ -80,7 +82,11 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "backup":
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
-		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target)
+		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.Create, x.Target)
+	case "verifyBackup":
+		return a.verifyBackup(x.EnvSlug, x.SnapshotRef, x.Database, x.Target)
+	case "checkRepository":
+		return a.checkRepository(x.Target, x.Subset)
 	case "forget":
 		return nil, a.forget(x.Refs, x.Target)
 	case "checkTarget":

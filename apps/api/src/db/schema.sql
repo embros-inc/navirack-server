@@ -1167,3 +1167,22 @@ CREATE TABLE IF NOT EXISTS email_changes (
 );
 ALTER TABLE notification_prefs ADD COLUMN IF NOT EXISTS in_app BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
+-- v40: verified backups and scheduled panel backups. added_bytes: what the backup really stored on its destination
+-- (restic keeps each piece of data once, so backups after the first are incremental). verify_*: result of the last
+-- restore test of that backup (restored aside, every file checked, database dump imported into a scratch database).
+-- integrity_*: last `restic check` of a destination, reading part of its data. A platform backup holds the panel only
+-- (scope panel: database and secrets, a few MB, every night by default) or the panel and every site (by hand).
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS added_bytes BIGINT;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_status TEXT;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_detail JSONB;
+ALTER TABLE backups DROP CONSTRAINT IF EXISTS backups_verify_status;
+ALTER TABLE backups ADD CONSTRAINT backups_verify_status CHECK (verify_status IS NULL OR verify_status IN ('ok','failed'));
+CREATE INDEX IF NOT EXISTS backups_verified ON backups (environment_id, verified_at);
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_at TIMESTAMPTZ;
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_ok BOOLEAN;
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_detail TEXT;
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
+ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;

@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -89,8 +89,10 @@ export class HostAgent implements Agent {
 
   createDatabase(name: string, user: string, password: string) { return this.call<void>('createDatabase', { name, user, password }); }
   dropDatabase(name: string, user: string) { return this.call<void>('dropDatabase', { name, user }); }
-  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backup', { envSlug, dbName: dbName ?? '', target: target ?? null }); }
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null) { return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null }); }
+  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>('backup', { envSlug, dbName: dbName ?? '', target: target ?? null }); }
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, create = false) { return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null, create }); }
+  verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null) { return this.call<VerifyResult>('verifyBackup', { envSlug, snapshotRef, database: importDatabase, target: target ?? null }, 7 * 3600_000); }
+  checkRepository(target: TargetSpec | null, subset: number) { return this.call<{ ok: boolean; detail: string; durationMs?: number }>('checkRepository', { target, subset }, 13 * 3600_000); }
   forget(refs: string[], target?: TargetSpec | null) { return this.call<void>('forget', { refs, target: target ?? null }); }
   snapshotList(snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<FileEntry[]>('snapshotList', { snapshotRef, path, target: target ?? null }, 300_000); }
   restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<void>('restorePath', { envSlug, snapshotRef, path, target: target ?? null }, 3 * 3600_000); }

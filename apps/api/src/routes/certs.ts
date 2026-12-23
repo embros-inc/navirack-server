@@ -72,6 +72,14 @@ export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: Dn
   });
 }
 
+/** Hands the site's whole set of own certificates to its server's agent (nothing to do when it has none). */
+export async function installCerts(ctx: Ctx, env: { id: number; slug: string; domains: string[] }) {
+  const rows = (await ctx.db.query(`SELECT * FROM environment_certs WHERE environment_id=$1 ORDER BY id`, [env.id])).rows;
+  if (!rows.length) return;
+  await ctx.agent.engineCert(env.slug, rows.map((c: any) => ({ cert: c.cert_pem, key: decryptSecret(ctx.cfg.appKey, c.key_enc), domains: (c.domains as string[]).filter((d) => env.domains.includes(d)) }))
+    .filter((c) => c.domains.length));
+}
+
 /**
  * Renews the Let's Encrypt certificates expiring within 30 days (daily job), and installs them on the sites'
  * servers. A failure is logged and retried the next day; the current certificate keeps serving meanwhile.
@@ -92,9 +100,7 @@ export async function renewLetsEncrypt(ctx: Ctx, now = new Date()) {
       const info = certInfo(chain);
       await ctx.db.query(`UPDATE environment_certs SET domains=$2, cert_pem=$3, key_enc=$4, fingerprint=$5, not_after=$6 WHERE id=$1`,
         [r.id, JSON.stringify(names), chain, encryptSecret(ctx.cfg.appKey, k.pem), info.fingerprint, info.notAfter]);
-      const all = (await ctx.db.query(`SELECT * FROM environment_certs WHERE environment_id=$1 ORDER BY id`, [r.environment_id])).rows;
-      await ctx.agent.engineCert(r.slug, all.map((c: any) => ({ cert: c.cert_pem, key: decryptSecret(ctx.cfg.appKey, c.key_enc), domains: (c.domains as string[]).filter((d) => (r.env_domains as string[]).includes(d)) }))
-        .filter((c) => c.domains.length));
+      await installCerts(ctx, { id: r.environment_id, slug: r.slug, domains: r.env_domains });
       await audit(ctx.db, { actorId: null, clientId: r.client_id, environmentId: r.environment_id, action: 'certificate.renewed', details: { domains: names, until: info.notAfter } });
       out.renewed++;
     } catch (e) {
