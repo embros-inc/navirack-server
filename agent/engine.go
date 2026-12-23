@@ -489,16 +489,16 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 			}
 			out = append(out, m)
 		}
-		return strings.Join(out, ",")
+		return strings.Join(append(out, svc+"-retry"), ",")
 	}
+	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
+	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
 	httpR := "traefik.http.routers." + svc + "-http."
 	l[httpR+"rule"] = hostRule(r.Domains)
 	l[httpR+"entrypoints"] = c.EntryHTTP
 	l[httpR+"service"] = svc
-	if mw := chain(len(public) > 0); mw != "" {
-		l[httpR+"middlewares"] = mw
-	}
+	l[httpR+"middlewares"] = chain(len(public) > 0)
 	if len(public) > 0 {
 		httpsR := "traefik.http.routers." + svc + "-https."
 		l[httpsR+"rule"] = hostRule(public)
@@ -506,9 +506,7 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 		l[httpsR+"service"] = svc
 		l[httpsR+"tls"] = "true"
 		l[httpsR+"tls.certresolver"] = c.CertResolver
-		if mw := chain(false); mw != "" {
-			l[httpsR+"middlewares"] = mw
-		}
+		l[httpsR+"middlewares"] = chain(false)
 	}
 	if r.Middlewares.BlockSensitive {
 		deny := svc + "-sensitive-deny"
@@ -775,7 +773,7 @@ func httpProbe(url, host string) (int, error) {
 	if host != "" {
 		req.Host = host
 	}
-	cl := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cl := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := cl.Do(req)
 	if err != nil {
 		return 0, err
@@ -894,7 +892,12 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 		if err := a.writeEnv(slug, s.Env); err != nil {
 			return err
 		}
-		return a.swap(j, slug, r)
+		err = a.swap(j, slug, r)
+		if err != nil {
+			// A version that never served does not take the place of one kept for a rollback.
+			_, _ = a.must(Cmd{Name: "docker", Args: []string{"image", "rm", image}, Timeout: 2 * time.Minute, Background: true})
+		}
+		return err
 	}), nil
 }
 

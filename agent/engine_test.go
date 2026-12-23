@@ -23,12 +23,12 @@ func TestSiteLabelsNativeProxy(t *testing.T) {
 		"traefik.http.services.navirack-boutique.loadbalancer.server.port":       "8080",
 		"traefik.http.routers.navirack-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
 		"traefik.http.routers.navirack-boutique-http.entrypoints":                "web",
-		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts",
+		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts,navirack-boutique-retry",
 		"traefik.http.routers.navirack-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
 		"traefik.http.routers.navirack-boutique-https.entrypoints":               "websecure",
 		"traefik.http.routers.navirack-boutique-https.tls":                       "true",
 		"traefik.http.routers.navirack-boutique-https.tls.certresolver":          "navirackle",
-		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts",
+		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts,navirack-boutique-retry",
 		"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https",
 	}
 	for k, v := range want {
@@ -45,8 +45,8 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 		l["traefik.http.routers.navirack-vitrine-http.entrypoints"] != "http" || l["traefik.http.routers.navirack-vitrine-https.tls.certresolver"] != "letsencrypt" {
 		t.Fatalf("interconnection labels: %v", l)
 	}
-	if _, ok := l["traefik.http.routers.navirack-vitrine-http.middlewares"]; ok {
-		t.Fatal("no chain: no middlewares label")
+	if l["traefik.http.routers.navirack-vitrine-http.middlewares"] != "navirack-vitrine-retry" {
+		t.Fatal("no chain: the deployment retry alone")
 	}
 	if n := extraNetworks(c); len(n) != 2 || n[0] != "navirack-edge" || n[1] != "coolify" {
 		t.Fatalf("networks %v", n)

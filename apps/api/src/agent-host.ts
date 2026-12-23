@@ -102,7 +102,7 @@ export class HostAgent implements Agent {
   scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }); }
   quarantine(envSlug: string, path: string) { return this.call<string>('quarantine', { envSlug, path }); }
   restoreQuarantined(envSlug: string, storageRef: string, path: string) { return this.call<void>('restoreQuarantined', { envSlug, storageRef, path }); }
-  healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 60_000); }
+  healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 120_000); }
   fsList(envSlug: string, path: string) { return this.call<FileEntry[]>('fsList', { envSlug, path }, 60_000); }
   async fsRead(envSlug: string, path: string) { return Buffer.from(await this.call<string>('fsRead', { envSlug, path }, 120_000), 'base64'); }
   async fsReadStream(envSlug: string, path: string) { return (await this.stream('fsRead', { envSlug, path })) ?? Readable.from([await this.fsRead(envSlug, path)]); }
