@@ -201,13 +201,25 @@ describe('lost server', () => {
     await q(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'scan','{}')`, [alpha.id]); // waiting when the panel was saved
     await q(`UPDATE environments SET status='stopped' WHERE id=$1`, [beta.id]);
 
+    // Online: version 1, after going back from version 2; the branch has a newer commit that failed.
+    const deployed = async (number: number, v: Record<string, unknown>) => (await q(
+      `INSERT INTO deployments (environment_id, number, trigger, status, git_ref, commit_sha, rollback_of) VALUES ($1,$2,'push',$3,'main',$4,$5) RETURNING id`,
+      [alpha.id, number, v.status ?? 'succeeded', v.sha ?? null, v.of ?? null]))[0].id as number;
+    const first = await deployed(101, { sha: 'aaa1' });
+    await deployed(102, { sha: 'bbb2' });
+    await deployed(103, { of: first });
+    await deployed(104, { sha: 'ccc3', status: 'failed' });
+
     // The server is gone.
     agent.databases.clear(); orch.databases.clear();
     for (const e of [alpha, beta, bare]) { agent.lost.add(e.slug); orch.resources.delete(e.orchestrator_ref); }
     agent.restoredRefs = [];
     const pre = (await q(`SELECT count(*)::int AS n FROM backups WHERE kind='pre-change'`))[0].n;
 
+    const own = (await q(`INSERT INTO platform_backups (status, scope) VALUES ('running','panel') RETURNING id`))[0].id; // as its own copy knows it
+
     const r = await restorePlatformSites(ctx.db);
+    expect((await q(`SELECT status FROM platform_backups WHERE id=$1`, [own]))[0].status).toBe('succeeded');
     expect(r).toMatchObject({ sites: 2, withoutBackup: [bare.slug] });
     await drain();
     expect(await q(`SELECT kind, error FROM operations WHERE status='failed' AND kind='restore'`)).toEqual([]);
@@ -217,6 +229,7 @@ describe('lost server', () => {
     expect(await orch.status(alpha.orchestrator_ref)).toBe('running');
     expect(await orch.status(beta.orchestrator_ref)).toBe('stopped'); // as it was
     expect((await q(`SELECT status FROM environments WHERE id = ANY($1) ORDER BY id`, [[alpha.id, beta.id]])).map((e) => e.status)).toEqual(['running', 'stopped']);
+    expect((await q(`SELECT git_ref, commit_sha FROM deployments WHERE environment_id=$1 ORDER BY id DESC LIMIT 1`, [alpha.id]))[0]).toEqual({ git_ref: 'aaa1', commit_sha: 'aaa1' });
     // Nothing existed before: no safety backup, nothing to decide.
     expect((await q(`SELECT count(*)::int AS n FROM backups WHERE kind='pre-change'`))[0].n).toBe(pre);
     expect((await q(`SELECT status FROM restores WHERE platform_restore_id=$1`, [r.platformRestoreId])).map((x) => x.status)).toEqual(['kept', 'kept']);

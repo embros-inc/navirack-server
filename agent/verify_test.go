@@ -109,11 +109,34 @@ func TestParseSummaryOfOlderRestic(t *testing.T) {
 }
 
 // Rebuilding a lost server: the site has no volume yet, it is created by the restore (only when asked to).
+func TestRoomForARestore(t *testing.T) {
+	dir := t.TempDir()
+	free, err := freeBytes(dir)
+	if err != nil || free < 2<<30 {
+		t.Skip("free disk unknown or too small here")
+	}
+	if err := roomFor(10<<20, 10<<20, dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	// Copied aside then put in place: a site of 70 % of the free disk fits only where the same size is replaced.
+	if err := roomFor(free/10*7, free/10*7, dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := roomFor(free/10*7, 0, dir, dir); err == nil || !strings.Contains(err.Error(), "not enough free disk to restore") {
+		t.Fatalf("accepted: %v", err)
+	}
+}
+
 func TestRestoreCreatesTheMissingVolume(t *testing.T) {
 	if _, err := exec.LookPath("restic"); err != nil {
 		t.Skip("restic not installed")
 	}
 	a, fr, vol := newTestAgent(t)
+	if os.Getuid() == 0 {
+		_ = os.Chown(vol, 33, 33)
+	}
+	_ = os.Chmod(vol, 0o777|os.ModeSticky)
+	before, _ := os.Stat(vol)
 	snap, err := a.backup("boutique", "", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -136,5 +159,10 @@ func TestRestoreCreatesTheMissingVolume(t *testing.T) {
 	want, _ := os.ReadFile(filepath.Join(vol, "index.php"))
 	if got, _ := os.ReadFile(filepath.Join(fresh, "index.php")); len(got) == 0 || string(got) != string(want) {
 		t.Fatalf("files not restored: %q", got)
+	}
+	after, _ := os.Stat(fresh)
+	wantUID, _ := ownerOf(before)
+	if gotUID, _ := ownerOf(after); gotUID != wantUID || after.Mode() != before.Mode() {
+		t.Fatalf("the site's folder came back as uid %d %s, it was uid %d %s", gotUID, after.Mode(), wantUID, before.Mode())
 	}
 }

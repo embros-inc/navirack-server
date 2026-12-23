@@ -14,6 +14,28 @@ func TestBrowseAndRestoreOnePath(t *testing.T) {
 	a, _, vol := newTestAgent(t)
 	os.MkdirAll(filepath.Join(vol, "wp-content", "uploads"), 0o755)
 	os.WriteFile(filepath.Join(vol, "wp-content", "uploads", "logo.png"), []byte("png-v1"), 0o644)
+	uploads := filepath.Join(vol, "wp-content", "uploads")
+	if os.Getuid() == 0 {
+		_ = os.Chown(filepath.Dir(uploads), 33, 33)
+		_ = os.Chown(uploads, 33, 33)
+	}
+	_ = os.Chmod(uploads, 0o775)
+	// The site writes in its folders: one that came back as root's would refuse its uploads.
+	sameAccess := func(before os.FileInfo) {
+		t.Helper()
+		after, err := os.Stat(uploads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := ownerOf(before)
+		if got, _ := ownerOf(after); got != want || after.Mode() != before.Mode() {
+			t.Fatalf("uploads came back as uid %d %s, it was uid %d %s", got, after.Mode(), want, before.Mode())
+		}
+	}
+	access, err := os.Stat(uploads)
+	if err != nil {
+		t.Fatal(err)
+	}
 	snap, err := a.backup("boutique", "", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +74,14 @@ func TestBrowseAndRestoreOnePath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(vol, "wp-content", "uploads", "logo.png")); err != nil {
 		t.Fatal("folder not restored")
+	}
+	sameAccess(access)
+	for _, path := range []string{"/wp-content/uploads", "/wp-content/uploads/logo.png"} { // the folder alone, then a file whose folders are gone
+		os.RemoveAll(filepath.Join(vol, "wp-content"))
+		if err := a.restorePath("boutique", snap.SnapshotRef, path, nil); err != nil {
+			t.Fatal(err)
+		}
+		sameAccess(access)
 	}
 	if err := a.restorePath("boutique", snap.SnapshotRef, "/", nil); err == nil {
 		t.Fatal("root must use the full restore")
