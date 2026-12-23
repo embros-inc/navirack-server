@@ -60,7 +60,7 @@ check "plus aucun ancien nom : projet navirack, réglages navirack.env, image na
 check "secrets à part, lisibles par root seul" "[ \"\$(stat -c %a $NAVIRACK_DATA/secrets.env)\" = 600 ] && grep -q '^APP_KEY=' $NAVIRACK_DATA/secrets.env"
 $NAVIRACK_BIN validate > $T/validate.out 2>&1; R=$(ls $NAVIRACK_DATA/validation-*.txt 2>/dev/null | head -1)
 check "navirack validate : rapport privé (600), sections et résumé, aucun secret" "[ -n \"$R\" ] && [ \"\$(stat -c %a $R)\" = 600 ] && grep -q '== Panneau et agent' $R && grep -q '^\[OK\] Panneau' $R && grep -q '^Résumé : ' $R && ! grep -qF \"\$(sed -n 's/^AGENT_TOKEN=//p' $NAVIRACK_DATA/secrets.env)\" $R && ! grep -qF \"\$(sed -n 's/^APP_KEY=//p' $NAVIRACK_DATA/secrets.env)\" $R"
-check "Coolify non touché (aucun appel sur ses conteneurs ni son réseau)" "! grep -E 'coolify' $FAKE_STATE/calls | grep -vq 'ps --format'"
+check "Coolify non touché (aucun appel sur ses conteneurs ni son réseau)" "! grep -E 'coolify' $FAKE_STATE/calls | grep -vq 'ps --format\|ps -a --format\|label coolify.managed='"
 
 step "2. Données de travail"
 PLAN=$(api "$B/api/plans" | sed -n 's/^\[{"id":\([0-9]*\).*/\1/p')
@@ -177,6 +177,15 @@ kill $HP
 NAVIRACK_TEST_BUSY_PORTS="80 443" FAKE_COOLIFY=1 install --version 0.2.0 --domain panel.exemple.ci; rc=$?
 check "avec un domaine : publié par le proxy Coolify, port local seulement" "[ $rc = 0 ] && grep -q 'NAVIRACK_BIND=127.0.0.1' $NAVIRACK_HOME/stack.env && grep -q 'stack.coolify.yml' $FAKE_STATE/calls"
 check "80/443 tenus par le proxy de Coolify : interconnexion, pas de navirack-proxy" "grep -q 'NAVIRACK_PROXY=coolify' $NAVIRACK_HOME/stack.env && grep -q 'AGENT_PROXY_MODE=coolify' $NAVIRACK_DATA/agent.env && ! grep -q 'name navirack-proxy' $FAKE_STATE/calls"
+
+check "base du panneau jointe par un nom que Coolify n'utilise pas" "grep -q '@navirack-postgres:5432/' $NAVIRACK_HOME/stack.yml && grep -q 'aliases: \\[navirack-postgres\\]' $NAVIRACK_HOME/stack.yml"
+check "image du panneau gardée par le nettoyage de Coolify" "grep -q 'docker build.*--label coolify.managed=true' $FAKE_STATE/calls"
+navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
+: > $FAKE_STATE/calls
+FAKE_COOLIFY=1 FAKE_COOLIFY_PROXY_IMAGE=caddy:2 NAVIRACK_TEST_BUSY_PORTS="80 443" install --version 0.2.0 --domain panel.exemple.ci; rc=$?
+check "proxy Caddy de Coolify : refus expliqué, rien d'installé" "[ $rc != 0 ] && grep -q 'proxy de Coolify est Caddy' $T/install.out && [ ! -f $NAVIRACK_HOME/stack.env ]"
+FAKE_COOLIFY=1 FAKE_COOLIFY_PROXY=stopped install --version 0.2.0 --domain panel.exemple.ci; rc=$?
+check "proxy de Coolify arrêté : 80/443 lui sont laissés" "[ $rc = 0 ] && grep -q 'NAVIRACK_PROXY=coolify' $NAVIRACK_HOME/stack.env && ! grep -q 'name navirack-proxy' $FAKE_STATE/calls"
 
 step "10. Messagerie complète (--with-mail)"
 navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1

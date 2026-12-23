@@ -1065,6 +1065,7 @@ cmd_uninstall() {
     esac
   done
   say "Les sites ne sont pas concernés : leurs conteneurs (navirack-<site>, ou applications Coolify) et leurs volumes restent en place ; seul le panneau est retiré."
+  [ "${NAVIRACK_MARIADB:-0}" = 1 ] && warn "Exception : les sites qui utilisent la base MariaDB partagée (WordPress…) seront en erreur, car cette base s'arrête avec le panneau. Avec --keep-data, ses données sont gardées et les sites reviennent à la réinstallation."
   if [ "$mode" = keep ]; then
     say "Désinstallation en conservant les données ($NAVIRACK_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
