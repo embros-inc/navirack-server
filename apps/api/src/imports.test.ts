@@ -57,7 +57,7 @@ describe('import de site (cPanel, WordPress, archive)', () => {
     expect(list[0]).toMatchObject({ status: 'succeeded', report: { kind: 'cpanel', tablePrefix: 'bk_', oldUrl: 'http://ancien-site.ci', replacements: 42 } });
     expect(list[0].safety_backup_id).toBeTruthy();
     expect(agent.imports.at(-1)!.spec.source).toBe(link);
-    expect(agent.imports.at(-1)!.spec.db?.host).toBe('mariadb');
+    expect(agent.imports.at(-1)!.spec.db?.host).toBe('navirack-mariadb');
     expect(agent.imports.at(-1)!.spec.url).toMatch(/^https:\/\//);
     const stored = JSON.stringify([(await ctx.db.query(`SELECT * FROM site_imports`)).rows, (await ctx.db.query(`SELECT payload FROM operations`)).rows, (await ctx.db.query(`SELECT details FROM audit_events`)).rows]);
     expect(stored).not.toContain('tres-secret');

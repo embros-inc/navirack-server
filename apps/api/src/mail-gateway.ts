@@ -1,6 +1,6 @@
 /**
  * Mail gateway of the sites: a small SMTP server on the sites' private network (Docker network navirack-edge,
- * name "smtp-relay", port 587). WordPress and the other sites send to it with the credentials the panel gave
+ * name "navirack-smtp-relay", port 587). WordPress and the other sites send to it with the credentials the panel gave
  * them (SMTP_USER / SMTP_PASSWORD variables). For every message it asks the panel:
  *   /hooks/mail/auth   → are the credentials valid?
  *   /hooks/mail/policy → accept, capture (non-production), defer (hourly quota) or reject (spoofing, blocked…)
