@@ -54,22 +54,22 @@ const s3Target = async () => (await ctx.db.query(
 
 describe('nightly panel backup', () => {
   it('runs once at its hour, holds the panel only, and is configured by the owner', async () => {
-    expect((await call('GET', '/api/platform-backups/schedule')).body.schedule).toEqual({ enabled: true, hour: 2, targetId: null, keepDays: 30 });
-    expect(await schedulePanelBackup(ctx, at(5))).toBeNull();
-    const id = await schedulePanelBackup(ctx, at(2));
+    expect((await call('GET', '/api/platform-backups/schedule')).body.schedule).toEqual({ enabled: true, hour: 5, targetId: null, keepDays: 30 });
+    expect(await schedulePanelBackup(ctx, at(4))).toBeNull();
+    const id = await schedulePanelBackup(ctx, at(5));
     expect(id).toBeTruthy();
-    expect(await schedulePanelBackup(ctx, at(2))).toBeNull();
+    expect(await schedulePanelBackup(ctx, at(5))).toBeNull();
     await drain();
     const p = (await ctx.db.query(`SELECT status, scope, scheduled, panel_ref FROM platform_backups WHERE id=$1`, [id])).rows[0];
     expect(p).toMatchObject({ status: 'succeeded', scope: 'panel', scheduled: true });
     expect(p.panel_ref).toBeTruthy();
     expect((await ctx.db.query(`SELECT count(*)::int AS n FROM backups WHERE platform_backup_id=$1`, [id])).rows[0].n).toBe(0);
     // Not again the same night, but the next one.
-    await ctx.db.query(`UPDATE platform_backups SET created_at=$2 WHERE id=$1`, [id, at(2).toISOString()]);
-    const id2 = await schedulePanelBackup(ctx, at(2, 1));
+    await ctx.db.query(`UPDATE platform_backups SET created_at=$2 WHERE id=$1`, [id, at(5).toISOString()]);
+    const id2 = await schedulePanelBackup(ctx, at(5, 1));
     expect(id2).toBeTruthy();
     await drain();
-    await ctx.db.query(`UPDATE platform_backups SET created_at=$2 WHERE id=$1`, [id2, at(2, 1).toISOString()]);
+    await ctx.db.query(`UPDATE platform_backups SET created_at=$2 WHERE id=$1`, [id2, at(5, 1).toISOString()]);
 
     expect((await tech('PUT', '/api/platform-backups/schedule', { enabled: false })).status).toBe(403);
     expect((await call('PUT', '/api/platform-backups/schedule', { hour: 25 })).status).toBe(422);
@@ -88,7 +88,7 @@ describe('nightly panel backup', () => {
   it('forgets old nightly rows but always keeps the latest successful one', async () => {
     await call('PUT', '/api/platform-backups/schedule', { keepDays: 7 });
     await ctx.db.query(`UPDATE platform_backups SET created_at = now() - interval '40 days' WHERE scheduled`);
-    await purgePanelBackups(ctx.db, new Date());
+    await purgePanelBackups(ctx, new Date());
     const left = (await ctx.db.query(`SELECT id FROM platform_backups WHERE scheduled`)).rows;
     expect(left.length).toBe(1);
   });
@@ -105,7 +105,7 @@ describe('nightly panel backup', () => {
 });
 
 describe('restoring the sites after a lost server', () => {
-  it('takes each site from its newest off-server backup, else from the latest complete platform backup; never a panel-only set', async () => {
+  it('takes each site from its newest off-server backup, else from its newest one; never a panel-only set', async () => {
     const a = await newSite('Alpha');
     const b = await newSite('Beta');
     const r0 = await call('POST', '/api/platform-backups', {});
@@ -119,16 +119,14 @@ describe('restoring the sites after a lost server', () => {
     await drain();
     const target = (await ctx.db.query(`SELECT id FROM backup_targets WHERE provider='r2'`)).rows[0].id;
     const newer = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref, target_id, finished_at) VALUES ($1,'scheduled','succeeded','abc',$2, now()) RETURNING id`, [a.id, target])).rows[0].id;
-    // A newer backup kept on the lost server's disk is not used.
-    await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref, finished_at) VALUES ($1,'scheduled','succeeded','local', now())`, [b.id]);
+    // Beta has none off the server: its newest one is taken, for a server rebuilt with its former disk.
+    const local = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref, finished_at) VALUES ($1,'scheduled','succeeded','local', now()) RETURNING id`, [b.id])).rows[0].id;
     const r = await restorePlatformSites(ctx.db);
-    expect(r.platformBackupId).toBe(full);
-    expect(r.platformBackupId).not.toBe(pOnly.body.id);
+    expect(r.platformBackupId).toBeNull(); // neither backup belongs to a set
     const ops = (await ctx.db.query(`SELECT environment_id, payload FROM operations WHERE kind='restore' AND (payload->>'platformRestoreId')::int=$1`, [r.platformRestoreId])).rows;
     const byEnv = Object.fromEntries(ops.map((o: any) => [o.environment_id, o.payload.backupId]));
     expect(byEnv[a.id]).toBe(newer);
-    const fromFull = (await ctx.db.query(`SELECT id FROM backups WHERE environment_id=$1 AND platform_backup_id=$2`, [b.id, full])).rows[0].id;
-    expect(byEnv[b.id]).toBe(fromFull);
+    expect(byEnv[b.id]).toBe(local);
     // A panel-only backup has no site to restore.
     expect((await call('POST', `/api/platform-backups/${pOnly.body.id}/restore`, { confirm: 'RESTAURER' })).status).toBe(409);
     await ctx.db.query(`DELETE FROM operations WHERE kind='restore' AND status='queued'`);
