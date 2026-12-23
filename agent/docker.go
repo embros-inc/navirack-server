@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,17 +207,54 @@ func splitLines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
+// healthCheck tells whether the site works: its container runs and its home page answers without a server error. A
+// PHP site keeps its container running whatever its code does, so the state alone would miss a broken plugin.
 func (a *Agent) healthCheck(slug string) (bool, error) {
 	cid, err := a.container(slug)
 	if err != nil {
 		return false, nil
 	}
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", cid}, Timeout: 20 * time.Second})
-	if err != nil {
-		return false, nil
+	e := a.engine()
+	// OPcache looks at changed files again after 2 seconds: an earlier answer could come from the former code.
+	e.sleep(3 * time.Second)
+	for try := 0; ; try++ {
+		out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", cid}, Timeout: 20 * time.Second})
+		if err != nil {
+			return false, nil
+		}
+		f := strings.Fields(string(out))
+		if len(f) == 0 || f[0] != "true" || (len(f) > 1 && f[1] == "unhealthy") {
+			return false, nil
+		}
+		if a.siteAnswers(slug, cid) {
+			return true, nil
+		}
+		if try == 3 {
+			return false, nil
+		}
+		e.sleep(2 * time.Second)
 	}
-	f := strings.Fields(string(out))
-	return len(f) > 0 && f[0] == "true" && (len(f) == 1 || f[1] == "healthy" || f[1] == "starting"), nil
+}
+
+// siteAnswers asks the container for the site's home page, as the deployment does. Containers this agent did not deploy
+// (no stored settings, not on the proxy's network) are judged on their state alone.
+func (a *Agent) siteAnswers(slug, cid string) bool {
+	var r runSpec
+	raw, err := os.ReadFile(filepath.Join(a.engineDir(slug), "spec.json"))
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Port == 0 {
+		return true
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + a.ecfg().EdgeNetwork + `"}}{{.IPAddress}}{{end}}`, cid}, Timeout: 20 * time.Second})
+	ip := strings.TrimSpace(string(out))
+	if err != nil || ip == "" {
+		return true
+	}
+	host := ""
+	if len(r.Domains) > 0 {
+		host = r.Domains[0]
+	}
+	code, err := a.engine().probe("http://"+ip+":"+strconv.Itoa(r.Port)+r.HealthPath, host)
+	return err == nil && code > 0 && code < 500
 }
 
 type execResult struct {

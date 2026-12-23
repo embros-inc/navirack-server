@@ -59,10 +59,51 @@ func (a *Agent) wpUpdate(slug, typ, name, version string) error {
 		if !wpSlugRe.MatchString(name) {
 			return errors.New("invalid slug")
 		}
+		// The version the site itself is offered is installed from the package it names: with --version WP-CLI only
+		// looks on WordPress.org, where commercial plugins and themes are missing (or carry the name of another one).
+		if offered, err := a.wpOffered(slug, typ, name); err == nil && offered == version {
+			_, err := a.wp(slug, 15*time.Minute, typ, "update", name)
+			return err
+		}
 		_, err := a.wp(slug, 15*time.Minute, typ, "update", name, "--version="+version)
 		return err
 	}
 	return errors.New("invalid component type")
+}
+
+type wpListed struct {
+	Name, Version string
+	Update        string `json:"update_version"`
+	Package       string `json:"update_package"`
+}
+
+// wpInstallable lists the plugins or themes with an update the site can download. A commercial component without a
+// valid licence announces its new version but no package: there is nothing to install.
+func (a *Agent) wpInstallable(slug, typ string) ([]wpListed, error) {
+	raw, err := a.wp(slug, 2*time.Minute, typ, "list", "--update=available", "--format=json", "--fields=name,version,update_version,update_package")
+	if err != nil {
+		return nil, err
+	}
+	var items, out []wpListed
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("wp %s list: %v", typ, err)
+	}
+	for _, it := range items {
+		if it.Package != "" {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (a *Agent) wpOffered(slug, typ, name string) (string, error) {
+	items, err := a.wpInstallable(slug, typ)
+	for _, it := range items {
+		if it.Name == name {
+			return it.Update, nil
+		}
+	}
+	return "", err
 }
 
 func (a *Agent) wpRepairCore(slug string) error {
@@ -97,15 +138,8 @@ func (a *Agent) wpAvailableUpdates(slug string) ([]wpUpdateAvail, error) {
 		}
 	}
 	for _, kind := range []string{"plugin", "theme"} {
-		raw, err := a.wp(slug, 2*time.Minute, kind, "list", "--update=available", "--format=json", "--fields=name,version,update_version")
+		items, err := a.wpInstallable(slug, kind)
 		if err != nil {
-			return nil, err
-		}
-		var items []struct {
-			Name, Version string
-			Update        string `json:"update_version"`
-		}
-		if err := json.Unmarshal(raw, &items); err != nil {
 			return nil, err
 		}
 		for _, it := range items {

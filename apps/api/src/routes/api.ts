@@ -845,10 +845,18 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ deployments
+  /** Images the engine still holds: the last KEPT_IMAGES built and put online (a rollback reuses one of them, AGENT_KEEP_IMAGES). */
+  const KEPT_IMAGES = 3;
+  const keptImages = async (envId: number): Promise<string[]> => (await db.query(
+    `SELECT image_tag FROM deployments WHERE environment_id=$1 AND status='succeeded' AND image_tag IS NOT NULL AND trigger<>'rollback' ORDER BY id DESC LIMIT ${KEPT_IMAGES}`,
+    [envId])).rows.map((r) => r.image_tag as string);
+
   app.get('/api/environments/:id/deployments', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'view');
-    return (await db.query(`SELECT d.*, u.name AS author FROM deployments d LEFT JOIN users u ON u.id=d.author_id WHERE environment_id=$1 ORDER BY number DESC LIMIT 100`, [env.id])).rows;
+    const kept = await keptImages(env.id);
+    return (await db.query(`SELECT d.*, u.name AS author FROM deployments d LEFT JOIN users u ON u.id=d.author_id WHERE environment_id=$1 ORDER BY number DESC LIMIT 100`, [env.id])).rows
+      .map((d) => ({ ...d, can_rollback: d.status === 'succeeded' && kept.includes(d.image_tag) }));
   });
 
   app.post('/api/environments/:id/deployments', async (req) => {
@@ -899,8 +907,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     if (!target) throw notFound(t('Deploy'));
     const env = await envFor(db, a, target.environment_id, 'deploy');
     if (target.status !== 'succeeded' || !target.image_tag) throw new HttpError(409, t('Only a successful deploy can be used for a rollback'));
-    const kept = (await db.query(`SELECT id FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 10`, [env.id])).rows.map((r) => r.id);
-    if (!kept.includes(target.id)) throw new HttpError(409, t('Image expired (only the last 10 are kept)'));
+    if (!(await keptImages(env.id)).includes(target.image_tag)) throw new HttpError(409, t('Image expired (only the last {n} are kept)', { n: KEPT_IMAGES }));
     const dep = await createDeployment(ctx, env.id, { trigger: 'rollback', authorId: a.id, rollbackOf: target.id, imageTag: target.image_tag, gitRef: target.git_ref });
     await audit(db, { ...auditFor(a), clientId: env.client_id, environmentId: env.id, action: 'deployment.rollback_requested', details: { to: target.number } });
     return { ...dep, warning: t('The database is not rolled back automatically. Restore a backup if needed.') };
