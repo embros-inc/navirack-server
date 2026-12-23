@@ -1,7 +1,7 @@
 /**
  * Maintenance commands run inside the panel container by the `navirack` command (no HTTP session needed):
  *   node dist/cli.js platform-backup [--wait]     queue a platform-wide backup (the running panel's worker executes it)
- *   node dist/cli.js restore-platform-sites       restore every site of the latest complete platform backup
+ *   node dist/cli.js restore-platform-sites       rebuild every site of this server from its newest backup
  *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
  *   node dist/cli.js licence-status               state of the installed licence
  *   node dist/cli.js password-link <e-mail> [--hours N]  one-time link for this user to choose a password (default 24 h)
@@ -10,6 +10,7 @@
 import './lib/legacy-env.js';
 import type { Db } from './db/index.js';
 import { t } from './lib/i18n.js';
+import { queueRebuild } from './services/rebuild.js';
 
 export async function platformBackup(db: Db, note = 'Commande navirack backup --all') {
   if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new Error(t('a platform backup is already running'));
@@ -19,16 +20,8 @@ export async function platformBackup(db: Db, note = 'Commande navirack backup --
   return p.id as number;
 }
 
-export async function restorePlatformSites(db: Db) {
-  const p = (await db.query(`SELECT id FROM platform_backups WHERE status IN ('succeeded','partial') ORDER BY id DESC LIMIT 1`)).rows[0];
-  if (!p) throw new Error(t('no finished platform backup'));
-  const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
-  const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [p.id])).rows[0];
-  for (const it of items) {
-    await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restore',$2)`, [it.environment_id, JSON.stringify({ backupId: it.id, platformRestoreId: pr.id })]);
-  }
-  return { platformBackupId: p.id as number, platformRestoreId: pr.id as number, sites: items.length };
-}
+/** After the panel was put back on a new server: rebuilds its sites from their newest backups (services/rebuild.ts). */
+export const restorePlatformSites = (db: Db) => queueRebuild(db);
 
 async function readStdin(max = 16 * 1024): Promise<string> {
   const chunks: Buffer[] = [];

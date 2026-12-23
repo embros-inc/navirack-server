@@ -195,6 +195,28 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { scheduleBackups } = await import('./backups.js');
     await scheduleBackups(ctx, now, enqueue);
   }
+  // Restore drills (each night at the chosen hour) and the weekly integrity check of the destinations.
+  if (await due(ctx.db, 'backup-drills', 50 * min, now)) {
+    const { scheduleDrills } = await import('./backup-verify.js');
+    if (await scheduleDrills(ctx, now)) ran.push('backup-drills');
+  }
+  if (await due(ctx.db, 'backup-integrity', 7 * 24 * 60 * min, now)) {
+    const { scheduleIntegrity } = await import('./backup-verify.js');
+    if (await scheduleIntegrity(ctx, now)) ran.push('backup-integrity');
+  }
+  // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
+  if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
+    ran.push('panel-backup');
+    const pb = await import('./panel-backup.js');
+    await pb.schedulePanelBackup(ctx, now);
+    await pb.purgePanelBackups(ctx, now);
+  }
+  // Sites or panel no longer saved: one mail a day to the team, in the morning.
+  if (now.getUTCHours() === 7 && await due(ctx.db, 'backup-health', 20 * 60 * min, now)) {
+    ran.push('backup-health');
+    const { reportStaleBackups } = await import('./backups.js');
+    await reportStaleBackups(ctx, now);
+  }
   // New version of the panel on the branch it follows: checked every 6 hours (the Updates page and the menu badge show it).
   if (await due(ctx.db, 'panel-update-check', 6 * 60 * min, now)) {
     ran.push('panel-update-check');

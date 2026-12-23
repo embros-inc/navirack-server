@@ -14,7 +14,7 @@ import { t } from '../lib/i18n.js';
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const pid = (req: FastifyRequest) => id.parse((req.params as { id: string }).id);
-const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, access_key, is_default, last_check_at, last_check_ok, last_check_detail, created_at`;
+const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, access_key, is_default, last_check_at, last_check_ok, last_check_detail, integrity_at, integrity_ok, integrity_detail, created_at`;
 
 export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -36,9 +36,12 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
                                          count(*) FILTER (WHERE status IN ('succeeded') AND created_at > now() - interval '24 hours')::int AS ok_24h,
                                          COALESCE(sum(size_bytes) FILTER (WHERE status='succeeded'), 0)::bigint AS bytes,
                                          count(*) FILTER (WHERE status='succeeded')::int AS kept FROM backups`)).rows[0];
+    const { getPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const { getVerifySettings } = await import('../services/backup-verify.js');
+    const [panel, verify] = [await getPanelBackupSchedule(db), await getVerifySettings(db)];
     const change = (await db.query(`SELECT a.at, u.name AS by FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.action IN ('backup.automatic_on','backup.automatic_off') ORDER BY a.id DESC LIMIT 1`)).rows[0] ?? null;
     return { ...policy, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
-      activity: { ...last, bytes: Number(last.bytes) }, last_change: change };
+      activity: { ...last, bytes: Number(last.bytes) }, panel: { enabled: panel.enabled, hour: panel.hour }, tests: { enabled: verify.enabled, hour: verify.hour }, last_change: change };
   });
   app.put('/api/backup-policy', async (req) => {
     const a = me(req); requireSuperadmin(a);
@@ -115,6 +118,55 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: target.name } });
     return { ok: true };
+  });
+
+  // ------------------------------------------------------------------ verified backups (restore drills, integrity checks)
+  app.get('/api/backup-verify', async (req) => {
+    requireStaff(me(req));
+    const { getVerifySettings, VERIFY_DEFAULTS } = await import('../services/backup-verify.js');
+    const stats = (await db.query(`SELECT count(DISTINCT environment_id) FILTER (WHERE verify_status='ok' AND verified_at > now() - interval '8 days')::int AS verified,
+                                          count(DISTINCT environment_id) FILTER (WHERE verify_status='failed' AND verified_at > now() - interval '8 days')::int AS failed
+                                     FROM backups`)).rows[0];
+    const total = (await db.query(`SELECT count(DISTINCT environment_id)::int AS n FROM backups WHERE status='succeeded' AND snapshot_ref IS NOT NULL`)).rows[0].n;
+    const failures = (await db.query(`SELECT b.id, b.environment_id, b.verified_at, b.verify_detail->>'error' AS error, s.name AS site, e.name AS environment
+                                        FROM backups b JOIN environments e ON e.id=b.environment_id JOIN sites s ON s.id=e.site_id
+                                       WHERE b.verify_status='failed' AND b.verified_at > now() - interval '8 days'
+                                         AND NOT EXISTS (SELECT 1 FROM backups x WHERE x.environment_id=b.environment_id AND x.verify_status='ok' AND x.verified_at > b.verified_at)
+                                       ORDER BY b.verified_at DESC LIMIT 20`)).rows;
+    const builtIn = (await db.query(`SELECT value FROM navirack_meta WHERE key='backup-integrity-builtin'`)).rows[0]?.value;
+    return { settings: await getVerifySettings(db), defaults: VERIFY_DEFAULTS, environments: { total, verified: stats.verified, failed: stats.failed }, failures,
+      builtin_integrity: builtIn ? JSON.parse(builtIn) : null };
+  });
+  app.put('/api/backup-verify', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { getVerifySettings, saveVerifySettings } = await import('../services/backup-verify.js');
+    const before = await getVerifySettings(db);
+    const settings = await saveVerifySettings(db, req.body ?? {});
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.verify_settings_updated', details: settings });
+    return { settings, before };
+  });
+  /** Integrity check of every destination now (superadmin). */
+  app.post('/api/backup-verify/integrity', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    if ((await db.query(`SELECT 1 FROM operations WHERE kind='backup-integrity' AND status IN ('queued','running') LIMIT 1`)).rows.length) throw new HttpError(409, t('A check is already running'));
+    const { getVerifySettings } = await import('../services/backup-verify.js');
+    const s = await getVerifySettings(db);
+    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'backup-integrity',$1,$2) RETURNING id`,
+      [JSON.stringify({ subset: s.integritySubset || 5 }), a.id])).rows[0];
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.integrity_requested', details: { subset: s.integritySubset || 5 } });
+    return { operationId: op.id };
+  });
+  /** Restore drill of one backup now: restored aside and checked, the site is not touched. */
+  app.post('/api/backups/:id/verify', async (req) => {
+    const a = me(req);
+    const b = (await db.query(`SELECT * FROM backups WHERE id=$1`, [pid(req)])).rows[0];
+    if (!b) throw notFound(t('Backup'));
+    const env = await envFor(db, a, b.environment_id, 'backups.restore');
+    if (b.status !== 'succeeded' || !b.snapshot_ref) throw new HttpError(409, t('This backup is not usable'));
+    if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND kind='backup-verify' AND status IN ('queued','running')`, [env.id])).rows.length) throw new HttpError(409, t('A restore test is already running for this site'));
+    const op = await enqueue(db, env.id, 'backup-verify', { backupId: b.id }, a.id);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.verify_requested', details: { backupId: b.id } });
+    return { operationId: op.id };
   });
 
   // ------------------------------------------------------------------ schedule per environment
@@ -196,15 +248,33 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.post('/api/platform-backups', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
+    const b = z.object({ note: z.string().trim().max(200).optional(), target_id: z.number().int().positive().nullable().optional(), scope: z.enum(['all', 'panel']).default('all') }).parse(req.body ?? {});
     if ((await db.query(`SELECT 1 FROM platform_backups WHERE status IN ('queued','running')`)).rows.length) throw new HttpError(409, t('A platform backup is already running'));
     const target = b.target_id ?? (await db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
-    const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by) VALUES ($1,$2,$3) RETURNING *`, [b.note ?? null, target, a.id])).rows[0];
+    const p = (await db.query(`INSERT INTO platform_backups (note, target_id, created_by, scope) VALUES ($1,$2,$3,$4) RETURNING *`, [b.note ?? null, target, a.id, b.scope])).rows[0];
     await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'platform-backup',$1,$2)`, [JSON.stringify({ platformBackupId: p.id }), a.id]);
     const { nudgeWorker } = await import('../services/operations.js');
     setTimeout(nudgeWorker, 50);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.platform_requested', details: { id: p.id } });
     return p;
+  });
+  // Nightly backup of the panel (database and secrets): when, where, how long the rows are kept.
+  app.get('/api/platform-backups/schedule', async (req) => {
+    requireStaff(me(req));
+    const { getPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const last = (await db.query(`SELECT p.id, p.status, p.created_at, p.finished_at, p.panel_bytes, p.error, t.name AS target_name, t.provider
+                                    FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id WHERE p.panel_ref IS NOT NULL OR p.status='failed'
+                                   ORDER BY p.id DESC LIMIT 1`)).rows[0] ?? null;
+    return { schedule: await getPanelBackupSchedule(db), last };
+  });
+  app.put('/api/platform-backups/schedule', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { panelBackupSchema, setPanelBackupSchedule } = await import('../services/panel-backup.js');
+    const s = panelBackupSchema.parse(req.body ?? {});
+    if (s.targetId && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [s.targetId])).rows.length) throw notFound(t('Backup destination'));
+    await setPanelBackupSchedule(db, s);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.panel_schedule_changed', details: s });
+    return { schedule: s };
   });
   // Restores every site of a platform backup (each with its own safety backup); keep or revert them together.
   app.post('/api/platform-backups/:id/restore', async (req) => {

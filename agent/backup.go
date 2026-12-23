@@ -118,6 +118,8 @@ func (a *Agent) checkTarget(t Target) checkResult {
 type snapshotResult struct {
 	SnapshotRef string `json:"snapshotRef"`
 	SizeBytes   int64  `json:"sizeBytes"`
+	// AddedBytes is what this backup really stored (restic keeps each piece of data once), compressed.
+	AddedBytes int64 `json:"addedBytes"`
 }
 
 func parseSummary(out []byte) (snapshotResult, error) {
@@ -128,10 +130,16 @@ func parseSummary(out []byte) (snapshotResult, error) {
 			MessageType     string `json:"message_type"`
 			SnapshotID      string `json:"snapshot_id"`
 			TotalBytes      int64  `json:"total_bytes_processed"`
-			DataAddedPacked int64  `json:"data_added_packed"`
+			DataAdded       int64  `json:"data_added"`
+			DataAddedPacked *int64 `json:"data_added_packed"`
 		}
 		if json.Unmarshal(sc.Bytes(), &m) == nil && m.MessageType == "summary" && m.SnapshotID != "" {
-			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes}, nil
+			// Older restic (Debian 12 ships 0.14) only reports the size before compression.
+			added := m.DataAdded
+			if m.DataAddedPacked != nil {
+				added = *m.DataAddedPacked
+			}
+			return snapshotResult{SnapshotRef: m.SnapshotID, SizeBytes: m.TotalBytes, AddedBytes: added}, nil
 		}
 	}
 	return snapshotResult{}, errors.New("restic did not report a snapshot")
@@ -211,10 +219,19 @@ func (a *Agent) snapshot(tg *Target, ref string) (snapshotInfo, error) {
 }
 
 // restore puts the snapshot back in place of the current files (and database), on the same or a
-// new server: files are restored aside first, then swapped in.
-func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
+// new server: files are restored aside first, then swapped in. With create, the volume is made when it does not exist
+// (a lost server rebuilt on a new one: the site has not been deployed there yet).
+func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error {
 	if !regexpHex.MatchString(ref) {
 		return errors.New("invalid snapshot reference")
+	}
+	if create {
+		if err := checkSlug(slug); err != nil {
+			return err
+		}
+		if err := a.ensureVolume(a.volumeName(slug), slug); err != nil {
+			return err
+		}
 	}
 	vol, err := a.volumePath(slug)
 	if err != nil {

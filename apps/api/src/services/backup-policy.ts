@@ -2,7 +2,8 @@
  * Platform-wide policy of the automatic backups (superadmin, Backups page): the general switch, the hours of the
  * sites that set none of their own, and whether customers may switch the backups of their sites off.
  *
- * Switched off, no scheduled backup starts any more. Backups asked by hand still work, and so do the safety backups taken before a
+ * Switched off, nothing starts by itself any more: scheduled backups of the sites, nightly backup of the panel,
+ * restore tests and integrity checks. Backups asked by hand still work, and so do the safety backups taken before a
  * restore, an update or a version change (they are what makes the way back possible). `resumeAt` brings everything
  * back by itself. Backups already made stay, and the latest one of each site never expires meanwhile (applyRetention).
  * Settings: navirack_meta `backup-policy`; one site: environments.backup_off.
@@ -54,7 +55,7 @@ export async function saveBackupPolicy(db: Queryable, change: unknown, now = new
   return { policy, cancelled: policy.enabled ? 0 : await cancelWaiting(db) };
 }
 
-/** Takes the automatic backups that have not started out of the queue (all of them, or those of one site). */
+/** Takes the automatic backups and checks that have not started out of the queue (all of them, or those of one site). */
 export async function cancelWaiting(db: Queryable, envId: number | null = null): Promise<number> {
   const sites = (await db.query(
     `UPDATE operations o SET status='cancelled', finished_at=now()
@@ -62,7 +63,16 @@ export async function cancelWaiting(db: Queryable, envId: number | null = null):
       WHERE o.kind='backup' AND o.status='queued' AND b.id=(o.payload->>'backupId')::int AND b.kind='scheduled'
         AND ($1::int IS NULL OR o.environment_id=$1::int) RETURNING b.id`, [envId])).rows.map((x: any) => x.id as number);
   if (sites.length) await db.query(`DELETE FROM backups WHERE id = ANY($1) AND status='queued'`, [sites]);
-  return sites.length;
+  if (envId !== null) return sites.length;
+  const checks = (await db.query(
+    `UPDATE operations SET status='cancelled', finished_at=now()
+      WHERE status='queued' AND requested_by IS NULL AND (kind='backup-integrity' OR (kind='backup-verify' AND payload->>'automatic'='true')) RETURNING id`)).rows.length;
+  const panel = (await db.query(
+    `UPDATE operations o SET status='cancelled', finished_at=now()
+       FROM platform_backups p
+      WHERE o.kind='platform-backup' AND o.status='queued' AND p.id=(o.payload->>'platformBackupId')::int AND p.scheduled RETURNING p.id`)).rows.map((x: any) => x.id as number);
+  if (panel.length) await db.query(`DELETE FROM platform_backups WHERE id = ANY($1) AND status='queued'`, [panel]);
+  return sites.length + checks + panel.length;
 }
 
 export type BackupMode = 'default' | 'custom' | 'off';

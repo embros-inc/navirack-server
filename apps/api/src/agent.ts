@@ -30,13 +30,21 @@ export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset
 
 export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string; fromUrl: string; toUrl: string }
 
+/** Result of a restore drill (agent/verify.go). */
+export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
   dropDatabase(name: string, user: string): Promise<void>;
   /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
-  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null): Promise<void>;
+  backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
+  /** Puts files and databases back. `create`: also makes the volume when it does not exist (lost server rebuilt on a new one). */
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, create?: boolean): Promise<void>;
+  /** Restore test: restores the snapshot aside (never over the site), checks every file and the dump, imports it into a scratch database. */
+  verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null): Promise<VerifyResult>;
+  /** `restic check --read-data-subset=<subset>%` of a destination (null: the server's own repository). */
+  checkRepository(target: TargetSpec | null, subset: number): Promise<{ ok: boolean; detail: string; durationMs?: number }>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
   forget(snapshotRefs: string[], target?: TargetSpec | null): Promise<void>;
   /** One directory of a backup (direct children): `restic ls --json <ref> <dir>`. */
@@ -277,8 +285,23 @@ export class FakeAgent implements Agent {
   async backup(envSlug: string) {
     if (this.failNextBackup) { this.failNextBackup = false; throw new Error(t('backup repository unreachable')); }
     const ref = `snap-${envSlug}-${Date.now().toString(36)}-${this.snapshots.size}`;
+    const first = ![...this.snapshots.values()].includes(envSlug);
     this.snapshots.set(ref, envSlug);
-    return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024 };
+    return { snapshotRef: ref, sizeBytes: 50_000_000 + this.snapshots.size * 1024, addedBytes: first ? 20_000_000 : 120_000 };
+  }
+  verified: { env: string; ref: string; importDatabase: boolean }[] = [];
+  failVerify: string | null = null;
+  async verifyBackup(envSlug: string, ref: string, importDatabase: boolean) {
+    if (this.snapshots.get(ref) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    this.verified.push({ env: envSlug, ref, importDatabase });
+    if (this.failVerify) { const m = this.failVerify; this.failVerify = null; throw new Error(m); }
+    return { files: 1200, bytes: 48_000_000, dumpBytes: importDatabase ? 2_000_000 : 0, dumpTables: importDatabase ? 12 : 0, imported: importDatabase, tables: importDatabase ? 12 : 0, durationMs: 4200, detail: 'simulation' };
+  }
+  repoChecks: { target: TargetSpec | null; subset: number }[] = [];
+  failRepoCheck = false;
+  async checkRepository(target: TargetSpec | null, subset: number) {
+    this.repoChecks.push({ target, subset });
+    return this.failRepoCheck ? { ok: false, detail: 'pack 3f2a… is damaged' } : { ok: true, detail: `Structure et ${subset} % des données vérifiées` };
   }
   forgotten: string[] = [];
   targetsChecked: TargetSpec[] = [];
@@ -309,7 +332,10 @@ export class FakeAgent implements Agent {
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
   restoredRefs: string[] = [];
-  async restore(envSlug: string, snapshotRef: string) {
+  /** Sites whose files do not exist on the server (lost server): a restore with `create` brings them back. */
+  lost = new Set<string>();
+  async restore(envSlug: string, snapshotRef: string, _dbName?: string | null, _target?: TargetSpec | null, create = false) {
+    if (this.lost.has(envSlug)) { if (!create) throw new Error(`volume of ${envSlug} not found`); this.lost.delete(envSlug); }
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
     this.restoredRefs.push(snapshotRef);
     this.broken.delete(envSlug);
@@ -674,7 +700,7 @@ export class FakeAgent implements Agent {
   private entry(p: string, n: { type: 'file' | 'dir'; data: Buffer; mtime: Date }): FileEntry {
     return { name: baseOf(p) || '/', type: n.type, size: n.data.length, mtime: n.mtime.toISOString() };
   }
-  async fsStat(env: string, p: string) { const n = this.vol(env).get(p); return n ? this.entry(p, n) : null; }
+  async fsStat(env: string, p: string) { if (this.lost.has(env)) throw new Error(`volume of ${env} not found`); const n = this.vol(env).get(p); return n ? this.entry(p, n) : null; }
   async fsList(env: string, p: string) {
     const v = this.vol(env); const n = v.get(p);
     if (!n) throw enoent(p);
