@@ -263,6 +263,10 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	if err := out.Chmod(mode); err != nil { // the process's mask took the group's write right away
+		out.Close()
+		return err
+	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
 		return err
