@@ -1,5 +1,15 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "Panel": "Panneau",
+  "No recent backup: {count} item(s)": "Aucune sauvegarde récente : {count} élément(s)",
+  "These sites have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites n'ont aucune sauvegarde réussie depuis deux jours, alors que leurs sauvegardes automatiques sont activées :\n\n{list}\n\nDétail : {link}",
+  "{n} site(s) failed": "{n} site(s) en échec",
+  "Panel not saved: {error}": "Panneau non sauvegardé : {error}",
+  "Backup of the panel (scheduled)": "Sauvegarde du panneau (planifiée)",
+  "no usable backup of the sites": "aucune sauvegarde utilisable des sites",
+  "{kind} database of the site not created again: the variable {envVar} no longer holds its password": "base {kind} du site non recréée : la variable {envVar} ne contient plus son mot de passe",
+  "Site rebuilt on a new server from backup #{id}": "Site reconstruit sur un nouveau serveur depuis la sauvegarde #{id}",
+  "Data restored, but the site could not be deployed (deploy #{number}): correct the cause, then deploy it again": "Données restaurées, mais le site n'a pas pu être déployé (déploiement #{number}) : corrigez la cause, puis redéployez-le",
   "the forge refused anonymous reading (private repository, or request limit reached): connect your forge account in Integrations": "la forge refuse la lecture anonyme (dépôt privé, ou limite de requêtes atteinte) : connectez votre compte de forge dans Intégrations",
   "Invalid branch": "Branche invalide",
   "Unreadable YAML": "YAML illisible",

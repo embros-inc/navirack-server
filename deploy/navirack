@@ -868,7 +868,7 @@ cmd_backup_all() {
 }
 
 # Rebuilds a lost server from the recovery kit: panel database and secrets from the latest panel snapshot,
-# then every site from the latest platform backup (each site keeps a safety backup: keep or revert in the panel).
+# then every site from its newest backup: databases, files, container, domains.
 cmd_restore_platform() {
   kit=
   while [ $# -gt 0 ]; do
@@ -904,17 +904,22 @@ cmd_restore_platform() {
   cmd_backup >/dev/null 2>&1 || true   # export of the data being replaced, just in case
   dc stop "$PANEL_SVC" >/dev/null 2>&1 || true
   cp "$NAVIRACK_DATA/secrets.env" "$NAVIRACK_DATA/secrets.env.avant-reprise"
-  pgpw=$(grep '^POSTGRES_PASSWORD=' "$tmp/secrets.env" | cut -d= -f2-)
   dc exec -T postgres pg_restore --clean --if-exists --no-owner -U "$PANEL_DB" -d "$PANEL_DB" < "$tmp/panel.dump" >/dev/null 2>"$tmp/restore.err" || { grep -v 'does not exist' "$tmp/restore.err" | head -5 >&2; }
-  # The restored secrets carry the former database password: align the database role on it.
-  [ -n "$pgpw" ] && printf "ALTER ROLE %s PASSWORD '%s';\n" "$PANEL_DB" "$(printf %s "$pgpw" | sed "s/'/''/g")" | dc exec -T postgres psql -q -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null
-  install -m 600 "$tmp/secrets.env" "$NAVIRACK_DATA/secrets.env"
+  # Only the keys of the data come back: APP_KEY (stored passwords) and HOOK_SECRET. The other secrets protect the
+  # services of THIS server (agent, databases, local backups): its installation chose them, and they are in use.
+  grep -v -E '^(APP_KEY|HOOK_SECRET)=' "$NAVIRACK_DATA/secrets.env" > "$tmp/merged.env"
+  grep -E '^(APP_KEY|HOOK_SECRET)=' "$tmp/secrets.env" >> "$tmp/merged.env"
+  grep -q '^APP_KEY=.' "$tmp/merged.env" || die "APP_KEY absente de la sauvegarde : les données chiffrées seraient illisibles. Panneau arrêté, ancienne base dans $NAVIRACK_DATA/backups."
+  install -m 600 "$tmp/merged.env" "$NAVIRACK_DATA/secrets.env"
   dc up -d >/dev/null 2>&1
   wait_healthy 120 || die "le panneau ne redémarre pas après la reprise (navirack logs) ; anciens secrets : $NAVIRACK_DATA/secrets.env.avant-reprise"
   ok "Panneau restauré (comptes, clients, réglages, clés)."
   out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js restore-platform-sites 2>&1) || true
   case "$out" in
-    *'"ok":true'*) ok "Restauration des sites lancée : $out"; say "Suivez-la et confirmez (garder ou revenir) sur la page Sauvegardes du panneau." ;;
+    *'"ok":true'*)
+      ok "Reconstruction des sites lancée ($(printf %s "$out" | sed -n 's/.*"sites":\([0-9]*\).*/\1/p') site(s)) : suivez-la dans le panneau, page Sauvegardes."
+      lost=$(printf %s "$out" | sed -n 's/.*"withoutBackup":\[\([^]]*\)\].*/\1/p' | tr -d '"')
+      [ -z "$lost" ] || warn "Sites sans sauvegarde utilisable, à redéployer à la main : $lost" ;;
     *) warn "Sites non restaurés : $out" ;;
   esac
 }

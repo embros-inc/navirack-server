@@ -231,6 +231,8 @@ const (
 type restoreOpts struct {
 	Scope  string   `json:"scope"`  // all (default) | files | database
 	Tables []string `json:"tables"` // database scope: only these tables (empty: all of them)
+	// Create makes the volume when it does not exist: a lost server rebuilt on a new one.
+	Create bool `json:"create"`
 }
 
 func (o restoreOpts) normalized() (restoreOpts, error) {
@@ -266,6 +268,14 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 	o, err := o.normalized()
 	if err != nil {
 		return err
+	}
+	if o.Create {
+		if err := checkSlug(slug); err != nil {
+			return err
+		}
+		if err := a.ensureVolume(a.volumeName(slug), slug); err != nil {
+			return err
+		}
 	}
 	vol, err := a.volumePath(slug)
 	if err != nil {

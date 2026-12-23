@@ -166,6 +166,20 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	if !strings.Contains(fr.imported["navirack_boutique"], "CREATE TABLE t") {
 		t.Fatal("database dump not imported")
 	}
+	if strings.Contains(fr.imported["-uroot"], "DROP DATABASE") {
+		t.Fatal("a dump cut short must not empty the database")
+	}
+	// A complete dump: the database is emptied first, so that tables added since the backup do not stay.
+	fr.sql["navirack_boutique"] += "\n-- Dump completed on 2026-12-22\n"
+	if snap, err = a.backup("boutique", "navirack_boutique", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fr.imported["-uroot"], "DROP DATABASE IF EXISTS `navirack_boutique`") {
+		t.Fatal("database not emptied before a full restore")
+	}
 	if err := a.forget([]string{snap.SnapshotRef}, nil); err != nil {
 		t.Fatal(err)
 	}

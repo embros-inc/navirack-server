@@ -229,6 +229,19 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { endExpiredMaintenance } = await import('./maintenance.js');
     if (await endExpiredMaintenance(ctx, now)) ran.push('maintenance-end');
   }
+  // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
+  if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
+    ran.push('panel-backup');
+    const pb = await import('./panel-backup.js');
+    await pb.schedulePanelBackup(ctx, now);
+    await pb.purgePanelBackups(ctx, now);
+  }
+  // Sites or panel no longer saved: one mail a day to the team, in the morning.
+  if (now.getUTCHours() === 7 && await due(ctx.db, 'backup-health', 20 * 60 * min, now)) {
+    ran.push('backup-health');
+    const { reportStaleBackups } = await import('./backups.js');
+    await reportStaleBackups(ctx, now);
+  }
   // New version of the panel on the branch it follows: checked every 6 hours (the Updates page and the menu badge show it).
   if (await due(ctx.db, 'panel-update-check', 6 * 60 * min, now)) {
     ran.push('panel-update-check');
@@ -333,13 +346,6 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     ran.push('docker-cleanup');
     const { scheduleDockerCleanups } = await import('./docker-cleanup.js');
     await scheduleDockerCleanups(ctx);
-  }
-  // Nightly panel backup (database and secrets), checked every 10 minutes so its hour is never missed.
-  if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
-    ran.push('panel-backup');
-    const pb = await import('./panel-backup.js');
-    await pb.schedulePanelBackup(ctx, now);
-    await pb.purgePanelBackups(ctx.db, now);
   }
   if (await due(ctx.db, 'log-archive', 3600_000, now)) {
     ran.push('log-archive');

@@ -63,19 +63,40 @@ func TestBackupRestoreSitePostgres(t *testing.T) {
 	if l, err := a.snapshotList(snap.SnapshotRef, "/", nil); err != nil || len(l) == 0 || l[0].Name == pgDumpName {
 		t.Fatalf("site files not listed: %v %v", l, err)
 	}
+	// A restore test reads the dump in full and writes nothing.
 	steps = nil
-	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", nil); err != nil {
+	if _, err := a.verifyBackup("boutique", snap.SnapshotRef, false, nil); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("MariaDB dump without its end marker: %v", err)
+	}
+	fr.sql["navirack_boutique"] = sampleDump
+	whole, err := a.backup("boutique", "navirack_boutique", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps = nil
+	if _, err := a.verifyBackup("boutique", whole.SnapshotRef, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(steps, " "); got != "start check stop" {
+		t.Fatalf("restore test: %s", got)
+	}
+	broken = true
+	if _, err := a.verifyBackup("boutique", whole.SnapshotRef, false, nil); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
+		t.Fatalf("an unreadable PostgreSQL dump must fail the test: %v", err)
+	}
+	broken, steps = false, nil
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(steps, " "); got != "start check DROP CREATE stop" || restored != "PGDMP-v1" {
 		t.Fatalf("restore: %s, content %q", got, restored)
 	}
 	steps, broken = nil, true
-	if err := a.restore("boutique", snap.SnapshotRef, "", nil); err == nil || strings.Contains(strings.Join(steps, " "), "DROP") {
+	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil || strings.Contains(strings.Join(steps, " "), "DROP") {
 		t.Fatalf("an unreadable dump must leave the database as it was: %v %v", err, steps)
 	}
 	broken, present = false, false
-	if err := a.restore("boutique", snap.SnapshotRef, "", nil); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
+	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
 		t.Fatalf("a site without its PostgreSQL database must say so: %v", err)
 	}
 }

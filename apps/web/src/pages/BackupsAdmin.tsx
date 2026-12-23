@@ -136,10 +136,10 @@ function PlatformBackups() {
               <tr key={p.id}>
                 <td className="td">{fmtDate(p.created_at)}{p.note && <div className="text-xs text-stone-500">{p.note}</div>}</td>
                 <td className="td"><Status task value={p.status === 'partial' ? 'failed' : p.status} />{p.status === 'partial' && <div className="text-xs text-amber-700">{p.error}</div>}</td>
-                <td className="td tabular-nums">{p.sites_ok} / {p.sites_total}</td>
+                <td className="td tabular-nums">{p.scope === 'panel' ? t('Panel only') : `${p.sites_ok} / ${p.sites_total}`}</td>
                 <td className="td tabular-nums">{fmtBytes(Number(p.sites_bytes) + Number(p.panel_bytes ?? 0))}</td>
                 <td className="td text-stone-500">{p.target_name ?? t('server disk')}</td>
-                <td className="td text-right">{['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}</td>
+                <td className="td text-right">{p.scope !== 'panel' && ['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
