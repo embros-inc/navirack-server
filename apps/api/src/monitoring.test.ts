@@ -74,8 +74,8 @@ describe('server monitoring', () => {
     expect(r.top[0]).toMatchObject({ ip: '203.0.113.45', attempts: 40 });
     expect(r.top[0].users.sort()).toEqual(['admin', 'root']);
     expect(r.logins.map((l: any) => [l.ip, l.new_ip])).toEqual([['102.67.1.9', true], ['41.202.219.10', false]]);
-    // Summed: just after midnight UTC these attempts belong to yesterday, or to both days.
-    expect(r.perDay.reduce((n: number, d: any) => n + Number(d.failures ?? 0), 0)).toBe(40);
+    // Over two days when the test runs just after midnight.
+    expect(r.perDay.reduce((n: number, d: any) => n + (d.failures ?? 0), 0)).toBe(40);
   });
   it('daily compressed archives, once a day, deleted after the retention period', async () => {
     const now = new Date();
