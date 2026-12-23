@@ -20,6 +20,8 @@ func TestBrowseAndRestoreOnePath(t *testing.T) {
 		_ = os.Chown(uploads, 33, 33)
 	}
 	_ = os.Chmod(uploads, 0o775)
+	logo := filepath.Join(uploads, "logo.png")
+	_ = os.Chmod(logo, 0o664)
 	// The site writes in its folders: one that came back as root's would refuse its uploads.
 	sameAccess := func(before os.FileInfo) {
 		t.Helper()
@@ -30,6 +32,9 @@ func TestBrowseAndRestoreOnePath(t *testing.T) {
 		want, _ := ownerOf(before)
 		if got, _ := ownerOf(after); got != want || after.Mode() != before.Mode() {
 			t.Fatalf("uploads came back as uid %d %s, it was uid %d %s", got, after.Mode(), want, before.Mode())
+		}
+		if fi, err := os.Stat(logo); err != nil || fi.Mode().Perm() != 0o664 {
+			t.Fatalf("logo.png came back as %v (%v), it was 0664", fi, err)
 		}
 	}
 	access, err := os.Stat(uploads)
