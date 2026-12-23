@@ -35,6 +35,7 @@ no-new-privileges
 navirack-site/boutique:j1764400004-abcdef
 
 ## labels
+coolify.managed=false
 managed-by=navirack
 navirack.env=boutique
 navirack.managed=true
@@ -81,4 +82,4 @@ traefik.http.services.navirack-boutique.loadbalancer.server.port=8080
         "options": "default"
 
 ## build
-docker build --progress=plain -f /ctx/Dockerfile.navirack -t navirack-site/boutique:j1764400004-abcdef --label navirack.managed=true --label navirack.env=boutique /ctx
+docker build --progress=plain -f /ctx/Dockerfile.navirack -t navirack-site/boutique:j1764400004-abcdef --label navirack.managed=true --label navirack.env=boutique --label coolify.managed=true /ctx
