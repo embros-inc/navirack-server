@@ -81,5 +81,7 @@ describe('one-click app install', () => {
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Deux bis', runtime_pack: 'php', mode: 'files', app: { ...wp, admin_user: 'Administrator' } })).status).toBe(422);
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Trois', runtime_pack: 'node', mode: 'files', app: wp })).status).toBe(422);
     expect((await call('POST', '/api/sites', { client_id: clientId, name: 'Quatre', runtime_pack: 'php', mode: 'git', git_repo: 'https://github.com/x/y.git', app: wp })).status).toBe(422);
+    // An address in clear would only fail at the first deploy: refused when typed.
+    expect((await call('POST', '/api/sites', { client_id: clientId, name: 'En clair', runtime_pack: 'node', mode: 'git', git_repo: 'http://github.com/x/y.git' })).status).toBe(422);
   });
 });

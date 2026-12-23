@@ -130,6 +130,25 @@ describe('nettoyage sans perte', () => {
   });
 });
 
+describe('sites WordPress cannot list', () => {
+  it('are scanned for malware all the same; only a real failure of the inventory is reported', async () => {
+    const e = envs[0], original = agent.wpInventory;
+    const scan = async (message: string, path: string) => {
+      agent.wpInventory = async () => { throw new Error(message); };
+      agent.infections.set(e.slug, [{ path, signature: 'Php.Webshell.Generic', sha256: 'd'.repeat(64) }]);
+      const { rows: [before] } = await ctx.db.query(`SELECT COALESCE(max(id), 0) AS id FROM operations`);
+      await call('POST', `/api/environments/${e.id}/security/scan`);
+      await drain();
+      expect((await call('GET', `/api/environments/${e.id}/security`)).body.quarantine.map((x: any) => x.original_path)).toContain(path);
+      return (await ctx.db.query(`SELECT status, error FROM operations WHERE kind='scan' AND id > $1`, [before.id])).rows[0];
+    };
+    try {
+      expect((await scan('wp core version: This does not seem to be a WordPress installation.', 'wp-content/uploads/a.php')).status).toBe('succeeded');
+      expect(await scan('PHP Fatal error in a plugin', 'wp-content/uploads/b.php')).toMatchObject({ status: 'failed', error: expect.stringContaining('Fatal error') });
+    } finally { agent.wpInventory = original; }
+  });
+});
+
 describe('compliance and abuse reports', () => {
   it('self-hosted: disabled by default (404), can be enabled by the super admin', async () => {
     expect((await app.inject({ method: 'POST', url: '/api/public/abuse', payload: {} })).statusCode).toBe(404);

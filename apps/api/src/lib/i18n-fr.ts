@@ -126,7 +126,7 @@ export const fr: Record<string, string> = {
   "This server already runs the environment as its primary": "Ce serveur héberge déjà l'environnement comme serveur principal",
   "Remove the replicas and standbys first": "Retirez d'abord les répliques et les serveurs de secours",
   "Environment": "Environnement",
-  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, dernière sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel, then every site from its newest backup)": "  navirack restore-platform --kit <ce fichier>     (panneau, puis chaque site depuis sa sauvegarde la plus récente)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de définition du mot de passe — à brancher)",

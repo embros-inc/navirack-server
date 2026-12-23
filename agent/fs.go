@@ -227,8 +227,9 @@ func copyTree(src, dst string, exclude map[string]bool) error {
 			if err := os.MkdirAll(target, fi.Mode().Perm()); err != nil {
 				return err
 			}
-			_ = os.Chmod(target, fi.Mode().Perm())
-			_ = os.Lchown(target, uid, gid)
+			if err := copyDirAccess(p, target); err != nil {
+				return err
+			}
 		case fi.Mode().IsRegular():
 			if err := copyFile(p, target, fi.Mode().Perm()); err != nil {
 				return err
@@ -238,6 +239,17 @@ func copyTree(src, dst string, exclude map[string]bool) error {
 		}
 		return nil
 	})
+}
+
+// copyDirAccess gives a folder the owner and the rights of another one, setgid and sticky bits included.
+func copyDirAccess(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	uid, gid := ownerOf(fi)
+	_ = os.Lchown(dst, uid, gid)
+	return os.Chmod(dst, fi.Mode()&(os.ModePerm|os.ModeSetgid|os.ModeSticky))
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {

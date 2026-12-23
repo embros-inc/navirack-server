@@ -1,10 +1,15 @@
 # Added by install.sh --with-mail: Stalwart (SMTP, IMAP, POP3, JMAP) reading the mailboxes managed by the panel.
 # Recommended on its own server: mail ports cannot go through Cloudflare's proxy, so the server IP becomes public.
 # [P-1] Image name and in-container paths to confirm against the Stalwart release used.
+# Without a limit, Docker keeps the logs of a container for as long as it exists: they end up filling the disk.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "3" }
 services:
   stalwart:
     image: ${STALWART_IMAGE:-stalwartlabs/stalwart:latest}
     restart: unless-stopped
+    logging: *logging
     hostname: ${MAIL_HOSTNAME}
     ports:
       - "25:25"
@@ -37,6 +42,7 @@ services:
     image: ${WEBMAIL_IMAGE:-djmaze/snappymail:latest}
     profiles: [webmail]
     restart: unless-stopped
+    logging: *logging
     environment:
       UPLOAD_MAX_SIZE: ${WEBMAIL_UPLOAD_MAX:-25M}
       MEMORY_LIMIT: 128M

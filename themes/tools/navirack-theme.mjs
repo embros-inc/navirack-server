@@ -128,7 +128,7 @@ var fr = {
   "This server already runs the environment as its primary": "Ce serveur h\xE9berge d\xE9j\xE0 l'environnement comme serveur principal",
   "Remove the replicas and standbys first": "Retirez d'abord les r\xE9pliques et les serveurs de secours",
   "Environment": "Environnement",
-  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, derni\xE8re sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel, then every site from its newest backup)": "  navirack restore-platform --kit <ce fichier>     (panneau, puis chaque site depuis sa sauvegarde la plus r\xE9cente)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de d\xE9finition du mot de passe \u2014 \xE0 brancher)",
