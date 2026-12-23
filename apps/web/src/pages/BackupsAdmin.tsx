@@ -244,9 +244,9 @@ function RestoreDrills() {
       )}
       <form className="grid gap-3 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <label className="flex items-center gap-2 sm:col-span-4"><input type="checkbox" disabled={!editable} checked={v.enabled} onChange={(e) => set({ enabled: e.target.checked })} />{t('Test the restores every night')}</label>
-        <label className="block"><span className="text-stone-700">{t('Hour (UTC)')}</span>
+        <label className="block"><span className="mb-1 block text-stone-700">{t('Hour (UTC)')}</span>
           <input className="input mt-1 w-24" type="number" min={0} max={23} required disabled={!editable || !v.enabled} value={v.hour} onChange={(e) => set({ hour: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
-        <label className="block"><span className="text-stone-700">{t('Sites per night')}</span>
+        <label className="block"><span className="mb-1 block text-stone-700">{t('Sites per night')}</span>
           <input className="input mt-1 w-24" type="number" min={1} max={500} required disabled={!editable || !v.enabled} value={v.perNight} onChange={(e) => set({ perNight: e.target.value === '' ? '' : Number(e.target.value) })} /></label>
         <label className="block"><span className="text-stone-700">{t('Weekly integrity check')}</span>
           <span className="mt-1 flex items-center gap-2"><input className="input w-24" type="number" min={0} max={100} required disabled={!editable || !v.enabled} value={v.integritySubset} onChange={(e) => set({ integritySubset: e.target.value === '' ? '' : Number(e.target.value) })} /><span className="text-xs text-stone-500">{t('% of the data read')}</span></span></label>

@@ -137,7 +137,7 @@ func (a *Agent) restorePath(slug, ref, p string, t *Target) error {
 	if err != nil {
 		return errors.New("path not found in this backup")
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := makeParents(filepath.Dir(src), filepath.Dir(dst)); err != nil {
 		return err
 	}
 	if fi.IsDir() {
@@ -145,6 +145,9 @@ func (a *Agent) restorePath(slug, ref, p string, t *Target) error {
 			return err
 		}
 		if err := os.MkdirAll(dst, fi.Mode().Perm()); err != nil {
+			return err
+		}
+		if err := copyDirAccess(src, dst); err != nil {
 			return err
 		}
 		return copyTree(src, dst, nil)
@@ -158,4 +161,19 @@ func (a *Agent) restorePath(slug, ref, p string, t *Target) error {
 	uid, gid := ownerOf(fi)
 	_ = os.Lchown(dst, uid, gid)
 	return nil
+}
+
+// makeParents creates the folders above a restored path that are missing, as they were in the backup: made by root,
+// they would refuse the site's own writes.
+func makeParents(src, dst string) error {
+	if _, err := os.Lstat(dst); err == nil {
+		return nil
+	}
+	if err := makeParents(filepath.Dir(src), filepath.Dir(dst)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dst, 0o755); err != nil {
+		return err
+	}
+	return copyDirAccess(src, dst)
 }

@@ -1,5 +1,6 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "Git address: https:// or ssh:// expected": "Adresse Git : https:// ou ssh:// attendu",
   "A check is already running": "Un contrôle est déjà en cours",
   "Backup": "Sauvegarde",
   "A restore test is already running for this site": "Un test de restauration est déjà en cours pour ce site",
@@ -19,7 +20,7 @@ export const fr: Record<string, string> = {
   "{kind} database of the site not created again: the variable {envVar} no longer holds its password": "base {kind} du site non recréée : la variable {envVar} ne contient plus son mot de passe",
   "Site rebuilt on a new server from backup #{id}": "Site reconstruit sur un nouveau serveur depuis la sauvegarde #{id}",
   "Data restored, but the site could not be deployed (deploy #{number}): correct the cause, then deploy it again": "Données restaurées, mais le site n'a pas pu être déployé (déploiement #{number}) : corrigez la cause, puis redéployez-le",
-  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, dernière sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel, then every site from its newest backup)": "  navirack restore-platform --kit <ce fichier>     (panneau, puis chaque site depuis sa sauvegarde la plus récente)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de définition du mot de passe — à brancher)",

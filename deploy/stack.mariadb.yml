@@ -2,11 +2,16 @@
 # install.sh unless --no-mariadb. Driven by the host agent (docker exec), never exposed on a public port.
 # It joins the sites' network (navirack-edge, created by install.sh) so that the site containers reach it as "navirack-mariadb"
 # ("mariadb" still answers for the sites created before; next to Coolify another service may hold that name).
+# Without a limit, Docker keeps the logs of a container for as long as it exists: they end up filling the disk.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "3" }
 services:
   mariadb:
     image: mariadb:11.4
     container_name: navirack-mariadb
     restart: unless-stopped
+    logging: *logging
     environment:
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
       MARIADB_AUTO_UPGRADE: "1"

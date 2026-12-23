@@ -27,6 +27,8 @@ import { assertDomainsFree, normalizeHost } from '../lib/domain-claims.js';
 
 declare module 'fastify' { interface FastifyRequest { actor: Actor | null } }
 
+/** The agent only fetches over https or ssh: an address in clear is refused when typed, not at the first deploy. */
+const gitAddress = () => z.string().url().max(500).refine((u) => /^(https|ssh):\/\//i.test(u), { error: () => t('Git address: https:// or ssh:// expected') });
 const id = z.coerce.number().int().positive();
 const parse = <T extends z.ZodType>(schema: T, data: unknown): z.infer<T> => {
   const r = schema.safeParse(data);
@@ -129,7 +131,7 @@ export const siteBody = z.object({
   client_id: z.number().int(), name: z.string().min(2).max(60), runtime_pack: z.string(), mode: z.enum(['git', 'files']),
   runtime_branch: z.string().optional(), runtime_variant: z.string().optional(), preset: z.string().optional(),
   domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).optional(),
-  git_repo: z.string().url().optional(), git_branch: z.string().optional(),
+  git_repo: gitAddress().optional(), git_branch: z.string().optional(),
   app: appBody.optional(),
   /** « dockerfile »: build the repository's own Dockerfile (Git mode) instead of the pack's. */
   build_mode: z.enum(['pack', 'dockerfile']).optional(),
@@ -535,7 +537,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'settings');
     const b = parse(z.object({
-      git_repo: z.string().url().nullable().optional(), git_branch: z.string().min(1).optional(),
+      git_repo: gitAddress().nullable().optional(), git_branch: z.string().min(1).optional(),
       sleep_after_min: z.number().int().min(5).max(1440).nullable().optional(),
     }).strict(), req.body); // domains and variables have their own checked endpoints (see routes/domains.ts)
     if (b.sleep_after_min && !env.allow_sleep) throw new HttpError(422, t('Sleep is not included in the plan'));

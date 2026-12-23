@@ -1,10 +1,15 @@
 # Stack installed by deploy/install.sh into /opt/navirack (programs) with data in NAVIRACK_DATA (default /var/lib/navirack).
 # Separate project name, network and ports: it does not touch Coolify (ports 80/443/8000, network "coolify").
 name: navirack
+# Without a limit, Docker keeps the logs of a container for as long as it exists: they end up filling the disk.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "3" }
 services:
   panel:
     image: ${NAVIRACK_IMAGE}:${NAVIRACK_VERSION}
     restart: unless-stopped
+    logging: *logging
     env_file:
       - ${NAVIRACK_DATA}/secrets.env
       - ${NAVIRACK_HOME}/navirack.env
@@ -35,6 +40,7 @@ services:
   mail-gateway:
     image: ${NAVIRACK_IMAGE}:${NAVIRACK_VERSION}
     restart: unless-stopped
+    logging: *logging
     entrypoint: ["/usr/bin/tini", "--"]
     command: ["node", "apps/api/dist/mail-gateway.js"]
     # Only the hook secret: this container listens to every site, so it never gets the database or encryption keys.
@@ -62,6 +68,7 @@ services:
   sftp:
     image: ${NAVIRACK_SFTPGO_IMAGE:-drakkan/sftpgo:v2-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd}  # pinned: a moved tag never changes what faces the Internet
     restart: unless-stopped
+    logging: *logging
     user: "0:0"                                   # to write the sites' files with their owner (uid/gid of the hook's answer)
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: memory
@@ -93,6 +100,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    logging: *logging
     # Sized for a panel (a few hundred sites), not for site databases: ~40-60 MB in use.
     command: >
       postgres -c shared_buffers=16MB -c effective_cache_size=64MB -c max_connections=20

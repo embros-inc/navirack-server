@@ -2,6 +2,7 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "Git address: https:// or ssh:// expected": "Adresse Git : https:// ou ssh:// attendu",
   "A check is already running": "Un contr\xF4le est d\xE9j\xE0 en cours",
   "Backup": "Sauvegarde",
   "A restore test is already running for this site": "Un test de restauration est d\xE9j\xE0 en cours pour ce site",
@@ -21,7 +22,7 @@ var fr = {
   "{kind} database of the site not created again: the variable {envVar} no longer holds its password": "base {kind} du site non recr\xE9\xE9e : la variable {envVar} ne contient plus son mot de passe",
   "Site rebuilt on a new server from backup #{id}": "Site reconstruit sur un nouveau serveur depuis la sauvegarde #{id}",
   "Data restored, but the site could not be deployed (deploy #{number}): correct the cause, then deploy it again": "Donn\xE9es restaur\xE9es, mais le site n'a pas pu \xEAtre d\xE9ploy\xE9 (d\xE9ploiement #{number}) : corrigez la cause, puis red\xE9ployez-le",
-  "  navirack restore-platform --kit <this file>      (panel database + every site, last platform backup)": "  navirack restore-platform --kit <ce fichier>     (base du panneau + tous les sites, derni\xE8re sauvegarde globale)",
+  "  navirack restore-platform --kit <this file>      (panel, then every site from its newest backup)": "  navirack restore-platform --kit <ce fichier>     (panneau, puis chaque site depuis sa sauvegarde la plus r\xE9cente)",
   "  restic snapshots --tag navirack         (site backups)": "  restic snapshots --tag navirack         (sauvegardes des sites)",
   "  restic snapshots --tag navirack-panel   (panel database backups)": "  restic snapshots --tag navirack-panel   (sauvegardes de la base du panneau)",
   "(password setup link: to be wired)": "(lien de d\xE9finition du mot de passe \u2014 \xE0 brancher)",
