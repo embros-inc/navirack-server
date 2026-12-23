@@ -1,6 +1,7 @@
 # Shared MariaDB for the sites' databases (one database + one user per environment), created by
 # install.sh unless --no-mariadb. Driven by the host agent (docker exec), never exposed on a public port.
-# It joins the sites' network (navirack-edge, created by install.sh) so that the site containers reach it as "mariadb".
+# It joins the sites' network (navirack-edge, created by install.sh) so that the site containers reach it as "navirack-mariadb"
+# ("mariadb" still answers for the sites created before; next to Coolify another service may hold that name).
 services:
   mariadb:
     image: mariadb:11.4
