@@ -1,3 +1,4 @@
+import { SHARED_DATABASE_HOST } from '../lib/database-address.js';
 import { envMiddlewares } from './routes-live.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
@@ -615,7 +616,7 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   const database = p.database && !!srcDb && !!dstDb;
   try {
     await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
-      dstRow && from && to ? { dbHost: SITE_DB_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
+      dstRow && from && to ? { dbHost: SHARED_DATABASE_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
     let replaced = 0;
     if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
       // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
