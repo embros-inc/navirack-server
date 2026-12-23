@@ -360,7 +360,9 @@ export class FakeAgent implements Agent {
   databases = new Set<string>();
   snapshots = new Map<string, string>();
   failNextBackup = false;
+  /** Sites stop answering once changed (update, copy), until they are restored. */
   failHealth = false;
+  private broken = new Set<string>();
   inventory = new Map<string, WpComponent[]>();
   infections = new Map<string, Detection[]>();
   quarantined = new Map<string, { env: string; path: string }>();
@@ -426,6 +428,7 @@ export class FakeAgent implements Agent {
     const missing = tables.filter((x) => !this.snapshotTableNames.includes(x));
     if (missing.length) throw new Error(`not in this backup: ${missing.join(', ')}`);
     this.restoredRefs.push(snapshotRef);
+    this.broken.delete(envSlug);
     this.scopedRestores.push({ env: envSlug, ref: snapshotRef, scope: opts?.scope ?? 'all', tables });
   }
   async snapshotTables(envSlug: string, ref: string) {
@@ -435,7 +438,7 @@ export class FakeAgent implements Agent {
   async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
   async wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) {
     this.updates.push({ env: envSlug, slug, version });
-    if (this.failHealth) return;
+    if (this.failHealth) { this.broken.add(envSlug); return; }
     const inv = this.inventory.get(envSlug) ?? [];
     const c = inv.find((x) => x.type === type && x.slug === slug);
     if (c) c.version = version;
@@ -589,7 +592,7 @@ export class FakeAgent implements Agent {
     if (!q || q.env !== envSlug) throw new Error(t('quarantine item not found'));
     this.quarantined.delete(storageRef);
   }
-  async healthCheck() { return !this.failHealth; }
+  async healthCheck(envSlug: string) { return !this.broken.has(envSlug); }
 
   execs: { env: string; command: string }[] = [];
   async exec(envSlug: string, command: string) {
@@ -602,6 +605,7 @@ export class FakeAgent implements Agent {
   replacements: { env: string; from: string; to: string }[] = [];
   async syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }) {
     this.syncs.push({ from: from.slug, to: to.slug, ...what });
+    if (this.failHealth) this.broken.add(to.slug);
     if (what.files) {
       const src = this.vol(from.slug), dst = new MemoryVolume();
       dst.nodes = new Map([...src.nodes].map(([k, v]) => [k, { ...v, data: Buffer.from(v.data) }]));

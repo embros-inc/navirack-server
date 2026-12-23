@@ -489,9 +489,20 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
     [env.id, t('Before WordPress update ({length} item(s))', { length: todo.length }), by])).rows[0];
   await runBackup(ctx, env, pre.id);
   const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name ?? null;
+  // A site that is already down may well need the update: only a site that worked is put back.
+  const worked = await ctx.agent.healthCheck(env.slug);
+  const failed: { item: string; error: string }[] = [];
   try {
-    for (const u of todo) await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest);
-    if (!(await ctx.agent.healthCheck(env.slug))) throw new Error(t('the site no longer answers after the update'));
+    for (const u of todo) {
+      try { await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest); } catch (e) {
+        // One component that cannot be updated (expired licence, unreachable vendor) and is still there, at its former
+        // version, must not undo the others.
+        const now = (await ctx.agent.wpInventory(env.slug)).find((c) => c.type === u.type && c.slug === u.slug);
+        if (now?.version !== u.current) throw e;
+        failed.push({ item: `${u.type}:${u.slug}`, error: (e as Error).message });
+      }
+    }
+    if (worked && !(await ctx.agent.healthCheck(env.slug))) throw new Error(t('the site no longer answers after the update'));
   } catch (e) {
     await restoreSafety(ctx, env.slug, pre.id, dbName);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.update_rolled_back', details: { items: todo.map((u) => `${u.type}:${u.slug}`), error: (e as Error).message } });
@@ -501,8 +512,14 @@ async function runWpUpdate(ctx: Ctx, env: any, p: { items?: { type: string; slug
   await refreshInventory(ctx, env);
   await matchFindings(ctx, [env.id]);
   (await import('../routes/wordpress.js')).dropWordpressLive(env.id);
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.updated',
-    details: { items: todo.map((u) => `${u.type}:${u.slug} ${u.current} → ${u.latest}`), trigger: p.trigger ?? 'manual' } });
+  const done = todo.filter((u) => !failed.some((f) => f.item === `${u.type}:${u.slug}`));
+  if (done.length) {
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'wordpress.updated',
+      details: { items: done.map((u) => `${u.type}:${u.slug} ${u.current} → ${u.latest}`), trigger: p.trigger ?? 'manual' } });
+  }
+  if (failed.length) {
+    throw new Error(t('{done} update(s) installed. Not updated, left as they were: {list}', { done: done.length, list: failed.map((f) => `${f.item} (${f.error})`).join(' ; ') }));
+  }
 }
 
 /**
@@ -598,13 +615,14 @@ async function runSync(ctx: Ctx, target: any, p: { fromId: number; files: boolea
   const database = p.database && !!srcDb && !!dstDb;
   try {
     await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
-      dstRow && from && to ? { dbHost: 'mariadb', dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
+      dstRow && from && to ? { dbHost: SITE_DB_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
     let replaced = 0;
     if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
       // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
       replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
     }
-    if (!(await ctx.agent.healthCheck(target.slug))) throw new Error(t('the site no longer answers after the copy'));
+    // A source that is down itself is often copied to be repaired.
+    if (!(await ctx.agent.healthCheck(target.slug)) && await ctx.agent.healthCheck(source.slug)) throw new Error(t('the site no longer answers after the copy'));
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.synced',
       details: { from: source.name, files: p.files, database, urlReplacements: replaced, safetyBackupId: pre.id } });
   } catch (e) {

@@ -352,7 +352,7 @@ function Deployments({ envId }: { envId: number }) {
               <td className="td tabular-nums">{duration(d.started_at, d.finished_at)}</td>
               <td className="td text-stone-500">{fmtDate(d.created_at)}</td>
               <td className="td text-right">
-                {can('deploy') && d.status === 'succeeded' && d.id !== lastOk && <button className="btn-ghost" disabled={rollback.isPending} onClick={() => { if (confirm(t('Go back to the version of deploy #{number}? The database will not be changed.', { number: d.number }))) rollback.mutate(d.id); }}>{t('Go back to this version')}</button>}
+                {can('deploy') && d.can_rollback && d.id !== lastOk && <button className="btn-ghost" disabled={rollback.isPending} onClick={() => { if (confirm(t('Go back to the version of deploy #{number}? The database will not be changed.', { number: d.number }))) rollback.mutate(d.id); }}>{t('Go back to this version')}</button>}
               </td>
             </tr>
           ))}
@@ -392,7 +392,7 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <Link to={`/environments/${envId}/deployments`} className="text-sm text-stone-500 hover:underline">{t('← Deploys')}</Link>
           <h2 className="font-semibold">Déploiement #{d.number}</h2><Status task value={d.status} />
           <span className="text-sm text-stone-500">{TRIGGERS[d.trigger]} · {d.author ?? t('system')} · {duration(d.started_at, d.finished_at)}</span>
