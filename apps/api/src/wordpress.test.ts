@@ -89,6 +89,22 @@ describe('WordPress toolkit', () => {
     expect(op.error).toContain('état précédent restauré');
   });
 
+  it('one plugin that cannot be updated neither blocks nor undoes the others', async () => {
+    const orig = agent.wpUpdate.bind(agent);
+    const before = structuredClone(inv());
+    agent.wpUpdate = async (slug, type, name, version) => { if (name === 'woocommerce') throw new Error('download failed'); return orig(slug, type, name, version); };
+    const restored = agent.restoredRefs.length;
+    await owner.call('POST', `/api/environments/${env.id}/wordpress/update`, {});
+    await drain();
+    agent.wpUpdate = orig;
+    const op = (await owner.call('GET', `/api/environments/${env.id}/operations`)).body[0];
+    expect(op.status).toBe('failed');
+    expect(op.error).toContain('Non mis à jour, laissés tels quels : plugin:woocommerce (download failed)');
+    expect(agent.restoredRefs.length).toBe(restored);
+    expect(inv().find((c) => c.type === 'core')!.version).not.toBe(before.find((c) => c.type === 'core')!.version);
+    agent.inventory.set(env.slug, before);
+  });
+
   it('"minor only" automatic update: 6.8.1 → 6.8.3 yes, WooCommerce 9 → 10 no', async () => {
     expect((await owner.call('PUT', `/api/environments/${env.id}/wordpress/auto-update`, { policy: 'minor' })).status).toBe(200);
     expect(await autoUpdateWordpress(ctx)).toBe(1);
