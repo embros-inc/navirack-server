@@ -124,7 +124,7 @@ describe('database managers', () => {
     // The tool's page needs no panel cookie (it is sandboxed): the token in the address is the access.
     const p = await owner.raw(o.body.url);
     expect(p.statusCode).toBe(200);
-    expect(p.body).toContain(`db=${dbName} user=${dbUser} server=mariadb driver=server`);
+    expect(p.body).toContain(`db=${dbName} user=${dbUser} server=navirack-mariadb driver=server`);
     expect(p.body).toContain(`<link rel="stylesheet" href="${o.body.url}navirack-theme.css"></head>`);
     expect(p.headers['set-cookie']).toBeUndefined();
     const csp = [p.headers['content-security-policy']].flat().join(' | ');
