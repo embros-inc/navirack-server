@@ -105,6 +105,11 @@ type Agent struct {
 
 	renameOnce sync.Once
 	ren        *renameState // moving a server installed before the rename (rename.go)
+
+	repoMu    sync.Mutex
+	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
+	retryLock sync.Once
+	canRetry  bool // this restic can wait for a lock held by another server
 }
 
 type call struct {
@@ -188,6 +193,7 @@ func main() {
 	a.startRename()
 	go a.startMetadataGuard()
 	go a.watchContainers(nil)
+	go a.watchCertificates(nil)
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
