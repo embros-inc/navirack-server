@@ -63,12 +63,10 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-/** Advisory lock key serialising the claim of heavy jobs across panel processes. */
-const HEAVY_LOCK = 7_301_029;
+/** Advisory lock key serialising the claim of operations across lanes and panel processes. */
+const CLAIM_LOCK = 7_301_029;
 export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup']);
 
-/** Advisory lock keys serialising the claim of builds, one per server (base + server id). */
-const BUILD_LOCK_BASE = 7_302_000_000;
 
 /** The server that builds an environment, with its limits. */
 async function buildServerOf(ctx: Ctx, envId: number): Promise<{ id: number; build_concurrency: number } | null> {
@@ -90,14 +88,25 @@ export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<bool
   const cpus = (await import('node:os')).cpus().length || 1;
   return s.cpu_pct > cpuPct || s.load1 / cpus > 1.5 || s.mem_used_mb / Math.max(1, s.mem_total_mb) > memPct / 100;
 }
-/** Claims and runs at most one queued operation per environment that has nothing running. Returns the count run. */
-export async function workOnce(ctx: Ctx): Promise<number> {
+/**
+ * Lanes run side by side: the backups and scans (heavy), the builds, and the rest (start, restart, restore…), so that a
+ * site is restarted or restored at once whatever the others are doing.
+ */
+export type Lane = 'heavy' | 'build' | 'light';
+const BUILD = new Set(['deploy']);
+/** A copy reads its source environment: neither of the two changes under the other. (o: the operation to start) */
+const SOURCE_FREE = `NOT EXISTS (SELECT 1 FROM operations r WHERE r.status='running' AND r.kind='sync' AND (r.payload->>'fromId')::int = o.environment_id)
+        AND NOT (o.kind='sync' AND EXISTS (SELECT 1 FROM operations r WHERE r.status='running' AND r.environment_id = (o.payload->>'fromId')::int))`;
+/** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
+export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT MIN(id) FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued')
-      ORDER BY o.id LIMIT 20`);
+        AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
+        AND ${SOURCE_FREE}
+      ORDER BY o.id LIMIT 20`, [lane ?? null, [...HEAVY], [...BUILD]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
   for (const op of rows) {
@@ -116,22 +125,17 @@ export async function workOnce(ctx: Ctx): Promise<number> {
     const buildServer = op.kind === 'deploy' && op.environment_id != null ? await buildServerOf(ctx, op.environment_id) : null;
     if (buildServer && (await runningBuilds(ctx.db, buildServer.id)) >= buildServer.build_concurrency) continue;
     try {
-      const claim = `UPDATE operations SET status='running', started_at=now(), attempts=attempts+1 WHERE id=$1 AND status='queued' RETURNING id`;
-      // A heavy job is claimed under a lock with the count checked again: when several panel processes share the
-      // database, they never start more heavy jobs together than the setting allows.
-      const claimed = HEAVY.has(op.kind) && res
-        ? await ctx.db.tx(async (q) => {
-          await q.query(`SELECT pg_advisory_xact_lock(${HEAVY_LOCK})`);
+      // Claimed under one lock with the conditions checked again: the row may have been read long ago (the operations
+      // before it have run since), and the other lanes, or other panel processes on this database, start theirs too.
+      const claimed = await ctx.db.tx(async (q) => {
+        await q.query(`SELECT pg_advisory_xact_lock(${CLAIM_LOCK})`);
+        if (HEAVY.has(op.kind) && res) {
           const n = (await q.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
-          return n >= res.heavyConcurrency ? { rows: [] } : q.query(claim, [op.id]);
-        })
-        : buildServer
-          // Same for builds, one lock per server: several panel processes never exceed the server's setting.
-          ? await ctx.db.tx(async (q) => {
-            await q.query(`SELECT pg_advisory_xact_lock(${BUILD_LOCK_BASE} + $1::bigint)`, [buildServer.id]);
-            return (await runningBuilds(q, buildServer.id)) >= buildServer.build_concurrency ? { rows: [] } : q.query(claim, [op.id]);
-          })
-          : await ctx.db.query(claim, [op.id]);
+          if (n >= res.heavyConcurrency) return { rows: [] };
+        }
+        if (buildServer && (await runningBuilds(q, buildServer.id)) >= buildServer.build_concurrency) return { rows: [] };
+        return q.query(`UPDATE operations o SET status='running', started_at=now(), attempts=attempts+1 WHERE o.id=$1 AND o.status='queued' AND ${SOURCE_FREE} RETURNING o.id`, [op.id]);
+      });
       if (!claimed.rows.length) continue;
     } catch {
       continue; // unique index: another operation of this environment just started
@@ -688,52 +692,85 @@ export async function recoverInterrupted(ctx: Ctx): Promise<number> {
   return ops.length;
 }
 
-let wakeWorker: (() => void) | null = null;
+/** Wakes every idle operation lane. */
+const wakeLanes = new Set<() => void>();
 /** Called after enqueueing: the worker starts the operation at once instead of waiting for its next poll. */
-export function nudgeWorker() { wakeWorker?.(); }
+export function nudgeWorker() { for (const wake of [...wakeLanes]) wake(); }
 
 /**
- * Background loop. Busy: back-to-back. Idle: sleeps (1 s, doubling to idleMaxMs) unless woken by nudgeWorker().
- * The outbox and the scheduler run on their own slower cadence, so an idle panel makes ~1 query every few seconds.
+ * Background loops, independent of each other so that a long operation (build, backup, restore) never holds the rest:
+ *  - one loop per lane of operations. Busy: back-to-back. Idle: sleeps (1 s, doubling to idleMaxMs) unless woken by nudgeWorker();
+ *  - deliveries: notifications, e-mails (sign-in codes expire after 10 minutes) and webhooks, every deliveryMs;
+ *  - the scheduler (customers' cron jobs, uptime, backups…), every schedulerTickSec; its long jobs run in the background.
+ * An idle panel still makes a few queries every few seconds only.
  */
-export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs?: number } = {}) {
+export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs?: number; deliveryMs?: number; tickMs?: number } = {}) {
   // Pauses come from the Resources settings (read through a short cache), unless the caller fixes them.
-  let intervalMs = defaults.intervalMs ?? 1000, idleMaxMs = defaults.idleMaxMs ?? 8000, tickMs = 15_000;
-  let stopped = false, idle = intervalMs, lastOutbox = 0, lastTick = 0;
+  let intervalMs = defaults.intervalMs ?? 1000, idleMaxMs = defaults.idleMaxMs ?? 8000, tickMs = defaults.tickMs ?? 15_000;
+  const deliveryMs = defaults.deliveryMs ?? 5_000;
+  let stopped = false;
+  const sleepers = new Set<() => void>();
   const tune = async () => {
     const r = await getResources(ctx.db).catch(() => null);
     if (!r) return;
-    intervalMs = defaults.intervalMs ?? r.workerIntervalMs; idleMaxMs = defaults.idleMaxMs ?? r.workerIdleMaxMs; tickMs = r.schedulerTickSec * 1000;
+    intervalMs = defaults.intervalMs ?? r.workerIntervalMs; idleMaxMs = defaults.idleMaxMs ?? r.workerIdleMaxMs; tickMs = defaults.tickMs ?? r.schedulerTickSec * 1000;
   };
-  const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wakeWorker = () => { clearTimeout(t); idle = intervalMs; r(); }; });
-  const loop = async () => {
-    const mail = await import('./mailjobs.js');
-    await mail.requeueStaleMailJobs(ctx).catch(() => undefined);
-    await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
+  /** Resolves after ms, or at once when woken (true) by a stop or, for the lanes, by nudgeWorker(). */
+  const sleep = (ms: number, lane = false) => new Promise<boolean>((resolve) => {
+    if (stopped) return resolve(true);
+    const end = (woken: boolean) => { clearTimeout(timer); sleepers.delete(wake); wakeLanes.delete(wake); resolve(woken); };
+    const wake = () => end(true);
+    const timer = setTimeout(() => end(false), ms);
+    sleepers.add(wake);
+    if (lane) wakeLanes.add(wake);
+  });
+
+  const operations = async (lane: Lane) => {
+    let idle = intervalMs;
     while (!stopped) {
       try {
         await tune();
         // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
-        mail.kickMailJobs(ctx);
-        const n = await workOnce(ctx);
-        const now = Date.now();
-        if (n || now - lastOutbox >= 5_000) { lastOutbox = now;
-          // Notification channels first: their e-mails then leave in the same turn.
-          const { flushNotifications } = await import('./notifications.js'); await flushNotifications(ctx);
-          const { flushOutbox } = await import('./mail.js'); await flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl);
-          const { flushWebhooks } = await import('./webhooks.js'); await flushWebhooks(ctx);
-        }
-        if (now - lastTick >= tickMs) { lastTick = now; const { schedulerTick } = await import('./automation.js'); await schedulerTick(ctx); }
-        if (n) { idle = intervalMs; continue; }
-        await sleep(idle);
-        idle = Math.min(idleMaxMs, idle * 2);
+        if (lane === 'light') (await import('./mailjobs.js')).kickMailJobs(ctx);
+        if (await workOnce(ctx, lane)) { idle = intervalMs; nudgeWorker(); continue; }
+        idle = await sleep(idle, true) ? intervalMs : Math.min(idleMaxMs, idle * 2);
       } catch (e) {
         console.error('worker error', e);
         await sleep(intervalMs);
       }
     }
   };
-  const done = loop();
-  // Stops taking new work and resolves once the operation in progress (if any) has finished.
-  return () => { stopped = true; wakeWorker?.(); return done; };
+  const deliveries = async () => {
+    const { flushNotifications } = await import('./notifications.js');
+    const { flushOutbox } = await import('./mail.js');
+    const { flushWebhooks } = await import('./webhooks.js');
+    while (!stopped) {
+      // Notification channels first: their e-mails then leave in the same turn. One that fails never holds the others.
+      for (const flush of [() => flushNotifications(ctx), () => flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl), () => flushWebhooks(ctx)]) {
+        if (stopped) break;
+        await flush().catch((e) => console.error('delivery error', e));
+      }
+      await sleep(deliveryMs);
+    }
+  };
+  const scheduler = async () => {
+    const { schedulerTick } = await import('./automation.js');
+    const background = new Map<string, Promise<unknown>>();
+    while (!stopped) {
+      // One tick at a time: most jobs must never run beside themselves.
+      await schedulerTick(ctx, new Date(), { background }).catch((e) => console.error('scheduler error', e));
+      await sleep(tickMs);
+    }
+    await Promise.all(background.values());
+  };
+  const run = async () => {
+    await (await import('./mailjobs.js')).requeueStaleMailJobs(ctx).catch(() => undefined);
+    // Before any lane starts: whatever is "running" now was cut short by the last stop.
+    await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
+    await tune();
+    await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler()]);
+  };
+  const done = run();
+  // Stops taking new work and resolves once what is in progress (if any) has finished.
+  return () => { stopped = true; for (const wake of [...sleepers]) wake(); return done; };
 }

@@ -10,7 +10,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -45,11 +47,77 @@ func (a *Agent) resticEnv(t *Target) []string {
 	return env
 }
 
+var (
+	errRepositoryBusy = errors.New("the backup repository is busy, try again later")
+	repositoryPoll    = 500 * time.Millisecond
+	// How long each command waits for the repository to be free ("tag": not at all).
+	repositoryWait = map[string]time.Duration{"forget": 10 * time.Minute, "check": 2 * time.Hour}
+)
+
+// holdRepository waits for the repository to be free for this command, and returns its release. restic does not wait: a
+// prune or a check fails while a backup or a restore reads or writes the repository, and the other way round.
+//
+// The commands that need the repository for themselves never queue in front of the others: they try until it is free,
+// and give up as busy (their callers try again later), so that a restore never waits for a prune that has not started.
+func (a *Agent) holdRepository(t *Target, command string) (func(), error) {
+	a.repoMu.Lock()
+	if a.repos == nil {
+		a.repos = map[string]*sync.RWMutex{}
+	}
+	l := a.repos[t.Repository]
+	if l == nil {
+		l = &sync.RWMutex{}
+		a.repos[t.Repository] = l
+	}
+	a.repoMu.Unlock()
+	switch command {
+	case "unlock", "init", "version": // take no lock
+		return func() {}, nil
+	case "forget", "check", "tag":
+		for end := time.Now().Add(repositoryWait[command]); !l.TryLock(); time.Sleep(repositoryPoll) {
+			if !time.Now().Before(end) {
+				return nil, errRepositoryBusy
+			}
+		}
+		return l.Unlock, nil
+	}
+	l.RLock()
+	return l.RUnlock, nil
+}
+
+// waitForLock is the option that makes restic wait for another server's lock on a shared repository (restic 0.16+).
+func (a *Agent) waitForLock(command string) []string {
+	if command == "unlock" || command == "init" || command == "version" {
+		return nil
+	}
+	a.retryLock.Do(func() {
+		r, err := a.must(Cmd{Name: "restic", Args: []string{"version"}, Timeout: 20 * time.Second})
+		var major, minor int
+		if err == nil {
+			_, err = fmt.Sscanf(string(r), "restic %d.%d", &major, &minor)
+		}
+		a.canRetry = err == nil && (major > 0 || minor >= 16)
+	})
+	if !a.canRetry {
+		return nil
+	}
+	return []string{"--retry-lock", "30m"}
+}
+
 func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
+	if len(args) > 0 {
+		release, err := a.holdRepository(t, args[0])
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		args = append(a.waitForLock(args[0]), args...)
+	}
+	restoring := slices.Contains(args, "restore")
 	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
 	// restic's memory grows with the repository (index, pack buffers): far beyond the agent's limit, so it always
 	// runs in a scope of its own.
-	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: len(args) == 0 || args[0] != "restore", OwnScope: true})
+	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: !restoring, OwnScope: true})
 }
 
 // dropStaleLocks removes the locks left by a restic that was killed (power cut, crash, reboot). One left by a prune
@@ -475,7 +543,13 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	db, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "db", "--stdin", "--stdin-filename", "navirack.dump"}, Background: true,
+	release, err := a.holdRepository(tg, "backup")
+	if err != nil {
+		return snapshotResult{}, err
+	}
+	defer release()
+	wait := a.waitForLock("backup")
+	db, err := a.must(Cmd{Name: "restic", Args: append(slices.Clone(wait), "backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "db", "--stdin", "--stdin-filename", "navirack.dump"), Background: true,
 		Env: a.resticEnv(tg), Stdin: df, Timeout: time.Hour})
 	if err != nil {
 		return snapshotResult{}, err
@@ -484,7 +558,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	sec, err := a.must(Cmd{Name: "restic", Args: []string{"backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"}, Background: true,
+	sec, err := a.must(Cmd{Name: "restic", Args: append(slices.Clone(wait), "backup", "--json", "--host", "navirack", "--tag", "navirack-panel", "--tag", "secrets", "--stdin", "--stdin-filename", "secrets.env"), Background: true,
 		Env: a.resticEnv(tg), Stdin: bytes.NewReader(secrets), Timeout: 10 * time.Minute})
 	if err != nil {
 		return snapshotResult{}, err

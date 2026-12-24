@@ -123,6 +123,8 @@ const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target
  * backups switched off), it is the only way back.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
+  // A backup that an operation reads or is about to read (restore, restore drill) stays until it is done.
+  const free = `id NOT IN (SELECT (o.payload->>'backupId')::int FROM operations o WHERE o.status IN ('queued','running') AND o.payload->>'backupId' IS NOT NULL)`;
   // Full backups first: a safety backup taken before a security fix holds the files only.
   const latest = (await ctx.db.query(
     `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence'
@@ -135,13 +137,13 @@ export async function applyRetention(ctx: Ctx, now: Date) {
     `UPDATE backups SET status='expired' WHERE id IN (
        SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
                          FROM backups b JOIN environments e ON e.id=b.environment_id
-                        WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($1)))`, [keep]);
+                        WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($1))) AND ${free}`, [keep]);
   await ctx.db.query(
     `UPDATE backups SET status='expired' WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
        AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)
        AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
        AND id NOT IN (SELECT b.id FROM backups b WHERE ${LOCAL_SCHEDULED})
-       AND NOT (id = ANY($2))`, [now.toISOString(), keep]);
+       AND NOT (id = ANY($2)) AND ${free}`, [now.toISOString(), keep]);
   // Rotation on the server's disk.
   const rotation = await getLocalRotation(ctx.db);
   const local = (await ctx.db.query(`SELECT b.id, b.environment_id, b.created_at FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
@@ -156,7 +158,7 @@ export async function applyRetention(ctx: Ctx, now: Date) {
     await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1)
       AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)`, [drop]);
   }
-  const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL LIMIT 500`)).rows;
+  const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL AND ${free} LIMIT 500`)).rows;
   const byTarget = new Map<number | null, any[]>();
   for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
   for (const [tid, list] of byTarget) {

@@ -55,9 +55,13 @@ export async function schedulePanelBackup(ctx: Ctx, now: Date): Promise<number |
   // A destination that was deleted falls back to the default one.
   const target = (s.targetId && (await ctx.db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [s.targetId])).rows.length ? s.targetId : null)
     ?? (await ctx.db.query(`SELECT id FROM backup_targets WHERE is_default`)).rows[0]?.id ?? null;
-  const p = (await ctx.db.query(`INSERT INTO platform_backups (note, target_id, scope, scheduled, created_at) VALUES ($1,$2,'panel',true,$3) RETURNING id`,
-    [t('Backup of the panel (scheduled)'), target, now.toISOString()])).rows[0];
-  await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES (NULL,'platform-backup',$1)`, [JSON.stringify({ platformBackupId: p.id })]);
+  // Together: a set without its operation is closed as interrupted (finalizePlatformBackups).
+  const p = await ctx.db.tx(async (q) => {
+    const row = (await q.query(`INSERT INTO platform_backups (note, target_id, scope, scheduled, created_at) VALUES ($1,$2,'panel',true,$3) RETURNING id`,
+      [t('Backup of the panel (scheduled)'), target, now.toISOString()])).rows[0];
+    await q.query(`INSERT INTO operations (environment_id, kind, payload) VALUES (NULL,'platform-backup',$1)`, [JSON.stringify({ platformBackupId: row.id })]);
+    return row;
+  });
   nudgeWorker();
   return p.id;
 }
