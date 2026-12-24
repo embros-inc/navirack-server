@@ -114,19 +114,37 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
     [to, template, m.subject, m.text + await mailFooter(q, clientId), !!m.critical, clientId]);
 }
 
+/** Waits between two attempts; the last one repeats until a day has passed, so that an outage of the mail provider loses no alert. */
+const MAIL_BACKOFF_S = [10, 30, 60, 300, 900, 1800];
+/** Errors about reaching the provider, not about one mail. */
+const UNREACHABLE = ['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'EDNS'];
+
+/** How many times a mail may fail this way; no limit but the day when it certainly did not leave and may still do. */
+function maxAttempts(e: { code?: string; responseCode?: number }): number {
+  // Refused for good (unknown address, content): insisting harms the sender's reputation.
+  if (['EENVELOPE', 'EMESSAGE'].includes(e.code ?? '') && (e.responseCode ?? 0) >= 500) return 5;
+  // Cut off without an answer: the provider may already have accepted it, and would deliver each copy.
+  if (['ETIMEDOUT', 'ECONNECTION'].includes(e.code ?? '')) return 8;
+  return Infinity;
+}
+
 /**
- * Sends queued mails; failed ones are retried up to 5 times. Each mail goes as plain text plus an HTML version in
+ * Sends queued mails; failed ones are retried for a day, less and less often. Each mail goes as plain text plus an HTML version in
  * the recipient's branding (publicUrl serves the logo; without it the header shows the product name).
  */
 export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publicUrl?: string): Promise<number> {
+  // A one-time code that could not leave before it expired is dropped: it would only confuse.
+  await q.query(`UPDATE mail_outbox SET status='failed', body=$2 WHERE status='queued' AND template = ANY($1::text[])
+                   AND created_at < now() - CASE template WHEN 'account.login_code' THEN interval '10 minutes' ELSE interval '15 minutes' END`,
+    [MASK_AFTER_SEND, t('[content hidden after sending: one-time code]')]);
   // Claimed with a short lease, skipping rows another panel process holds: each mail goes out once.
   const { rows } = await q.query(
     `UPDATE mail_outbox SET locked_until = now() + interval '2 minutes'
-      WHERE id IN (SELECT id FROM mail_outbox WHERE status='queued' AND attempts < 5 AND (locked_until IS NULL OR locked_until < now())
+      WHERE id IN (SELECT id FROM mail_outbox WHERE status='queued' AND (locked_until IS NULL OR locked_until < now())
                     ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
       RETURNING *`, [limit]);
   rows.sort((a: any, b: any) => a.id - b.id);
-  for (const m of rows) {
+  for (const [i, m] of rows.entries()) {
     try {
       const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [m.to_address])).rows[0];
       const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u ? u.client_id : m.client_id), publicUrl);
@@ -134,7 +152,15 @@ export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publ
       await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1, locked_until=NULL,
                        body=CASE WHEN template = ANY($2::text[]) THEN $3 ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND, t('[content hidden after sending: one-time code]')]);
     } catch (e) {
-      await q.query(`UPDATE mail_outbox SET attempts=attempts+1, locked_until=NULL, error=$2, status=CASE WHEN attempts+1>=5 THEN 'failed' ELSE 'queued' END WHERE id=$1`, [m.id, String((e as Error).message).slice(0, 500)]);
+      const wait = MAIL_BACKOFF_S[Math.min(m.attempts, MAIL_BACKOFF_S.length - 1)];
+      await q.query(`UPDATE mail_outbox SET attempts=attempts+1, error=$2, locked_until=now() + ($3 || ' seconds')::interval,
+                       status=CASE WHEN $4::boolean OR created_at < now() - interval '1 day' THEN 'failed' ELSE 'queued' END WHERE id=$1`,
+        [m.id, String((e as Error).message).slice(0, 500), wait, m.attempts + 1 >= maxAttempts(e as { code?: string; responseCode?: number })]);
+      // Provider out of reach: the others would each wait for the same timeout, holding notifications and webhooks.
+      if (UNREACHABLE.includes((e as { code?: string }).code ?? '')) {
+        await q.query(`UPDATE mail_outbox SET locked_until=NULL WHERE id = ANY($1::bigint[])`, [rows.slice(i + 1).map((r: any) => r.id)]);
+        break;
+      }
     }
   }
   return rows.length;
