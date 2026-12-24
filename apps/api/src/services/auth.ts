@@ -75,15 +75,17 @@ export const LOGIN_LIMIT = { perIp: 20, perAccount: 10, windowSeconds: 900 };
  * an empty counter (each one is ranked by its reservation). Throws 429 past a limit. The caller keeps the reservation
  * when the guess fails and releases it when it succeeds or did not count.
  */
-export async function reserveAttempt(q: Queryable, limits: { kind: string; key: string; max: number }[], windowSeconds: number, message = t('Too many failed sign-ins: try again in a few minutes')) {
+export async function reserveAttempt(q: Queryable, limits: { kind: string; key: string; max: number }[], windowSeconds: number, message = t('Too many failed sign-ins: try again in a few minutes'), details?: Record<string, unknown>) {
   const ids: number[] = [];
   const release = async () => { if (ids.length) await q.query(`DELETE FROM auth_throttle WHERE id = ANY($1::bigint[])`, [ids]); };
   for (const l of limits) {
-    const id = Number((await q.query(`INSERT INTO auth_throttle (kind, key) VALUES ($1,$2) RETURNING id`, [l.kind, l.key])).rows[0].id);
+    // The lock orders the ids like the commits: a reservation always sees the ones ranked before it, however close.
+    const id = Number((await q.query(`INSERT INTO auth_throttle (kind, key) SELECT $1, $2 FROM (SELECT pg_advisory_xact_lock(hashtextextended($3, 0))) held RETURNING id`,
+      [l.kind, l.key, `throttle:${l.kind}:${l.key}`])).rows[0].id);
     ids.push(id);
     const rank = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND id <= $3 AND at > now() - ($4 || ' seconds')::interval`,
       [l.kind, l.key, id, String(windowSeconds)])).rows[0].n);
-    if (rank > l.max) { await release(); throw new HttpError(429, message); }
+    if (rank > l.max) { await release(); throw new HttpError(429, message, details); }
   }
   return { release };
 }
@@ -123,13 +125,10 @@ async function overLimit(q: Queryable, kind: string, key: string, max: number, w
     [kind, key, String(windowSeconds)])).rows[0].n);
   return n >= max;
 }
-const hit = (q: Queryable, kind: string, key: string) => q.query(`INSERT INTO auth_throttle (kind, key) VALUES ($1,$2)`, [kind, key]);
 
 /** Per-IP limit of unauthenticated sign-in requests (passkey challenges and the like). */
 export async function throttleIp(q: Queryable, kind: string, ip: string | null, max: number, windowSeconds: number) {
-  const key = ip ?? 'unknown';
-  if (await overLimit(q, kind, key, max, windowSeconds)) throw new HttpError(429, t('Too many attempts from this address: try again in a few minutes'));
-  await hit(q, kind, key);
+  await reserveAttempt(q, [{ kind, key: ip ?? 'unknown', max }], windowSeconds, t('Too many attempts from this address: try again in a few minutes'));
 }
 
 // ---------------------------------------------------------------- sign-in by e-mail code
@@ -146,11 +145,18 @@ export async function requestEmailCode(q: Queryable, appKey: Buffer, email: stri
   const ipKey = ip ?? 'unknown';
   const addr = addressKey(email);
   await purgeThrottle(q);
-  if (await overLimit(q, 'email_code_ip', ipKey, EMAIL_CODE.perIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, t('Too many requests from this address: try again in a few minutes'));
-  if (await overLimit(q, 'email_code_addr', addr, 1, EMAIL_CODE.resendSeconds)) throw new HttpError(429, t('A code was just requested: wait a minute before asking for another one'), { retryAfter: EMAIL_CODE.resendSeconds });
-  if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour, 3600)) throw new HttpError(429, t('Too many codes requested for this address: try again later'));
-  await hit(q, 'email_code_ip', ipKey);
-  await hit(q, 'email_code_addr', addr);
+  // Reserved before anything is sent: of a burst of parallel requests, only the first one sends a code. A refused request
+  // gives its reservations back.
+  const byIp = await reserveAttempt(q, [{ kind: 'email_code_ip', key: ipKey, max: EMAIL_CODE.perIp }], EMAIL_CODE.perIpWindowSeconds,
+    t('Too many requests from this address: try again in a few minutes'));
+  try {
+    const byAddress = await reserveAttempt(q, [{ kind: 'email_code_addr', key: addr, max: 1 }], EMAIL_CODE.resendSeconds,
+      t('A code was just requested: wait a minute before asking for another one'), { retryAfter: EMAIL_CODE.resendSeconds });
+    if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour + 1, 3600)) {
+      await byAddress.release();
+      throw new HttpError(429, t('Too many codes requested for this address: try again later'));
+    }
+  } catch (e) { await byIp.release(); throw e; }
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
   if (!user) {
     await audit(q, { action: 'auth.email_code_unknown', details: { email }, ip });
@@ -170,10 +176,10 @@ export async function requestEmailCode(q: Queryable, appKey: Buffer, email: stri
  */
 export async function loginWithEmailCode(q: Queryable, rp: RelyingParty, email: string, code: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
   const ipKey = ip ?? 'unknown';
-  if (await overLimit(q, 'email_code_fail_ip', ipKey, EMAIL_CODE.failuresPerIp, EMAIL_CODE.perIpWindowSeconds)) throw new HttpError(429, t('Too many attempts from this address: try again in a few minutes'));
+  const attempt = await reserveAttempt(q, [{ kind: 'email_code_fail_ip', key: ipKey, max: EMAIL_CODE.failuresPerIp }], EMAIL_CODE.perIpWindowSeconds,
+    t('Too many attempts from this address: try again in a few minutes')); // kept by a wrong code, given back otherwise
   const user = (await q.query(`SELECT * FROM users WHERE lower(email)=lower($1) AND NOT disabled AND NOT is_service`, [email.trim()])).rows[0];
   const fail = async (details: Record<string, unknown>): Promise<never> => {
-    await hit(q, 'email_code_fail_ip', ipKey);
     await audit(q, { actorId: user?.id ?? null, clientId: user?.client_id ?? null, action: 'auth.email_code_failed', details: { email, ...details }, ip });
     throw new HttpError(401, t('Invalid or expired code'));
   };
@@ -190,6 +196,7 @@ export async function loginWithEmailCode(q: Queryable, rp: RelyingParty, email: 
   if (!timingSafeEqual(Buffer.from(row.code_hash, 'hex'), codeHash(rp.appKey, user.id, digits))) {
     return fail({ reason: 'mismatch', attempts: row.attempts, invalidated: row.attempts >= EMAIL_CODE.maxAttempts });
   }
+  await attempt.release();
   const second = await checkSecondFactor(q, rp, user, factor, ip);
   if (!(await q.query(`UPDATE login_codes SET used_at=now() WHERE id=$1 AND used_at IS NULL RETURNING id`, [row.id])).rows.length) return fail({ reason: 'used' });
   await audit(q, { actorId: user.id, clientId: user.client_id, action: 'auth.email_code_succeeded', details: { email: user.email }, ip });

@@ -149,6 +149,19 @@ describe('connexion par code e-mail', () => {
     expect(statuses[11]).toBe(429);
   });
 
+  it('a burst of parallel requests sends one code only', async () => {
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+    const before = Number((await ctx.db.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE template='account.login_code'`)).rows[0].n);
+    const answers = await Promise.all(Array.from({ length: 30 }, (_, i) => client(() => app, `10.1.0.${i + 1}`).call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' })));
+    expect(answers.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(answers.filter((r) => r.status === 429)).toHaveLength(29);
+    expect(Number((await ctx.db.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE template='account.login_code'`)).rows[0].n)).toBe(before + 1);
+    // The refused ones gave their reservation back: the next try, a minute later, is accepted.
+    await ctx.db.query(`UPDATE auth_throttle SET at = at - interval '61 seconds'`);
+    expect((await client(() => app, '10.1.0.1').call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' })).status).toBe(200);
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+  });
+
   it("no code for a disabled or service account", async () => {
     await forgetThrottle(ctx.db);
     await ctx.db.query(`INSERT INTO users (email, name, password_hash, role, is_service) VALUES ('svc@navirack.test', 'Module', 'x', 'superadmin', TRUE)`);
