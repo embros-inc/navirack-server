@@ -183,8 +183,15 @@ async function due(q: Queryable, job: string, everyMs: number, now: Date) {
   return r.rows.length > 0;
 }
 
-export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher; awaitCron?: boolean } = {}) {
+export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?: Fetcher; awaitCron?: boolean; background?: Map<string, Promise<unknown>> } = {}) {
   const ran: string[] = [];
+  // Jobs that wait for the backup destination (hours, behind a long backup): in the background when the caller keeps
+  // track of them, so that cron jobs and uptime checks go on. Never twice at once.
+  const slow = async (job: string, run: () => Promise<unknown>) => {
+    if (!opts.background) { await run(); return; }
+    if (opts.background.has(job)) return;
+    opts.background.set(job, run().catch((e) => console.error(`${job} failed`, e)).finally(() => opts.background!.delete(job)));
+  };
   const res = await getResources(ctx.db);
   const min = 60_000;
   // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
@@ -209,7 +216,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     ran.push('panel-backup');
     const pb = await import('./panel-backup.js');
     await pb.schedulePanelBackup(ctx, now);
-    await pb.purgePanelBackups(ctx, now);
+    await slow('panel-backup', () => pb.purgePanelBackups(ctx, now));
   }
   // Sites or panel no longer saved: one mail a day to the team, in the morning.
   if (now.getUTCHours() === 7 && await due(ctx.db, 'backup-health', 20 * 60 * min, now)) {
@@ -227,7 +234,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');
     const { applyRetention } = await import('./backups.js');
-    await applyRetention(ctx, now);
+    await slow('retention', () => applyRetention(ctx, now));
   }
   {
     const { finalizePlatformBackups } = await import('./backups.js');
@@ -244,7 +251,10 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
       let actual: string;
       try { actual = await ctx.orch.status(e.orchestrator_ref); } catch { continue; }
       if ((actual === 'running' || actual === 'stopped') && actual !== e.status) {
-        await ctx.db.query(`UPDATE environments SET status=$2 WHERE id=$1`, [e.id, actual]);
+        // Unless an operation has started since: the status is then its own to write.
+        const set = await ctx.db.query(`UPDATE environments SET status=$2 WHERE id=$1 AND status=$3
+          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=environments.id AND o.status IN ('queued','running')) RETURNING id`, [e.id, actual, e.status]);
+        if (!set.rows.length) continue;
         await audit(ctx.db, { clientId: e.client_id, environmentId: e.id, action: 'environment.drift', details: { expected: e.status, actual } });
         ctx.bus.publish({ type: 'environment.updated', clientId: e.client_id, environmentId: e.id, data: { status: actual } });
       }

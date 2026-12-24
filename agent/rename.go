@@ -898,5 +898,10 @@ func (a *Agent) retagLegacySnapshots(tg *Target) {
 	}
 	if _, err := a.restic(tg, time.Hour, "tag", "--tag", legacyName, "--add", "navirack", "--remove", legacyName); err != nil {
 		log.Printf("rename: snapshots of %s keep their former tag: %v", tg.Repository, err)
+		if errors.Is(err, errRepositoryBusy) { // next time
+			r.mu.Lock()
+			delete(r.retagged, tg.Repository)
+			r.mu.Unlock()
+		}
 	}
 }
