@@ -249,7 +249,7 @@ sudo sh deploy/install.sh --domain panel.exemple.ci --admin-email moi@exemple.ci
 - **Messagerie complète** (option) : `--with-mail --mail-hostname mail.exemple.ci` ajoute Stalwart (ports 25, 465, 587, 993). Le proxy de Cloudflare ne relaie pas le courrier : l'adresse IP du serveur devient publique, un serveur dédié est recommandé. L'installation relie elle-même Stalwart au panneau (`navirack mail-setup` la refait) : annuaire SQL du panneau, domaines, clés DKIM, quotas. Tout passe par un compte maître (`STALWART_MASTER_USER`, mot de passe `STALWART_MASTER_PASSWORD` généré dans `secrets.env`) : le panneau n'a jamais besoin du mot de passe des boîtes.
 - **Webmail** (option, avec `--with-mail`) : `--with-webmail` ajoute SnappyMail sur `webmail.<mail-hostname>` via le proxy de Coolify (ou sur `127.0.0.1:8092` pour un autre proxy) et affiche le lien « Webmail » dans la page des boîtes. Choix de SnappyMail plutôt que Roundcube : il ne parle qu'IMAP/SMTP, n'a besoin d'aucune base de données (réglages en fichiers) et occupe environ 50 Mo au repos ; Roundcube demande une base (au minimum SQLite) et plus de mémoire. Démarré seulement avec cette option (profil Compose `webmail`).
 - **À côté de Coolify** : projet, réseaux et ports séparés (8000 jamais utilisé ; 80/443 laissés au proxy de Coolify s'il les tient). Avec `--domain`, le panneau est publié par le proxy qui sert les sites (Navirack ou Coolify) et n'ouvre aucun port public. Essayé avec un vrai Coolify 4 (Traefik) sur Debian 12 : le proxy de Coolify doit être Traefik (l'installation refuse son proxy Caddy) ; s'il est arrêté, 80/443 lui sont laissés. Le nettoyage automatique de Coolify garde les images de Navirack utiles aux retours en arrière (étiquette `coolify.managed`) ; laissez désactivées ses options « Delete Unused Volumes » et « Delete Unused Networks », qui toucheraient les sites arrêtés. Un changement de domaine y redéploie le site (quelques secondes d'interruption).
-- Le mot de passe du premier administrateur est affiché une seule fois ; la double authentification est demandée à la première connexion.
+- À la fin, l'installation affiche un lien vers l'assistant de première connexion (code d'installation, compte et mot de passe, double authentification). Aucun e-mail n'est nécessaire.
 - **Coolify : connecteur optionnel**. Pour déployer les sites par Coolify plutôt que par le moteur natif : `--engine coolify --coolify-url … --coolify-token …` (ou, après coup, `ORCHESTRATOR=coolify`, `COOLIFY_URL` et `COOLIFY_TOKEN` dans `/opt/navirack/navirack.env`, puis `navirack restart`). Le panneau ne reste en simulation que si l'agent serveur ne tourne pas (ou avec `ORCHESTRATOR=fake` d'une installation antérieure : passez `ORCHESTRATOR=native`).
 
 | Emplacement | Contenu | À la désinstallation |
@@ -274,7 +274,11 @@ Le dossier de données `/var/lib/gsm` est déplacé vers `/var/lib/navirack` (un
 
 ### Commande `navirack`
 
-Premier administrateur : l'installation n'affiche plus de mot de passe, mais un lien à usage unique (24 h) pour le choisir ; la double authentification est demandée ensuite. Les invitations envoient le même genre de lien (48 h). L'installation et `navirack update` affichent des étapes numérotées avec le temps écoulé ; le détail des commandes longues (apt, construction de l'image) va dans `/var/log/navirack.log` (`tail -f` pour le suivre en direct).
+Premier administrateur : tant qu'il n'a pas créé son compte, le panneau ouvre l'assistant `/setup` à la place de la connexion. Sans le code d'installation (affiché à la fin de l'installation, seule son empreinte est gardée), un visiteur ne peut rien faire ; 20 essais par adresse et par quart d'heure. Code perdu : `navirack setup-code`. Tant qu'aucun relais SMTP n'est réglé, une notice « Action à compléter » reste en haut du panneau.
+
+**Adresse du panneau** : Paramètres > Adresse (ou `navirack domain <nom>`). Le DNS est vérifié, le panneau redémarre, puis la nouvelle adresse doit répondre en HTTPS en 150 s, sinon l'ancienne est remise en place. L'ancienne adresse continue de mener au panneau (`NAVIRACK_FORMER_DOMAINS`) jusqu'à son retrait ; elle ne peut pas être retirée tant qu'un serveur secondaire existe. Les clés d'accès sont liées à l'adresse : elles sont à recréer après un changement.
+
+Les invitations envoient le même genre de lien (48 h). L'installation et `navirack update` affichent des étapes numérotées avec le temps écoulé ; le détail des commandes longues (apt, construction de l'image) va dans `/var/log/navirack.log` (`tail -f` pour le suivre en direct).
 
 ```bash
 navirack status                     # services, version, espace utilisé
@@ -284,6 +288,8 @@ navirack restore-platform --kit <kit> # serveur perdu : reconstruit le panneau p
 navirack update [version]           # sauvegarde, mise à jour, retour automatique si la nouvelle version ne démarre pas
 navirack rollback                   # retour à la version d'avant la dernière mise à jour, avec les données du panneau d'alors
 navirack restore <fichier>          # confirmation demandée
+navirack setup-code                 # nouveau code d'installation, tant que la première connexion n'a pas été faite
+navirack domain [<nom>]             # affiche ou change l'adresse du panneau (--forget <nom> retire une ancienne)
 navirack password-link <e-mail>     # lien à usage unique (24 h) pour choisir le mot de passe de ce compte
 navirack uninstall                  # retire le panneau, CONSERVE les données (confirmation oui/non)
 navirack uninstall --purge          # supprime aussi toutes les données : il faut taper SUPPRIMER
