@@ -147,7 +147,8 @@ async function run(ctx: Ctx, m: any) {
   async function finish(status: string, error: string | null, report: Record<string, unknown> | null) {
     const dropFile = m.phase !== 'import' && status !== 'done';
     await ctx.db.query(`UPDATE mail_migrations SET status=$2, error=$3, report=COALESCE($4, report), progress=$5, finished_at=now(), heartbeat_at=now(),
-                               file=CASE WHEN $6::boolean THEN NULL ELSE file END, secret_enc=CASE WHEN $6::boolean THEN NULL ELSE secret_enc END WHERE id=$1`,
+                               file=CASE WHEN $6::boolean THEN NULL ELSE file END, secret_enc=CASE WHEN $6::boolean THEN NULL ELSE secret_enc END
+                        WHERE id=$1 AND NOT ($2='cancelled' AND status='queued')`, // started again right after the cancel: keep that
       [m.id, status, error, report || errors.length ? JSON.stringify({ ...report, errors }) : null, JSON.stringify(progress), dropFile]);
     await audit(ctx.db, { actorId: m.created_by, action: `mail.migration_${status}`, details: { migration_id: m.id, label: m.label, messages: progress.messages ?? 0, errors: progress.errors ?? 0, ...(error ? { error } : {}) } });
   }
