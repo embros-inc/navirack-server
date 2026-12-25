@@ -210,6 +210,8 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     if (b.password) { assertStrongPassword(b.password); hash = await hashPassword(b.password); }
     const r = (await db.query(`UPDATE mailboxes SET display_name=COALESCE($2,display_name), quota_mb=COALESCE($3,quota_mb), active=COALESCE($4,active), password_hash=COALESCE($5,password_hash)
                                 WHERE id=$1 RETURNING id, address, display_name, quota_mb, active`, [m.id, b.display_name ?? null, b.quota_mb ?? null, b.active ?? null, hash])).rows[0];
+    // Without it, a suspended mailbox or a former password would still open the mailbox for a while.
+    if (b.password || b.active !== undefined) await ms().accountsChanged();
     await log(a, m.client_id, b.password ? 'mailbox_password' : 'mailbox_updated', { address: m.address, ...(b.quota_mb ? { quota_mb: b.quota_mb } : {}), ...(b.active !== undefined ? { active: b.active } : {}) }, req.ip);
     return r;
   });
@@ -241,6 +243,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const address = `${b.local}@${d.domain}`;
     if (await addressTaken(address)) throw new HttpError(409, t('{address} already exists', { address }));
     const r = (await db.query(`INSERT INTO mail_aliases (domain_id, address, mailbox_ids) VALUES ($1,$2,$3) RETURNING id, address, mailbox_ids`, [d.id, address, ids])).rows[0];
+    await ms().accountsChanged();
     await log(a, d.client_id, 'alias_created', { address, targets: ids.length }, req.ip);
     return r;
   });
@@ -251,6 +254,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     if (!x) throw notFound('Alias');
     await canManage(a, x.client_id);
     await db.query(`DELETE FROM mail_aliases WHERE id=$1`, [x.id]);
+    await ms().accountsChanged();
     await log(a, x.client_id, 'alias_deleted', { address: x.address }, req.ip);
     return { ok: true };
   });

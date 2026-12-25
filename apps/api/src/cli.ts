@@ -5,6 +5,7 @@
  *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
  *   node dist/cli.js licence-status               state of the installed licence
  *   node dist/cli.js password-link <e-mail> [--hours N]  one-time link for this user to choose a password (default 24 h)
+ *   node dist/cli.js mail-setup                   link Stalwart to the panel ("restart": restart it, then run this again)
  * Output: one JSON line, exit code 0 on success.
  */
 import './lib/legacy-env.js';
@@ -80,10 +81,16 @@ if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) 
       const link = await createPasswordLink(db, loadConfig().publicUrl, u.id, 'setup', hours);
       await audit(db, { action: 'auth.password_link_created', details: { email, hours, via: 'cli' } });
       console.log(JSON.stringify({ ok: true, url: link.url, hours }));
+    } else if (cmd === 'mail-setup') {
+      const { stalwartOptions } = await import('./server.js');
+      const { linkMailServer } = await import('./services/mail-server.js');
+      const o = stalwartOptions();
+      if (!o || !process.env.MAIL_HOSTNAME || !process.env.MAIL_RO_PASSWORD) throw new Error(t('mail server not installed (install with --with-mail)'));
+      console.log(JSON.stringify({ ok: true, ...(await linkMailServer(db, loadConfig().appKey, o, process.env.MAIL_HOSTNAME, process.env.MAIL_RO_PASSWORD)) }));
     } else if (cmd === 'restore-platform-sites') {
       console.log(JSON.stringify({ ok: true, ...(await restorePlatformSites(db)) }));
     } else {
-      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status | password-link <e-mail> [--hours N]');
+      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status | password-link <e-mail> [--hours N] | mail-setup');
       process.exitCode = 2;
     }
   } catch (e) {
