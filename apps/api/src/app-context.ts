@@ -43,6 +43,10 @@ export interface Ctx {
   mailImport?: {
     connect?(spec: import('./lib/mailstore.js').ImapSpec): Promise<import('./lib/mailstore.js').MailboxSession>;
     lookup?(host: string): Promise<string[]>;
+    /** HTTP client of the cPanel link (tests inject a fake cPanel). */
+    cpanelFetch?: import('./lib/cpanel-api.js').CpanelFetch;
+    /** Delay between two looks at a cPanel backup being made (ms). */
+    cpanelPollMs?: number;
   };
   /** Calls waiting for, or running on, the agents of secondary servers. */
   hub: import('./services/agent-hub.js').AgentHub;

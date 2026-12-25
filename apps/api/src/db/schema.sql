@@ -1504,3 +1504,28 @@ ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES cl
 -- v60: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
 -- switch and the platform hours live in navirack_meta « backup-policy ».
 ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;
+-- v62: mail moved from a cPanel account (its backup, sent by hand or made and fetched through the cPanel link). One row
+-- per backup: what it holds (analysis), what the team chose (plan: customer and mailboxes per domain), the outcome.
+-- secret_enc: the cPanel access until the backup is fetched, then the password hashes of its mailboxes; wiped with the file.
+CREATE TABLE IF NOT EXISTS mail_migrations (
+  id           SERIAL PRIMARY KEY,
+  source       TEXT NOT NULL CHECK (source IN ('upload','cpanel')),
+  label        TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('uploading','queued','running','ready','done','failed','cancelled')),
+  phase        TEXT NOT NULL CHECK (phase IN ('fetch','analyse','import')),
+  options      JSONB NOT NULL DEFAULT '{}',
+  secret_enc   TEXT,
+  file         TEXT,
+  size_bytes   BIGINT NOT NULL DEFAULT 0,
+  analysis     JSONB,
+  plan         JSONB,
+  progress     JSONB NOT NULL DEFAULT '{}',
+  report       JSONB,
+  error        TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_migrations_queue ON mail_migrations (status, id);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_migrations_one_running ON mail_migrations ((true)) WHERE status = 'running';

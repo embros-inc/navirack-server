@@ -260,14 +260,14 @@ export function mapFolder(src: FolderInfo, target: FolderInfo[]): string {
 }
 
 /** Keys of the messages already in a target folder (re-running an import skips them). */
-async function existingKeys(t: MailboxSession, folder: string): Promise<Set<string>> {
+export async function existingKeys(t: MailboxSession, folder: string): Promise<Set<string>> {
   const s = new Set<string>();
   for await (const m of t.listMessages(folder)) s.add(messageKey(m));
   return s;
 }
 
 /** Copies one raw message unless already present; returns false when skipped. */
-async function importOne(jc: JobCtx, target: MailboxSession, folder: string, keys: Set<string>, raw: Buffer, flags: string[], date?: Date) {
+export async function importOne(jc: Pick<JobCtx, 'progress'>, target: MailboxSession, folder: string, keys: Set<string>, raw: Buffer, flags: string[], date?: Date) {
   if (!date) { const d = new Date(headerValue(raw, 'Date') ?? ''); date = Number.isNaN(d.getTime()) ? undefined : d; }
   const key = messageKey({ messageId: messageIdOf(raw), size: raw.length, internalDate: date });
   if (keys.has(key)) { jc.progress.skipped = Number(jc.progress.skipped) + 1; return false; }

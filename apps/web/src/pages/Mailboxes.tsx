@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert, Copy, ExternalLink, Inbox, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Copy, Download, ExternalLink, Inbox, Plus, Trash2 } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, Tabs, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
@@ -26,7 +26,7 @@ export function MailDomainsPage() {
   return (
     <>
       <PageHeader title="Messagerie" subtitle={t('Domains, mailboxes, aliases and mailing lists.')}
-        actions={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Add a domain')}</button>} />
+        actions={<>{isStaff(me) && <Link className="btn-ghost" to="/mail/import"><Download className="h-4 w-4" />{t('Import from cPanel')}</Link>}<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Add a domain')}</button></>} />
       {q.data.length === 0 ? <Empty>{t('No mail domain. Add your domain (e.g. monentreprise.ci) to create addresses such as contact@monentreprise.ci.')}</Empty> : (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {q.data.map((d: any) => (
