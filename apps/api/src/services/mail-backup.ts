@@ -194,15 +194,24 @@ async function whileAlive<T>(jc: JobCtx, p: Promise<T>): Promise<T> {
 /** Waiting for a mail server that restarts: between two tries, and in all. */
 export const MAIL_WAIT = { everyMs: 2000, totalMs: 5 * 60_000 };
 
-async function mailServerReady(jc: JobCtx, totalMs = MAIL_WAIT.totalMs) {
+class MailServerDown extends Error {}
+
+/** Tries until it works. The health check alone does not tell: a server that starts answers it before IMAP is open. */
+async function whenServerAnswers<T>(jc: JobCtx, attempt: () => Promise<T>, totalMs = MAIL_WAIT.totalMs): Promise<T> {
   const step = jc.progress.step;
-  for (const until = Date.now() + totalMs; !(await jc.ctx.mailServer.ping()).ok;) {
-    if (Date.now() > until) throw new Error(t('The mail server does not answer'));
+  for (const until = Date.now() + totalMs; ;) {
+    if ((await jc.ctx.mailServer.ping()).ok) {
+      try {
+        const r = await attempt();
+        jc.progress.step = step;
+        return r;
+      } catch { /* not open yet */ }
+    }
+    if (Date.now() > until) throw new MailServerDown(t('The mail server does not answer'));
     jc.progress.step = 'wait';
     await jc.tick();
     await new Promise((r) => setTimeout(r, MAIL_WAIT.everyMs));
   }
-  jc.progress.step = step;
 }
 
 const isFull = (e: unknown) => /quota|over limit/i.test(imapReason(e));
@@ -222,11 +231,10 @@ class MailboxLink {
     } catch (e) {
       if (e instanceof Cancelled || isFull(e) || (e as NodeJS.ErrnoException).code === 'ENOSPC') throw e;
       await this.close();
-      await mailServerReady(this.jc);
-      return await work(await this.open(), true);
+      return await work(await whenServerAnswers(this.jc, () => this.open()), true);
     }
   }
-  private async open() { return (this.session ??= await this.jc.ctx.mailServer.openMailbox(this.address)); }
+  async open() { return (this.session ??= await this.jc.ctx.mailServer.openMailbox(this.address)); }
   async close() { const s = this.session; this.session = null; await s?.close().catch(() => undefined); }
 }
 
@@ -330,9 +338,8 @@ async function syncCopy(jc: JobCtx, link: MailboxLink, b: any, root: string) {
       progress.messages = added;
       progress.bytes = Number(progress.bytes) + c.size;
     } catch (e) {
-      if (e instanceof Cancelled || (e as NodeJS.ErrnoException).code === 'ENOSPC') throw e;
-      // Still down after the wait: a backup that lacks messages must not pass for a good one.
-      if (!(await jc.ctx.mailServer.ping()).ok) throw new Error(t('The mail server does not answer'));
+      // Server still down after the wait: a backup that lacks messages must not pass for a good one.
+      if (e instanceof Cancelled || e instanceof MailServerDown || (e as NodeJS.ErrnoException).code === 'ENOSPC') throw e;
       // Deleted by its owner in the meantime, or refused by the server: said in the report, tried again next time.
       unread++;
       jc.error({ folder: folder.path, message: `uid ${m.uid}`, error: (e as Error).message });
@@ -410,8 +417,6 @@ export async function runMailRestore(jc: JobCtx) {
   const backups = new Map<number, any>((await db.query(`SELECT * FROM mail_backups WHERE archive_id=$1 AND status='succeeded'`, [o.archive_id])).rows.map((b: any) => [b.id, b]));
   if (o.backup_id && !backups.has(o.backup_id)) throw new Error(t('This backup no longer exists'));
   progress.messages_total = wanted.length;
-  // A server being rebuilt installs its mail server at the same time.
-  if (o.rebuild) await mailServerReady(jc, 30 * 60_000);
 
   // Every folder ever seen in these backups, with its role (Sent, Trash…) to find the matching one in the mailbox.
   const roles = new Map<string, FolderInfo>();
@@ -419,6 +424,8 @@ export async function runMailRestore(jc: JobCtx) {
 
   const perFolder = new Map<string, { folder: string; to: string; copied: number; skipped: number }>();
   const link = new MailboxLink(jc, mailbox.address);
+  // A server being rebuilt installs its mail server at the same time.
+  if (o.rebuild) await whenServerAnswers(jc, () => link.open(), 30 * 60_000);
   const fetched = new Map<number, string>();
   const there: string[] = [];
   try {
@@ -480,11 +487,10 @@ export async function runMailRestore(jc: JobCtx) {
           progress.messages = Number(progress.messages) + 1;
           progress.bytes = Number(progress.bytes) + raw.length;
         } catch (e) {
-          if (e instanceof Cancelled) throw e;
+          if (e instanceof Cancelled || e instanceof MailServerDown) throw e;
           const msg = imapReason(e);
           if (isFull(e)) throw new Error(t('The mailbox is full: {n} message(s) restored. Give it more room, then start the restore again: it goes on where it stopped.', { n: String(progress.messages) }));
           jc.error({ folder: p.stat.folder, message: i.subject || `#${i.id}`, error: msg });
-          if (!(await ctx.mailServer.ping()).ok) throw new Error(t('The mail server does not answer'));
           if (++failing >= 20) throw new Error(t('No message could be restored: {error}', { error: msg }));
         }
         await jc.tick();
