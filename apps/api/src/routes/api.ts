@@ -181,6 +181,10 @@ export async function createSite(ctx: Ctx, a: Actor, b: z.infer<typeof siteBody>
     name: 'production', branch: b.runtime_branch, variant: b.runtime_variant, preset: b.preset, chosen: b.settings,
     domain: b.domain, git_repo: b.git_repo, git_branch: b.git_branch ?? 'main',
     build: { mode: b.build_mode ?? 'pack', dockerfile_path: b.dockerfile_path ?? null, app_port: b.app_port ?? null }, env_vars: extra.env_vars,
+  }).catch(async (e) => {
+    // Refused (domain already used, no room on the server…): the name must be free for the next try.
+    await db.query(`DELETE FROM sites WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM environments WHERE site_id=$1)`, [site.id]);
+    throw e;
   });
   if (b.app) {
     const { operationId: _, ...app } = await queueAppInstall(ctx, a, env, b.app);
@@ -918,7 +922,10 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     const dbName = `navirack_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
     const user = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
     const pw = randomPassword(24);
-    await ctx.agent.createDatabase(dbName, user, pw);
+    try { await ctx.agent.createDatabase(dbName, user, pw); } catch (e) {
+      await ctx.db.query(`DELETE FROM environments WHERE id=$1`, [env.id]); // nothing exists for it on the server yet
+      throw new HttpError(502, t('Database not created, nothing was changed: {value}', { value: (e as Error).message }));
+    }
     await ctx.db.query(`INSERT INTO databases (environment_id, name, username, password_enc) VALUES ($1,$2,$3,$4)`, [env.id, dbName, user, encryptSecret(ctx.cfg.appKey, pw)]);
     await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`,
       [env.id, JSON.stringify({ DB_HOST: SITE_DB_HOST, DB_NAME: dbName, DB_USER: user, DB_PASSWORD: pw })]);

@@ -108,12 +108,39 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ---------------------------------------------------------------- deletion
+  /**
+   * Reserves environments for their deletion: what is queued is cancelled and nothing can start any more. An operation
+   * started during the final backup (the first deployment, often) would put online a container nobody owns.
+   */
+  async function reserveForDeletion(envIds: number[], by: number, message: string): Promise<void> {
+    try {
+      await db.tx(async (q) => {
+        for (const envId of envIds) {
+          await q.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);
+          await q.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);
+          await q.query(`INSERT INTO operations (environment_id, kind, status, started_at, requested_by) VALUES ($1,'delete','running',now(),$2)`, [envId, by]);
+        }
+      });
+    } catch (e) {
+      if ((e as { code?: string }).code === '23505') throw new HttpError(409, message); // one running operation per environment
+      throw e;
+    }
+  }
+  /** The deletion stopped before its end: the environments still there can be used, or deleted, again. */
+  const releaseDeletion = (envIds: number[], e: unknown) => db.query(
+    `UPDATE operations SET status='failed', finished_at=now(), error=$2 WHERE environment_id = ANY($1::int[]) AND kind='delete' AND status='running'`, [envIds, String((e as Error).message).slice(0, 1000)]);
+
   /** Final backup, engine removal, database drop, then the rows (cascade). Returns the snapshot reference. */
   async function destroyEnvironment(a: Actor, env: any, ip: string) {
     const dbRow = (await db.query(`SELECT name, username FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     let snapshot: string | null = null;
     try { snapshot = (await ctx.agent.backup(env.slug, dbRow?.name ?? null, await targetSpec(ctx, env.backup_target_id))).snapshotRef; }
-    catch (e) { throw new HttpError(409, t('Final backup failed, deletion cancelled: {value}', { value: (e as Error).message })); }
+    catch (e) {
+      // A site whose first deployment never succeeded has no files on the server yet: there is nothing to save.
+      const empty = /volume of \S+ not found/.test((e as Error).message)
+        && !(await db.query(`SELECT 1 FROM deployments WHERE environment_id=$1 AND status='succeeded' LIMIT 1`, [env.id])).rows.length;
+      if (!empty) throw new HttpError(409, t('Final backup failed, deletion cancelled: {value}', { value: (e as Error).message }));
+    }
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
@@ -135,8 +162,8 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (b.confirm !== env.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: env.name }));
     const count = Number((await db.query(`SELECT count(*)::int AS n FROM environments WHERE site_id=$1`, [env.site_id])).rows[0].n);
     if (count <= 1) throw new HttpError(422, t('Last environment of the site: delete the site'));
-    if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND status='running'`, [env.id])).rows.length) throw new HttpError(409, t('An operation is running on this environment'));
-    const snapshot = await destroyEnvironment(a, env, req.ip);
+    await reserveForDeletion([env.id], a.id, t('An operation is running on this environment'));
+    const snapshot = await destroyEnvironment(a, env, req.ip).catch(async (e) => { await releaseDeletion([env.id], e); throw e; });
     return { ok: true, finalSnapshot: snapshot, siteId: env.site_id };
   });
 
@@ -164,10 +191,13 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     requireDeleteRight(a, site.client_id);
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== site.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: site.name }));
-    if ((await db.query(`SELECT 1 FROM operations o JOIN environments e ON e.id=o.environment_id WHERE e.site_id=$1 AND o.status='running'`, [site.id])).rows.length) throw new HttpError(409, t('An operation is running on this site'));
     const envs = (await db.query(`SELECT e.*, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.site_id=$1`, [site.id])).rows;
     const snapshots: string[] = [];
-    for (const e of envs) { const s = await destroyEnvironment(a, e, req.ip); if (s) snapshots.push(s); }
+    const ids = envs.map((e) => e.id as number);
+    await reserveForDeletion(ids, a.id, t('An operation is running on this site'));
+    try {
+      for (const e of envs) { const s = await destroyEnvironment(a, e, req.ip); if (s) snapshots.push(s); }
+    } catch (e) { await releaseDeletion(ids, e); throw e; }
     await db.query(`DELETE FROM sites WHERE id=$1`, [site.id]);
     await audit(db, { ...auditFor(a, req.ip), clientId: site.client_id, action: 'site.deleted', details: { name: site.name, finalSnapshots: snapshots } });
     return { ok: true, finalSnapshots: snapshots };

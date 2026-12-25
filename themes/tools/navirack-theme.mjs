@@ -628,7 +628,7 @@ var fr = {
   "This token is read-only": "Ce jeton est en lecture seule",
   "timed out": "d\xE9lai d\xE9pass\xE9",
   "timed out (10 s)": "d\xE9lai d\xE9pass\xE9 (10 s)",
-  "Timed out (30 min)": "D\xE9lai d\xE9pass\xE9 (30 min)",
+  "Timed out (60 min)": "D\xE9lai d\xE9pass\xE9 (60 min)",
   "timed out (port 443)": "d\xE9lai d\xE9pass\xE9 (port 443)",
   "Token not found or not suspended": "Jeton introuvable ou non suspendu",
   "Too many attempts from this address: try again in a few minutes": "Trop de tentatives depuis cette adresse : r\xE9essayez dans quelques minutes",
@@ -1004,7 +1004,13 @@ var fr = {
   "Too many attempts: try again in a few minutes": "Trop de tentatives : r\xE9essayez dans quelques minutes",
   "Too many codes requested: try again later": "Trop de codes demand\xE9s : r\xE9essayez plus tard",
   "Unknown notification family": "Famille de notifications inconnue",
-  "Wrong code: check the last e-mail received": "Code incorrect : v\xE9rifiez le dernier e-mail re\xE7u"
+  "Wrong code: check the last e-mail received": "Code incorrect : v\xE9rifiez le dernier e-mail re\xE7u",
+  "Database not created, nothing was changed: {value}": "Base de donn\xE9es non cr\xE9\xE9e, rien n'a \xE9t\xE9 modifi\xE9 : {value}",
+  "No antivirus on this server: install ClamAV (install.sh --with-antivirus) to scan the files": "Aucun antivirus sur ce serveur : installez ClamAV (install.sh --with-antivirus) pour analyser les fichiers",
+  "Previous state not put back after an interrupted operation, restore backup #{id}: {error}": "\xC9tat pr\xE9c\xE9dent non remis en place apr\xE8s une op\xE9ration interrompue, restaurez la sauvegarde n\xB0 {id} : {error}",
+  "Restore cancelled, previous state restored: {value}": "Restauration annul\xE9e, \xE9tat pr\xE9c\xE9dent remis en place : {value}",
+  "The state before this operation is put back.": "L'\xE9tat d'avant cette op\xE9ration est remis en place.",
+  "return to the previous state still in progress": "le retour \xE0 l'\xE9tat pr\xE9c\xE9dent est encore en cours"
 };
 
 // apps/api/src/lib/i18n.ts
