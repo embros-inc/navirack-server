@@ -108,6 +108,7 @@ type Agent struct {
 
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
+	sites     siteLocks                // calls that replace a site's content, one at a time per site (recover.go)
 	retryLock sync.Once
 	canRetry  bool // this restic can wait for a lock held by another server
 }
@@ -190,6 +191,7 @@ func main() {
 		log.Fatal(err)
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
+	a.recoverStart()
 	a.startRename()
 	go a.startMetadataGuard()
 	go a.watchContainers(nil)
@@ -224,14 +226,10 @@ func main() {
 	// The panel container's user must reach the socket; the token still protects every call.
 	_ = os.Chmod(cfg.Socket, 0o666)
 	srv := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
-		<-ch
-		_ = srv.Close()
-	}()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	log.Printf("navirack-agent %s listening on %s", version, cfg.Socket)
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveUntil(srv, func() error { return srv.Serve(ln) }, stop, stopGrace); err != nil {
 		log.Fatal(err)
 	}
 }
