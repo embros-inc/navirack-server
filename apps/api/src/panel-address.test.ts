@@ -66,6 +66,14 @@ describe('changing the address of the panel', () => {
     await ctx.db.query(`INSERT INTO passkeys (user_id, credential_id, public_key, name) VALUES ($1,'cred','\\x00','Clé')`, [id]);
     expect((await change('neuf.exemple.ci')).body.error).toMatch(/clé d'accès/);
     await ctx.db.query(`UPDATE users SET totp_confirmed=TRUE WHERE id=$1`, [id]);
+    // A customer's passkey is asked at sign-in too, and nobody can remove it for them.
+    const client = (await ctx.db.query(`INSERT INTO clients (name, slug, plan_id) VALUES ('Boulangerie','boulangerie',(SELECT min(id) FROM plans)) RETURNING id`)).rows[0].id;
+    const customer = (await ctx.db.query(`INSERT INTO users (name, email, password_hash, role, client_id, client_role) VALUES ('Awa','awa@exemple.ci','x','client',$1,'owner') RETURNING id`, [client])).rows[0].id;
+    await ctx.db.query(`INSERT INTO passkeys (user_id, credential_id, public_key, name) VALUES ($1,'cred-2','\\x00','Clé')`, [customer]);
+    const refused = await change('neuf.exemple.ci');
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain('awa@exemple.ci');
+    await ctx.db.query(`UPDATE users SET totp_confirmed=TRUE WHERE id=$1`, [customer]);
     expect((await change('neuf.exemple.ci')).status).toBe(200);
   });
 });
