@@ -1424,6 +1424,7 @@ var fr = {
   "size limit not applied: {error}": "taille maximale non appliqu\xE9e : {error}",
   "one of its mailboxes is not here": "une de ses bo\xEEtes n'est pas ici",
   "catch-all address not applied: {error}": "adresse attrape-tout non appliqu\xE9e : {error}",
+  "The mail server no longer answers ({error}): start the import again once it is back, what is copied will be skipped": "Le serveur de messagerie ne r\xE9pond plus ({error}) : relancez l'import quand il sera revenu, ce qui est d\xE9j\xE0 copi\xE9 sera ignor\xE9",
   "The mail server refuses the messages: {error}": "Le serveur de messagerie refuse les messages : {error}",
   "Migration": "Import",
   "Expected file: the cPanel backup, in .tar.gz": "Fichier attendu : la sauvegarde cPanel, en .tar.gz",
