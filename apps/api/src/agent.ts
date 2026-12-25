@@ -77,6 +77,10 @@ export interface Agent {
   /** [P-1] Panel: `pg_dump -Fc` of the panel database and $NAVIRACK_DATA/secrets.env, as one restic snapshot tagged navirack-panel
    *  (files navirack.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
   backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
+  /** Snapshot of the panel's copy of one mailbox: mail-work/backups/<archive>/ (manifest.json, messages/). */
+  mailBackup(archive: number, address: string, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
+  /** Brings messages of such a snapshot back into a new folder of mail-work (its relative path), to be deleted by the caller. */
+  mailRestore(snapshotRef: string, hashes: string[], target?: TargetSpec | null): Promise<{ dir: string }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
   /** `wp plugin|theme update <slug> --version=<v>` (or `install --force` for a same-version reinstall). */
@@ -282,6 +286,8 @@ export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'inva
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { FakeFirewall, type FirewallApplyResult, type FirewallConfig, type FirewallStatus } from './lib/firewall.js';
@@ -341,6 +347,8 @@ export const SECURITY_TOOLS = ['clamav', 'crowdsec', 'crowdsec-firewall-bouncer'
 export type SecurityToolId = typeof SECURITY_TOOLS[number];
 export type SecurityToolAction = 'install' | 'uninstall' | 'enable' | 'disable';
 export interface SecurityTool { id: SecurityToolId; installed: boolean; active: boolean; version: string; detail: string; requires?: string }
+
+const mailWork = () => process.env.MAIL_WORK_DIR ?? joinPath(tmpdir(), 'navirack-mail');
 
 export class FakeAgent implements Agent {
   readonly name = 'fake';
@@ -418,6 +426,41 @@ export class FakeAgent implements Agent {
     const ref = `snap-panel-${Date.now().toString(36)}-${this.snapshots.size}`;
     this.snapshots.set(ref, '__panel__');
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
+  }
+  /** Contents of the mailbox snapshots, by reference (files of the panel's copy, relative path → bytes). */
+  mailSnapshots = new Map<string, Map<string, Buffer>>();
+  mailRestores: { ref: string; hashes: string[] }[] = [];
+  async mailBackup(archive: number, address: string) {
+    if (this.failNextBackup) { this.failNextBackup = false; throw new Error(t('backup repository unreachable')); }
+    const { readdir, readFile } = await import('node:fs/promises');
+    const join = joinPath;
+    const root = join(mailWork(), 'backups', String(archive));
+    const files = new Map<string, Buffer>();
+    for (const e of await readdir(root, { recursive: true, withFileTypes: true })) {
+      if (!e.isFile()) continue;
+      const path = join(e.parentPath, e.name);
+      files.set(path.slice(root.length + 1), await readFile(path));
+    }
+    const ref = `snap-mail-${address}-${this.snapshots.size}`;
+    this.snapshots.set(ref, '__mail__');
+    this.mailSnapshots.set(ref, files);
+    return { snapshotRef: ref, sizeBytes: [...files.values()].reduce((n, b) => n + b.length, 0), addedBytes: 1000 };
+  }
+  async mailRestore(ref: string, hashes: string[]) {
+    const files = this.mailSnapshots.get(ref);
+    if (!files || !this.snapshots.has(ref)) throw new Error(t('snapshot not found'));
+    this.mailRestores.push({ ref, hashes });
+    const { mkdir, mkdtemp, writeFile } = await import('node:fs/promises');
+    const { dirname } = await import('node:path');
+    const join = joinPath;
+    await mkdir(mailWork(), { recursive: true });
+    const dir = await mkdtemp(join(mailWork(), 'restore-'));
+    for (const [name, data] of files) {
+      if (hashes.length && !hashes.some((h) => name.endsWith(`/${h}.eml.gz`))) continue;
+      await mkdir(dirname(join(dir, name)), { recursive: true });
+      await writeFile(join(dir, name), data);
+    }
+    return { dir: dir.slice(mailWork().length + 1) };
   }
   restoredRefs: string[] = [];
   /** Sites whose files do not exist on the server (lost server): a restore with `create` brings them back. */

@@ -90,7 +90,7 @@ function Destinations() {
                 <div className="min-w-0">
                   <div className="font-medium">{target.name} <span className="font-normal text-stone-500">· {targets.data.providers[target.provider]?.label}</span>{target.is_default && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs text-brand-800">{t('default')}</span>}</div>
                   <div className="truncate font-mono text-xs text-stone-500">{target.repository}</div>
-                  <div className="text-xs text-stone-500">{target.backups} sauvegarde(s) · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
+                  <div className="text-xs text-stone-500">{target.backups} sauvegarde(s){target.mail_backups > 0 && ` · ${t('{n} of mailboxes', { n: target.mail_backups })}`} · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
                   {target.integrity_at && <div className={`text-xs ${target.integrity_ok ? 'text-emerald-700' : 'text-red-700'}`}>{target.integrity_ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(target.integrity_at)}{!target.integrity_ok && target.integrity_detail ? ` · ${target.integrity_detail.slice(-200)}` : ''}</div>}
                 </div>
               </div>

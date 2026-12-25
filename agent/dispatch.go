@@ -79,6 +79,10 @@ type Args struct {
 	GitPort int    `json:"gitPort"`
 	// restore: also makes the volume of a site the server does not have yet.
 	Create bool `json:"create"`
+	// mailBackup, mailRestore: the mailbox (its number and address in the panel), the messages wanted.
+	Mailbox int      `json:"mailbox"`
+	Address string   `json:"address"`
+	Hashes  []string `json:"hashes"`
 }
 
 const maxFile = 64 << 20
@@ -127,6 +131,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 			return nil, fmt.Errorf("target required")
 		}
 		return a.checkTarget(*x.Target), nil
+	case "mailBackup":
+		return a.mailBackup(x.Mailbox, x.Address, x.Target)
+	case "mailRestore":
+		return a.mailRestore(x.SnapshotRef, x.Hashes, x.Target)
 	case "backupPanel":
 		return a.backupPanel(x.Target)
 	case "wpInventory":

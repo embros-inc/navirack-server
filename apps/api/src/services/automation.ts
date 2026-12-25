@@ -222,6 +222,11 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { scheduleBackups } = await import('./backups.js');
     await scheduleBackups(ctx, now, enqueue);
   }
+  // Backups of the mailboxes, at their own hours.
+  if (await due(ctx.db, 'mail-backups', res.backupsCheckMin * min, now)) {
+    const { scheduleMailBackups } = await import('./mail-backup.js');
+    if (await scheduleMailBackups(ctx, now)) ran.push('mail-backups');
+  }
   // Restore drills (each night at the chosen hour) and the weekly integrity check of the destinations.
   if (await due(ctx.db, 'backup-drills', 50 * min, now)) {
     const { scheduleDrills } = await import('./backup-verify.js');
@@ -263,7 +268,10 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');
     const { applyRetention } = await import('./backups.js');
-    await slow('retention', () => applyRetention(ctx, now));
+    await slow('retention', async () => {
+      await applyRetention(ctx, now);
+      await (await import('./mail-backup.js')).applyMailRetention(ctx, now);
+    });
   }
   {
     const { finalizePlatformBackups } = await import('./backups.js');
