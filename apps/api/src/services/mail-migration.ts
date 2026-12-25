@@ -287,8 +287,8 @@ async function importPlan(r: Run) {
           break;
         } catch (e) {
           await close();
-          await mailServerBack(r);
-          if (attempt < 2) { await sleep(MAIL_LIMITS.pauseMs * 200); continue; }
+          await mailServerBack(r, address);
+          if (attempt < 3) { await sleep(MAIL_LIMITS.pauseMs * 200); continue; }
           target.errors++;
           r.error({ mailbox: address, message: what, error: (e as Error).message });
           // Twenty in a row: the mail server is down or refuses everything, no use going through the whole archive.
@@ -302,12 +302,20 @@ async function importPlan(r: Run) {
   return { domains, mailboxes: [...targets.values()], forwarders, messages: progress.messages, skipped: progress.skipped, bytes: progress.bytes };
 }
 
-/** Returns at once when the mail server answers; waits for it when it is restarting, then gives up on the import. */
-async function mailServerBack(r: Run) {
+/**
+ * Returns once the mailbox can be opened: at once after a passing fault, later when the mail server is restarting. Its
+ * health check is not enough, Stalwart says it is ready before it accepts IMAP connections. Gives up on the import when
+ * it stays away.
+ */
+async function mailServerBack(r: Run, address: string) {
   for (const until = Date.now() + MIGRATION_LIMITS.serverWaitMs; ;) {
-    const state = await r.ctx.mailServer.ping();
-    if (state.ok) return;
-    if (Date.now() > until) throw new Error(t('The mail server no longer answers ({error}): start the import again once it is back, what is copied will be skipped', { error: state.detail ?? '?' }));
+    let error: string;
+    try {
+      const state = await r.ctx.mailServer.ping();
+      if (state.ok) { await (await r.ctx.mailServer.openMailbox(address)).close(); return; }
+      error = state.detail ?? '?';
+    } catch (e) { error = (e as Error).message; }
+    if (Date.now() > until) throw new Error(t('The mail server no longer answers ({error}): start the import again once it is back, what is copied will be skipped', { error }));
     await r.tick();
     await sleep(Math.min(2000, MIGRATION_LIMITS.serverWaitMs / 10));
   }
