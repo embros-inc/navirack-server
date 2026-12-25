@@ -179,7 +179,7 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">{t('Recent operations')}</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install'), import: t('Site import'), 'restore-path': t('Partial restore'), 'restore-revert': t('Restore undone'), 'safety-restore': t('Previous state put back'), 'backup-verify': t('Restore test'), delete: t('Deletion') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
           ))}
         </ul>
       </div>
