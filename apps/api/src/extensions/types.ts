@@ -84,6 +84,8 @@ export interface CoreApi {
   createSite: typeof import('../routes/api.js').createSite;
   createDeployment: typeof import('../services/operations.js').createDeployment;
   enqueue: typeof import('../services/operations.js').enqueue;
+  /** Queues a backup of every mailbox of a customer, kept like those asked by hand; returns their ids. */
+  backupMailboxes: typeof import('../services/mail-backup.js').backupClientMailboxes;
   config: { publicUrl: string; sessionTtlHours: number };
   /** Validation of help links and custom buttons (same rules as Settings > Links and buttons). */
   panelLinksSchema: typeof import('../lib/panel-links.js').panelLinksSchema;

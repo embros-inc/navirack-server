@@ -23,6 +23,7 @@ import { setBrandingResolver } from '../services/branding.js';
 import { panelLinksSchema, setPanelLinksResolver } from '../lib/panel-links.js';
 import { setCatalogHiddenResolver } from '../lib/catalog-policy.js';
 import { PREVIEW_DOMAIN_RE, setPreviewDomainResolver } from '../services/deploy-extras.js';
+import { backupClientMailboxes } from '../services/mail-backup.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
@@ -117,7 +118,7 @@ function coreApi(ctx: Ctx): CoreApi {
     z, HttpError, forbidden, notFound, audit, slugify, sha256,
     actor: me, isStaff, requireStaff, requireSuperadmin,
     featureKeys: FEATURE_KEYS,
-    createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue,
+    createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue, backupMailboxes: backupClientMailboxes,
     config: { publicUrl: ctx.cfg.publicUrl, sessionTtlHours: ctx.cfg.sessionTtlHours },
     panelLinksSchema,
     previewDomainRe: PREVIEW_DOMAIN_RE,

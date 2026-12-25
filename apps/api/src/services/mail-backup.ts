@@ -116,6 +116,16 @@ export async function queueMailBackup(ctx: Ctx, m: { id: number; client_id: numb
   });
 }
 
+/** Every mailbox of a customer; those already waiting or running are left out. */
+export async function backupClientMailboxes(ctx: Ctx, clientId: number, by: number): Promise<number[]> {
+  const ids: number[] = [];
+  for (const m of (await ctx.db.query(`SELECT m.id, m.address, d.client_id FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE d.client_id=$1 ORDER BY m.address`, [clientId])).rows) {
+    const b = await queueMailBackup(ctx, m, by);
+    if (b) ids.push(b.backupId);
+  }
+  return ids;
+}
+
 /** Scheduled backups due this hour: one per mailbox and per hour, for active customers. */
 export async function scheduleMailBackups(ctx: Ctx, now: Date): Promise<number> {
   const policy = await getMailBackupPolicy(ctx.db);
