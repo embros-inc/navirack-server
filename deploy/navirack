@@ -249,7 +249,10 @@ set_address() { # set_address <domain> <former domains, comma separated> <public
   sed -i "s|\"domain\": *\"[^\"]*\"|\"domain\": \"$1\"|" "$NAVIRACK_DATA/install.json" 2>/dev/null || true
   write_address_files
 }
-recreate_panel() { dc up -d --force-recreate --no-deps "$PANEL_SVC" </dev/null && wait_healthy 120; }
+recreate_panel() { # then the services that share its settings (mail gateway): compose restarts those whose settings changed
+  dc up -d --force-recreate --no-deps "$PANEL_SVC" </dev/null && wait_healthy 120 || return 1
+  dc up -d </dev/null || warn "Un service du panneau n'a pas redémarré : navirack status"
+}
 without_domain() { # without_domain <list> <name>
   printf '%s' "$1" | tr ',' '\n' | grep -vxF "$2" | grep . | paste -sd, - || true
 }

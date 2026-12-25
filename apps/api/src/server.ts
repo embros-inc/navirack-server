@@ -293,7 +293,10 @@ if (isMain) {
     if (stopping) return; stopping = true;
     stopCloudLink();
     await Promise.race([stopWorker(), new Promise((r) => setTimeout(r, drainMs))]);
-    await app.close(); await ctx.db.close(); process.exit(0);
+    // An open page keeps its event stream forever: without this, one browser tab held every restart until Docker killed the
+    // panel (stop_grace_period, one minute offline). Requests being answered get two seconds, then the page reconnects.
+    const cut = setTimeout(() => app.server.closeAllConnections(), 2000);
+    await app.close(); clearTimeout(cut); await ctx.db.close(); process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
