@@ -30,9 +30,9 @@ export function registerPanelAddress(app: FastifyInstance, ctx: Ctx, opts: { res
     return domain;
   };
 
-  /** Passkeys only work at the address they were made on: who has no other second factor could not sign in any more. */
+  /** Passkeys only work at the address they were made on: who has no other second factor, customers included, could not sign in any more. */
   const passkeyOnly = async () => (await db.query(
-    `SELECT id, name, email FROM users u WHERE role <> 'client' AND NOT disabled AND NOT totp_confirmed AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) ORDER BY id`,
+    `SELECT id, name, email FROM users u WHERE NOT disabled AND NOT totp_confirmed AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id=u.id) ORDER BY id`,
   )).rows as { id: number; name: string; email: string }[];
 
   app.get('/api/server/address', async (req) => {
