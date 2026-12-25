@@ -246,7 +246,7 @@ function Overview({ env }: { env: any }) {
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
             <li key={o.id}>
-              <div className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></div>
+              <div className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install'), import: t('Site import'), 'restore-path': t('Partial restore'), 'restore-revert': t('Restore undone'), 'safety-restore': t('Previous state put back'), 'backup-verify': t('Restore test'), delete: t('Deletion') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></div>
               {/* Why it failed, without opening anything: the agent's message (antivirus missing, memory, destination…). */}
               {o.status === 'failed' && o.error && <p className="mt-0.5 line-clamp-2 break-words text-xs text-red-700" title={o.error}>{o.error}</p>}
             </li>

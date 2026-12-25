@@ -752,7 +752,6 @@ var fr = {
   "This token is suspended after a series of refused accesses: its owner can reactivate it from the \u201CAPI tokens\u201D page": "Ce jeton est suspendu apr\xE8s une s\xE9rie d'acc\xE8s refus\xE9s : son propri\xE9taire peut le r\xE9activer depuis la page \xAB Jetons d'API \xBB",
   "timed out": "d\xE9lai d\xE9pass\xE9",
   "timed out (10 s)": "d\xE9lai d\xE9pass\xE9 (10 s)",
-  "Timed out (30 min)": "D\xE9lai d\xE9pass\xE9 (30 min)",
   "timed out (port 443)": "d\xE9lai d\xE9pass\xE9 (port 443)",
   "Token not found or not suspended": "Jeton introuvable ou non suspendu",
   "Too many attempts from this address: try again in a few minutes": "Trop de tentatives depuis cette adresse : r\xE9essayez dans quelques minutes",
@@ -1444,7 +1443,13 @@ var fr = {
   "{address} holds {size} GB, the plan {plan} allows {max} GB per mailbox: raise the plan first": "{address} contient {size} Go, le forfait {plan} autorise {max} Go par bo\xEEte : augmentez d'abord le forfait",
   "{name}: the plan {plan} allows {max} mailboxes, this makes {total}. Raise the plan first.": "{name} : le forfait {plan} autorise {max} bo\xEEtes, cela en ferait {total}. Augmentez d'abord le forfait.",
   "Not enough free disk space on this server: {free} GB free, the mail takes {size} GB": "Pas assez d'espace disque libre sur ce serveur : {free} Go libres, les e-mails en prennent {size}",
-  "Cancel this migration first": "Annulez d'abord cet import"
+  "Cancel this migration first": "Annulez d'abord cet import",
+  "Database not created, nothing was changed: {value}": "Base de donn\xE9es non cr\xE9\xE9e, rien n'a \xE9t\xE9 modifi\xE9 : {value}",
+  "No antivirus on this server: install ClamAV (install.sh --with-antivirus) to scan the files": "Aucun antivirus sur ce serveur : installez ClamAV (install.sh --with-antivirus) pour analyser les fichiers",
+  "Previous state not put back after an interrupted operation, restore backup #{id}: {error}": "\xC9tat pr\xE9c\xE9dent non remis en place apr\xE8s une op\xE9ration interrompue, restaurez la sauvegarde n\xB0 {id} : {error}",
+  "Restore cancelled, previous state restored: {value}": "Restauration annul\xE9e, \xE9tat pr\xE9c\xE9dent remis en place : {value}",
+  "The state before this operation is put back.": "L'\xE9tat d'avant cette op\xE9ration est remis en place.",
+  "return to the previous state still in progress": "le retour \xE0 l'\xE9tat pr\xE9c\xE9dent est encore en cours"
 };
 
 // apps/api/src/lib/i18n.ts

@@ -750,7 +750,6 @@ export const fr: Record<string, string> = {
   "This token is suspended after a series of refused accesses: its owner can reactivate it from the “API tokens” page": "Ce jeton est suspendu après une série d'accès refusés : son propriétaire peut le réactiver depuis la page « Jetons d'API »",
   "timed out": "délai dépassé",
   "timed out (10 s)": "délai dépassé (10 s)",
-  "Timed out (30 min)": "Délai dépassé (30 min)",
   "timed out (port 443)": "délai dépassé (port 443)",
   "Token not found or not suspended": "Jeton introuvable ou non suspendu",
   "Too many attempts from this address: try again in a few minutes": "Trop de tentatives depuis cette adresse : réessayez dans quelques minutes",
@@ -1443,4 +1442,10 @@ export const fr: Record<string, string> = {
   "{name}: the plan {plan} allows {max} mailboxes, this makes {total}. Raise the plan first.": "{name} : le forfait {plan} autorise {max} boîtes, cela en ferait {total}. Augmentez d'abord le forfait.",
   "Not enough free disk space on this server: {free} GB free, the mail takes {size} GB": "Pas assez d'espace disque libre sur ce serveur : {free} Go libres, les e-mails en prennent {size}",
   "Cancel this migration first": "Annulez d'abord cet import",
+  "Database not created, nothing was changed: {value}": "Base de données non créée, rien n'a été modifié : {value}",
+  "No antivirus on this server: install ClamAV (install.sh --with-antivirus) to scan the files": "Aucun antivirus sur ce serveur : installez ClamAV (install.sh --with-antivirus) pour analyser les fichiers",
+  "Previous state not put back after an interrupted operation, restore backup #{id}: {error}": "État précédent non remis en place après une opération interrompue, restaurez la sauvegarde n° {id} : {error}",
+  "Restore cancelled, previous state restored: {value}": "Restauration annulée, état précédent remis en place : {value}",
+  "The state before this operation is put back.": "L'état d'avant cette opération est remis en place.",
+  "return to the previous state still in progress": "le retour à l'état précédent est encore en cours",
 };

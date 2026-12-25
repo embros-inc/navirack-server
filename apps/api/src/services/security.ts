@@ -144,7 +144,7 @@ export async function notifyFindings(ctx: Ctx) {
 // ---------------------------------------------------------------------------
 // Fix: backup → minimal patched version → health check → rollback on failure
 // ---------------------------------------------------------------------------
-export async function fixFinding(ctx: Ctx, findingId: number, by: number | null) {
+export async function fixFinding(ctx: Ctx, findingId: number, by: number | null, opId: number | null = null) {
   const f = (await ctx.db.query(`SELECT f.*, e.slug, e.orchestrator_ref, s.client_id FROM findings f JOIN environments e ON e.id=f.environment_id JOIN sites s ON s.id=e.site_id WHERE f.id=$1`, [findingId])).rows[0];
   if (!f || !['open', 'fixing'].includes(f.status)) return { ok: false, reason: t('already handled') };
   if (!f.fixed_version) return { ok: false, reason: t('no fix published: apply a temporary protection (WAF)') };
@@ -153,16 +153,20 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
   await ctx.db.query(`UPDATE findings SET status='fixing' WHERE id=$1`, [f.id]);
   const backup = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, status) VALUES ($1,'pre-change',$2,$3,'running') RETURNING id`,
     [f.environment_id, t('Before fix {component} {fixed_version}', { component: f.component, fixed_version: f.fixed_version }), by])).rows[0];
+  const { markWriting, putBack } = await import('./operations.js');
+  const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [f.environment_id])).rows[0]?.name ?? null;
+  const env = { id: f.environment_id as number, slug: f.slug as string };
   let snap: Awaited<ReturnType<typeof ctx.agent.backup>> | undefined;
   let worked = false;
   try {
-    snap = await ctx.agent.backup(f.slug, null);
+    snap = await ctx.agent.backup(f.slug, dbName); // the update may change the database too
     await ctx.db.query(`UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(), retain_until=now() + interval '14 days' WHERE id=$1`, [backup.id, snap.snapshotRef, snap.sizeBytes]);
     worked = await ctx.agent.healthCheck(f.slug);
+    if (opId) await markWriting(ctx, opId, backup.id);
     await ctx.agent.wpUpdate(f.slug, type as WpComponent['type'], slug, f.fixed_version);
     const healthy = f.orchestrator_ref ? (await ctx.orch.status(f.orchestrator_ref)) === 'running' && (!worked || await ctx.agent.healthCheck(f.slug)) : !worked || await ctx.agent.healthCheck(f.slug);
     if (!healthy) {
-      await ctx.agent.restore(f.slug, snap.snapshotRef, null);
+      await putBack(ctx, env, backup.id, dbName);
       await ctx.db.query(`UPDATE findings SET status='open', details = details || '{"last_fix":"rolled_back"}' WHERE id=$1`, [f.id]);
       await audit(ctx.db, { actorId: by, clientId: f.client_id, environmentId: f.environment_id, action: 'security.fix_rolled_back', details: { finding: f.id, component: f.component } });
       return { ok: false, reason: t('health check failed: back to the previous state') };
@@ -174,7 +178,7 @@ export async function fixFinding(ctx: Ctx, findingId: number, by: number | null)
     return { ok: true };
   } catch (e) {
     // An update that stops half-way can leave the site down.
-    if (snap && worked && !(await ctx.agent.healthCheck(f.slug).catch(() => true))) await ctx.agent.restore(f.slug, snap.snapshotRef, null);
+    if (snap && worked && !(await ctx.agent.healthCheck(f.slug).catch(() => false))) await putBack(ctx, env, backup.id, dbName);
     await ctx.db.query(`UPDATE findings SET status='open' WHERE id=$1`, [f.id]);
     await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now(), note=note || ' — ' || $2 WHERE id=$1 AND status='running'`, [backup.id, (e as Error).message]);
     return { ok: false, reason: (e as Error).message };

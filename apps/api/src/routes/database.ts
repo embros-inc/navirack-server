@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
-import { restoreSafety, runBackup } from '../services/operations.js';
+import { putBack, runBackup } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -61,9 +61,9 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     try {
       await ctx.agent.importDatabase(name, data);
     } catch (e) {
-      await restoreSafety(ctx, env.slug, pre.id, name);
+      const pending = await putBack(ctx, env, pre.id, name);
       await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.import_failed', details: { file: b.filename, error: (e as Error).message } });
-      throw new HttpError(422, t('Import failed, database put back in its previous state: {value}', { value: (e as Error).message }));
+      throw new HttpError(422, t('Import failed, database put back in its previous state: {value}', { value: (e as Error).message }) + pending);
     }
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.imported', details: { file: b.filename, bytes: data.length, safetyBackupId: pre.id } });
     return { ok: true, safetyBackupId: pre.id };
