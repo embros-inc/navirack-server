@@ -73,8 +73,9 @@ function restartsAt(method: 'fetchRaw' | 'append', at: number, downFor: number, 
   const real = { open: ms.openMailbox.bind(ms), ping: ms.ping.bind(ms), wait: { ...MAIL_WAIT } };
   let calls = 0, down = 0;
   MAIL_WAIT.everyMs = 1; MAIL_WAIT.totalMs = 200;
+  let late = 2; // IMAP opens a little after the health check answers
   ms.openMailbox = async (a: string) => {
-    if (down) throw new Error('fetch failed');
+    if (down || (calls >= at && late-- > 0)) throw new Error('fetch failed');
     const s: any = await real.open(a);
     const f = s[method].bind(s);
     let dead = false;
