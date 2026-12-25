@@ -55,6 +55,8 @@ const SoftwarePage = page(() => import('./pages/Software'), 'SoftwarePage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
 const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
+const MailMigrationsPage = page(() => import('./pages/MailMigration'), 'MailMigrationsPage');
+const MailMigrationPage = page(() => import('./pages/MailMigration'), 'MailMigrationPage');
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
@@ -264,6 +266,8 @@ function App() {
               <Route path="/security/:page?" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />
+              <Route path="/mail/import" element={<StaffOnly><MailMigrationsPage /></StaffOnly>} />
+              <Route path="/mail/import/:id" element={<StaffOnly><MailMigrationPage /></StaffOnly>} />
               <Route path="/mail/:id" element={<MailDomainPage />} />
               <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
               <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />

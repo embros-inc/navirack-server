@@ -731,7 +731,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
       try {
         await tune();
         // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
-        if (lane === 'light') (await import('./mailjobs.js')).kickMailJobs(ctx);
+        if (lane === 'light') { (await import('./mailjobs.js')).kickMailJobs(ctx); (await import('./mail-migration.js')).kickMailMigrations(ctx); }
         if (await workOnce(ctx, lane)) { idle = intervalMs; nudgeWorker(); continue; }
         idle = await sleep(idle, true) ? intervalMs : Math.min(idleMaxMs, idle * 2);
       } catch (e) {
@@ -765,6 +765,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
   };
   const run = async () => {
     await (await import('./mailjobs.js')).requeueStaleMailJobs(ctx).catch(() => undefined);
+    await (await import('./mail-migration.js')).requeueStaleMigrations(ctx).catch(() => undefined);
     // Before any lane starts: whatever is "running" now was cut short by the last stop.
     await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
     await tune();

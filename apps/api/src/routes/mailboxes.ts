@@ -3,18 +3,15 @@
  * on/off), aliases and distribution lists. Managed by staff and by the owner of the client account.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { generateKeyPairSync } from 'node:crypto';
 import { promises as dnsp } from 'node:dns';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, isStaff } from '../app-context.js';
-import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
+import { audit, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
+import { createMailDomain } from '../services/mail-domains.js';
 import { mergeSpf } from './mail.js';
 import { t } from '../lib/i18n.js';
-
-/** DKIM selector of new mail domains (domains added earlier keep theirs, already published in their DNS). */
-const DKIM_SELECTOR = 'navirack';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -100,17 +97,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     await canManage(a, clientId);
     const domain = b.domain.trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN.test(domain)) throw new HttpError(422, 'Domaine invalide');
-    if ((await db.query(`SELECT 1 FROM mail_domains WHERE domain=$1`, [domain])).rows.length) throw new HttpError(409, t('This mail domain already exists'));
-    // A domain used by another client's site cannot get mailboxes here (it would capture their mail).
-    const other = (await db.query(`SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id, jsonb_array_elements_text(e.domains) x
-                                    WHERE s.client_id <> $1 AND (x = $2 OR x LIKE '%.' || $2)`, [clientId, domain])).rows.length;
-    if (other) throw new HttpError(409, t('This domain is used by another customer\'s site'));
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    await ms().ensureDomain(domain, { selector: DKIM_SELECTOR, privateKeyPem: priv });
-    const d = (await db.query(`INSERT INTO mail_domains (client_id, domain, dkim_selector, dkim_public, dkim_private_enc) VALUES ($1,$2,$3,$4,$5) RETURNING id, domain, client_id`,
-      [clientId, domain, DKIM_SELECTOR, pub, encryptSecret(ctx.cfg.appKey, priv)])).rows[0];
+    const d = await createMailDomain(ctx, clientId, domain);
     await log(a, clientId, 'domain_added', { domain }, req.ip);
     return d;
   });
