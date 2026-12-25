@@ -257,6 +257,25 @@ describe('migration', () => {
     expect(box('bob@reprise.ci')).toHaveLength(30);
   }, 30_000);
 
+  it('an import cancelled then started again at once runs again', async () => {
+    const id = await upload(await backup([['mail/vite.ci/bob/cur/1700000000.M.h:2,S', mail('v-1', 'Vite')], ['etc/vite.ci/shadow', `bob:${HASH_A}:1::::::\n`]]));
+    await run();
+    const body = { domains: [{ domain: 'vite.ci', client_id: atelier, mailboxes: ['bob'] }] };
+    const real = ms.openMailbox.bind(ms);
+    ms.openMailbox = async (a: string) => {
+      ms.openMailbox = real;
+      expect((await admin.call('POST', `/api/mail/migrations/${id}/cancel`)).status).toBe(200);
+      expect((await admin.call('POST', `/api/mail/migrations/${id}/start`, body)).status).toBe(200);
+      return real(a);
+    };
+    await admin.call('POST', `/api/mail/migrations/${id}/start`, body);
+    await run();
+    expect((await view(id)).status).toBe('queued');
+    await run();
+    expect(await view(id)).toMatchObject({ status: 'done', report: { skipped: 1, errors: [] } });
+    expect(box('bob@vite.ci')).toHaveLength(1);
+  });
+
   it('a step cut by a restart starts again; week-old backups and secrets are erased', async () => {
     const id = await upload(await backup(files()));
     await ctx.db.query(`UPDATE mail_migrations SET status='running', heartbeat_at=now() - interval '10 minutes' WHERE id=$1`, [id]);
