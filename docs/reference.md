@@ -278,7 +278,7 @@ Premier administrateur : tant qu'il n'a pas créé son compte, le panneau ouvre 
 
 **Adresse du panneau** : Paramètres > Adresse (ou `navirack domain <nom>`). Le DNS est vérifié, le panneau redémarre, puis la nouvelle adresse doit répondre en HTTPS en 150 s, sinon l'ancienne est remise en place. L'ancienne adresse continue de mener au panneau (`NAVIRACK_FORMER_DOMAINS`) jusqu'à son retrait ; elle ne peut pas être retirée tant qu'un serveur secondaire existe. Les clés d'accès sont liées à l'adresse : elles sont à recréer après un changement.
 
-Les invitations envoient le même genre de lien (48 h). L'installation et `navirack update` affichent des étapes numérotées avec le temps écoulé ; le détail des commandes longues (apt, construction de l'image) va dans `/var/log/navirack.log` (`tail -f` pour le suivre en direct).
+Les invitations envoient un lien à usage unique (48 h) pour choisir le mot de passe. L'installation et `navirack update` affichent des étapes numérotées avec le temps écoulé ; le détail des commandes longues (apt, construction de l'image) va dans `/var/log/navirack.log` (`tail -f` pour le suivre en direct).
 
 ```bash
 navirack status                     # services, version, espace utilisé
