@@ -593,6 +593,9 @@ EnvironmentFile=$NAVIRACK_DATA/agent.env
 ExecStart=$NAVIRACK_AGENT_BIN
 Restart=always
 RestartSec=5
+# A stop lets the restore or the copy in progress finish: only the agent is told, not the commands it runs.
+KillMode=mixed
+TimeoutStopSec=90
 # A ceiling, not a reservation (about 15 MB in use): uploads and SQL imports sent from the panel go through its memory.
 MemoryMax=512M
 # The sites come first: the agent and everything it starts (backups, scans, archives) get a small
@@ -664,9 +667,17 @@ if [ "$WITH_DNS" = 1 ]; then
   [ -n "$DNS_IP" ] || die "adresse publique introuvable : précisez --dns-ip"
   port_busy 53 && warn "Le port 53 est déjà ouvert sur une adresse de ce serveur (souvent le résolveur local) : le DNS sera publié sur $DNS_IP uniquement."
 fi
+# A first installation that stopped before its end (panel too slow to answer, connection lost…) wrote its settings but
+# not install.json, and has no administrator: the same command run again finishes it, with the same secrets.
+RESUMED=0
+if [ "$EXISTING" = 0 ] && [ -f "$NAVIRACK_HOME/stack.env" ] && [ -f "$NAVIRACK_DATA/secrets.env" ] && grep -qxF "NAVIRACK_DATA=$NAVIRACK_DATA" "$NAVIRACK_HOME/stack.env"; then
+  RESUMED=1; ok "Première installation inachevée trouvée : elle est reprise."
+fi
 for h in "$NAVIRACK_HOME" "$LEGACY_HOME"; do
+  [ "$RESUMED" = 1 ] && [ "$h" = "$NAVIRACK_HOME" ] && continue
   if [ -f "$h/stack.env" ]; then die "Navirack est déjà installé dans $h. Utilisez « navirack update » ou « navirack uninstall »."; fi
 done
+if [ "$RESUMED" = 1 ]; then docker rm -f navirack-panel-1 >/dev/null 2>&1 || true; fi   # it holds the port; started again below
 port_busy "$PORT" && die "le port $PORT est déjà utilisé. Choisissez-en un autre : --port 8091"
 if [ "$EXISTING" = 1 ] && grep -q '"mail": *true' "$NAVIRACK_DATA/install.json" && [ "$WITH_MAIL" = 0 ]; then
   WITH_MAIL=1; MAIL_HOSTNAME=${MAIL_HOSTNAME:-$(sed -n 's/.*"mail_hostname": *"\([^"]*\)".*/\1/p' "$NAVIRACK_DATA/install.json")}
@@ -892,6 +903,9 @@ EnvironmentFile=$NAVIRACK_DATA/agent.env
 ExecStart=$NAVIRACK_AGENT_BIN
 Restart=always
 RestartSec=3
+# A stop lets the restore or the copy in progress finish: only the agent is told, not the commands it runs.
+KillMode=mixed
+TimeoutStopSec=90
 # A ceiling, not a reservation (about 15 MB in use): uploads and SQL imports sent from the panel go through its memory.
 MemoryMax=512M
 # The sites come first: the agent and everything it starts (backups, scans, archives) get a small
@@ -939,9 +953,9 @@ if [ -f "$NAVIRACK_DATA/postgres/PG_VERSION" ]; then
 fi
 [ "$WITH_MAIL" = 1 ] && "$NAVIRACK_BIN" mail-dirs
 long_run "Démarrage des conteneurs" dc up -d || true
-say "    Attente de la réponse du panneau (jusqu'à 2 min)…"
+say "    Attente de la réponse du panneau (jusqu'à 5 min)…"
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
-  i=$((i + 1)); [ $i -gt 120 ] && { dc logs --tail 50 panel >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis « navirack start »."; }
+  i=$((i + 1)); [ $i -gt 300 ] && { dc logs --tail 50 panel >&2 || true; die "le panneau ne démarre pas (journaux ci-dessus). Rien n'a été supprimé : corrigez puis relancez la même commande d'installation, elle reprendra."; }
   sleep 1
 done
 health=$(curl -fsS "http://127.0.0.1:$PORT/healthz")

@@ -295,7 +295,7 @@ navirack pro install <archive>      # ajoute ou met à jour le module Hébergeur
 navirack migrate                    # installation antérieure au nom Navirack : renomme commande, dossier et agent (fait aussi par update)
 ```
 
-Les sites (conteneurs `navirack-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés. Exception : la base MariaDB partagée s'arrête avec le panneau, les sites qui l'utilisent (WordPress…) sont en erreur jusqu'à la réinstallation (données gardées sans `--purge`).
+Les sites (conteneurs `navirack-<site>` ou applications Coolify) et leurs volumes ne sont jamais touchés par la désinstallation. Avec `--purge`, le proxy Navirack part avec les données : les sites ne sont plus publiés, et **les bases de données de tous les sites (WordPress, PHP) ainsi que les sauvegardes gardées sur le serveur sont supprimées** ; la commande exporte d'abord ces bases dans `/root/navirack-final-…-bases-des-sites.sql.gz` et refuse de continuer si cet export échoue (sauf `--no-final-backup`). Exception : la base MariaDB partagée s'arrête avec le panneau, les sites qui l'utilisent (WordPress…) sont en erreur jusqu'à la réinstallation (données gardées sans `--purge`).
 
 ### Mises à jour sans perte
 
@@ -307,7 +307,7 @@ Les sites (conteneurs `navirack-<site>` ou applications Coolify) et leurs volume
 4. redémarrage sur la nouvelle version, qui met le schéma à niveau elle-même ;
 5. si elle ne répond pas en 2 minutes : fichiers, version et données d'avant remis en place automatiquement.
 
-À l'arrêt, le panneau laisse jusqu'à 50 s à l'opération en cours pour finir. Une opération coupée malgré tout (redémarrage, panne) est close comme « interrompue » au démarrage suivant, pour ne pas bloquer la file de son site : il suffit de la relancer.
+À l'arrêt, le panneau laisse jusqu'à 50 s à l'opération en cours pour finir. Une opération coupée malgré tout (redémarrage, panne) est close comme « interrompue » au démarrage suivant, pour ne pas bloquer la file de son site ; si elle réécrivait le site (restauration, import, copie, mise à jour), sa sauvegarde de sécurité est remise en place. Il suffit ensuite de la relancer.
 
 Si un problème apparaît plus tard, `navirack rollback` revient à la version précédente avec les données du panneau d'avant la mise à jour (export des données du moment gardé avant). Ce qui a été fait dans le panneau entre-temps est perdu : à utiliser peu après une mise à jour. Un seul retour est possible, et l'image précédente doit encore être sur le serveur (ne pas lancer `docker image prune -a` juste après une mise à jour).
 

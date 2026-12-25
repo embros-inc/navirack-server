@@ -127,6 +127,8 @@ check "sauvegarde d'avant mise à jour gardée à part, programmes remis, aucun 
 step "5b. Mise à jour réussie pendant une opération, puis retour arrière (navirack rollback)"
 export FAKE_APP_0_2_1=$FAKE_APP_0_2_0
 psql -q -h localhost -p 5440 -U navirack -d navirack -c "insert into operations (kind, status, started_at) values ('platform-backup', 'running', now())" >/dev/null
+# Waiting when the export is made: brought back by the rollback, it must not run on sites that have lived since.
+psql -q -h localhost -p 5440 -U navirack -d navirack -c "insert into operations (kind, status, not_before) values ('backup-integrity', 'queued', now() + interval '1 day')" >/dev/null
 NAVIRACK_UPDATE_WAIT=0 NAVIRACK_PROGRESS=$T/progress-ok.jsonl navirack update 0.2.1 > $T/update2.out 2>&1; rc=$?
 check "progression pour le panneau : versions, étape agent, fin réussie" "grep -q '\"event\":\"version\",\"from\":\"0.2.0\",\"to\":\"0.2.1\"' $T/progress-ok.jsonl && grep -q '\"key\":\"agent\"' $T/progress-ok.jsonl && tail -n 1 $T/progress-ok.jsonl | grep -q '\"ok\":true'"
 check "opération en cours signalée avant l'arrêt du panneau" "grep -q 'opération(s) en cours' $T/update2.out"
@@ -141,6 +143,7 @@ navirack rollback < /dev/null > $T/rb0.out 2>&1; rc=$?
 check "navirack rollback sans confirmation : refus, rien ne change" "[ $rc != 0 ] && curl -fs $B/healthz | grep -q '0.2.1'"
 echo o | navirack rollback > $T/rb.out 2>&1; rc=$?
 check "retour à 0.2.0 avec les données d'avant la mise à jour" "[ $rc = 0 ] && curl -fs $B/healthz | grep -q '\"version\":\"0.2.0\"' && login ops@exemple.ci $PW && api $B/api/clients | grep -q 'Imprimerie Koné' && ! api $B/api/clients | grep -q 'Client après mise à jour'"
+check "opération en attente dans l'export : retirée, jamais rejouée" "psql -h localhost -p 5440 -U navirack -d navirack -tAc \"select status from operations where kind='backup-integrity' and not_before is not null\" | grep -qx cancelled"
 check "objets de la version plus récente retirés, données du jour exportées avant le retour" "! psql -h localhost -p 5440 -U navirack -d navirack -tAc \"select 1 from pg_tables where tablename='newer_feature'\" | grep -q 1 && gunzip -c \$(ls -1t $NAVIRACK_DATA/backups/navirack-*.sql.gz | head -1) | grep -q 'Client après mise à jour'"
 navirack rollback > $T/rb2.out 2>&1; rc=$?
 check "un seul retour possible" "[ $rc != 0 ] && grep -q 'aucune mise à jour à annuler' $T/rb2.out"
