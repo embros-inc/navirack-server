@@ -205,12 +205,14 @@ function StaffOnly({ children }: { children: ReactNode }) {
 }
 
 function App() {
-  const meQ = useQuery<Me>({ queryKey: ['me'], queryFn: () => get('/me'), retry: false });
+  // Signed out: nothing to refresh when the tab comes back (a refetch would also blank the sign-in form).
+  const meQ = useQuery<Me>({ queryKey: ['me'], queryFn: () => get('/me'), retry: false, refetchOnWindowFocus: (q) => q.state.data !== undefined });
   useAppearance();
   // Signing in or out changes whose theme applies.
   useEffect(() => { queryClient.invalidateQueries({ queryKey: ['appearance'] }); }, [meQ.data?.id]);
   const expired = useSessionExpired();
-  if (meQ.isLoading) return <Loading />;
+  // Spinner on the very first load only: a later check of a signed-out session must not unmount the sign-in form.
+  if (meQ.isLoading && !meQ.errorUpdatedAt) return <Loading />;
   const unauth = meQ.error instanceof ApiError && meQ.error.status === 401;
   // The session ended while a page was open (expiry, revocation): keep that page, with what was typed in it, and sign in over it.
   const relogin = !!meQ.data && (unauth || expired);
