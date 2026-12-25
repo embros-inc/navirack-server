@@ -71,7 +71,7 @@ progress_done() { # progress_done <ok: true|false> <message>
   PROGRESS_DONE=1; progress "\"event\":\"done\",\"ok\":$1,\"version\":\"$(json_esc "${NAVIRACK_VERSION:-}")\",\"message\":\"$(json_esc "$2")\""
 }
 # A run that stops on an error (die, or any failing command under set -e) still reports its end, with the message.
-trap '[ -z "${PROGRESS_OPEN:-}" ] || [ -n "${PROGRESS_DONE:-}" ] || progress_done false "${DIE_MSG:-arrêt inattendu (voir le journal)}"' EXIT
+trap '[ "${OPS_PAUSED:-0}" = 0 ] || resume_ops; [ -z "${PROGRESS_OPEN:-}" ] || [ -n "${PROGRESS_DONE:-}" ] || progress_done false "${DIE_MSG:-arrêt inattendu (voir le journal)}"' EXIT
 long_run() { # long_run "what" command…: output to the log, a line every 30 s, the end of the log on failure
   lr_what=$1; shift; lr_start=$(date +%s); lr_next=30
   printf '%s $ %s\n' "$(date '+%T')" "$*" >> "$NAVIRACK_LOG" 2>/dev/null || true
@@ -233,24 +233,42 @@ cmd_backup() {
   LAST_BACKUP=$f
 }
 
+# An export also holds the operations that were waiting or running when it was made. Run again on sites that have lived
+# since, a restore or a return to a safety backup would erase their recent changes: they are closed instead.
+stale_operations() {
+  cat <<'SQL'
+DO $$ BEGIN
+  UPDATE public.operations SET status = 'cancelled', finished_at = now() WHERE status = 'queued' OR (status = 'running' AND kind = 'safety-restore');
+  UPDATE public.operations SET payload = payload - 'safetyBackupId' WHERE status = 'running';
+  UPDATE public.deployments SET status = 'cancelled', finished_at = now() WHERE status = 'queued';
+  UPDATE public.backups SET status = 'failed', finished_at = now() WHERE status = 'queued';
+  UPDATE public.environments SET status = CASE WHEN orchestrator_ref IS NULL THEN 'error' ELSE 'running' END WHERE status = 'deploying';
+  IF to_regclass('public.restores') IS NOT NULL THEN UPDATE public.restores SET status = 'to_decide' WHERE status = 'reverting'; END IF;
+  IF to_regclass('public.site_imports') IS NOT NULL THEN UPDATE public.site_imports SET status = 'failed', finished_at = now() WHERE status = 'queued'; END IF;
+  IF to_regclass('public.platform_backups') IS NOT NULL THEN UPDATE public.platform_backups SET status = 'failed', finished_at = now() WHERE status = 'queued'; END IF;
+END $$;
+SQL
+}
+
 # Replaces the panel database with an export, in one transaction: on any error, nothing changes.
 # Everything in the schema is dropped first, so tables or views added by a newer version cannot block the
 # restore (a plain --clean dump only drops the objects it knows about).
-restore_db() { # restore_db <file.sql.gz>
+restore_db() { # restore_db <file.sql.gz> [stale]: "stale" also takes out the operations that were waiting in the export
   { cat <<'SQL'
 DO $$ DECLARE r record; BEGIN
   FOR r IN SELECT viewname AS n FROM pg_views WHERE schemaname = 'public' LOOP EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.n); END LOOP;
   FOR r IN SELECT tablename AS n FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', r.n); END LOOP;
 END $$;
 SQL
-    gunzip -c "$1"; } | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null
+    gunzip -c "$1"
+    [ "${2:-}" != stale ] || stale_operations; } | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null
 }
 
 cmd_restore() {
   f=${1:-}; [ -f "$f" ] || die "fichier de sauvegarde introuvable : $f"
   confirm "Remplacer TOUTES les données du panneau par $f ?" || { say "Annulé."; exit 1; }
   dc stop "$PANEL_SVC"
-  restore_db "$f" || { dc start "$PANEL_SVC"; die "restauration impossible : les données n'ont pas changé."; }
+  restore_db "$f" stale || { dc start "$PANEL_SVC"; die "restauration impossible : les données n'ont pas changé."; }
   dc start "$PANEL_SVC"
   wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : navirack logs"
 }
@@ -505,6 +523,11 @@ refresh_agent() {
       sed -i 's/^MemoryMax=96M$/MemoryMax=512M/' "$SYSTEMD_DIR/$unit.service"
       command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
     fi
+    # Agents installed before: let a restore or a copy in progress finish when the service stops.
+    if [ -f "$SYSTEMD_DIR/$unit.service" ] && ! grep -q '^KillMode=' "$SYSTEMD_DIR/$unit.service"; then
+      sed -i 's/^\[Service\]$/[Service]\nKillMode=mixed\nTimeoutStopSec=90/' "$SYSTEMD_DIR/$unit.service"
+      command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
+    fi
     command -v systemctl >/dev/null 2>&1 && systemctl restart "$unit" 2>/dev/null && ok "Agent serveur mis à jour ($($bin -version))."
   fi
   rm -f "$bin.new"; docker rm "$cid" >/dev/null 2>&1 || true
@@ -560,21 +583,36 @@ running_ops() {
   dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc "SELECT count(*) FROM operations WHERE status='running'" </dev/null 2>/dev/null | tr -d '[:space:]'
 }
 
+# From the wait below to the restart of the agent, the panel starts no operation (NOT_PAUSED in operations.ts): the
+# restart would cut a restore or an import in two. Released when this command ends, whatever happens, or after an hour.
+OPS_PAUSED=0
+pause_ops() {
+  OPS_PAUSED=1
+  dc exec -T postgres psql -q -U "$PANEL_DB" -d "$PANEL_DB" -c "INSERT INTO navirack_meta (key, value) VALUES ('operations-paused','update') ON CONFLICT (key) DO UPDATE SET updated_at=now()" </dev/null >/dev/null 2>&1 || true
+}
+resume_ops() {
+  [ "$OPS_PAUSED" = 1 ] || return 0
+  OPS_PAUSED=0
+  dc exec -T postgres psql -q -U "$PANEL_DB" -d "$PANEL_DB" -c "DELETE FROM navirack_meta WHERE key='operations-paused'" </dev/null >/dev/null 2>&1 || true
+}
+
 # Lets the operations in progress (deployment, site backup, restore, import…) finish before the panel stops,
 # up to NAVIRACK_UPDATE_WAIT minutes (30 by default). Past that, the update goes on: the panel closes what was cut
-# short as "interrupted" when it starts again, and it can be run again.
+# short as "interrupted" when it starts again, puts the site back as it was before, and it can be run again.
 wait_idle() {
+  pause_ops
   max=$(( ${NAVIRACK_UPDATE_WAIT:-30} * 60 )); waited=0
   n=$(running_ops); case "$n" in ''|0) return 0 ;; esac
   say "$n opération(s) en cours (déploiement, sauvegarde…) : attente de leur fin avant la mise à jour (au plus ${NAVIRACK_UPDATE_WAIT:-30} min)…"
   while [ "$waited" -lt "$max" ]; do
     sleep "${NAVIRACK_IDLE_POLL:-10}"; waited=$((waited + ${NAVIRACK_IDLE_POLL:-10}))
-    n=$(running_ops); case "$n" in ''|0) ok "Plus aucune opération en cours."; return 0 ;; esac
+    n=$(running_ops); case "$n" in ''|0) ok "Plus aucune opération en cours."; pause_ops; return 0 ;; esac
   done
-  warn "Encore $n opération(s) en cours : la mise à jour continue ; elles seront marquées « interrompues » et pourront être relancées."
+  warn "Encore $n opération(s) en cours : la mise à jour continue ; elles seront marquées « interrompues », le site concerné reviendra à son état d'avant, et elles pourront être relancées."
+  pause_ops
 }
 
-revert_to() { # revert_to <version> <database export>: programs, data and version of before the update
+revert_to() { # revert_to <version> <database export> [stale]: programs, data and version of before the update
   if [ "${NAVIRACK_PREVIOUS_LAYOUT:-}" = legacy ] && [ "$LAYOUT" = current ]; then
     # That version predates the rename to Navirack: the stack goes back to its former names first.
     dc down --remove-orphans >/dev/null 2>&1 || true
@@ -585,7 +623,7 @@ revert_to() { # revert_to <version> <database export>: programs, data and versio
     dc stop "$PANEL_SVC" >/dev/null 2>&1 || true
   fi
   set_env NAVIRACK_VERSION "$1"; NAVIRACK_VERSION=$1
-  restore_db "$2" || die "données non restaurées : relancez « navirack restore $2 »."
+  restore_db "$2" "${3:-}" || die "données non restaurées : relancez « navirack restore $2 »."
   dc up -d
   wait_healthy 120
 }
@@ -743,6 +781,7 @@ cmd_update() {
     say "    Le panneau répond : $(health)"
     stage agent "Mise à jour de l'agent serveur"
     refresh_agent
+    resume_ops
     [ "$moved" = 1 ] && layout_finish
     rebuild_legacy_tools
     ok "Mise à jour terminée ($(health))."
@@ -784,12 +823,13 @@ cmd_rollback() {
   stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
   wait_idle
   stage revert "Retour à $prev et restauration des données d'avant la mise à jour"
-  revert_to "$prev" "$b" || die "le panneau ne redémarre pas en $prev, voir : navirack logs"
+  revert_to "$prev" "$b" stale || die "le panneau ne redémarre pas en $prev, voir : navirack logs"
   stage verify "Vérification que le panneau répond"
   say "    Le panneau répond : $(health)"
   set_env NAVIRACK_PREVIOUS_VERSION ""
   stage agent "Mise à jour de l'agent serveur"
   refresh_agent
+  resume_ops
   ok "Retour à $prev terminé. Données d'avant le retour : $current"
   progress_done true "Retour à $prev terminé. Données d'avant le retour : $current"
 }
@@ -846,6 +886,7 @@ cmd_restore_platform() {
   dc stop "$PANEL_SVC" >/dev/null 2>&1 || true
   cp "$NAVIRACK_DATA/secrets.env" "$NAVIRACK_DATA/secrets.env.avant-reprise"
   dc exec -T postgres pg_restore --clean --if-exists --no-owner -U "$PANEL_DB" -d "$PANEL_DB" < "$tmp/panel.dump" >/dev/null 2>"$tmp/restore.err" || { grep -v 'does not exist' "$tmp/restore.err" | head -5 >&2; }
+  stale_operations | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null || warn "opérations en attente dans la sauvegarde non retirées."
   # Only the keys of the data come back: APP_KEY (stored passwords) and HOOK_SECRET. The other secrets protect the
   # services of THIS server (agent, databases, local backups): its installation chose them, and they are in use.
   grep -v -E '^(APP_KEY|HOOK_SECRET)=' "$NAVIRACK_DATA/secrets.env" > "$tmp/merged.env"
@@ -1078,8 +1119,8 @@ cmd_uninstall() {
       *) die "option inconnue : $a" ;;
     esac
   done
-  say "Les sites ne sont pas concernés : leurs conteneurs (navirack-<site>, ou applications Coolify) et leurs volumes restent en place ; seul le panneau est retiré."
-  [ "${NAVIRACK_MARIADB:-0}" = 1 ] && warn "Exception : les sites qui utilisent la base MariaDB partagée (WordPress…) seront en erreur, car cette base s'arrête avec le panneau. Avec --keep-data, ses données sont gardées et les sites reviennent à la réinstallation."
+  say "Les conteneurs des sites (navirack-<site>, ou applications Coolify) et leurs fichiers (volumes) restent en place."
+  [ "$mode" = keep ] && [ "${NAVIRACK_MARIADB:-0}" = 1 ] && warn "Exception : les sites qui utilisent la base MariaDB partagée (WordPress…) seront en erreur, car cette base s'arrête avec le panneau. Avec --keep-data, ses données sont gardées et les sites reviennent à la réinstallation."
   if [ "$mode" = keep ]; then
     say "Désinstallation en conservant les données ($NAVIRACK_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
@@ -1094,6 +1135,9 @@ cmd_uninstall() {
   size=$(du -sh "$NAVIRACK_DATA" 2>/dev/null | cut -f1)
   warn "SUPPRESSION DÉFINITIVE du panneau ET de ses données : $NAVIRACK_DATA ($size)"
   warn "Clients, comptes, configurations, journaux, clés de chiffrement : rien ne pourra être récupéré."
+  sites_db=0; [ -d "$NAVIRACK_DATA/mariadb/mysql" ] && sites_db=1
+  [ "$sites_db" = 1 ] && warn "Bases de données de TOUS les sites (WordPress, PHP…) : supprimées aussi. Sans elles, ces sites ne fonctionnent plus."
+  [ -d "$NAVIRACK_DATA/backups/restic" ] && warn "Sauvegardes gardées sur ce serveur (toutes celles des sites sans stockage externe) : supprimées aussi."
   [ "${NAVIRACK_MAIL:-0}" = 1 ] && warn "Messagerie : TOUTES les boîtes mail et leurs messages ($NAVIRACK_DATA/stalwart) seront aussi supprimés."
   if [ "${PURGE_CONFIRMED:-0}" != 1 ]; then
     [ -t 0 ] || die "confirmation requise : relancez avec --yes-delete-all-data (non interactif) ou dans un terminal."
@@ -1103,9 +1147,20 @@ cmd_uninstall() {
   if [ "${NO_FINAL_BACKUP:-0}" != 1 ]; then
     final="${NAVIRACK_FINAL_BACKUP_DIR:-/root}/navirack-final-$(date +%Y%m%d-%H%M%S).sql.gz"
     if dc exec -T postgres pg_dump -U "$PANEL_DB" "$PANEL_DB" 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
+      chmod 600 "$final"
       say "Dernier export conservé hors du dossier supprimé : $final"
       say "(il ne contient pas la clé de chiffrement : les mots de passe stockés y restent illisibles)"
     else rm -f "$final"; warn "Export final impossible (base arrêtée ?)."; fi
+    if [ "$sites_db" = 1 ]; then
+      final_sites="${final%.sql.gz}-bases-des-sites.sql.gz"
+      ( umask 077; docker exec navirack-mariadb sh -c 'MYSQL_PWD=$MARIADB_ROOT_PASSWORD exec mariadb-dump -uroot --all-databases --single-transaction --routines --triggers --events' 2>/dev/null | gzip > "$final_sites" ) || true
+      if gzip -dc "$final_sites" 2>/dev/null | tail -n 3 | grep -q 'Dump completed'; then
+        say "Bases de données des sites conservées hors du dossier supprimé : $final_sites"
+      else
+        rm -f "$final_sites"
+        die "export des bases de données des sites impossible (MariaDB arrêtée ? disque plein ?) : rien n'a été supprimé. Pour supprimer sans les garder : ajoutez --no-final-backup."
+      fi
+    fi
   fi
   dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
   # Navirack's proxy reads its configuration from the data folder: it goes with it (the sites are no longer published).
