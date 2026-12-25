@@ -93,6 +93,7 @@ dc() {
   if [ "${NAVIRACK_DNS:-0}" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.dns.yml" "$@"; fi
   if [ "${NAVIRACK_PRO:-0}" = 1 ]; then set -- -f "$NAVIRACK_HOME/stack.pro.yml" "$@"; fi   # private module mounted read-only
   if [ -n "${NAVIRACK_DOMAIN:-}" ] && { [ "${NAVIRACK_PROXY:-}" = coolify ] || { [ -z "${NAVIRACK_PROXY:-}" ] && [ "${NAVIRACK_COOLIFY:-0}" = 1 ]; }; }; then
+    [ ! -f "$NAVIRACK_HOME/stack.former.yml" ] || set -- -f "$NAVIRACK_HOME/stack.former.yml" "$@"   # its former addresses (navirack domain)
     set -- -f "$NAVIRACK_HOME/stack.coolify.yml" "$@"   # panel published by Coolify's proxy (interconnection)
   fi
   if [ "${NAVIRACK_PROXY:-}" = coolify ] && [ "${COMPOSE_PROFILES:-}" = webmail ]; then set -- -f "$NAVIRACK_HOME/stack.webmail-coolify.yml" "$@"; fi
@@ -162,6 +163,160 @@ cmd_proxy() {
   esac
 }
 
+# ---- address of the panel. "navirack domain <name>" moves it; the former addresses keep answering (links already sent,
+# secondary servers and Git webhooks that call them, and nobody is locked out) until "navirack domain --forget <name>".
+# NAVIRACK_DOMAIN is the address, NAVIRACK_FORMER_DOMAINS the former ones, comma separated (stack.env).
+by_coolify_proxy() { [ "${NAVIRACK_PROXY:-}" = coolify ] || { [ -z "${NAVIRACK_PROXY:-}" ] && [ "${NAVIRACK_COOLIFY:-0}" = 1 ]; }; }
+# The resolver the proxy declares (former names until the agent has moved a server set up before the rename).
+panel_resolver() {
+  pr=$(sed -n 's/^  \([a-z]*le\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
+  [ -f "$NAVIRACK_DATA/proxy/cloudflare.env" ] && pr=$(sed -n 's/^  \([a-z]*cf\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
+  echo "${pr:-navirackle}"
+}
+own_cert_covers() { # own_cert_covers <name>: the panel's own certificate (panel-cert) is valid for this name
+  pc="$NAVIRACK_DATA/proxy/dynamic/navirack-panel-cert.yml"
+  [ -f "$pc" ] && command -v openssl >/dev/null 2>&1 || return 1
+  printf '%b' "$(sed -n 's/.*"certFile": "\(.*\)"$/\1/p' "$pc" | head -n1)" | openssl x509 -noout -checkhost "$1" 2>/dev/null | grep -q 'does match'
+}
+panel_routers() { # panel_routers <router name> <host>: same routers as write_panel_route in install.sh
+  if own_cert_covers "$2"; then ptls='      tls: {}'; else ptls=$(printf '      tls:\n        certResolver: %s' "$(panel_resolver)"); fi
+  cat <<EOT
+    $1:
+      rule: "Host(\`$2\`)"
+      # Above every site router (the longest rule wins by default): a site can never take this address.
+      priority: 1000000
+      entryPoints: [websecure]
+      service: navirack-panel
+$ptls
+    $1-http:
+      rule: "Host(\`$2\`)"
+      priority: 1000000
+      entryPoints: [web]
+      middlewares: [navirack-panel-https]
+      service: navirack-panel
+EOT
+}
+write_address_files() { # the proxy's side of NAVIRACK_DOMAIN and NAVIRACK_FORMER_DOMAINS
+  formers=$(printf '%s' "${NAVIRACK_FORMER_DOMAINS:-}" | tr ',' ' ')
+  if [ "${NAVIRACK_PROXY:-}" = navirack ]; then
+    dyn="$NAVIRACK_DATA/proxy/dynamic"; mkdir -p "$dyn"
+    if [ -n "${NAVIRACK_DOMAIN:-}" ]; then
+      { printf '# Managed by Navirack (install.sh, navirack domain): the panel, reached on the "navirack" network.\nhttp:\n  routers:\n'
+        panel_routers navirack-panel "$NAVIRACK_DOMAIN"
+        cat <<EOT
+  middlewares:
+    navirack-panel-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    navirack-panel:
+      loadBalancer:
+        servers:
+          - url: "http://panel:3001"
+EOT
+      } > "$dyn/.navirack-panel.tmp" && mv "$dyn/.navirack-panel.tmp" "$dyn/navirack-panel.yml"
+    else rm -f "$dyn/navirack-panel.yml"; fi
+    if [ -n "$formers" ]; then
+      { printf '# Managed by Navirack (navirack domain): former addresses of the panel, still answering.\nhttp:\n  routers:\n'
+        fi_n=0; for h in $formers; do fi_n=$((fi_n + 1)); panel_routers "navirack-panel-former-$fi_n" "$h"; done
+      } > "$dyn/.navirack-panel-former.tmp" && mv "$dyn/.navirack-panel-former.tmp" "$dyn/navirack-panel-former.yml"
+    else rm -f "$dyn/navirack-panel-former.yml"; fi
+  fi
+  if by_coolify_proxy && [ -n "$formers" ]; then
+    { printf '# Managed by Navirack (navirack domain): former addresses of the panel on the proxy of Coolify (see stack.coolify.yml).\nservices:\n  panel:\n    labels:\n'
+      fi_n=0; for h in $formers; do fi_n=$((fi_n + 1)); r="traefik.http.routers.navirack-former-$fi_n"
+        cat <<EOT
+      - $r.rule=Host(\`$h\`)
+      - $r.priority=1000000
+      - $r.entrypoints=https
+      - $r.service=navirack
+      - $r.tls=true
+      - $r.tls.certresolver=letsencrypt
+      - $r-http.rule=Host(\`$h\`)
+      - $r-http.priority=1000000
+      - $r-http.entrypoints=http
+      - $r-http.service=navirack
+      - $r-http.middlewares=navirack-panel-https
+EOT
+      done; } > "$NAVIRACK_HOME/stack.former.yml"
+  else rm -f "$NAVIRACK_HOME/stack.former.yml"; fi
+}
+set_address() { # set_address <domain> <former domains, comma separated> <public URL>
+  NAVIRACK_DOMAIN=$1 NAVIRACK_FORMER_DOMAINS=$2
+  set_env NAVIRACK_DOMAIN "$1"; set_env NAVIRACK_FORMER_DOMAINS "$2"
+  if grep -q '^PUBLIC_URL=' "$PANEL_ENV"; then sed -i "s|^PUBLIC_URL=.*|PUBLIC_URL=$3|" "$PANEL_ENV"; else echo "PUBLIC_URL=$3" >> "$PANEL_ENV"; fi
+  sed -i "s|\"domain\": *\"[^\"]*\"|\"domain\": \"$1\"|" "$NAVIRACK_DATA/install.json" 2>/dev/null || true
+  write_address_files
+}
+recreate_panel() { dc up -d --force-recreate --no-deps "$PANEL_SVC" </dev/null && wait_healthy 120; }
+without_domain() { # without_domain <list> <name>
+  printf '%s' "$1" | tr ',' '\n' | grep -vxF "$2" | grep . | paste -sd, - || true
+}
+# The panel itself answers at https://<name> with a certificate browsers accept: asked to this server's proxy, then
+# through the public address (behind Cloudflare, only the latter has a certificate everyone trusts).
+address_answers() {
+  want=$(health) || return 1
+  if [ "${NAVIRACK_PROXY:-}" != none ]; then
+    [ "$(curl -fsS -m 10 --noproxy '*' --resolve "$1:443:127.0.0.1" "https://$1/healthz" 2>/dev/null)" = "$want" ] && return 0
+    own_cert_covers "$1" && [ "$(curl -fsSk -m 10 --noproxy '*' --resolve "$1:443:127.0.0.1" "https://$1/healthz" 2>/dev/null)" = "$want" ] && return 0
+  fi
+  [ "$(curl -fsS -m 10 "https://$1/healthz" 2>/dev/null)" = "$want" ]
+}
+cmd_domain() {
+  cur=${NAVIRACK_DOMAIN:-}; cur_former=${NAVIRACK_FORMER_DOMAINS:-}; cur_url=$(sed -n 's/^PUBLIC_URL=//p' "$PANEL_ENV" | head -n1)
+  if [ -z "${1:-}" ] || [ "$1" = status ]; then
+    say "Adresse du panneau : ${cur_url:-inconnue}"
+    [ -z "$cur_former" ] || say "Anciennes adresses qui répondent encore : $(printf '%s' "$cur_former" | sed 's/,/, /g')"
+    return 0
+  fi
+  is_root || die "à lancer en root"
+  [ "$LAYOUT" = current ] || die "lancez d'abord « navirack update »."
+  if [ "$1" = --forget ]; then
+    old=${2:-}; [ -n "$old" ] || die "usage : navirack domain --forget <ancienne adresse>"
+    printf '%s' "$cur_former" | tr ',' '\n' | grep -qxF "$old" || die "$old n'est pas une ancienne adresse du panneau."
+    progress_plan "wait|Attente des opérations en cours" "restart|Redémarrage du panneau"
+    stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
+    wait_idle
+    stage restart "Retrait de $old et redémarrage du panneau"
+    set_address "$cur" "$(without_domain "$cur_former" "$old")" "$cur_url"
+    recreate_panel || die "le panneau ne redémarre pas, voir : navirack logs"
+    resume_ops
+    ok "$old ne mène plus au panneau."; progress_done true "$old ne mène plus au panneau."
+    return 0
+  fi
+  new=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -e 's|^https*://||' -e 's|/.*$||' -e 's|\.$||')
+  case "$new" in ''|*[!a-z0-9.-]*|.*|-*|*..*) die "nom de domaine invalide : $1" ;; *.*) ;; *) die "nom de domaine complet attendu (ex. panel.exemple.ci)" ;; esac
+  [ "$new" != "$cur" ] || die "$new est déjà l'adresse du panneau."
+  progress_plan "wait|Attente des opérations en cours" "restart|Réglage de la nouvelle adresse et redémarrage du panneau" "verify|Vérification de la nouvelle adresse (certificat HTTPS)"
+  progress "\"event\":\"version\",\"from\":\"$(json_esc "${cur:-$cur_url}")\",\"to\":\"$new\""
+  getent ahosts "$new" >/dev/null 2>&1 || warn "$new n'est pas encore connu du DNS de ce serveur."
+  stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
+  wait_idle
+  stage restart "Réglage de $new et redémarrage du panneau"
+  former=$(without_domain "$cur_former" "$new"); [ -z "$cur" ] || former="$cur${former:+,$former}"
+  set_address "$new" "$former" "https://$new"
+  why=
+  if recreate_panel; then
+    stage verify "Vérification de https://$new (le certificat peut prendre 2 min)"
+    waited=0
+    until address_answers "$new"; do
+      waited=$((waited + 5)); [ "$waited" -le "${NAVIRACK_DOMAIN_WAIT:-150}" ] || { why="https://$new ne répond pas avec un certificat valable (vérifiez l'enregistrement DNS)"; break; }
+      sleep 5
+    done
+  else why="le panneau ne redémarre pas"; fi
+  if [ -n "$why" ]; then
+    stage revert "Retour automatique à ${cur:-$cur_url}"
+    set_address "$cur" "$cur_former" "$cur_url"
+    recreate_panel || die "$why, et le retour à ${cur:-$cur_url} a échoué, voir : navirack logs"
+    resume_ops
+    die "$why. L'adresse ${cur:-$cur_url} est remise en place, rien n'a changé."
+  fi
+  resume_ops
+  ok "Le panneau répond à https://$new.${cur:+ L'ancienne adresse ($cur) mène toujours au panneau.}"
+  progress_done true "Le panneau répond à https://$new."
+}
+
 # The panel's own certificate, given by hand (a Cloudflare Origin CA certificate made in the Cloudflare dashboard, or
 # any other): SSL "Full (strict)" without a Cloudflare token. Same checks and same file as install.sh --panel-cert;
 # Traefik picks the change up at once (watched folder), nothing restarts.
@@ -170,10 +325,7 @@ cmd_panel_cert() {
   [ "${NAVIRACK_PROXY:-}" = navirack ] || die "le certificat du panneau sert au proxy Navirack (navirack-proxy), absent ici."
   [ -f "$route" ] || die "le panneau n'a pas d'adresse publique ($route absent) : installez avec --domain."
   domain=$(sed -n 's/.*Host(`\([^`]*\)`).*/\1/p' "$route" | head -n1)
-  # The resolver the proxy declares (former names until the agent has moved a server set up before the rename).
-  resolver=$(sed -n 's/^  \([a-z]*le\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
-  [ -f "$NAVIRACK_DATA/proxy/cloudflare.env" ] && resolver=$(sed -n 's/^  \([a-z]*cf\):$/\1/p' "$NAVIRACK_DATA/proxy/traefik.yml" 2>/dev/null | head -n1)
-  resolver=${resolver:-navirackle}
+  resolver=$(panel_resolver)
   case "${1:-status}" in
     status)
       if [ -f "$yml" ]; then say "Certificat du panneau ($domain) : le vôtre, enregistré dans $yml"
@@ -182,6 +334,7 @@ cmd_panel_cert() {
       [ -f "$yml" ] || { ok "Aucun certificat manuel : le panneau utilise déjà Let's Encrypt."; return 0; }
       sed -i "s/^      tls: {}\$/      tls:\\n        certResolver: $resolver/" "$route"
       rm -f "$yml"
+      [ -z "${NAVIRACK_FORMER_DOMAINS:-}" ] || write_address_files
       sed -i "s/\"panel_certificate\": *\"[a-z]*\"/\"panel_certificate\": \"$resolver\"/" "$NAVIRACK_DATA/install.json" 2>/dev/null || true
       ok "Certificat manuel retiré : le panneau revient à Let's Encrypt ($resolver). Avec le proxy Cloudflare actif, ajoutez un jeton ou passez le nom en « DNS only »." ;;
     -*) die "usage : navirack panel-cert <certificat.pem> <clé.pem> | navirack panel-cert --remove | navirack panel-cert status" ;;
@@ -206,6 +359,7 @@ cmd_panel_cert() {
         printf '    - "certFile": "%s"\n      "keyFile": "%s"\n' "$(pem "$cert")" "$(pem "$key")"; } > "$yml.tmp"
       chmod 600 "$yml.tmp"; mv "$yml.tmp" "$yml"; umask 022
       sed -i '/^      tls:$/{N;s/^      tls:\n        certResolver: .*/      tls: {}/}' "$route"
+      [ -z "${NAVIRACK_FORMER_DOMAINS:-}" ] || write_address_files
       sed -i 's/"panel_certificate": *"[a-z]*"/"panel_certificate": "manual"/' "$NAVIRACK_DATA/install.json" 2>/dev/null || true
       ok "Certificat du panneau enregistré pour $domain$(command -v openssl >/dev/null 2>&1 && printf ' (valable jusqu’au %s)' "$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)")."
       say "Chez Cloudflare : nom du panneau proxifié (nuage orange) et SSL/TLS en « Full (strict) »." ;;
@@ -643,19 +797,20 @@ src_version() { # version of the checked-out sources: the release number on a ta
 # Run from a terminal, the update goes on in its own session and the terminal follows its log. It stops the panel
 # on the way, which closes the panel's web terminal (and an SSH connection can drop): the update must not stop with
 # them. The panel's update button already runs it in its own systemd unit (NAVIRACK_PROGRESS set).
-detach_update() {
+detach_run() { # detach_run <update|domain> <arguments…>
+  what=$1; shift
   [ -t 1 ] && [ -z "${NAVIRACK_DETACHED:-}" ] && [ -z "${NAVIRACK_PROGRESS:-}" ] && [ "${NAVIRACK_TEST:-0}" != 1 ] || return 0
   command -v setsid >/dev/null 2>&1 || return 0
   dlog="$NAVIRACK_DATA/updates/cli-$(date +%Y%m%d-%H%M%S).log"
   mkdir -p "$(dirname "$dlog")" || return 0
-  say "La mise à jour se poursuit même si ce terminal se ferme (la console web du panneau se coupe pendant le redémarrage)."
+  say "La commande se poursuit même si ce terminal se ferme (la console web du panneau se coupe pendant le redémarrage)."
   say "Pour la suivre de nouveau : tail -f $dlog"
   # In a scope of its own: out of the unit of whatever opened this terminal (the agent's, for the panel's console,
   # whose small memory limit got docker and pg_dump killed), and still going if that unit stops.
   scope=; has_systemd && [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 \
     && scope="systemd-run --scope --quiet --collect --unit navirack-update-cli-$(date +%Y%m%d-%H%M%S)"
   # shellcheck disable=SC2086
-  NAVIRACK_DETACHED=1 $scope setsid "$NAVIRACK_BIN" update "$@" </dev/null >"$dlog" 2>&1 &
+  NAVIRACK_DETACHED=1 $scope setsid "$NAVIRACK_BIN" "$what" "$@" </dev/null >"$dlog" 2>&1 &
   dpid=$!
   tail -n +1 -f --pid="$dpid" "$dlog" 2>/dev/null || true
   wait "$dpid"; exit $?
@@ -1258,7 +1413,7 @@ case "${1:-help}" in
   backup) if [ "${2:-}" = --all ]; then cmd_backup_all; else cmd_backup; fi ;;
   restore-platform) shift; cmd_restore_platform "$@" ;;
   restore) shift; cmd_restore "${1:-}" ;;
-  update) shift; detach_update "$@"; cmd_update "${1:-latest}" ;;
+  update) shift; detach_run update "$@"; cmd_update "${1:-latest}" ;;
   rollback) cmd_rollback ;;
   migrate) is_root || die "à lancer en root"; migrate_names
            [ "$LAYOUT" = legacy ] && { warn "Le reste (projet, base et réglages du panneau) passe aux noms Navirack avec « navirack update »."; exit 0; }
@@ -1275,6 +1430,12 @@ case "${1:-help}" in
   waf-setup) cmd_waf_setup ;;
   proxy) shift; cmd_proxy "$@" ;;
   panel-cert) shift; is_root || die "à lancer en root"; cmd_panel_cert "$@" ;;
+  domain) shift; [ -z "${1:-}" ] || [ "$1" = status ] || detach_run domain "$@"; cmd_domain "$@" ;;
+  setup-code)
+    out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js setup-code </dev/null 2>&1) || true
+    url=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+    [ -n "$url" ] || die "$(printf '%s' "$out" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p') ; mot de passe oublié : navirack password-link <e-mail>"
+    ok "Nouveau code d'installation (l'ancien ne marche plus) : $(printf '%s' "$out" | sed -n 's/.*"code":"\([^"]*\)".*/\1/p')"; say "  $url" ;;
   password-link) shift; [ -n "${1:-}" ] || die "usage : navirack password-link <e-mail> [--hours N]"
     out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js password-link "$@" </dev/null 2>&1) || true
     url=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
@@ -1293,6 +1454,8 @@ Usage : navirack <commande>
   restore-platform --kit <fichier>   reconstruit un serveur perdu depuis le kit de reprise (confirmation : RESTAURER)
   restore <fichier>      remplace les données par une sauvegarde (confirmation)
   password-link <e-mail> [--hours N]   lien à usage unique pour choisir le mot de passe de ce compte (24 h par défaut)
+  setup-code             nouveau code d'installation, tant que la première connexion n'a pas été faite
+  domain [<nom> | --forget <nom>]   adresse du panneau : l'afficher, la changer (les anciennes répondent encore), retirer une ancienne
   update [version]       sauvegarde, mise à jour, retour automatique en cas d'échec
                          (installé depuis le dépôt : git pull + reconstruction de l'image)
   rollback               retour à la version d'avant la dernière mise à jour, avec ses données

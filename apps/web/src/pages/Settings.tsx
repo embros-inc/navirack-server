@@ -1,12 +1,14 @@
-import { Mail } from 'lucide-react';
+import { Link2, Mail } from 'lucide-react';
 import { Navigate, NavLink, useParams } from 'react-router';
 import { PageHeader } from '../components/ui';
 import { t } from '../i18n';
 import { MailSettings } from './MailRelay';
+import { PanelAddressSettings } from './PanelAddress';
 
 /** Platform-wide settings, one section per entry of the side list (more sections join it over time). */
 const SECTIONS = [
   { id: 'email', label: t('E-mail'), icon: Mail, render: () => <MailSettings /> },
+  { id: 'address', label: t('Address'), icon: Link2, render: () => <PanelAddressSettings /> },
 ];
 
 export function SettingsPage() {

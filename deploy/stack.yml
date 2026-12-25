@@ -18,6 +18,7 @@ services:
       DATABASE_URL: postgres://navirack:${POSTGRES_PASSWORD}@navirack-postgres:5432/navirack
       NAVIRACK_VERSION: ${NAVIRACK_VERSION}
       NAVIRACK_SFTP_PORT: ${NAVIRACK_SFTP_PORT:-2022}   # the port the panel shows for SFTP is the one published below
+      NAVIRACK_FORMER_DOMAINS: ${NAVIRACK_FORMER_DOMAINS:-}   # former addresses of the panel, still answering: no site may take them
       NAVIRACK_DATA: ${NAVIRACK_DATA}          # host path of the data, for the paths the panel gives the agent (local backups)
     volumes:
       - /run/navirack:/run/navirack          # socket of the host agent (navirack-agent), nothing else from the host
