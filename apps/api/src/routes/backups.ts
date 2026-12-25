@@ -42,7 +42,11 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const { getVerifySettings } = await import('../services/backup-verify.js');
     const [panel, verify] = [await getPanelBackupSchedule(db), await getVerifySettings(db)];
     const change = (await db.query(`SELECT a.at, u.name AS by FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.action IN ('backup.automatic_on','backup.automatic_off') ORDER BY a.id DESC LIMIT 1`)).rows[0] ?? null;
-    return { ...policy, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
+    const { getMailBackupPolicy } = await import('../services/mail-backup.js');
+    const mailPolicy = await getMailBackupPolicy(db);
+    const mail = (await db.query(`SELECT count(*)::int AS mailboxes, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM mail_archives a JOIN mail_backups b ON b.archive_id=a.id
+                                     WHERE a.mailbox_id=m.id AND b.status='succeeded' AND b.finished_at > now() - interval '48 hours'))::int AS saved FROM mailboxes m`)).rows[0];
+    return { ...policy, mail: { ...mail, enabled: mailPolicy.enabled, hours: mailPolicy.hours }, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
       activity: { ...last, bytes: Number(last.bytes) }, panel: { enabled: panel.enabled, hour: panel.hour }, tests: { enabled: verify.enabled, hour: verify.hour }, last_change: change };
   });
   app.put('/api/backup-policy', async (req) => {
@@ -63,7 +67,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ destinations (staff)
   app.get('/api/backup-targets', async (req) => {
     requireStaff(me(req));
-    const rows = (await db.query(`SELECT ${TARGET_COLS}, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS backups
+    const rows = (await db.query(`SELECT ${TARGET_COLS}, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS backups,
+                                    (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS mail_backups
                                     FROM backup_targets t ORDER BY id`)).rows;
     return { providers: PROVIDERS, targets: rows.map((t: any) => ({ ...t, repository: repositoryOf(t), access_key: t.access_key ? `${t.access_key.slice(0, 4)}…` : null })) };
   });
@@ -130,7 +135,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.delete('/api/backup-targets/:id', async (req) => {
     const a = me(req); requireStaff(a);
-    const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+    const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded')
+                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
     if (!target) throw notFound('Destination');
     if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);

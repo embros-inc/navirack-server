@@ -9,6 +9,7 @@ import type { Queryable } from '../db/index.js';
 import { audit, decryptSecret } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DECIDE_DAYS, storedOn } from './backups.js';
+import { queueMailRebuild } from './mail-backup.js';
 
 /**
  * Queues the restore of every site of this server from its newest usable backup: one kept off the server first (the
@@ -34,13 +35,14 @@ export async function queueRebuild(db: Queryable) {
   const without = (await db.query(
     `SELECT e.slug FROM environments e LEFT JOIN servers s ON s.id=e.server_id
       WHERE e.orchestrator_ref IS NOT NULL AND (s.id IS NULL OR s.is_local) AND NOT (e.id = ANY($1)) ORDER BY e.slug`, [items.map((i: any) => i.environment_id)])).rows.map((r: any) => r.slug as string);
-  if (!items.length) throw new Error(t('no usable backup of the sites'));
+  const mailboxes = await queueMailRebuild(db);
+  if (!items.length && !mailboxes) throw new Error(t('no usable backup of the sites'));
   const last = Math.max(0, ...items.map((i: any) => i.platform_backup_id ?? 0)) || null;
   const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [last])).rows[0];
   for (const it of items) {
     await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restore',$2)`, [it.environment_id, JSON.stringify({ backupId: it.id, platformRestoreId: pr.id, rebuild: true })]);
   }
-  return { platformBackupId: last as number | null, platformRestoreId: pr.id as number, sites: items.length, withoutBackup: without };
+  return { platformBackupId: last as number | null, platformRestoreId: pr.id as number, sites: items.length, mailboxes, withoutBackup: without };
 }
 
 /** The site's files exist on its server. Any other failure (agent stopped…) is not an answer: it is thrown. */

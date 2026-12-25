@@ -1529,3 +1529,67 @@ CREATE TABLE IF NOT EXISTS mail_migrations (
 );
 CREATE INDEX IF NOT EXISTS mail_migrations_queue ON mail_migrations (status, id);
 CREATE UNIQUE INDEX IF NOT EXISTS mail_migrations_one_running ON mail_migrations ((true)) WHERE status = 'running';
+
+-- v63: backups of the hosted mailboxes, apart from those of the sites (services/mail-backup.ts, docs/adr/0020).
+-- mail_archives: one per mailbox saved. It outlives the mailbox (mailbox_id NULL once deleted): its messages can still be
+-- brought back until the retention of deleted mailboxes is over. settings: what recreates the mailbox (name, quota, rules…).
+CREATE TABLE IF NOT EXISTS mail_archives (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  mailbox_id   INTEGER UNIQUE REFERENCES mailboxes(id) ON DELETE SET NULL,
+  address      TEXT NOT NULL,
+  settings     JSONB NOT NULL DEFAULT '{}',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- When the panel noticed that the mailbox was gone.
+  deleted_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_archives_client ON mail_archives (client_id, address);
+CREATE TABLE IF NOT EXISTS mail_backups (
+  id           SERIAL PRIMARY KEY,
+  archive_id   INTEGER NOT NULL REFERENCES mail_archives(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL DEFAULT 'scheduled' CHECK (kind IN ('scheduled','manual')),
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','expired')),
+  target_id    INTEGER REFERENCES backup_targets(id) ON DELETE SET NULL,
+  snapshot_ref TEXT,
+  -- Folders at that time: [{path, delimiter, specialUse, messages, bytes}].
+  folders      JSONB NOT NULL DEFAULT '[]',
+  messages     INTEGER NOT NULL DEFAULT 0,
+  size_bytes   BIGINT NOT NULL DEFAULT 0,
+  added_bytes  BIGINT,
+  -- Messages the mail server listed but could not deliver.
+  unread       INTEGER NOT NULL DEFAULT 0,
+  error        TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_backups_archive ON mail_backups (archive_id, id DESC);
+-- Index of the messages saved. A message is in every successful backup from first_backup to last_backup (NULL: still in
+-- the mailbox at the latest one). hash: SHA-256 of the message, also the name of its file in the backup.
+CREATE TABLE IF NOT EXISTS mail_backup_items (
+  id           BIGSERIAL PRIMARY KEY,
+  archive_id   INTEGER NOT NULL REFERENCES mail_archives(id) ON DELETE CASCADE,
+  folder       TEXT NOT NULL,
+  uid          BIGINT NOT NULL,
+  uid_validity TEXT NOT NULL,
+  hash         TEXT NOT NULL,
+  size_bytes   BIGINT NOT NULL,
+  flags        JSONB NOT NULL DEFAULT '[]',
+  received_at  TIMESTAMPTZ NOT NULL,
+  message_id   TEXT,
+  subject      TEXT NOT NULL DEFAULT '',
+  sender       TEXT NOT NULL DEFAULT '',
+  recipients   TEXT NOT NULL DEFAULT '',
+  attachments  BOOLEAN NOT NULL DEFAULT FALSE,
+  first_backup INTEGER NOT NULL,
+  last_backup  INTEGER,
+  -- Put back in the mailbox since the latest backup (which will find it there).
+  restored_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_backup_items_list ON mail_backup_items (archive_id, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS mail_backup_items_hash ON mail_backup_items (archive_id, hash);
+ALTER TABLE mail_jobs DROP CONSTRAINT IF EXISTS mail_jobs_kind_check;
+ALTER TABLE mail_jobs ADD CONSTRAINT mail_jobs_kind_check CHECK (kind IN ('export','import_imap','import_file','backup','restore'));
+-- Hours of one customer's mailboxes (NULL: the platform schedule), or no automatic backup at all.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_hours INTEGER[];
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_off BOOLEAN NOT NULL DEFAULT FALSE;

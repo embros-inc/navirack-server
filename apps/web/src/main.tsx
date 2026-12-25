@@ -57,6 +57,9 @@ const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
 const MailDomainsPage = page(() => import('./pages/Mailboxes'), 'MailDomainsPage');
 const MailMigrationsPage = page(() => import('./pages/MailMigration'), 'MailMigrationsPage');
 const MailMigrationPage = page(() => import('./pages/MailMigration'), 'MailMigrationPage');
+const MailBackupsPage = page(() => import('./pages/MailBackups'), 'MailBackupsPage');
+const MailArchivePage = page(() => import('./pages/MailBackups'), 'MailArchivePage');
+const MailBackupSettingsPage = page(() => import('./pages/MailBackups'), 'MailBackupSettingsPage');
 const MailDomainPage = page(() => import('./pages/Mailboxes'), 'MailDomainPage');
 const WordPressFleetPage = page(() => import('./pages/WordPress'), 'WordPressFleetPage');
 const ServerPage = page(() => import('./pages/Server'), 'ServerPage');
@@ -268,6 +271,9 @@ function App() {
               <Route path="/wordpress" element={<WordPressFleetPage />} />
               <Route path="/mail/import" element={<StaffOnly><MailMigrationsPage /></StaffOnly>} />
               <Route path="/mail/import/:id" element={<StaffOnly><MailMigrationPage /></StaffOnly>} />
+              <Route path="/mail/backups" element={<MailBackupsPage />} />
+              <Route path="/mail/backups/settings" element={<StaffOnly><MailBackupSettingsPage /></StaffOnly>} />
+              <Route path="/mail/backups/:id" element={<MailArchivePage />} />
               <Route path="/mail/:id" element={<MailDomainPage />} />
               <Route path="/compliance" element={<StaffOnly><CompliancePage /></StaffOnly>} />
               <Route path="/abuse" element={<StaffOnly><AbusePage /></StaffOnly>} />

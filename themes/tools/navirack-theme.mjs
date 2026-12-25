@@ -4,7 +4,7 @@
 var fr = {
   "Panel": "Panneau",
   "No recent backup: {count} item(s)": "Aucune sauvegarde r\xE9cente : {count} \xE9l\xE9ment(s)",
-  "These sites have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites n'ont aucune sauvegarde r\xE9ussie depuis deux jours, alors que leurs sauvegardes automatiques sont activ\xE9es :\n\n{list}\n\nD\xE9tail : {link}",
+  "These sites or mailboxes have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites ou bo\xEEtes mail n'ont aucune sauvegarde r\xE9ussie depuis deux jours, alors que leurs sauvegardes automatiques sont activ\xE9es :\n\n{list}\n\nD\xE9tail : {link}",
   "{n} site(s) failed": "{n} site(s) en \xE9chec",
   "Panel not saved: {error}": "Panneau non sauvegard\xE9 : {error}",
   "Backup of the panel (scheduled)": "Sauvegarde du panneau (planifi\xE9e)",
@@ -1449,7 +1449,30 @@ var fr = {
   "Previous state not put back after an interrupted operation, restore backup #{id}: {error}": "\xC9tat pr\xE9c\xE9dent non remis en place apr\xE8s une op\xE9ration interrompue, restaurez la sauvegarde n\xB0 {id} : {error}",
   "Restore cancelled, previous state restored: {value}": "Restauration annul\xE9e, \xE9tat pr\xE9c\xE9dent remis en place : {value}",
   "The state before this operation is put back.": "L'\xE9tat d'avant cette op\xE9ration est remis en place.",
-  "return to the previous state still in progress": "le retour \xE0 l'\xE9tat pr\xE9c\xE9dent est encore en cours"
+  "return to the previous state still in progress": "le retour \xE0 l'\xE9tat pr\xE9c\xE9dent est encore en cours",
+  "This customer has no mailbox": "Ce client n'a aucune bo\xEEte mail",
+  "A backup is already waiting or running": "Une sauvegarde est d\xE9j\xE0 en attente ou en cours",
+  "Restored {date}": "Restaur\xE9 {date}",
+  "A restore of this mailbox is already waiting or running": "Une restauration de cette bo\xEEte est d\xE9j\xE0 en attente ou en cours",
+  "Choose a backup or messages": "Choisissez une sauvegarde ou des messages",
+  "Some of these messages are no longer in the backups: reload the list": "Certains de ces messages ne sont plus dans les sauvegardes : rechargez la liste",
+  "Choose a mailbox of the same customer": "Choisissez une bo\xEEte du m\xEAme client",
+  "No backup of this customer's mailboxes at that date": "Aucune sauvegarde des bo\xEEtes de ce client \xE0 cette date",
+  "Your host manages the hours of these backups": "Votre h\xE9bergeur g\xE8re les horaires de ces sauvegardes",
+  "Your plan allows {n} backup(s) a day": "Votre offre permet {n} sauvegarde(s) par jour",
+  "Unknown backup destination": "Destination de sauvegarde inconnue",
+  "damaged message in the backup": "message ab\xEEm\xE9 dans la sauvegarde",
+  "not enough free disk: {need} MB needed, {free} MB free": "disque trop plein : {need} Mo n\xE9cessaires, {free} Mo libres",
+  "Backup not found": "Sauvegarde introuvable",
+  "This backup no longer exists": "Cette sauvegarde n'existe plus",
+  "The mailbox is full: {n} message(s) restored. Give it more room, then start the restore again: it goes on where it stopped.": "La bo\xEEte est pleine : {n} message(s) remis. Agrandissez-la, puis relancez la restauration : elle reprend o\xF9 elle s'est arr\xEAt\xE9e.",
+  "No message could be restored: {error}": "Aucun message n'a pu \xEAtre remis : {error}",
+  "The mail server does not answer": "Le serveur de messagerie ne r\xE9pond pas",
+  "Add the mail domain {domain} again first": "Ajoutez d'abord de nouveau le domaine de messagerie {domain}",
+  "This mailbox was never saved completely": "Cette bo\xEEte n'a jamais \xE9t\xE9 sauvegard\xE9e compl\xE8tement",
+  "invalid mailbox": "bo\xEEte mail invalide",
+  "messages not found in this backup": "messages introuvables dans cette sauvegarde",
+  "this backup is not one of a mailbox": "cette sauvegarde n'est pas celle d'une bo\xEEte mail"
 };
 
 // apps/api/src/lib/i18n.ts

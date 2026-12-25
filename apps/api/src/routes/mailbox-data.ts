@@ -53,12 +53,12 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: `mail.${action}`, details });
 
   async function jobsOf(mailboxId: number) {
-    const jobs = (await db.query(`SELECT * FROM mail_jobs WHERE mailbox_id=$1 ORDER BY id DESC LIMIT 20`, [mailboxId])).rows;
+    const jobs = (await db.query(`SELECT * FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore') ORDER BY id DESC LIMIT 20`, [mailboxId])).rows;
     const files = jobs.length ? (await db.query(`SELECT * FROM mail_export_files WHERE job_id = ANY($1::int[]) AND deleted_at IS NULL AND downloaded_at IS NULL AND expires_at > now()`, [jobs.map((j: any) => j.id)])).rows : [];
     return jobs.map((j: any) => publicJob(j, files));
   }
   async function assertNoActiveJob(mailboxId: number) {
-    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND status IN ('queued','running')`, [mailboxId])).rows.length)
+    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore') AND status IN ('queued','running')`, [mailboxId])).rows.length)
       throw new HttpError(409, t('An export or import is already running for this mailbox'));
   }
   async function createJob(a: Actor, m: any, kind: string, options: Record<string, unknown>, secretEnc: string | null) {
@@ -229,6 +229,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     await canManage(a, j.client_id);
     const r = (await db.query(`UPDATE mail_jobs SET status='cancelled', secret_enc=NULL, finished_at=COALESCE(finished_at, now()) WHERE id=$1 AND status IN ('queued','running') RETURNING id`, [j.id])).rows[0];
     if (!r) throw new HttpError(409, t('This task is already finished'));
+    if (j.status === 'queued' && j.kind === 'backup') await db.query(`DELETE FROM mail_backups WHERE id=$1 AND status='queued'`, [j.options.backup_id]);
     if (j.status === 'queued' && j.options?.file) await rm(j.options.file, { force: true });
     await log(a, j.client_id, 'job_cancelled', { job_id: j.id, kind: j.kind });
     return { ok: true };

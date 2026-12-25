@@ -192,8 +192,8 @@ export async function finalizePlatformBackups(ctx: Ctx) {
 }
 
 /**
- * Once a day, tells the team what is no longer saved although it should be: sites without a successful backup for two
- * days, and the panel. One mail for all of them; a failure is also mailed to the customer when it happens.
+ * Once a day, tells the team what is no longer saved although it should be: sites and mailboxes without a successful backup
+ * for two days, and the panel. One mail for all of them; a failure is also mailed to the customer when it happens.
  */
 export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]> {
   if (!(await getBackupPolicy(ctx.db, now)).enabled) return [];
@@ -209,6 +209,7 @@ export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]>
               EXISTS (SELECT 1 FROM platform_backups WHERE panel_ref IS NOT NULL AND finished_at > $1::timestamptz - interval '48 hours') AS fresh`, [now.toISOString()])).rows[0];
     if (p.old && !p.fresh) late.unshift(t('Panel'));
   }
+  late.push(...await (await import('./mail-backup.js')).staleMailboxes(ctx.db, now));
   if (late.length) {
     const { mailTeam } = await import('./mail.js');
     await mailTeam(ctx.db, 'backup.stale', { count: late.length, list: late.slice(0, 50).join('\n'), link: `${ctx.cfg.publicUrl}/backups` });

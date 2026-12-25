@@ -68,6 +68,7 @@ import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
 import { registerMailboxData } from './routes/mailbox-data.js';
 import { registerMailMigration } from './routes/mail-migration.js';
+import { registerMailBackups } from './routes/mail-backups.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
@@ -265,6 +266,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });
   registerMailboxData(app, ctx);
   registerMailMigration(app, ctx);
+  registerMailBackups(app, ctx);
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);

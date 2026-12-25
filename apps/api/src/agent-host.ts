@@ -102,6 +102,8 @@ export class HostAgent implements Agent {
   snapshotList(snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<FileEntry[]>('snapshotList', { snapshotRef, path, target: target ?? null }, 300_000); }
   restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<void>('restorePath', { envSlug, snapshotRef, path, target: target ?? null }, 3 * 3600_000); }
   checkTarget(target: TargetSpec) { return this.call<{ ok: boolean; detail: string; initialized?: boolean }>('checkTarget', { target }, 300_000); }
+  mailBackup(mailbox: number, address: string, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>('mailBackup', { mailbox, address, target: target ?? null }); }
+  mailRestore(snapshotRef: string, hashes: string[], target?: TargetSpec | null) { return this.call<{ dir: string }>('mailRestore', { snapshotRef, hashes, target: target ?? null }); }
   backupPanel(target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backupPanel', { target: target ?? null }); }
   wpInventory(envSlug: string) { return this.call<WpComponent[]>('wpInventory', { envSlug }); }
   wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) { return this.call<void>('wpUpdate', { envSlug, type, slug, version }); }
