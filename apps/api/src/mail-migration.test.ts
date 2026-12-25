@@ -241,9 +241,12 @@ describe('migration', () => {
     const id = await upload(await backup([...many, ['etc/reprise.ci/shadow', `bob:${HASH_A}:1::::::\n`]]));
     await run();
     const body = { domains: [{ domain: 'reprise.ci', client_id: boutique, mailboxes: ['bob'] }] };
+    const wait = MIGRATION_LIMITS.serverWaitMs;
+    MIGRATION_LIMITS.serverWaitMs = 100;
     ms.openMailbox = async () => { throw new Error('connection refused'); };
     await admin.call('POST', `/api/mail/migrations/${id}/start`, body);
     await run();
+    MIGRATION_LIMITS.serverWaitMs = wait;
     let r = await view(id);
     expect(r.status).toBe('failed');
     expect(r.archive).toBe(true);
@@ -266,7 +269,8 @@ describe('migration', () => {
     let pings = 0;
     MIGRATION_LIMITS.serverWaitMs = 200;
     try {
-      ms.openMailbox = async (a: string) => { if (pings < 3) throw new Error('fetch failed'); return real.open(a); };
+      // Ready according to its health check two rounds before it accepts connections, like Stalwart.
+      ms.openMailbox = async (a: string) => { if (pings < 5) throw new Error('fetch failed'); return real.open(a); };
       ms.ping = async () => ({ ok: ++pings >= 3, detail: 'down' });
       await admin.call('POST', `/api/mail/migrations/${id}/start`, body);
       await run();
