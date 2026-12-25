@@ -944,10 +944,16 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 		if res.ExitCode != 0 {
 			return fmt.Errorf("la construction a échoué (code %d)", res.ExitCode)
 		}
+		envFile := filepath.Join(a.engineDirMust(slug), "env")
+		former, readErr := os.ReadFile(envFile)
 		if err := a.writeEnv(slug, s.Env); err != nil {
 			return err
 		}
 		err = a.swap(j, slug, r)
+		if (err != nil || j.cancelled()) && readErr == nil {
+			// A rollback reads this file: the variables of a version that never served must not stay there.
+			_ = writePrivate(envFile, former)
+		}
 		if err != nil {
 			// A version that never served does not take the place of one kept for a rollback.
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"image", "rm", image}, Timeout: 2 * time.Minute, Background: true})
@@ -1264,23 +1270,31 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			return err
 		}
 	}
+	// Recorded before the current container stops: from here on, a stop of the agent is finished by its next start (finishSwaps).
+	b, _ := json.Marshal(r)
+	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
+		return err
+	}
+	if err := a.takePlace(slug); err != nil {
+		return err
+	}
+	j.log("Bascule du trafic terminée")
+	a.runPostDeploy(j, containerName(slug), r)
+	a.pruneImages(slug, r.Image)
+	return nil
+}
+
+// takePlace replaces the site's current container, if any, with its "-next" one.
+func (a *Agent) takePlace(slug string) error {
+	name := containerName(slug)
 	if st, _ := a.inspectContainer(name); st.Exists {
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "20", name}, Timeout: time.Minute})
 		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
 			return err
 		}
 	}
-	if _, err := a.must(Cmd{Name: "docker", Args: []string{"rename", next, name}, Timeout: 30 * time.Second}); err != nil {
-		return err
-	}
-	b, _ := json.Marshal(r)
-	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
-		return err
-	}
-	j.log("Bascule du trafic terminée")
-	a.runPostDeploy(j, name, r)
-	a.pruneImages(slug, r.Image)
-	return nil
+	_, err := a.must(Cmd{Name: "docker", Args: []string{"rename", name + "-next", name}, Timeout: 30 * time.Second})
+	return err
 }
 
 // waitHealthy waits until the container answers HTTP (any status below 500) on its port, probed by the

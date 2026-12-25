@@ -101,6 +101,9 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 			return nil, err
 		}
 	}
+	if siteWrites[method] {
+		defer a.sites.lock(x.EnvSlug, x.SyncFrom.Slug, x.SyncTo.Slug)()
+	}
 	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }
 	switch method {
 	case "createDatabase":
