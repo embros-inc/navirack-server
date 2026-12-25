@@ -24,6 +24,14 @@ install() { sh "$ROOT/deploy/install.sh" --port $PORT --yes "$@" > "$T/install.o
 pw_from_output() {
   p=$(sed -n 's/.*Mot de passe   : \([A-Za-z0-9]*\)   (affiché.*/\1/p' "$T/install.out")
   [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  tok=$(sed -n 's/.*\/setup#\([A-Z0-9-]*\).*/\1/p' "$T/install.out" | head -n 1)
+  if [ -n "$tok" ]; then # first-run assistant: the code gives the account, once
+    cache="$T/pw-$tok"; [ -f "$cache" ] && { cat "$cache"; return 0; }
+    p="Choisi-$tok"
+    mail=$(curl -s -H 'content-type: application/json' -X POST "$B/api/auth/setup/check" -d "{\"code\":\"$tok\"}" | sed -n 's/.*"email":"\([^"]*\)".*/\1/p')
+    curl -s -H 'content-type: application/json' -X POST "$B/api/auth/setup" -d "{\"code\":\"$tok\",\"name\":\"Admin\",\"email\":\"${mail:-admin@exemple.ci}\",\"password\":\"$p\"}" | grep -q '"ok":true' && printf '%s' "$p" > "$cache" && printf '%s' "$p"
+    return 0
+  fi
   tok=$(sed -n 's/.*\/set-password#\([A-Za-z0-9_-]*\).*/\1/p' "$T/install.out" | head -n 1)
   [ -n "$tok" ] || return 0
   cache="$T/pw-$tok"; [ -f "$cache" ] && { cat "$cache"; return 0; }
@@ -52,7 +60,13 @@ check "Coolify détecté, cohabitation annoncée" "grep -q 'Coolify détecté' $
 check "moteur natif par défaut (sans Coolify), plus de mode simulation annoncé pour lui" "grep -q '^ORCHESTRATOR=native' $NAVIRACK_HOME/navirack.env && grep -q 'NAVIRACK_ENGINE=native' $NAVIRACK_HOME/stack.env && ! grep -q 'aucun site n.est réellement déployé' $T/install.out"
 check "80/443 libres : proxy Navirack démarré (réseau des sites, configuration Traefik limitée aux sites gérés), choix noté" "grep -q 'docker network inspect navirack-edge' $FAKE_STATE/calls && grep -q 'docker run -d --name navirack-proxy' $FAKE_STATE/calls && grep -q 'navirack.managed' $NAVIRACK_DATA/proxy/traefik.yml && ! grep -qi gsm $NAVIRACK_DATA/proxy/traefik.yml $NAVIRACK_DATA/proxy/run.sh && grep -q 'AGENT_PROXY_MODE=navirack' $NAVIRACK_DATA/agent.env && grep -q '\"proxy\": \"navirack\"' $NAVIRACK_DATA/install.json"
 check "panneau en ligne" "curl -fs $B/healthz >/dev/null"
+check "premier démarrage : l'assistant attend le code d'installation, un code perdu se remplace" "curl -s $B/api/auth/setup | grep -q '\"pending\":true' && grep -q \"code d'installation : [2-9A-Z-]\{14\}\" $T/install.out"
+OLDCODE=$(sed -n 's/.*\/setup#\([A-Z0-9-]*\).*/\1/p' "$T/install.out" | head -n 1)
+navirack setup-code > $T/code.out 2>&1; NEWCODE=$(sed -n 's/.*\/setup#\([A-Z0-9-]*\).*/\1/p' $T/code.out)
+check "navirack setup-code : nouveau code, l'ancien est refusé" "[ -n \"$NEWCODE\" ] && [ \"$NEWCODE\" != \"$OLDCODE\" ] && curl -s -H 'content-type: application/json' -X POST $B/api/auth/setup/check -d '{\"code\":\"$OLDCODE\"}' | grep -q error"
+sed -i "s/$OLDCODE/$NEWCODE/g" $T/install.out
 PW=$(pw_from_output)
+check "assistant refermé après la création du compte" "curl -s $B/api/auth/setup | grep -q '\"pending\":false' && ! navirack setup-code >/dev/null 2>&1"
 check "mot de passe administrateur affiché une fois (ou lien pour le choisir)" "[ -n \"$PW\" ]"
 check "connexion de l'administrateur" "login ops@exemple.ci $PW"
 check "commande navirack installée, plus aucune commande gsm" "[ -x $NAVIRACK_BIN ] && [ ! -e $T/bin/gsm ]"
@@ -189,6 +203,32 @@ FAKE_COOLIFY=1 FAKE_COOLIFY_PROXY_IMAGE=caddy:2 NAVIRACK_TEST_BUSY_PORTS="80 443
 check "proxy Caddy de Coolify : refus expliqué, rien d'installé" "[ $rc != 0 ] && grep -q 'proxy de Coolify est Caddy' $T/install.out && [ ! -f $NAVIRACK_HOME/stack.env ]"
 FAKE_COOLIFY=1 FAKE_COOLIFY_PROXY=stopped install --version 0.2.0 --domain panel.exemple.ci; rc=$?
 check "proxy de Coolify arrêté : 80/443 lui sont laissés" "[ $rc = 0 ] && grep -q 'NAVIRACK_PROXY=coolify' $NAVIRACK_HOME/stack.env && ! grep -q 'name navirack-proxy' $FAKE_STATE/calls"
+
+step "9b. Changer l'adresse du panneau (navirack domain)"
+# https://<nom>/healthz is answered by the local panel for the names listed in $T/https-names (no real certificate here).
+CURL=$(command -v curl)
+cat > $T/bin/curl <<EOT
+#!/bin/sh
+for a; do case "\$a" in https://*/healthz) h=\${a#https://}; h=\${h%/healthz}; grep -qxF "\$h" $T/https-names 2>/dev/null && exec $CURL -fsS $B/healthz; exit 6 ;; esac; done
+exec $CURL "\$@"
+EOT
+chmod +x $T/bin/curl; : > $T/https-names
+URL() { sed -n 's/^PUBLIC_URL=//p' $NAVIRACK_HOME/navirack.env; }
+SENV=$NAVIRACK_HOME/stack.env
+export NAVIRACK_DOMAIN_WAIT=5
+navirack domain rate.exemple.ci > $T/d1.out 2>&1; rc=$?
+check "nouvelle adresse sans HTTPS : échec expliqué, ancienne remise en place, panneau en ligne" "[ $rc != 0 ] && grep -q 'rien n.a changé' $T/d1.out && grep -q '^NAVIRACK_DOMAIN=panel.exemple.ci$' $SENV && grep -q '^NAVIRACK_FORMER_DOMAINS=$' $SENV && [ \"$(URL)\" = https://panel.exemple.ci ] && [ ! -f $NAVIRACK_HOME/stack.former.yml ] && curl -fs $B/healthz >/dev/null"
+echo neuf.exemple.ci > $T/https-names; : > $FAKE_STATE/calls
+NAVIRACK_PROGRESS=$T/d2.jsonl navirack domain https://Neuf.exemple.ci/ > $T/d2.out 2>&1; rc=$?
+check "nouvelle adresse réglée partout, suivi complet pour le panneau" "[ $rc = 0 ] && grep -q '^NAVIRACK_DOMAIN=neuf.exemple.ci$' $SENV && [ \"$(URL)\" = https://neuf.exemple.ci ] && grep -q '\"domain\": \"neuf.exemple.ci\"' $NAVIRACK_DATA/install.json && tail -n 1 $T/d2.jsonl | grep -q '\"event\":\"done\",\"ok\":true'"
+check "ancienne adresse gardée sur le proxy de Coolify" "grep -q 'Host(.panel.exemple.ci.)' $NAVIRACK_HOME/stack.former.yml && grep -q 'stack.coolify.yml.*stack.former.yml.* up .*--force-recreate' $FAKE_STATE/calls"
+check "nom invalide ou identique refusé" "! navirack domain 'a b.ci' >/dev/null 2>&1 && ! navirack domain sanspointe >/dev/null 2>&1 && ! navirack domain neuf.exemple.ci >/dev/null 2>&1"
+navirack domain --forget panel.exemple.ci > $T/d3.out 2>&1; rc=$?
+check "ancienne adresse retirée" "[ $rc = 0 ] && grep -q '^NAVIRACK_FORMER_DOMAINS=$' $SENV && [ ! -f $NAVIRACK_HOME/stack.former.yml ] && curl -fs $B/healthz >/dev/null"
+navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1
+install --version 0.2.0 --domain panel.exemple.ci; navirack domain neuf.exemple.ci > $T/d4.out 2>&1; rc=$?; DYN=$NAVIRACK_DATA/proxy/dynamic
+check "proxy Navirack : route de la nouvelle adresse et de l'ancienne, YAML valide" "[ $rc = 0 ] && grep -q 'Host(.neuf.exemple.ci.)' $DYN/navirack-panel.yml && grep -q 'Host(.panel.exemple.ci.)' $DYN/navirack-panel-former.yml && python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' $DYN/navirack-panel.yml $DYN/navirack-panel-former.yml"
+rm -f $T/bin/curl; unset NAVIRACK_DOMAIN_WAIT
 
 step "10. Messagerie complète (--with-mail)"
 navirack uninstall --purge --yes-delete-all-data --no-final-backup >/dev/null 2>&1

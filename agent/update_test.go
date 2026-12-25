@@ -59,7 +59,7 @@ func waitRun(t *testing.T, a *Agent, id string) *updateRun {
 
 func TestPanelUpdateRunsAndReportsSteps(t *testing.T) {
 	a, _ := updateAgent(t, "NAVIRACK_VERSION=src-aaa\nNAVIRACK_IMAGE=navirack-local\n")
-	r, err := a.panelUpdateStart("update", "admin@exemple.fr")
+	r, err := a.panelUpdateStart("update", "admin@exemple.fr", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,12 +99,12 @@ func TestPanelUpdateRunsAndReportsSteps(t *testing.T) {
 func TestPanelUpdateFailureAndSingleRun(t *testing.T) {
 	a, _ := updateAgent(t, "NAVIRACK_VERSION=src-aaa\n")
 	t.Setenv("HANG", "1")
-	r, err := a.panelUpdateStart("update", "a")
+	r, err := a.panelUpdateStart("update", "a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
-	if _, err := a.panelUpdateStart("update", "b"); err == nil || !strings.Contains(err.Error(), "already running") {
+	if _, err := a.panelUpdateStart("update", "b", ""); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("second run accepted: %v", err)
 	}
 	info, _ := a.panelUpdateInfo()
@@ -127,7 +127,7 @@ func TestPanelUpdateFailureAndSingleRun(t *testing.T) {
 	t.Setenv("HANG", "")
 	t.Setenv("FAIL", "1")
 	time.Sleep(1100 * time.Millisecond) // run ids are per second
-	r2, err := a.panelUpdateStart("update", "c")
+	r2, err := a.panelUpdateStart("update", "c", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,10 +139,10 @@ func TestPanelUpdateFailureAndSingleRun(t *testing.T) {
 
 func TestPanelUpdateRollbackNeedsAPreviousVersion(t *testing.T) {
 	a, home := updateAgent(t, "NAVIRACK_VERSION=src-aaa\n")
-	if _, err := a.panelUpdateStart("rollback", "a"); err == nil {
+	if _, err := a.panelUpdateStart("rollback", "a", ""); err == nil {
 		t.Fatal("rollback without a previous version")
 	}
-	if _, err := a.panelUpdateStart("rm -rf", "a"); err == nil {
+	if _, err := a.panelUpdateStart("rm -rf", "a", ""); err == nil {
 		t.Fatal("unknown action accepted")
 	}
 	backup := filepath.Join(home, "pre.sql.gz")
@@ -320,5 +320,26 @@ func TestPanelUpdateCheckTellsARewriteFromLocalWork(t *testing.T) {
 	write(src, "a.txt", "edited\n")
 	if c, err = a.panelUpdateCheck(); err != nil || !c.Diverged {
 		t.Fatalf("edited file: %+v %v", c, err)
+	}
+}
+
+// A new address given by the panel reaches the command as one argument, and only when it is a host name.
+func TestPanelAddressRun(t *testing.T) {
+	a, home := updateAgent(t, "NAVIRACK_VERSION=1.0.1\n")
+	os.WriteFile(filepath.Join(home, "navirack"), []byte("#!/bin/sh\necho \"$#:$*\"\n"), 0o755)
+	for _, bad := range []string{"", "panel", "--forget", "a.b;reboot", "$(id).exemple.ci", "Panel.exemple.ci", "a..ci"} {
+		if _, err := a.panelUpdateStart("domain", "a", bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	for action, want := range map[string]string{"domain": "2:domain panel.exemple.ci", "domain-forget": "3:domain --forget panel.exemple.ci"} {
+		r, err := a.panelUpdateStart(action, "a", "panel.exemple.ci")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitRun(t, a, r.ID)
+		if d, _ := a.panelUpdateRun(r.ID, 0); strings.TrimSpace(d.Log) != want || d.Run.Action != action {
+			t.Fatalf("%q, want %q (%s)", d.Log, want, d.Run.Action)
+		}
 	}
 }

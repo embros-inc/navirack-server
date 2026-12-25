@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
+import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, ExternalLink, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
 import { ApiError, get, post, queryClient } from '../api';
 import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
@@ -16,7 +16,8 @@ import { t } from '../i18n';
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 interface Step { key: string; title: string; detail?: string; state: StepState; startedAt?: number; endedAt?: number }
-interface Run { id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
+type Action = 'update' | 'rollback' | 'domain' | 'domain-forget';
+interface Run { id: string; action: Action; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
 interface Commit { commit: string; subject: string; author: string; date: string }
 interface Release { tag: string; version: string; date: string; subject: string }
 interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; rewritten?: boolean; commits: Commit[]; checkedAt: string }
@@ -151,7 +152,7 @@ export function UpdatesPage() {
 
 function UpdateState({ d, checking }: { d: Info; checking: boolean }) {
   const c = d.check;
-  if (d.running) return <div className="flex items-center gap-2 text-sm font-semibold text-amber-700"><Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" />{d.running.action === 'rollback' ? t('Rollback in progress') : t('Update in progress')}</div>;
+  if (d.running) return <div className="flex items-center gap-2 text-sm font-semibold text-amber-700"><Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" />{d.running.action === 'rollback' ? t('Rollback in progress') : d.running.action === 'update' ? t('Update in progress') : runName(d.running.action)}</div>;
   if (d.mode !== 'source') return <p className="text-sm text-stone-600">{t('This server runs a published image: the update downloads the latest one. The list of changes is only shown for an installation from the sources.')}</p>;
   if (!c) return <p className="text-sm text-stone-600">{checking ? t('Checking the branch…') : t('Not checked yet.')}</p>;
   const when = <>
@@ -253,7 +254,10 @@ export function UpdateDialog({ action, d, onClose, onStarted }: { action: null |
 }
 
 /** One run, followed live: steps, log, result. Keeps polling through the panel's own restart. */
-function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void; bare?: boolean }) {
+/** Name of a run, in the panel that follows it and in the history. */
+const runName = (a: Action) => (({ update: t('Version update'), rollback: t('Rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') } as const)[a] ?? a);
+
+export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void; bare?: boolean }) {
   const [run, setRun] = useState<Run | null>(null);
   const [log, setLog] = useState('');
   const [lost, setLost] = useState<number | null>(null); // since when the panel does not answer
@@ -297,8 +301,8 @@ function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boo
   const counted = run.steps.filter((s) => s.state !== 'skipped');
   const done = counted.filter((s) => s.state === 'done').length;
   const pct = run.state === 'succeeded' ? 100 : counted.length ? Math.round((done / counted.length) * 100) : 0;
-  const isRollback = run.action === 'rollback';
-  const title = isRollback ? (run.state === 'running' ? t('Rollback in progress') : t('Rollback')) : run.state === 'running' ? t('Update in progress') : t('Version update');
+  const address = run.action === 'domain' || run.action === 'domain-forget';
+  const title = run.state !== 'running' || address ? runName(run.action) : run.action === 'rollback' ? t('Rollback in progress') : t('Update in progress');
   const copy = () => navigator.clipboard?.writeText(log).then(() => toast(t('Log copied')));
   const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([log], { type: 'text/plain' })); a.download = `navirack-${run.action}-${run.id}.log`; a.click(); URL.revokeObjectURL(a.href); };
 
@@ -311,8 +315,8 @@ function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boo
             <Status task value={run.state === 'interrupted' ? 'failed' : run.state} />
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-sm text-stone-600">
-            <span className="font-mono text-[13px]">{run.from ? fmtVersion(run.from) : '—'}</span><ArrowRight aria-label={t('to')} className="h-3.5 w-3.5 text-stone-400" /><span className="font-mono text-[13px]">{run.to ? fmtVersion(run.to) : t('(being determined)')}</span>
-            <span className="text-stone-400">·</span>{t('started by {who} on {when}', { who: run.by || t('the system'), when: fmtWhen(run.startedAt) })}
+            {(!address || run.to) && <><span className="font-mono text-[13px]">{run.from ? fmtVersion(run.from) : '—'}</span><ArrowRight aria-label={t('to')} className="h-3.5 w-3.5 text-stone-400" /><span className="font-mono text-[13px]">{run.to ? fmtVersion(run.to) : t('(being determined)')}</span>
+            <span className="text-stone-400">·</span></>}{t('started by {who} on {when}', { who: run.by || t('the system'), when: fmtWhen(run.startedAt) })}
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -330,7 +334,7 @@ function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boo
       {lost !== null && (
         <div role="status" className="mx-5 mt-4 flex items-start gap-2.5 rounded-md bg-amber-50 p-3 text-sm text-amber-900">
           <WifiOff aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />
-          <div><b>{t('The panel is restarting.')}</b> {t('This is expected during an update: the page reconnects by itself and picks the progress up again.')} <span className="tabular-nums text-amber-800">{t('No answer for {d}.', { d: fmtDur(Math.max(0, now - lost)) })}</span></div>
+          <div><b>{t('The panel is restarting.')}</b> {address ? t('This is expected: the page reconnects by itself and picks the progress up again.') : t('This is expected during an update: the page reconnects by itself and picks the progress up again.')} <span className="tabular-nums text-amber-800">{t('No answer for {d}.', { d: fmtDur(Math.max(0, now - lost)) })}</span></div>
         </div>
       )}
 
@@ -355,7 +359,7 @@ function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boo
         </div>
       </div>
 
-      {run.state !== 'running' && <RunResult run={run} admin={admin} total={total} versionChanged={run.state === 'succeeded'} />}
+      {run.state !== 'running' && <RunResult run={run} admin={admin} total={total} versionChanged={run.state === 'succeeded' && !address} />}
     </section>
   );
 }
@@ -391,6 +395,7 @@ function RunResult({ run, admin, total, versionChanged }: { run: Run; admin: boo
         <div className="flex items-start gap-2.5"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0" /><div><b>{run.message || t('Done.')}</b> <span className="text-emerald-800">{t('In {d}.', { d: fmtDur(total) })}</span>
           {run.action === 'update' && <div className="text-emerald-800">{t('If something is wrong in the coming days, the previous version can be put back from this page.')}</div>}</div></div>
         {versionChanged && <button className="btn-primary" onClick={() => window.location.reload()}><RefreshCw aria-hidden className="h-4 w-4" />{t('Reload the page')}</button>}
+        {run.action === 'domain' && <a className="btn-primary" href={`https://${run.to}/login`}><ExternalLink aria-hidden className="h-4 w-4" />{t('Open {host}', { host: run.to })}</a>}
       </div>
     );
   }
@@ -400,7 +405,7 @@ function RunResult({ run, admin, total, versionChanged }: { run: Run; admin: boo
         <div>
           <b>{run.state === 'interrupted' ? t('The run stopped without finishing (server restarted or process stopped).') : run.message || t('The update failed.')}</b>
           <div className="text-red-800">{run.action === 'update' ? t('The version in place keeps running: nothing was lost. The log above shows where it stopped.') : t('The log above shows where it stopped.')}
-            {admin && ' ' + t('You can start again once the cause is fixed, or run "navirack update" on the server.')}</div>
+            {admin && (run.action === 'update' || run.action === 'rollback') && ' ' + t('You can start again once the cause is fixed, or run "navirack update" on the server.')}</div>
         </div>
       </div>
     </div>
@@ -420,8 +425,8 @@ function History({ runs, current, onOpen }: { runs: Run[]; current: string | nul
               {rows.map((r) => (
                 <tr key={r.id} className={current === r.id ? 'bg-brand-50/60' : ''}>
                   <td className="td whitespace-nowrap">{fmtWhen(r.startedAt)}</td>
-                  <td className="td">{r.action === 'rollback' ? t('Rollback') : t('Version update')}</td>
-                  <td className="td whitespace-nowrap font-mono text-[12.5px]">{fmtVersion(r.from)} → {r.to ? fmtVersion(r.to) : '—'}</td>
+                  <td className="td">{runName(r.action)}</td>
+                  <td className="td whitespace-nowrap font-mono text-[12.5px]">{r.from || r.to ? <>{r.from ? fmtVersion(r.from) : '—'} → {r.to ? fmtVersion(r.to) : '—'}</> : '—'}</td>
                   <td className="td">{r.by || '—'}</td>
                   <td className="td tabular-nums">{r.finishedAt ? fmtDur(r.finishedAt - r.startedAt) : '—'}</td>
                   <td className="td"><Status task value={r.state === 'interrupted' ? 'failed' : r.state} /></td>

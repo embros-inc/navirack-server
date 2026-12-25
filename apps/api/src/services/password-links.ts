@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from './auth.js';
+import { closeFirstSetup } from './first-setup.js';
 import { t } from '../lib/i18n.js';
 
 export type PasswordLinkPurpose = 'setup' | 'invitation' | 'reset';
@@ -43,6 +44,7 @@ export async function usePasswordLink(q: Queryable, token: string, password: str
   await q.query(`UPDATE users SET password_hash=$2 WHERE id=$1`, [l.user_id, await hashPassword(password)]);
   await q.query(`DELETE FROM password_links WHERE user_id=$1 AND used_at IS NULL`, [l.user_id]);
   await q.query(`DELETE FROM sessions WHERE user_id=$1`, [l.user_id]);
+  await closeFirstSetup(q, l.user_id);
   await audit(q, { actorId: l.user_id, clientId: l.client_id, action: 'auth.password_set', details: { email: l.email, via: l.purpose }, ip });
   return { id: l.user_id as number, email: l.email as string };
 }
