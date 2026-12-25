@@ -257,6 +257,30 @@ describe('migration', () => {
     expect(box('bob@reprise.ci')).toHaveLength(30);
   }, 30_000);
 
+  it('waits for a mail server that restarts, without losing a message; gives up when it stays away', async () => {
+    const many: F[] = Array.from({ length: 5 }, (_, i) => [`mail/attente.ci/bob/cur/${1700000000 + i}.M.h:2,S`, mail(`w-${i}`, `n ${i}`)]);
+    const id = await upload(await backup(many));
+    await run();
+    const body = { domains: [{ domain: 'attente.ci', client_id: atelier, mailboxes: ['bob'] }] };
+    const real = { open: ms.openMailbox.bind(ms), ping: ms.ping.bind(ms), wait: MIGRATION_LIMITS.serverWaitMs };
+    let pings = 0;
+    MIGRATION_LIMITS.serverWaitMs = 200;
+    try {
+      ms.openMailbox = async (a: string) => { if (pings < 3) throw new Error('fetch failed'); return real.open(a); };
+      ms.ping = async () => ({ ok: ++pings >= 3, detail: 'down' });
+      await admin.call('POST', `/api/mail/migrations/${id}/start`, body);
+      await run();
+      expect(await view(id)).toMatchObject({ status: 'done', report: { messages: 5, errors: [] } });
+      ms.openMailbox = async () => { throw new Error('fetch failed'); };
+      ms.ping = async () => ({ ok: false, detail: 'down' });
+      await admin.call('POST', `/api/mail/migrations/${id}/start`, body);
+      await run();
+      const r = await view(id);
+      expect(r).toMatchObject({ status: 'failed', archive: true });
+      expect(r.error).toContain('down');
+    } finally { ms.openMailbox = real.open; ms.ping = real.ping; MIGRATION_LIMITS.serverWaitMs = real.wait; }
+  });
+
   it('an import cancelled then started again at once runs again', async () => {
     const id = await upload(await backup([['mail/vite.ci/bob/cur/1700000000.M.h:2,S', mail('v-1', 'Vite')], ['etc/vite.ci/shadow', `bob:${HASH_A}:1::::::\n`]]));
     await run();

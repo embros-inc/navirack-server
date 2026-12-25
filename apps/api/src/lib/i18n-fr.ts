@@ -1422,6 +1422,7 @@ export const fr: Record<string, string> = {
   "size limit not applied: {error}": "taille maximale non appliquée : {error}",
   "one of its mailboxes is not here": "une de ses boîtes n'est pas ici",
   "catch-all address not applied: {error}": "adresse attrape-tout non appliquée : {error}",
+  "The mail server no longer answers ({error}): start the import again once it is back, what is copied will be skipped": "Le serveur de messagerie ne répond plus ({error}) : relancez l'import quand il sera revenu, ce qui est déjà copié sera ignoré",
   "The mail server refuses the messages: {error}": "Le serveur de messagerie refuse les messages : {error}",
   "Migration": "Import",
   "Expected file: the cPanel backup, in .tar.gz": "Fichier attendu : la sauvegarde cPanel, en .tar.gz",

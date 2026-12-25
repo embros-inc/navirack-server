@@ -25,6 +25,8 @@ export const MIGRATION_LIMITS = {
   /** Disk space always left free. */
   keepFreeBytes: 2 * 1024 ** 3,
   keepDays: 7,
+  /** How long a mail server that restarts (update, reboot) is waited for. */
+  serverWaitMs: 180_000,
   maxErrors: 200,
 };
 export interface PlanDomain { domain: string; client_id: number; mailboxes: string[]; forwarders: boolean; catch_all: boolean }
@@ -208,6 +210,7 @@ async function importPlan(r: Run) {
     if (!dom) dom = await createMailDomain(ctx, d.client_id, d.domain);
     domains.push({ domain: d.domain, id: dom.id, client_id: d.client_id, created });
     const limit = (await ctx.db.query(`SELECT p.mailbox_quota_mb FROM plans p JOIN clients c ON c.plan_id=p.id WHERE c.id=$1`, [d.client_id])).rows[0].mailbox_quota_mb as number;
+    const quotas: [string, number][] = [];
     for (const user of d.mailboxes) {
       const box = found.mailboxes.find((x) => x.user === user);
       if (!box) continue;
@@ -218,7 +221,7 @@ async function importPlan(r: Run) {
         await ctx.db.query(`DELETE FROM mail_aliases WHERE address=$1`, [address]);
         const quota = mailboxQuota(box.quota_mb, box.bytes, limit);
         await ctx.db.query(`INSERT INTO mailboxes (domain_id, address, password_hash, quota_mb) VALUES ($1,$2,$3,$4)`, [dom.id, address, hash ?? await hashPassword(randomBytes(24).toString('base64url')), quota]);
-        await ctx.mailServer.setQuota(address, quota).catch((e) => r.error({ mailbox: address, error: t('size limit not applied: {error}', { error: (e as Error).message }) }));
+        quotas.push([address, quota]);
       }
       targets.set(address, { address, created: !exists, password: exists ? 'unchanged' : hash ? 'kept' : 'to_set', messages: 0, skipped: 0, expected: box.messages, errors: 0 });
     }
@@ -232,6 +235,9 @@ async function importPlan(r: Run) {
       }
       forwarders.push({ address, targets: f.targets, done: true });
     }
+    // The mail server forgets what it knew of these addresses, then gets what it does not read from the panel's views.
+    await ctx.mailServer.accountsChanged();
+    for (const [address, quota] of quotas) await ctx.mailServer.setQuota(address, quota).catch((e) => r.error({ mailbox: address, error: t('size limit not applied: {error}', { error: (e as Error).message }) }));
     if (d.catch_all && found.catch_all && created) {
       const address = `${found.catch_all}@${d.domain}`;
       if ((await ctx.db.query(`SELECT 1 FROM mailboxes WHERE address=$1`, [address])).rows.length) {
@@ -281,6 +287,7 @@ async function importPlan(r: Run) {
           break;
         } catch (e) {
           await close();
+          await mailServerBack(r);
           if (attempt < 2) { await sleep(MAIL_LIMITS.pauseMs * 200); continue; }
           target.errors++;
           r.error({ mailbox: address, message: what, error: (e as Error).message });
@@ -293,6 +300,17 @@ async function importPlan(r: Run) {
     }, (n) => { progress.read += n; }, () => r.tick());
   } finally { await close(); }
   return { domains, mailboxes: [...targets.values()], forwarders, messages: progress.messages, skipped: progress.skipped, bytes: progress.bytes };
+}
+
+/** Returns at once when the mail server answers; waits for it when it is restarting, then gives up on the import. */
+async function mailServerBack(r: Run) {
+  for (const until = Date.now() + MIGRATION_LIMITS.serverWaitMs; ;) {
+    const state = await r.ctx.mailServer.ping();
+    if (state.ok) return;
+    if (Date.now() > until) throw new Error(t('The mail server no longer answers ({error}): start the import again once it is back, what is copied will be skipped', { error: state.detail ?? '?' }));
+    await r.tick();
+    await sleep(Math.min(2000, MIGRATION_LIMITS.serverWaitMs / 10));
+  }
 }
 
 /** Size given to a moved mailbox: its limit at cPanel, at least a fifth more than what it holds, within the plan. */
