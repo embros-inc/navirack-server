@@ -321,6 +321,24 @@ func roomFor(size, current int64, aside, vol string) error {
 	return nil
 }
 
+// roomToReplace refuses to replace the files of vol with those of src when the disk cannot hold them, before the first
+// one is removed: an import or a copy stopped halfway leaves the site without its files.
+func roomToReplace(src, vol string) error {
+	_, size, err := treeStats(src)
+	if err != nil {
+		return nil // the copy itself will tell
+	}
+	_, current, err := treeStats(vol)
+	if err != nil {
+		current = 0
+	}
+	need := max(size-current, 0) + 256<<20
+	if free, err := freeBytes(vol); err == nil && free < need {
+		return fmt.Errorf("not enough free disk: %d MB needed, %d MB free (the site was not touched)", need>>20, free>>20)
+	}
+	return nil
+}
+
 func sameFileSystem(a, b string) bool {
 	var x, y syscall.Stat_t
 	return syscall.Stat(a, &x) == nil && syscall.Stat(b, &y) == nil && x.Dev == y.Dev
