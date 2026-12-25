@@ -10,10 +10,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router';
 import {
-  Activity, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, Construction, Container, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag, FolderInput, FolderOpen, Gauge,
+  Activity, AppWindow, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, Construction, Container, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag, FolderInput, FolderOpen, Gauge,
   Globe, Hammer, HardDrive, KeyRound, LayoutGrid, Link2, ListChecks, Mail, Palette, Puzzle, Rocket, Route, Scale, ScanSearch, ShieldCheck, ShoppingBag, SlidersHorizontal,
   Sparkles, SquareTerminal, Stamp, TextSearch, Wrench,
-  AppWindow,
 } from 'lucide-react';
 import { get } from './api';
 import { hasFeature, isStaff, type Me } from './me';
