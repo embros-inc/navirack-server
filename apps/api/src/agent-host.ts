@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
+import type { Agent, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import { t } from './lib/i18n.js';
@@ -199,6 +199,6 @@ export class HostAgent implements Agent {
   firewallRollback() { return this.call<void>('firewallRollback', {}, 3 * 60_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }
-  panelUpdateStart(action: 'update' | 'rollback', by: string) { return this.call<PanelUpdateRun>('panelUpdateStart', { action, by }, 60_000); }
+  panelUpdateStart(action: PanelRunAction, by: string, domain = '') { return this.call<PanelUpdateRun>('panelUpdateStart', { action, by, domain }, 60_000); }
   panelUpdateRun(id: string, offset: number) { return this.call<PanelUpdateRunDetail>('panelUpdateRun', { id, offset }, 30_000); }
 }

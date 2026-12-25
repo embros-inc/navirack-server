@@ -13,8 +13,10 @@ export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; m
 /** Panel self-update, run on the host by navirack-agent (agent/update.go): the "navirack update|rollback" command, outside
  *  the panel container it restarts. Steps, versions and result come from the command itself (NAVIRACK_PROGRESS). */
 export interface PanelUpdateStep { key: string; title: string; detail?: string; state: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; startedAt?: number; endedAt?: number }
+/** domain: new address of the panel; domain-forget: a former address stops answering (`navirack domain`). */
+export type PanelRunAction = 'update' | 'rollback' | 'domain' | 'domain-forget';
 export interface PanelUpdateRun {
-  id: string; action: 'update' | 'rollback'; by: string; startedAt: number; finishedAt?: number; from: string; to: string;
+  id: string; action: PanelRunAction; by: string; startedAt: number; finishedAt?: number; from: string; to: string;
   state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: PanelUpdateStep[];
 }
 export interface PanelUpdateInfo {
@@ -243,8 +245,8 @@ export interface Agent {
   panelUpdateInfo(): Promise<PanelUpdateInfo>;
   /** `git fetch origin <branch>` of the sources, then the commits an update would bring (nothing else changes). */
   panelUpdateCheck(): Promise<PanelUpdateCheck>;
-  /** Starts `navirack update` or `navirack rollback` in its own systemd unit; refused while another run is going. */
-  panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun>;
+  /** Starts `navirack update`, `rollback` or `domain` in its own systemd unit; refused while another run is going. */
+  panelUpdateStart(action: PanelRunAction, by: string, domain?: string): Promise<PanelUpdateRun>;
   /** A run and its output from a byte offset (read again as it grows). */
   panelUpdateRun(id: string, offset: number): Promise<PanelUpdateRunDetail>;
 }
@@ -909,14 +911,17 @@ export class FakeAgent implements Agent {
     });
     if (n > last && r.state === 'running') {
       r.finishedAt = Math.floor((x.t0 + (last + 1) * this.updateStepMs) / 1000);
-      if (failIdx >= 0) { r.state = 'failed'; r.exitCode = 1; r.message = 'construction impossible : ' + r.from + ' reste en place.'; }
+      if (failIdx >= 0) { r.state = 'failed'; r.exitCode = 1; r.message = r.action === 'domain' ? `https://${r.to} ne répond pas avec un certificat valable. L'ancienne adresse est remise en place, rien n'a changé.` : 'construction impossible : ' + r.from + ' reste en place.'; }
       else {
         r.state = 'succeeded'; r.exitCode = 0;
+        if (r.action === 'domain' || r.action === 'domain-forget') r.message = r.action === 'domain' ? `Le panneau répond à https://${r.to}.` : "L'ancienne adresse ne mène plus au panneau.";
+        else {
         r.message = r.action === 'update' ? `Mise à jour terminée : ${r.from} → ${r.to}.` : `Retour à ${r.to} terminé.`;
         this.updatePrevious = r.action === 'update' ? r.from : '';
         this.updateVersion = r.to;
         if (r.action === 'update') { this.updateBehind = []; this.updateReleases = []; }
         this.updateCommit = r.action === 'update' ? 'a1b2c3d' : '5799361';
+        }
       }
     }
     if (r.state !== 'running') lines.push(r.state === 'succeeded' ? `✓ ${r.message}` : `Erreur : ${r.message}`);
@@ -938,9 +943,10 @@ export class FakeAgent implements Agent {
       latest: tags ? this.updateReleases[0]?.version ?? this.updateVersion : this.updateBehind[0]?.commit ?? cur, behind: this.updateBehind.length, diverged: false,
       commits: this.updateBehind, checkedAt: new Date().toISOString() };
   }
-  async panelUpdateStart(action: 'update' | 'rollback', by: string): Promise<PanelUpdateRun> {
+  async panelUpdateStart(action: PanelRunAction, by: string, domain = ''): Promise<PanelUpdateRun> {
     if ((await this.panelUpdateInfo()).running) throw new Error('an update is already running');
     if (action === 'rollback' && !this.updatePrevious) throw new Error('no update to undo');
+    if (action === 'domain' || action === 'domain-forget') return this.startAddressRun(action, by, domain);
     const to = action === 'rollback' ? this.updatePrevious : this.updateChannel === 'tags' ? this.updateReleases[0]?.version ?? this.updateVersion : `src-${this.updateBehind[0]?.commit ?? 'unchanged'}`;
     const short: Record<string, string> = { fetch: 'Récupération des sources', build: 'Construction de la nouvelle image', wait: 'Attente des opérations en cours', backup: 'Sauvegarde de la base du panneau', install: 'Installation des fichiers de la nouvelle version', restart: 'Redémarrage du panneau', verify: 'Vérification que le panneau répond', agent: "Mise à jour de l'agent serveur", revert: 'Retour à la version précédente' };
     const plan = action === 'update' ? [
@@ -963,6 +969,19 @@ export class FakeAgent implements Agent {
     ];
     const t0 = Date.now(); const id = new Date(t0).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15) + (this.updateRuns.length ? `-${this.updateRuns.length + 1}` : '');
     const run: PanelUpdateRun = { id, action, by, startedAt: Math.floor(t0 / 1000), from: this.updateVersion, to, state: 'running', message: '', steps: [] };
+    this.updateRuns.push({ run, t0, plan, short });
+    return this.simRun(this.updateRuns[this.updateRuns.length - 1]).run;
+  }
+  /** Simulated `navirack domain`: same steps, nothing changes. */
+  private startAddressRun(action: 'domain' | 'domain-forget', by: string, domain: string) {
+    const t0 = Date.now(); const id = `${new Date(t0).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)}${this.updateRuns.length ? `-${this.updateRuns.length + 1}` : ''}`;
+    const wait = { key: 'wait', title: 'Attente des opérations en cours (déploiements, sauvegardes)', log: [] };
+    const plan = action === 'domain' ? [wait,
+      { key: 'restart', title: `Réglage de ${domain} et redémarrage du panneau`, log: [' Container navirack-panel-1  Started'] },
+      { key: 'verify', title: `Vérification de https://${domain} (le certificat peut prendre 2 min)`, log: [] },
+    ] : [wait, { key: 'restart', title: `Retrait de ${domain} et redémarrage du panneau`, log: [' Container navirack-panel-1  Started'] }];
+    const short = { wait: 'Attente des opérations en cours', restart: 'Redémarrage du panneau', verify: 'Vérification de la nouvelle adresse (certificat HTTPS)' };
+    const run: PanelUpdateRun = { id, action, by, startedAt: Math.floor(t0 / 1000), from: '', to: action === 'domain' ? domain : '', state: 'running', message: '', steps: [] };
     this.updateRuns.push({ run, t0, plan, short });
     return this.simRun(this.updateRuns[this.updateRuns.length - 1]).run;
   }

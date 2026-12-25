@@ -127,6 +127,7 @@ export function MailSettings() {
   const done = (r: any, msg: string) => {
     queryClient.setQueryData(['settings', 'mail'], r);
     queryClient.invalidateQueries({ queryKey: ['server'] });
+    queryClient.invalidateQueries({ queryKey: ['server-todo'] });
     queryClient.invalidateQueries({ queryKey: ['servers'] });
     toast(msg);
   };

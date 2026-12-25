@@ -73,6 +73,7 @@ import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
 import { registerUpdates } from './routes/updates.js';
+import { registerPanelAddress } from './routes/panel-address.js';
 import { registerTokens } from './routes/tokens.js';
 import { registerTeam } from './routes/team.js';
 import { registerAiAccess } from './routes/ai-access.js';
@@ -271,6 +272,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWordpress(app, ctx);
   registerServer(app, ctx);
   registerUpdates(app, ctx);
+  registerPanelAddress(app, ctx, { resolver: opts.resolver });
   registerTokens(app, ctx);
   registerTeam(app, ctx);
   registerAiAccess(app, ctx);

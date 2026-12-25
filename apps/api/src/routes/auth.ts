@@ -7,12 +7,13 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { isStaff } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
-import { loginWithEmailCode, loginWithPasskey, requestEmailCode, throttleIp, EMAIL_CODE } from '../services/auth.js';
+import { createSession, loginWithEmailCode, loginWithPasskey, requestEmailCode, throttleIp, EMAIL_CODE } from '../services/auth.js';
 import { brandingFor } from '../services/branding.js';
 import { queueMail } from '../services/mail.js';
 import { loginOptions, registerPasskey, registrationOptions, rpFor as rpOf } from '../services/passkeys.js';
 import { setCookie } from './api.js';
 import { describePasswordLink, usePasswordLink } from '../services/password-links.js';
+import { completeFirstSetup, describeFirstSetup, firstSetupPending } from '../services/first-setup.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -64,6 +65,26 @@ export function registerAuth(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ token: linkToken, password: z.string().max(200) }).parse(req.body);
     const u = await usePasswordLink(db, b.token, b.password, req.ip);
     return { ok: true, email: u.email };
+  });
+
+  // ---------------------------------------------------------------- first connection to a new panel
+  // Public, and useless without the installation code (services/first-setup.ts). Wrong codes count against the address.
+  const setupCode = z.string().max(64);
+  app.get('/api/auth/setup', async () => ({ pending: await firstSetupPending(db) }));
+
+  app.post('/api/auth/setup/check', async (req) => {
+    await throttleIp(db, 'first_setup_ip', req.ip, 20, 900);
+    const b = z.object({ code: setupCode }).parse(req.body);
+    return describeFirstSetup(db, b.code);
+  });
+
+  app.post('/api/auth/setup', async (req, reply) => {
+    await throttleIp(db, 'first_setup_ip', req.ip, 20, 900);
+    const b = z.object({ code: setupCode, name: z.string().trim().min(1).max(120), email: z.string().trim().email().max(254), password: z.string().max(200) }).parse(req.body);
+    const u = await completeFirstSetup(db, b.code, b, req.ip);
+    // Signed in at once: the assistant goes on with the second factor, the only thing this session may do until then.
+    setCookie(reply, await createSession(db, u.id, req.ip, ctx.cfg.sessionTtlHours), ctx.cfg.sessionTtlHours);
+    return { ok: true };
   });
 
   // ---------------------------------------------------------------- passkey sign-in
