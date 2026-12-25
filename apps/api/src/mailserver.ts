@@ -16,6 +16,8 @@ export interface MailServer {
   /** Deletes the stored messages of an account (after its row is gone). */
   purgeAccount(address: string): Promise<void>;
   ping(): Promise<{ ok: boolean; detail?: string }>;
+  /** Accounts changed in the panel (password, suspension, aliases): what the server remembers of them is dropped. */
+  accountsChanged(): Promise<void>;
   /** Opens the messages of a hosted mailbox with the panel's own credential (never the user's password). */
   openMailbox(address: string): Promise<MailboxSession>;
   /** Installs (or removes, with null) the account's panel-managed Sieve script and makes it the active one. */
@@ -40,6 +42,8 @@ export class FakeMailServer implements MailServer {
   async usage(addresses: string[]) { return Object.fromEntries(addresses.map((a) => [a, this.used.get(a) ?? 0])); }
   async purgeAccount(address: string) { this.purged.push(address); this.quotas.delete(address); }
   async ping() { return { ok: true, detail: 'simulation' }; }
+  accountChanges = 0;
+  async accountsChanged() { this.accountChanges++; }
   /** In-memory messages per address, so export and import can be exercised without a server. */
   stores = new Map<string, MemoryStore>();
   sieve = new Map<string, string>();
@@ -49,104 +53,192 @@ export class FakeMailServer implements MailServer {
 }
 
 /**
- * [P-1] Stalwart management API. Stalwart is documented as reading accounts from an SQL directory but not
- * quotas, and as configuring catch-all on the domain; the endpoint paths and payloads below must be checked
- * against the API of the deployed Stalwart version before production use.
+ * Stalwart 1.x, checked against 1.3.2. Everything goes through JMAP (`urn:stalwart:jmap` objects: Domain, Account,
+ * DkimSignature…); the REST API of the 0.x versions no longer exists. The panel signs in as the administrator pinned by
+ * STALWART_RECOVERY_ADMIN in the mail stack, which may also act as any mailbox ("<address>%<administrator>").
+ *
+ * Accounts live in the panel's SQL views: Stalwart creates its own copy of an account the first time it hears of it
+ * (sign-in or incoming mail). Quotas are not read from SQL, they are set on that copy.
  */
-export interface StalwartMaster {
-  /** Account holding the "impersonate" permission (no second factor, regular password, not an app password). */
+export interface StalwartOptions {
+  url: string;
   user: string;
   password: string;
   imapHost: string;
   imapPort: number;
-  /** TLS server name expected on the IMAP certificate (MAIL_HOSTNAME), when the host is an internal name. */
+  /** TLS server name expected on the IMAP certificate (MAIL_HOSTNAME). */
   servername?: string;
 }
 
+/** What the first start of a new Stalwart needs (mail-setup, called by install.sh). */
+export interface StalwartSetup {
+  hostname: string;
+  database: { host: string; port: number; name: string; user: string; password: string };
+}
+
+const CORE = 'urn:ietf:params:jmap:core', MANAGE = 'urn:stalwart:jmap', SIEVE = 'urn:ietf:params:jmap:sieve';
+
 export class StalwartMailServer implements MailServer {
   readonly name = 'stalwart';
-  constructor(private url: string, private token: string, private master?: StalwartMaster) {}
-  private requireMaster() {
-    if (!this.master) throw new Error(t('Stalwart master account not configured (STALWART_MASTER_USER, STALWART_MASTER_PASSWORD)'));
-    return this.master;
+  constructor(private o: StalwartOptions) {}
+  private get base() { return this.o.url.replace(/\/$/, ''); }
+  private basic(address?: string) {
+    return `Basic ${Buffer.from(`${address ? `${address}%` : ''}${this.o.user}:${this.o.password}`).toString('base64')}`;
   }
-  /**
-   * [P-1] Master-user login: Stalwart documents impersonation as signing in with the composite user name
-   * "<target>%<impersonator>" and the impersonator's own password (IMAP LOGIN, SASL PLAIN, HTTP Basic). The
-   * impersonator needs the "impersonate" and "authenticate" permissions, cannot use two-factor authentication
-   * or an app password, and the target must not be suspended. To verify on the deployed version, including
-   * for accounts that never signed in (a 0.16 issue reported with migrations was fixed upstream in May 2026).
-   */
-  private login(address: string) { const m = this.requireMaster(); return { user: `${address}%${m.user}`, pass: m.password }; }
+
   async openMailbox(address: string): Promise<MailboxSession> {
-    const m = this.requireMaster();
-    const l = this.login(address);
-    return ImapMailboxSession.connect({ host: m.imapHost, port: m.imapPort, tls: m.imapPort === 993, login: l.user, password: l.pass, servername: m.servername });
+    const o = this.o;
+    await this.accountId(address);
+    return ImapMailboxSession.connect({
+      host: o.imapHost, port: o.imapPort, tls: o.imapPort !== 143, login: `${address}%${o.user}`, password: o.password, servername: o.servername,
+      // A container name on this host's own network: the certificate, when there is one, carries the public name, and
+      // until it is issued Stalwart serves a self-signed one.
+      trustAnyCertificate: !o.imapHost.includes('.'),
+    });
   }
-  /**
-   * [P-1] Sieve scripts through JMAP for Sieve (RFC 9661, capability urn:ietf:params:jmap:sieve), authenticated
-   * as the account with the master login over HTTP Basic: the script is uploaded as a blob, then created or
-   * updated with SieveScript/set and activated on success. The server's own VacationResponse object is not
-   * used: enabling it would replace the active script, so the autoresponder lives in the panel's script.
-   */
+
+  /** The URLs of the session carry the public host name: only their path is used, on the address the panel reaches. */
+  private local(u: string) { const x = new URL(u, this.base); return `${this.base}${decodeURI(x.pathname)}${x.search}`; }
+
+  private async jmap(calls: [string, Record<string, unknown>][], using: string[], address?: string): Promise<any[]> {
+    const r = await fetch(`${this.base}/jmap/`, { method: 'POST', headers: { authorization: this.basic(address), 'content-type': 'application/json' },
+      body: JSON.stringify({ using: [CORE, ...using], methodCalls: calls.map(([m, a], i) => [m, a, String(i)]) }), signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) throw new Error(`Stalwart JMAP: HTTP ${r.status}`);
+    const out = (await r.json() as { methodResponses: [string, any, string][] }).methodResponses;
+    for (const [name, res] of out) {
+      if (name === 'error') throw new Error(`Stalwart: ${res.description ?? res.type}`);
+      const refused = Object.values({ ...res.notCreated, ...res.notUpdated, ...res.notDestroyed })[0] as any;
+      if (refused) throw new Error(`Stalwart: ${refused.description ?? refused.type}${refused.properties ? ` (${refused.properties.join(', ')})` : ''}`);
+    }
+    return out.map((x) => x[1]);
+  }
+  private manage(...calls: [string, Record<string, unknown>][]) { return this.jmap(calls, [MANAGE]); }
+
+  private async domainId(domain: string): Promise<string | null> {
+    return (await this.manage(['x:Domain/query', { filter: { name: domain } }]))[0].ids[0] ?? null;
+  }
+  private async findAccount(address: string): Promise<string | null> {
+    const at = address.lastIndexOf('@');
+    const domainId = await this.domainId(address.slice(at + 1));
+    if (!domainId) return null;
+    return (await this.manage(['x:Account/query', { filter: { name: address.slice(0, at), domainId } }]))[0].ids[0] ?? null;
+  }
+  /** Id of the account; signing in as it makes Stalwart create its copy when it has none yet. */
+  private async accountId(address: string): Promise<string> {
+    const known = await this.findAccount(address);
+    if (known) return known;
+    const r = await fetch(`${this.base}/jmap/session`, { headers: { authorization: this.basic(address) }, signal: AbortSignal.timeout(30_000) });
+    const id = r.ok ? await this.findAccount(address) : null;
+    if (!id) throw new Error(t('The mail server does not know {address} (HTTP {status})', { address, status: r.status }));
+    return id;
+  }
+
   async setSieve(address: string, script: string | null) {
-    const l = this.login(address);
-    const base = this.url.replace(/\/$/, '');
-    const auth = `Basic ${Buffer.from(`${l.user}:${l.pass}`).toString('base64')}`;
-    const sr = await fetch(`${base}/.well-known/jmap`, { headers: { authorization: auth } });
+    await this.accountId(address);
+    const sr = await fetch(`${this.base}/jmap/session`, { headers: { authorization: this.basic(address) } });
     if (!sr.ok) throw new Error(`Stalwart JMAP session: HTTP ${sr.status}`);
-    const session = await sr.json() as { apiUrl: string; uploadUrl: string; primaryAccounts: Record<string, string> };
-    const accountId = session.primaryAccounts['urn:ietf:params:jmap:sieve'];
+    const session = await sr.json() as { uploadUrl: string; primaryAccounts: Record<string, string> };
+    const accountId = session.primaryAccounts[SIEVE];
     if (!accountId) throw new Error(t('JMAP for Sieve not available on this server'));
-    const using = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:sieve'];
-    const call = async (methodCalls: unknown[]) => {
-      const r = await fetch(session.apiUrl, { method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' }, body: JSON.stringify({ using, methodCalls }) });
-      if (!r.ok) throw new Error(`Stalwart JMAP: HTTP ${r.status}`);
-      return (await r.json() as { methodResponses: [string, any, string][] }).methodResponses;
-    };
-    const found = await call([['SieveScript/query', { accountId, filter: { name: SIEVE_NAME } }, 'q'], ['SieveScript/query', { accountId, filter: { name: LEGACY_SIEVE_NAME } }, 'l']]);
-    const existing: string | undefined = found[0]?.[1]?.ids?.[0];
-    const legacy: string[] = found[1]?.[1]?.ids ?? [];
+    const call = (...calls: [string, Record<string, unknown>][]) => this.jmap(calls, [SIEVE], address);
+    const found = await call(['SieveScript/query', { accountId, filter: { name: SIEVE_NAME } }], ['SieveScript/query', { accountId, filter: { name: LEGACY_SIEVE_NAME } }]);
+    const existing: string | undefined = found[0].ids[0];
+    const legacy: string[] = found[1].ids;
     if (!script) {
       const ids = [...(existing ? [existing] : []), ...legacy];
-      if (ids.length) await call([['SieveScript/set', { accountId, onSuccessDeactivateScript: true }, 'd'], ['SieveScript/set', { accountId, destroy: ids }, 'x']]);
+      if (ids.length) await call(['SieveScript/set', { accountId, onSuccessDeactivateScript: true }], ['SieveScript/set', { accountId, destroy: ids }]);
       return;
     }
-    const up = await fetch(session.uploadUrl.replace('{accountId}', encodeURIComponent(accountId)), { method: 'POST', headers: { authorization: auth, 'content-type': 'application/sieve' }, body: script });
+    const up = await fetch(this.local(session.uploadUrl).replace('{accountId}', encodeURIComponent(accountId)), { method: 'POST', headers: { authorization: this.basic(address), 'content-type': 'application/sieve' }, body: script });
     if (!up.ok) throw new Error(`Stalwart JMAP upload: HTTP ${up.status}`);
     const { blobId } = await up.json() as { blobId: string };
-    const set = existing
-      ? { accountId, update: { [existing]: { blobId } }, onSuccessActivateScript: existing }
-      : { accountId, create: { s: { name: SIEVE_NAME, blobId } }, onSuccessActivateScript: '#s' };
-    const res = await call([['SieveScript/set', set, 's']]);
-    const r = res[0]?.[1] ?? {};
-    const err = r.notCreated?.s ?? (existing ? r.notUpdated?.[existing] : undefined) ?? (res[0]?.[0] === 'error' ? r : undefined);
-    if (err) throw new Error(t('Sieve script refused: {value}', { value: err.description ?? err.type ?? 'erreur' }));
-    if (legacy.length) await call([['SieveScript/set', { accountId, destroy: legacy }, 'x']]);
+    try {
+      await call(['SieveScript/set', existing
+        ? { accountId, update: { [existing]: { blobId } }, onSuccessActivateScript: existing }
+        : { accountId, create: { s: { name: SIEVE_NAME, blobId } }, onSuccessActivateScript: '#s' }]);
+    } catch (e) { throw new Error(t('Sieve script refused: {value}', { value: (e as Error).message })); }
+    if (legacy.length) await call(['SieveScript/set', { accountId, destroy: legacy }]);
   }
-  private async call(method: string, path: string, body?: unknown) {
-    const r = await fetch(`${this.url.replace(/\/$/, '')}${path}`, {
-      method, headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
-    });
-    if (!r.ok && r.status !== 404) throw new Error(`Stalwart ${method} ${path}: HTTP ${r.status}`);
-    return r.status === 204 ? null : r.json().catch(() => null);
-  }
+
+  /** Creates the domain with the panel's own DKIM key (the one whose DNS record the customer publishes). */
   async ensureDomain(domain: string, dkim: { selector: string; privateKeyPem: string }) {
-    await this.call('POST', '/api/principal', { type: 'domain', name: domain }).catch(() => null);
-    await this.call('POST', '/api/dkim', { id: `${dkim.selector}-${domain}`, domain, selector: dkim.selector, algorithm: 'Rsa', privateKey: dkim.privateKeyPem });
+    let id = await this.domainId(domain);
+    if (!id) id = (await this.manage(['x:Domain/set', { create: { d: { name: domain, dkimManagement: { '@type': 'Manual' } } } }]))[0].created.d.id as string;
+    const keys = await this.dkimKeys(id);
+    if (!keys.some((k) => k.selector === dkim.selector)) {
+      await this.manage(['x:DkimSignature/set', { create: { k: { '@type': 'Dkim1RsaSha256', domainId: id, selector: dkim.selector, privateKey: { '@type': 'Text', secret: dkim.privateKeyPem } } } }]);
+    }
   }
-  async removeDomain(domain: string) { await this.call('DELETE', `/api/principal/${encodeURIComponent(domain)}`); }
-  async setCatchAll(domain: string, address: string | null) { await this.call('PATCH', `/api/principal/${encodeURIComponent(domain)}`, [{ action: 'set', field: 'catchAll', value: address }]); }
-  async setQuota(address: string, mb: number) { await this.call('PATCH', `/api/principal/${encodeURIComponent(address)}`, [{ action: 'set', field: 'quota', value: mb * 1024 * 1024 }]); }
+  private async dkimKeys(domainId: string): Promise<{ id: string; selector: string }[]> {
+    const ids = (await this.manage(['x:DkimSignature/query', { filter: { domainId } }]))[0].ids as string[];
+    return ids.length ? (await this.manage(['x:DkimSignature/get', { ids, properties: ['id', 'selector'] }]))[0].list : [];
+  }
+  /** The accounts of the domain go first (Stalwart refuses to remove a domain that is still used). */
+  async removeDomain(domain: string) {
+    const id = await this.domainId(domain);
+    if (!id) return;
+    const accounts = (await this.manage(['x:Account/query', { filter: { domainId: id } }]))[0].ids as string[];
+    if (accounts.length) await this.manage(['x:Account/set', { destroy: accounts }]);
+    const keys = await this.dkimKeys(id);
+    if (keys.length) await this.manage(['x:DkimSignature/set', { destroy: keys.map((k) => k.id) }]);
+    await this.manage(['x:Domain/set', { destroy: [id] }]);
+  }
+  async setCatchAll(domain: string, address: string | null) {
+    const id = await this.domainId(domain);
+    if (!id) throw new Error(t('The mail server does not know {address} (HTTP {status})', { address: domain, status: 404 }));
+    await this.manage(['x:Domain/set', { update: { [id]: { catchAllAddress: address } } }]);
+  }
+  async setQuota(address: string, mb: number) {
+    const id = await this.accountId(address);
+    await this.manage(['x:Account/set', { update: { [id]: { 'quotas/maxDiskQuota': mb * 1048576 } } }]);
+  }
   async usage(addresses: string[]) {
-    const out: Record<string, number> = {};
-    for (const a of addresses) {
-      const p = await this.call('GET', `/api/principal/${encodeURIComponent(a)}`).catch(() => null) as { data?: { usedQuota?: number } } | null;
-      out[a] = Math.round((p?.data?.usedQuota ?? 0) / 1048576);
+    const out: Record<string, number> = Object.fromEntries(addresses.map((a) => [a, 0]));
+    for (const domain of new Set(addresses.map((a) => a.slice(a.lastIndexOf('@') + 1)))) {
+      const domainId = await this.domainId(domain);
+      if (!domainId) continue;
+      const ids = (await this.manage(['x:Account/query', { filter: { domainId } }]))[0].ids as string[];
+      for (let i = 0; i < ids.length; i += 200) {
+        const list = (await this.manage(['x:Account/get', { ids: ids.slice(i, i + 200), properties: ['emailAddress', 'usedDiskQuota'] }]))[0].list as { emailAddress: string; usedDiskQuota?: number }[];
+        for (const x of list) if (x.emailAddress in out) out[x.emailAddress] = Math.round((x.usedDiskQuota ?? 0) / 1048576);
+      }
     }
     return out;
   }
-  async purgeAccount(address: string) { await this.call('DELETE', `/api/principal/${encodeURIComponent(address)}`); }
-  // [P-1] Health endpoint path to confirm on the deployed Stalwart version.
-  async ping() { try { const r = await fetch(`${this.url.replace(/\/$/, '')}/healthz/ready`); return { ok: r.ok, detail: `HTTP ${r.status}` }; } catch (e) { return { ok: false, detail: (e as Error).message }; } }
+  async purgeAccount(address: string) {
+    const id = await this.findAccount(address);
+    if (id) await this.manage(['x:Account/set', { destroy: [id] }]);
+  }
+  async accountsChanged() { await this.manage(['x:Action/set', { create: { r: { '@type': 'InvalidateCaches' } } }]); }
+  async ping() { try { const r = await fetch(`${this.base}/healthz/ready`, { signal: AbortSignal.timeout(10_000) }); return { ok: r.ok, detail: `HTTP ${r.status}` }; } catch (e) { return { ok: false, detail: (e as Error).message }; } }
+
+  /**
+   * First start: gives a new Stalwart its host name and the panel's accounts. Returns 'restart' when the container must
+   * be restarted for it to apply, 'ready' when it was already done.
+   */
+  async setup(s: StalwartSetup): Promise<'restart' | 'ready'> {
+    let first: any;
+    try { first = (await this.manage(['x:Bootstrap/get', { ids: ['singleton'] }]))[0].list[0]; } catch { first = null; }
+    if (!first) {
+      // The panel copies whole mailboxes (backup, restore, import): the default 2000 requests a minute would cut it off.
+      await this.manage(['x:Imap/set', { update: { singleton: { rateLimit: { count: 100_000, period: 60_000 }, maxRequestSize: 80 * 1048576 } } }],
+        ['x:Action/set', { create: { r: { '@type': 'ReloadSettings' } } }]);
+      return 'ready';
+    }
+    const d = s.database;
+    await this.manage(['x:Bootstrap/set', { update: { singleton: {
+      // A sub-domain of the host name nobody can have a mailbox on: customers' domains are added by the panel.
+      defaultHostname: s.hostname, defaultDomain: s.hostname, requestTlsCertificate: false, generateDkimKeys: false,
+      tracer: { '@type': 'Stdout', enable: true, level: 'info' },
+      directory: {
+        '@type': 'Sql', description: 'Navirack',
+        store: { '@type': 'PostgreSql', host: d.host, port: d.port, database: d.name, authUsername: d.user, authSecret: { '@type': 'Value', secret: d.password } },
+        queryLogin: 'SELECT name, secret, description, type FROM navirack_mail_accounts WHERE name = $1 AND active = true',
+        queryRecipient: 'SELECT a.name, a.secret, a.description, a.type FROM navirack_mail_accounts a WHERE a.active = true AND (a.name = $1 OR a.name IN (SELECT e.name FROM navirack_mail_emails e WHERE e.address = $1))',
+        queryMemberOf: 'SELECT member_of FROM navirack_mail_group_members WHERE name = $1',
+        queryEmailAliases: 'SELECT address FROM navirack_mail_emails WHERE name = $1',
+      },
+    } } }]);
+    return 'restart';
+  }
 }

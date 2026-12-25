@@ -825,11 +825,10 @@ if [ -n "${NAVIRACK_CLOUD_URL:-}" ] || [ -n "${NAVIRACK_CLOUD_TOKEN:-}" ]; then
   ok "Panneau relié à Navirack Cloud ($NAVIRACK_CLOUD_URL)"
 fi
 
-# Mail tools (export / import / Sieve) use a Stalwart master account; webmail link shown in the panel.
+# Work space of the mail jobs; webmail link shown in the panel.
 if [ "$WITH_MAIL" = 1 ]; then
   mkdir -p "$NAVIRACK_DATA/mail-work" "$NAVIRACK_DATA/webmail"
   { chown 1000:1000 "$NAVIRACK_DATA/mail-work" && chmod 700 "$NAVIRACK_DATA/mail-work"; } 2>/dev/null || true   # the panel runs as "node" (uid 1000) in its image
-  grep -q '^STALWART_MASTER_USER=' "$NAVIRACK_HOME/navirack.env" || echo "STALWART_MASTER_USER=navirack-master" >> "$NAVIRACK_HOME/navirack.env"
   if [ "$WITH_WEBMAIL" = 1 ] && ! grep -q '^MAIL_WEBMAIL_URL=' "$NAVIRACK_HOME/navirack.env"; then echo "MAIL_WEBMAIL_URL=https://webmail.$MAIL_HOSTNAME" >> "$NAVIRACK_HOME/navirack.env"; fi
 fi
 
@@ -938,6 +937,7 @@ if [ -f "$NAVIRACK_DATA/postgres/PG_VERSION" ]; then
     ok "Base du panneau reprise sous son nouveau nom (navirack)."
   fi
 fi
+[ "$WITH_MAIL" = 1 ] && "$NAVIRACK_BIN" mail-dirs
 long_run "Démarrage des conteneurs" dc up -d || true
 say "    Attente de la réponse du panneau (jusqu'à 2 min)…"
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
@@ -950,14 +950,8 @@ ok "Panneau en ligne : $health"
 if [ "$PROXY_MODE" = navirack ]; then write_panel_route "$DOMAIN"; write_webmail_route; start_proxy; fi
 if [ "$WITH_WEBMAIL" = 1 ] && [ "$PROXY_MODE" = none ]; then warn "Webmail : aucun proxy géré ; publiez 127.0.0.1:${WEBMAIL_PORT:-8092} avec votre propre proxy (webmail.$MAIL_HOSTNAME)."; fi
 
-# ------------------------------------------------------------------ mail: read-only role for Stalwart
-if [ "$WITH_MAIL" = 1 ]; then
-  mkdir -p "$NAVIRACK_DATA/stalwart"
-  ro=$(sed -n 's/^MAIL_RO_PASSWORD=//p' "$NAVIRACK_DATA/secrets.env")
-  dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -v ro_password="$ro" -U navirack -d navirack < "$NAVIRACK_HOME/mail-directory.sql" >/dev/null \
-    || die "création du rôle de lecture pour la messagerie impossible"
-  ok "Messagerie : rôle navirack_mail_ro créé (lecture des boîtes uniquement)."
-fi
+# ------------------------------------------------------------------ mail: Stalwart linked to the panel
+if [ "$WITH_MAIL" = 1 ]; then "$NAVIRACK_BIN" mail-setup || warn "messagerie à relier plus tard : navirack mail-setup"; fi
 
 # ------------------------------------------------------------------ first administrator (first install only)
 [ "$EXISTING" = 0 ] && step "Premier administrateur"
@@ -1034,15 +1028,7 @@ elif [ "$AGENT_OK" != 1 ]; then
 fi
 [ "$ENGINE" = native ] && [ "$PROXY_MODE" = none ] && warn "  Aucun proxy sur 80/443 : les sites tournent mais ne sont pas publiés (« navirack proxy start » une fois les ports libres)."
 if [ "$WITH_MAIL" = 1 ]; then
-  say "  Messagerie   : $MAIL_HOSTNAME — annuaire SQL de Stalwart (administration locale : http://127.0.0.1:8091) :"
-  say "     base PostgreSQL « navirack » sur l'hôte « postgres », utilisateur navirack_mail_ro (mot de passe : MAIL_RO_PASSWORD dans $NAVIRACK_DATA/secrets.env)"
-  say '     queryLogin        : SELECT name, secret, description, type FROM navirack_mail_accounts WHERE name = $1 AND active = true'
-  say '     queryRecipient    : SELECT a.name FROM navirack_mail_accounts a WHERE a.active = true AND (a.name = $1 OR a.name IN (SELECT e.name FROM navirack_mail_emails e WHERE e.address = $1))'
-  say '     queryMemberOf     : SELECT member_of FROM navirack_mail_group_members WHERE name = $1'
-  say '     queryEmailAliases : SELECT address FROM navirack_mail_emails WHERE name = $1'
-  say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $NAVIRACK_HOME/navirack.env et « navirack restart »."
-  say "     Export, import, répondeur et filtres : créez dans Stalwart le compte navirack-master avec la permission"
-  say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $NAVIRACK_DATA/secrets.env."
+  say "  Messagerie   : $MAIL_HOSTNAME, reliée au panneau (domaines et boîtes : page Messagerie)."
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
 if grep -q '^SMTP_URL=.' "$NAVIRACK_HOME/navirack.env"; then

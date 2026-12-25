@@ -472,6 +472,38 @@ mail_directory() {
   dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -v ro_password="$ro" -U "$PANEL_DB" -d "$PANEL_DB" < "$NAVIRACK_HOME/mail-directory.sql" >/dev/null
 }
 
+# Folders of the mail server, owned by the user of its image. An installation made before v1.3 kept nothing on the host:
+# its settings and messages were in volumes tied to the container, and are copied out before it is replaced.
+mail_dirs() {
+  [ "${NAVIRACK_MAIL:-0}" = 1 ] || return 0
+  d="$NAVIRACK_DATA/stalwart"; c="$COMPOSE_PROJECT-stalwart-1"
+  if [ ! -d "$d/data" ] && docker inspect "$c" >/dev/null 2>&1; then
+    mkdir -p "$d/etc.new" "$d/data.new"
+    docker stop "$c" >/dev/null 2>&1 || true
+    if docker cp "$c:/etc/stalwart/." "$d/etc.new" >/dev/null 2>&1 && docker cp "$c:/var/lib/stalwart/." "$d/data.new" >/dev/null 2>&1; then
+      mv "$d/etc.new" "$d/etc"; mv "$d/data.new" "$d/data"
+    else rm -rf "$d/etc.new" "$d/data.new"; die "messagerie : données du conteneur $c non copiées, rien n'a été remplacé."; fi
+  fi
+  mkdir -p "$d/etc" "$d/data" "$NAVIRACK_DATA/mail-work"
+  chown -R 2000:2000 "$d/etc" "$d/data" 2>/dev/null || true
+  chown 1000:1000 "$NAVIRACK_DATA/mail-work" 2>/dev/null || true   # the panel runs as "node" (uid 1000)
+  chmod 700 "$d/etc" "$d/data" "$NAVIRACK_DATA/mail-work"
+}
+
+# Links the mail server to the panel; safe to run again. A new one takes its settings in, then must be restarted once.
+mail_setup() {
+  mail_directory || { warn "messagerie : rôle de lecture navirack_mail_ro non créé."; return 1; }
+  for i in 1 2; do
+    out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js mail-setup 2>&1 </dev/null) || true
+    case "$out" in
+      *'"state":"ready"'*) ok "Messagerie reliée au panneau."; return 0 ;;
+      *'"state":"restart"'*) dc restart stalwart >/dev/null 2>&1 || true ;;
+      *) break ;;
+    esac
+  done
+  warn "messagerie non reliée : $out"; return 1
+}
+
 # layout_to_current: after layout_down and the new programs. Leaves PostgreSQL running with the renamed database.
 layout_to_current() {
   convert_settings current
@@ -796,6 +828,7 @@ cmd_update() {
     bridged=1
   else bridged=0
   fi
+  mail_dirs
   long_run "Démarrage des conteneurs" dc up -d || true
   # Until the agent has moved them, the sites on the former network keep reaching MariaDB there.
   if docker network inspect gsm-edge >/dev/null 2>&1; then docker network connect --alias mariadb gsm-edge navirack-mariadb >/dev/null 2>&1 || true; fi
@@ -806,6 +839,7 @@ cmd_update() {
     stage agent "Mise à jour de l'agent serveur"
     refresh_agent
     [ "$moved" = 1 ] && layout_finish
+    [ "${NAVIRACK_MAIL:-0}" != 1 ] || mail_setup || true
     rebuild_legacy_tools
     ok "Mise à jour terminée ($(health))."
     say "En cas de problème dans les jours qui viennent : navirack rollback (retour à $prev)."
@@ -918,10 +952,11 @@ cmd_restore_platform() {
   dc up -d >/dev/null 2>&1
   wait_healthy 120 || die "le panneau ne redémarre pas après la reprise (navirack logs) ; anciens secrets : $NAVIRACK_DATA/secrets.env.avant-reprise"
   ok "Panneau restauré (comptes, clients, réglages, clés)."
+  [ "${NAVIRACK_MAIL:-0}" = 1 ] && { mail_setup || true; }
   out=$(dc exec -T "$PANEL_SVC" node apps/api/dist/cli.js restore-platform-sites 2>&1) || true
   case "$out" in
     *'"ok":true'*)
-      ok "Reconstruction des sites lancée ($(printf %s "$out" | sed -n 's/.*"sites":\([0-9]*\).*/\1/p') site(s)) : suivez-la dans le panneau, page Sauvegardes."
+      ok "Reconstruction des sites lancée ($(printf %s "$out" | sed -n 's/.*"sites":\([0-9]*\).*/\1/p') site(s), $(printf %s "$out" | sed -n 's/.*"mailboxes":\([0-9]*\).*/\1/p') boîte(s) mail) : suivez-la dans le panneau, page Sauvegardes."
       lost=$(printf %s "$out" | sed -n 's/.*"withoutBackup":\[\([^]]*\)\].*/\1/p' | tr -d '"')
       [ -z "$lost" ] || warn "Sites sans sauvegarde utilisable, à redéployer à la main : $lost" ;;
     *) warn "Sites non restaurés : $out" ;;
@@ -1305,6 +1340,8 @@ case "${1:-help}" in
   migrate) is_root || die "à lancer en root"; migrate_names
            [ "$LAYOUT" = legacy ] && { warn "Le reste (projet, base et réglages du panneau) passe aux noms Navirack avec « navirack update »."; exit 0; }
            remove_legacy_names; ok "Noms à jour : commande $NAVIRACK_BIN, programmes $NAVIRACK_HOME, agent $AGENT_UNIT." ;;
+  mail-dirs) is_root || die "à lancer en root"; mail_dirs ;;
+  mail-setup) is_root || die "à lancer en root"; [ "${NAVIRACK_MAIL:-0}" = 1 ] || die "messagerie non installée (--with-mail)"; mail_setup ;;
   mail-finish-rename)   # once Stalwart reads navirack_mail_* as navirack_mail_ro: the former views and role go
     [ "$LAYOUT" = current ] || die "lancez d'abord « navirack update »."
     printf '%s\n' 'DROP VIEW IF EXISTS gsm_mail_accounts, gsm_mail_emails, gsm_mail_group_members;' \
@@ -1340,6 +1377,7 @@ Usage : navirack <commande>
                          (installé depuis le dépôt : git pull + reconstruction de l'image)
   rollback               retour à la version d'avant la dernière mise à jour, avec ses données
   migrate                installation antérieure au nom Navirack : renomme le dossier et l'agent (update fait le reste)
+  mail-setup             relie le serveur de messagerie au panneau (sans risque si c'est déjà fait)
   mail-finish-rename     après avoir pointé Stalwart sur navirack_mail_ro : supprime les anciennes vues de la messagerie
   uninstall              retire le panneau, CONSERVE les données (réinstallation = reprise)
   uninstall --purge      supprime aussi toutes les données (confirmation écrite : SUPPRIMER)
