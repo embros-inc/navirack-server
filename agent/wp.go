@@ -362,6 +362,9 @@ func (a *Agent) syncEnvironment(from, to envRef, files, database bool) error {
 			return err
 		}
 		keep := map[string]bool{"wp-config.php": true, ".env": true}
+		if err := roomToReplace(src, dst); err != nil {
+			return err
+		}
 		if err := emptyDir(dst, keep); err != nil {
 			return err
 		}

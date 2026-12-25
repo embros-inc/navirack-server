@@ -368,6 +368,9 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		rep.Warnings = append(rep.Warnings, "aucun fichier .sql trouvé : base de données non importée")
 	}
 
+	if err := roomToReplace(l.webroot, vol); err != nil {
+		return rep, err
+	}
 	// Replace the web root (the panel took a backup first). The dump never lands in the web root.
 	if err := emptyDir(vol, nil); err != nil {
 		return rep, err
