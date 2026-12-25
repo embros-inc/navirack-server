@@ -147,7 +147,11 @@ describe('Navirack Cloud link', () => {
     await ctx.db.query(`INSERT INTO platform_backups (status, scope, created_at, finished_at) VALUES ('failed','panel', now(), now())`);
     await ctx.db.query(`INSERT INTO ip_bans (ip, source, until) VALUES ('203.0.113.77','panel', now() + interval '1 hour'), ('203.0.113.78','panel', now() - interval '1 hour')`);
     await ctx.db.query(`INSERT INTO host_samples (at, cpu_pct, load1, mem_used_mb, mem_total_mb, disk_used_gb, disk_total_gb, panel_rss_mb) VALUES (now() + interval '1 second', 10, 0.1, 1024, 8192, 150, 160, 150) ON CONFLICT DO NOTHING`);
+    expect((await buildCloudReport(ctx)).mail_backups).toBeUndefined();
+    const dom = (await ctx.db.query(`INSERT INTO mail_domains (client_id, domain, dkim_public, dkim_private_enc) VALUES ($1,'secrete.ci','x','y') RETURNING id`, [clientId])).rows[0].id;
+    await ctx.db.query(`INSERT INTO mailboxes (domain_id, address, password_hash, quota_mb, created_at) VALUES ($1,'a@secrete.ci','x', 100, now() - interval '5 days'), ($1,'b@secrete.ci','x', 100, now())`, [dom]);
     const r = await buildCloudReport(ctx);
+    expect(r.mail_backups).toEqual({ mailboxes: 2, late: 1, last_ok_at: null, failed_24h: 0, automatic: true });
     expect(r.backups).toMatchObject({ failed_24h: 1, verify_failed_7d: 1, panel_backup_failed: true, protected: 1 });
     expect(r.backups!.last_ok_at).toMatch(/^\d{4}-/);
     expect(r.security).toMatchObject({ bans_active: 1 });

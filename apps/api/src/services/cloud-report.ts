@@ -9,6 +9,7 @@
  */
 import type { Ctx } from '../app-context.js';
 import { getBackupPolicy } from './backup-policy.js';
+import { getMailBackupPolicy, staleMailboxes } from './mail-backup.js';
 import { healthChecks } from './monitoring.js';
 import { securityAdvice } from './security-advisor.js';
 
@@ -22,13 +23,15 @@ export interface CloudReport {
     /** Automatic backups switched on; when off, the date they come back by themselves, if any. */
     automatic: boolean; resume_at: string | null;
   };
+  /** Hosted mailboxes (left out when there is none). late: saved by themselves, but not for two days. */
+  mail_backups?: { mailboxes: number; late: number; last_ok_at: string | null; failed_24h: number; automatic: boolean };
   security?: { bans_active: number; advisor_score: number | null; advisor_failed: number; advisor_warned: number };
   sites?: { environments: number; maintenance: number };
 }
 
 const iso = (d: unknown) => (d ? new Date(d as string).toISOString() : null);
 
-async function part<T>(f: () => Promise<T>): Promise<T | undefined> {
+async function part<T>(f: () => Promise<T | undefined>): Promise<T | undefined> {
   try { return await f(); } catch { return undefined; }
 }
 
@@ -46,7 +49,7 @@ export async function cloudReport(ctx: Ctx, now = new Date()): Promise<CloudRepo
 
 export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<CloudReport> {
   const db = ctx.db;
-  const [health, backups, security, sites] = await Promise.all([
+  const [health, backups, mail_backups, security, sites] = await Promise.all([
     part(async () => {
       const checks = await healthChecks(ctx, now);
       const status = checks.some((c) => c.status === 'alert') ? 'alert' as const : checks.every((c) => c.status === 'unknown') ? 'unknown' as const : 'ok' as const;
@@ -73,6 +76,16 @@ export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<Clou
       };
     }),
     part(async () => {
+      const r = (await db.query(
+        `SELECT (SELECT count(*)::int FROM mailboxes) AS mailboxes,
+                (SELECT max(finished_at) FROM mail_backups WHERE status='succeeded') AS last_ok_at,
+                (SELECT count(*)::int FROM mail_backups WHERE status='failed' AND created_at > $1::timestamptz - interval '24 hours') AS failed_24h`,
+        [now.toISOString()])).rows[0];
+      if (!r.mailboxes) return undefined;
+      const automatic = (await getBackupPolicy(db, now)).enabled && (await getMailBackupPolicy(db)).enabled;
+      return { mailboxes: r.mailboxes, late: automatic ? (await staleMailboxes(db, now)).length : 0, last_ok_at: iso(r.last_ok_at), failed_24h: r.failed_24h, automatic };
+    }),
+    part(async () => {
       const bans = (await db.query(`SELECT count(*)::int AS n FROM ip_bans WHERE lifted_at IS NULL AND (until IS NULL OR until > $1)`, [now.toISOString()])).rows[0].n;
       const advice = await part(() => securityAdvice(ctx));
       return {
@@ -86,5 +99,5 @@ export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<Clou
       return { environments: r.n, maintenance: r.m };
     }),
   ]);
-  return { health, backups, security, sites };
+  return { health, backups, mail_backups, security, sites };
 }
