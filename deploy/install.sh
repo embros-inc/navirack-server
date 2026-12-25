@@ -326,6 +326,7 @@ if [ -f "$NAVIRACK_DATA/proxy/dynamic/gsm-panel-cert.yml" ] && [ ! -f "$PANEL_CE
   sed 's/gsm-panel/navirack-panel/g' "$NAVIRACK_DATA/proxy/dynamic/gsm-panel-cert.yml" > "$PANEL_CERT_YML" && chmod 600 "$PANEL_CERT_YML"
 fi
 rm -f "$NAVIRACK_DATA/proxy/dynamic/gsm-panel-cert.yml" "$NAVIRACK_DATA/proxy/dynamic/gsm-panel.yml" "$NAVIRACK_DATA/proxy/dynamic/gsm-webmail.yml"
+rm -f "$NAVIRACK_DATA/proxy/dynamic/navirack-panel-former.yml"   # former addresses of an uninstalled panel (navirack domain)
 pem_json() { awk 'BEGIN{ORS=""} {sub(/\r$/,""); if ($0 != "") print $0 "\\n"}' "$1"; }
 save_panel_cert() {
   [ -n "$PANEL_CERT$PANEL_KEY" ] || return 0
@@ -969,19 +970,22 @@ if [ "$WITH_MAIL" = 1 ]; then "$NAVIRACK_BIN" mail-setup || warn "messagerie à 
 
 # ------------------------------------------------------------------ first administrator (first install only)
 [ "$EXISTING" = 0 ] && step "Premier administrateur"
-# The administrator chooses the password through a one-time link (24 h); the account is created with a random
-# password nobody knows. If the panel cannot make the link (older image), the random password is shown instead.
-ADMIN_PASSWORD=; ADMIN_LINK=
+# The account is created with a random password nobody knows. The panel then shows its first-run assistant: the
+# installation code below opens it, and the person chooses name, e-mail and password there (services/first-setup.ts).
+# If the panel cannot make the code (older image), a one-time link, else the random password, is shown instead.
+ADMIN_PASSWORD= ADMIN_LINK= SETUP_CODE= SETUP_URL=
 if [ "$EXISTING" = 0 ]; then
-  if [ -z "$ADMIN_EMAIL" ]; then
-    if [ -t 0 ] && [ "$ASSUME_YES" = 0 ]; then printf 'E-mail du premier administrateur : '; read -r ADMIN_EMAIL; fi
-    [ -n "$ADMIN_EMAIL" ] || ADMIN_EMAIL="admin@$(hostname -d 2>/dev/null || echo localhost)"
-  fi
+  placeholder=
+  if [ -z "$ADMIN_EMAIL" ]; then ADMIN_EMAIL="admin@${DOMAIN:-localhost.localdomain}" placeholder=--placeholder; fi   # the assistant asks for the real one
   seed_password=$(rand 24)
   dc exec -T -e ADMIN_EMAIL="$ADMIN_EMAIL" -e ADMIN_PASSWORD="$seed_password" panel node apps/api/dist/seed.js >/dev/null </dev/null
-  out=$(dc exec -T panel node apps/api/dist/cli.js password-link "$ADMIN_EMAIL" </dev/null 2>/dev/null || true)
-  ADMIN_LINK=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
-  [ -n "$ADMIN_LINK" ] || ADMIN_PASSWORD=$seed_password
+  out=$(dc exec -T panel node apps/api/dist/cli.js setup-code "$ADMIN_EMAIL" $placeholder </dev/null 2>/dev/null || true)
+  SETUP_CODE=$(printf '%s' "$out" | sed -n 's/.*"code":"\([^"]*\)".*/\1/p'); SETUP_URL=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+  if [ -z "$SETUP_CODE" ]; then
+    out=$(dc exec -T panel node apps/api/dist/cli.js password-link "$ADMIN_EMAIL" </dev/null 2>/dev/null || true)
+    ADMIN_LINK=$(printf '%s' "$out" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+    [ -n "$ADMIN_LINK" ] || ADMIN_PASSWORD=$seed_password
+  fi
 fi
 
 # Licence of the module: read on stdin by the panel (never on a command line), then a restart loads the module.
@@ -1023,7 +1027,14 @@ case "$ENGINE" in
   native) say "  Moteur       : natif (Docker piloté par Navirack, sans Coolify) · proxy des sites : $PROXY_MODE" ;;
   coolify) say "  Moteur       : connecteur Coolify ($COOLIFY_URL)" ;;
 esac
-if [ -n "$ADMIN_LINK" ]; then
+if [ -n "$SETUP_CODE" ]; then
+  say ""
+  say "  Dernière étape, dans votre navigateur : ouvrez ce lien pour créer votre compte et choisir votre mot de passe."
+  say "                   $SETUP_URL"
+  say "  Ou ouvrez l'adresse du panneau et tapez ce code d'installation : $SETUP_CODE"
+  say "                   (à garder pour vous : il donne le compte administrateur, une seule fois)"
+  say ""
+elif [ -n "$ADMIN_LINK" ]; then
   say "  Administrateur : $ADMIN_EMAIL"
   say "  Mot de passe   : choisissez-le avec ce lien (valable 24 h, une seule fois ; la double authentification sera demandée ensuite) :"
   say "                   $ADMIN_LINK"

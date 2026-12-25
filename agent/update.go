@@ -37,6 +37,9 @@ const (
 	updateCheckTO = 2 * time.Minute
 )
 
+// hostRe: a full host name, the only argument a run takes from the panel (navirack domain).
+var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$`)
+
 var runIDRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}(-[0-9]+)?$`)
 
 // ansiRe matches the colour codes of the navirack command, removed from the log shown in the panel.
@@ -53,7 +56,7 @@ type updateStep struct {
 
 type updateRun struct {
 	ID         string       `json:"id"`
-	Action     string       `json:"action"` // update | rollback
+	Action     string       `json:"action"` // update | rollback | domain (new address of the panel) | domain-forget
 	By         string       `json:"by"`
 	StartedAt  int64        `json:"startedAt"`
 	FinishedAt int64        `json:"finishedAt,omitempty"`
@@ -394,10 +397,28 @@ func semverLess(a, b string) bool {
 	return false
 }
 
-// panelUpdateStart starts "navirack update" or "navirack rollback" detached from the agent and the panel.
-func (a *Agent) panelUpdateStart(action, by string) (*updateRun, error) {
-	if action != "update" && action != "rollback" {
-		return nil, fmt.Errorf("unknown action %q", action)
+// runCommand gives the arguments of the navirack command for an action of the panel.
+func runCommand(action, domain string) ([]string, error) {
+	switch action {
+	case "update", "rollback":
+		return []string{action}, nil
+	case "domain", "domain-forget":
+		if len(domain) > 253 || !hostRe.MatchString(domain) {
+			return nil, fmt.Errorf("invalid domain %q", domain)
+		}
+		if action == "domain" {
+			return []string{"domain", domain}, nil
+		}
+		return []string{"domain", "--forget", domain}, nil
+	}
+	return nil, fmt.Errorf("unknown action %q", action)
+}
+
+// panelUpdateStart starts "navirack update", "rollback" or "domain" detached from the agent and the panel.
+func (a *Agent) panelUpdateStart(action, by, domain string) (*updateRun, error) {
+	command, err := runCommand(action, domain)
+	if err != nil {
+		return nil, err
 	}
 	in, err := a.readInstall()
 	if err != nil {
@@ -438,7 +459,7 @@ func (a *Agent) panelUpdateStart(action, by string) (*updateRun, error) {
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o600); err != nil {
 		return nil, err
 	}
-	if err := spawnUpdate(dir, a.navirackBin(), action); err != nil {
+	if err := spawnUpdate(dir, a.navirackBin(), command...); err != nil {
 		_ = os.WriteFile(filepath.Join(dir, "output.log"), []byte("Lancement impossible : "+err.Error()+"\n"), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "exit"), []byte("127\n"), 0o600)
 		return nil, fmt.Errorf("cannot start the update: %v", err)
@@ -454,12 +475,13 @@ func (a *Agent) panelUpdateStart(action, by string) (*updateRun, error) {
 	return a.readRun(id)
 }
 
-// updateScript is run by /bin/sh with the run folder, the navirack command and the action as $1 $2 $3.
+// updateScript is run by /bin/sh with the run folder, then the navirack command and its arguments.
 // It is written to run.sh in the run folder and never passed on a command line: systemd expands "$" in the
 // command of a unit ("$$" becomes "$"), which made the pid file hold "$" and every run look stopped at once.
-const updateScript = `echo $$ > "$1/pid"
-"$2" "$3" >> "$1/output.log" 2>&1 </dev/null
-echo $? > "$1/exit"`
+const updateScript = `dir=$1; shift
+echo $$ > "$dir/pid"
+"$@" >> "$dir/output.log" 2>&1 </dev/null
+echo $? > "$dir/exit"`
 
 func updateEnv(dir string) []string {
 	return []string{
@@ -472,39 +494,39 @@ func updateEnv(dir string) []string {
 }
 
 // spawnUpdate is replaced in tests.
-var spawnUpdate = func(dir, bin, action string) error {
+var spawnUpdate = func(dir, bin string, command ...string) error {
 	if err := os.WriteFile(filepath.Join(dir, "run.sh"), []byte(updateScript+"\n"), 0o700); err != nil {
 		return err
 	}
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		if sr, err := exec.LookPath("systemd-run"); err == nil {
-			if out, err := exec.Command(sr, unitArgs(dir, bin, action)...).CombinedOutput(); err != nil {
+			if out, err := exec.Command(sr, unitArgs(dir, bin, command...)...).CombinedOutput(); err != nil {
 				return fmt.Errorf("systemd-run: %v: %s", err, strings.TrimSpace(string(out)))
 			}
 			return nil
 		}
 	}
-	return spawnSession(dir, bin, action)
+	return spawnSession(dir, bin, command...)
 }
 
 // unitArgs are the systemd-run arguments of a run. None may hold a "$": systemd would expand it.
-func unitArgs(dir, bin, action string) []string {
-	args := []string{"--unit", "navirack-update-" + filepath.Base(dir), "--collect", "--quiet", "--description", "Navirack " + action}
+func unitArgs(dir, bin string, command ...string) []string {
+	args := []string{"--unit", "navirack-update-" + filepath.Base(dir), "--collect", "--quiet", "--description", "Navirack " + command[0]}
 	for _, e := range updateEnv(dir) {
 		args = append(args, "--setenv="+e)
 	}
-	return append(args, "/bin/sh", filepath.Join(dir, "run.sh"), dir, bin, action)
+	return append(append(args, "/bin/sh", filepath.Join(dir, "run.sh"), dir, bin), command...)
 }
 
 // spawnSession starts the run in a new session (no systemd): it outlives this agent, not a reboot.
-func spawnSession(dir, bin, action string) error {
+func spawnSession(dir, bin string, command ...string) error {
 	script := filepath.Join(dir, "run.sh")
 	if _, err := os.Stat(script); err != nil {
 		if err := os.WriteFile(script, []byte(updateScript+"\n"), 0o700); err != nil {
 			return err
 		}
 	}
-	cmd := exec.Command("/bin/sh", script, dir, bin, action)
+	cmd := exec.Command("/bin/sh", append([]string{script, dir, bin}, command...)...)
 	cmd.Env = append(os.Environ(), updateEnv(dir)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -749,6 +771,7 @@ func (a *Agent) panelUpdate(method string, raw json.RawMessage) (interface{}, er
 	var x struct {
 		Action string `json:"action"`
 		By     string `json:"by"`
+		Domain string `json:"domain"`
 		ID     string `json:"id"`
 		Offset int64  `json:"offset"`
 	}
@@ -763,7 +786,7 @@ func (a *Agent) panelUpdate(method string, raw json.RawMessage) (interface{}, er
 	case "panelUpdateCheck":
 		return a.panelUpdateCheck()
 	case "panelUpdateStart":
-		return a.panelUpdateStart(x.Action, x.By)
+		return a.panelUpdateStart(x.Action, x.By, x.Domain)
 	default:
 		return a.panelUpdateRun(x.ID, x.Offset)
 	}

@@ -5,6 +5,7 @@
  *   node dist/cli.js licence-install < file       verify and store a module licence read on stdin (never an argument)
  *   node dist/cli.js licence-status               state of the installed licence
  *   node dist/cli.js password-link <e-mail> [--hours N]  one-time link for this user to choose a password (default 24 h)
+ *   node dist/cli.js setup-code                   new installation code, while the first setup is not done
  *   node dist/cli.js mail-setup                   link Stalwart to the panel ("restart": restart it, then run this again)
  * Output: one JSON line, exit code 0 on success.
  */
@@ -81,6 +82,20 @@ if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) 
       const link = await createPasswordLink(db, loadConfig().publicUrl, u.id, 'setup', hours);
       await audit(db, { action: 'auth.password_link_created', details: { email, hours, via: 'cli' } });
       console.log(JSON.stringify({ ok: true, url: link.url, hours }));
+    } else if (cmd === 'setup-code') {
+      // Installer: "setup-code <e-mail> [--placeholder]" opens the first-run assistant. Later: "setup-code" replaces a lost code.
+      const { openFirstSetup, renewFirstSetup, SETUP_PATH } = await import('./services/first-setup.js');
+      const email = args.find((a) => !a.startsWith('--'));
+      let code: string | null;
+      if (email) {
+        const u = (await db.query(`SELECT id FROM users WHERE lower(email)=lower($1) AND role='superadmin' AND NOT disabled AND NOT is_service`, [email])).rows[0];
+        if (!u) throw new Error(t('no active account with this address'));
+        // Never reopened on a panel someone already uses.
+        if ((await db.query(`SELECT 1 FROM audit_events WHERE action IN ('auth.login','auth.first_setup','auth.password_set') LIMIT 1`)).rows.length) throw new Error(t('this panel is already set up'));
+        code = await openFirstSetup(db, u.id, args.includes('--placeholder'));
+      } else code = await renewFirstSetup(db);
+      if (!code) throw new Error(t('this panel is already set up'));
+      console.log(JSON.stringify({ ok: true, code, url: `${loadConfig().publicUrl.replace(/\/+$/, '')}${SETUP_PATH}#${code}` }));
     } else if (cmd === 'mail-setup') {
       const { stalwartOptions } = await import('./server.js');
       const { linkMailServer } = await import('./services/mail-server.js');
@@ -90,7 +105,7 @@ if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) 
     } else if (cmd === 'restore-platform-sites') {
       console.log(JSON.stringify({ ok: true, ...(await restorePlatformSites(db)) }));
     } else {
-      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status | password-link <e-mail> [--hours N] | mail-setup');
+      console.error('commandes : platform-backup [--wait] | restore-platform-sites | licence-install < fichier | licence-status | password-link <e-mail> [--hours N] | setup-code | mail-setup');
       process.exitCode = 2;
     }
   } catch (e) {

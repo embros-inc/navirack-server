@@ -29,11 +29,11 @@ export async function checkForUpdate(ctx: Ctx): Promise<PanelUpdateCheck> {
 }
 
 /** Agent errors come in English from the host: the ones a person meets are translated, the others shown as they are. */
-function agentError(e: unknown): HttpError {
+export function agentError(e: unknown): HttpError {
   const m = (e as Error).message ?? String(e);
   if (/already running/.test(m)) return new HttpError(409, t('An update is already running.'));
   if (/no update to undo/.test(m)) return new HttpError(409, t('There is no update to undo.'));
-  if (/unknown method/.test(m)) return new HttpError(501, t('The server agent is too old for updates from the panel: run "navirack update" once on the server.'));
+  if (/unknown (method|action)/.test(m)) return new HttpError(501, t('The server agent is too old for updates from the panel: run "navirack update" once on the server.'));
   if (/installation not found/.test(m)) return new HttpError(501, t('No Navirack installation found on this server (development or simulation).'));
   if (/cannot reach the repository/.test(m)) return new HttpError(502, t('Repository unreachable from the server: {detail}', { detail: m.replace(/^.*cannot reach the repository: /, '') }));
   return new HttpError(502, m);

@@ -94,6 +94,12 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
   });
   // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
+  // What the owner still has to do before the panel is complete: shown on every page until it is done.
+  app.get('/api/server/todo', async (req) => {
+    requireSuperadmin(me(req));
+    return { items: (await resolveRelay(db, ctx.cfg)).relay ? [] : ['smtp'] };
+  });
+
   const globalView = async () => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS });
   const testBody = z.object({ to: z.string().trim().email().max(320) });
   app.get('/api/settings/mail', async (req) => { requireStaff(me(req)); return globalView(); });

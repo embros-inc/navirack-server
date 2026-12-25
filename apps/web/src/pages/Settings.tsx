@@ -7,6 +7,7 @@ import { useMe } from '../me';
 import { CatalogPolicySettings } from './CatalogPolicy';
 import { ComplianceSetting } from './Clients';
 import { MailSettings } from './MailRelay';
+import { PanelAddressSettings } from './PanelAddress';
 import { PanelLinksSettings } from './PanelLinks';
 import { SitesDefaults } from './SitesDefaults';
 
@@ -17,6 +18,7 @@ import { SitesDefaults } from './SitesDefaults';
 const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
   sites: { title: t('Sites'), subtitle: t('Defaults of the sites created on this platform.'), render: () => <SitesDefaults /> },
   email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
+  address: { title: t('Address of the panel'), subtitle: t('The domain name where you open the panel.'), render: () => <PanelAddressSettings /> },
   applications: { title: t('Applications offered'), subtitle: t('Which ready-made applications your customers can install.'), superadmin: true, render: () => <CatalogPolicySettings /> },
   compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
   links: { title: t('Links and buttons'), subtitle: t('Your help pages and your own tools, inside the panel.'), superadmin: true, render: () => <PanelLinksSettings /> },

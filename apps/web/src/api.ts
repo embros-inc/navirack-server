@@ -34,7 +34,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
     let data: any = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     // Session expired or revoked: ask to sign in again over the current page, so what was being typed stays there.
-    if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/signaler')) {
+    if (res.status === 401 && path !== '/me' && !path.startsWith('/auth/') && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/setup') && !location.pathname.startsWith('/signaler')) {
       setSessionExpired(true);
     }
     if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText, data?.details);

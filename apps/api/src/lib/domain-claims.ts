@@ -13,8 +13,11 @@ export function normalizeHost(input: string): string {
   return input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
 }
 
+/** Former addresses of the panel that still lead to it (`navirack domain`, NAVIRACK_FORMER_DOMAINS). */
+export const formerPanelHosts = (env: NodeJS.ProcessEnv = process.env): string[] => (env.NAVIRACK_FORMER_DOMAINS ?? '').split(',').map(normalizeHost).filter(Boolean);
+
 /**
- * Host names the platform serves itself: the panel (PUBLIC_URL), the mail server and its webmail (MAIL_HOSTNAME),
+ * Host names the platform serves itself: the panel (PUBLIC_URL) and its former addresses, the mail server and its webmail (MAIL_HOSTNAME),
  * the webmail address when set apart (MAIL_WEBMAIL_URL), and any listed in NAVIRACK_RESERVED_DOMAINS (comma separated).
  */
 export function reservedHosts(publicUrl: string, env: NodeJS.ProcessEnv = process.env): Set<string> {
@@ -24,6 +27,7 @@ export function reservedHosts(publicUrl: string, env: NodeJS.ProcessEnv = proces
   if (env.MAIL_HOSTNAME) { add(env.MAIL_HOSTNAME); add(`webmail.${env.MAIL_HOSTNAME}`); }
   if (env.MAIL_WEBMAIL_URL) { try { add(new URL(env.MAIL_WEBMAIL_URL).hostname); } catch { /* ignored */ } }
   for (const d of (env.NAVIRACK_RESERVED_DOMAINS ?? '').split(',')) add(d);
+  for (const d of formerPanelHosts(env)) add(d);
   return out;
 }
 

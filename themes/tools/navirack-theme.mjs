@@ -1472,7 +1472,19 @@ var fr = {
   "This mailbox was never saved completely": "Cette bo\xEEte n'a jamais \xE9t\xE9 sauvegard\xE9e compl\xE8tement",
   "invalid mailbox": "bo\xEEte mail invalide",
   "messages not found in this backup": "messages introuvables dans cette sauvegarde",
-  "this backup is not one of a mailbox": "cette sauvegarde n'est pas celle d'une bo\xEEte mail"
+  "this backup is not one of a mailbox": "cette sauvegarde n'est pas celle d'une bo\xEEte mail",
+  "Invalid domain: {domain}": "Domaine invalide : {domain}",
+  "This is already the address of the panel": "C'est d\xE9j\xE0 l'adresse du panneau",
+  "Your passkey only works at the current address. Turn on the authenticator app in your profile first, or you could not sign in at the new address.": "Votre cl\xE9 d'acc\xE8s ne marche qu'\xE0 l'adresse actuelle. Activez d'abord l'application d'authentification dans votre profil, sinon vous ne pourriez plus vous connecter \xE0 la nouvelle adresse.",
+  "These accounts only have a passkey, which works at the current address only: {list}. They must turn on the authenticator app first.": "Ces comptes n'ont qu'une cl\xE9 d'acc\xE8s, qui ne marche qu'\xE0 l'adresse actuelle : {list}. Ils doivent d'abord activer l'application d'authentification.",
+  "{domain} does not exist yet: create the DNS record first.": "{domain} n'existe pas encore : cr\xE9ez d'abord l'enregistrement DNS.",
+  "{domain} points to {found}, not to this server ({target}).": "{domain} pointe vers {found}, pas vers ce serveur ({target}).",
+  "Not a former address of the panel": "Ce n'est pas une ancienne adresse du panneau",
+  "Your other servers may still reach the panel through this address: it stays as long as they are connected.": "Vos autres serveurs peuvent encore joindre le panneau par cette adresse : elle reste tant qu'ils sont reli\xE9s.",
+  "This panel is already set up: sign in.": "Ce panneau est d\xE9j\xE0 configur\xE9 : connectez-vous.",
+  "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affich\xE9 \xE0 la fin de l'installation.",
+  "This address is already used by another account": "Cette adresse est d\xE9j\xE0 utilis\xE9e par un autre compte",
+  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9"
 };
 
 // apps/api/src/lib/i18n.ts

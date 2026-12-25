@@ -13,6 +13,7 @@ import {
   Activity, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, Construction, Container, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag, FolderInput, FolderOpen, Gauge,
   Globe, Hammer, HardDrive, KeyRound, LayoutGrid, Link2, ListChecks, Mail, Palette, Puzzle, Rocket, Route, Scale, ScanSearch, ShieldCheck, ShoppingBag, SlidersHorizontal,
   Sparkles, SquareTerminal, Stamp, TextSearch, Wrench,
+  AppWindow,
 } from 'lucide-react';
 import { get } from './api';
 import { hasFeature, isStaff, type Me } from './me';
@@ -70,6 +71,7 @@ export function settingsArea(me: Me, { simple = false, updatesBehind = 0, licenc
       [t('Platform'), [
         { to: '/settings/sites', label: t('Sites'), icon: Globe, keywords: 'preview domain defaults' },
         { to: '/settings/email', label: t('E-mail sending'), icon: Mail, keywords: 'smtp relay mail' },
+        { to: '/settings/address', label: t('Address of the panel'), icon: AppWindow, keywords: 'domain url https dns' },
         owner && { to: '/settings/applications', label: t('Applications offered'), icon: ShoppingBag, keywords: 'catalogue licence resale n8n hidden' },
         owner && { to: '/settings/compliance', label: t('Compliance'), icon: Scale, keywords: 'legal reports abuse' },
       ]],

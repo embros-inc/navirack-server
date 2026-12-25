@@ -5,6 +5,7 @@ import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
 import { AccountMenu, AreaButton, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
 import { ActivityIndicator, Topbar, TopbarProvider } from './components/Topbar';
+import { TodoBanner } from './components/TodoBanner';
 import '@fontsource/bai-jamjuree/600.css';
 import '@fontsource-variable/gantari/wght.css';
 import '@fontsource-variable/azeret-mono/wght.css';
@@ -41,6 +42,7 @@ const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
 const PublicAbusePage = page(() => import('./pages/Security'), 'PublicAbusePage');
 const SetPasswordPage = page(() => import('./pages/SetPassword'), 'SetPasswordPage');
+const SetupPage = page(() => import('./pages/Setup'), 'SetupPage');
 const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsentPage');
 const AiApprovalPage = page(() => import('./pages/AiApproval'), 'AiApprovalPage');
 const AiActivityPage = page(() => import('./pages/AiActivity'), 'AiActivityPage');
@@ -177,6 +179,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
         <Topbar groups={groups} area={area} setSlot={setSlot} />
         <AnnouncementBanner />
         <PanelStatusBanner />
+        <TodoBanner />
         {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
           <div role="status" className={`px-4 py-2 text-sm lg:px-8 ${lic.state === 'grace' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-900'}`}>{lic.message} <a className="underline" href="/licence">{t('View the licence')}</a></div>
         )}
@@ -208,12 +211,15 @@ function App() {
   // Signed out: nothing to refresh when the tab comes back (a refetch would also blank the sign-in form).
   const meQ = useQuery<Me>({ queryKey: ['me'], queryFn: () => get('/me'), retry: false, refetchOnWindowFocus: (q) => q.state.data !== undefined });
   useAppearance();
+  // A new panel whose owner has not signed in yet: the first-run assistant takes the place of the sign-in page.
+  const setupQ = useQuery<{ pending: boolean }>({ queryKey: ['first-setup'], queryFn: () => get('/auth/setup'), enabled: !meQ.data && !!meQ.errorUpdatedAt, retry: false, staleTime: Infinity, refetchOnWindowFocus: false });
   // Signing in or out changes whose theme applies.
   useEffect(() => { queryClient.invalidateQueries({ queryKey: ['appearance'] }); }, [meQ.data?.id]);
   const expired = useSessionExpired();
   // Spinner on the very first load only: a later check of a signed-out session must not unmount the sign-in form.
   if (meQ.isLoading && !meQ.errorUpdatedAt) return <Loading />;
   const unauth = meQ.error instanceof ApiError && meQ.error.status === 401;
+  if (!meQ.data && setupQ.isLoading && !setupQ.errorUpdatedAt) return <Loading />;
   // The session ended while a page was open (expiry, revocation): keep that page, with what was typed in it, and sign in over it.
   const relogin = !!meQ.data && (unauth || expired);
   const signedInAgain = (user?: { id: number }) => {
@@ -223,7 +229,8 @@ function App() {
   };
   return (
     <Routes>
-      <Route path="/login" element={meQ.data ? <Navigate to="/" /> : <LoginPage />} />
+      <Route path="/login" element={meQ.data ? <Navigate to="/" /> : setupQ.data?.pending ? <Navigate to="/setup" /> : <LoginPage />} />
+      <Route path="/setup" element={<Suspense fallback={null}><SetupPage me={meQ.data} /></Suspense>} />
       <Route path="/signaler" element={<Suspense fallback={null}><PublicAbusePage /></Suspense>} />
       <Route path="/set-password" element={<Suspense fallback={null}><SetPasswordPage /></Suspense>} />
       {/* An AI assistant connecting through OAuth: sign in first if needed, then the consent screen. */}
