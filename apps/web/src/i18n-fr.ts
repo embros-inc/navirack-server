@@ -1353,6 +1353,8 @@ export const fr: Record<string, string> = {
   "WordPress updated": "WordPress mis à jour",
   "accounts created with a key connect with the private key downloaded at creation.": "les comptes créés avec une clé se connectent avec la clé privée téléchargée à la création.",
   "e.g. Technical team": "ex. Équipe technique",
+  "Faster protocol for mobile visitors (HTTP/3)": "Protocole plus rapide pour les visiteurs sur mobile (HTTP/3)",
+  "Opens port 443 in UDP: allow it in the firewall too, and at your host. Browsers that cannot use it keep HTTP/2. Of no use behind Cloudflare, which already does it.": "Ouvre le port 443 en UDP : autorisez-le aussi dans le pare-feu et chez votre hébergeur. Les navigateurs qui ne peuvent pas l'utiliser gardent HTTP/2. Inutile derrière Cloudflare, qui le fait déjà.",
   "never (monitoring off)": "jamais (surveillance éteinte)",
   "once a day": "une fois par jour",
   "every {n} hours": "toutes les {n} heures",
