@@ -54,6 +54,25 @@ describe('capacity of a server', () => {
   });
 });
 
+describe('page cache of WordPress', () => {
+  const plan = { cpu_limit: 1, memory_mb: 1024, php_memory_max: '512M' } as PlanLimits;
+  const php = () => ctx.packs.get('php')!;
+  const site = (variant: string, settings = {}) => buildArtifacts(php(), plan, { runtime_branch: '8.4', runtime_variant: variant, version_policy: 'auto_patch', settings, env_vars: {} } as any);
+  it('is off unless chosen, and on for a new WordPress site', () => {
+    expect(defaults(php(), plan)['wordpress.page_cache']).toBe(false);
+    expect(php().presets!.wordpress!.settings['wordpress.page_cache']).toBe(true);
+    for (const v of ['apache', 'fpm', 'ols']) expect(site(v).dockerfile).not.toContain('auto_prepend_file');
+  });
+  it('comes with its script in the same image', () => {
+    for (const v of ['apache', 'fpm', 'ols']) {
+      const a = site(v, { 'wordpress.page_cache': true, 'wordpress.page_cache_minutes': 30 });
+      expect(a.dockerfile).toContain('navirack.page_cache_minutes = 30\\n');
+      expect(a.dockerfile.indexOf('COPY navirack/')).toBeLessThan(a.dockerfile.indexOf('auto_prepend_file'));
+      expect(a.files!.find((f) => f.path === 'navirack/cache/page-cache.php')!.content).toContain('final class NavirackPageCache');
+    }
+  });
+});
+
 describe('processes of a PHP site follow its plan', () => {
   const plan = (cpu_limit: number, memory_mb: number) => ({ cpu_limit, memory_mb, php_memory_max: '256M' }) as PlanLimits;
   const php = () => ctx.packs.get('php')!;
