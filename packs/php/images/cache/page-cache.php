@@ -9,17 +9,24 @@
  * gets a kept page, and never has theirs kept.
  */
 (static function () {
-    if (PHP_SAPI === 'cli' || !isset($_SERVER['REQUEST_URI'], $_SERVER['HTTP_HOST'], $_SERVER['DOCUMENT_ROOT'])) {
-        return;
-    }
-    $root = rtrim((string) $_SERVER['DOCUMENT_ROOT'], '/');
-    // Only WordPress's own front page script.
-    if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) !== realpath($root . '/index.php') || !is_file($root . '/wp-blog-header.php')) {
-        return;
-    }
     $dir = sys_get_temp_dir() . '/navirack-page-cache';
+    if (PHP_SAPI === 'cli') {
+        // WP-CLI (scheduled tasks, terminal): it serves nothing, but what it changes must show.
+        NavirackPageCache::watchChanges($dir);
+        return;
+    }
+    $root = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
+    if (!isset($_SERVER['REQUEST_URI'], $_SERVER['HTTP_HOST']) || $root === '' || !is_file($root . '/wp-blog-header.php')) {
+        return;
+    }
+    // Every script of WordPress may change the site: administration, comments, scheduled tasks, payments…
+    NavirackPageCache::watchChanges($dir);
+    // Only its front page script shows pages.
+    if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) !== realpath($root . '/index.php')) {
+        return;
+    }
     $ttl = max(60, 60 * (int) (get_cfg_var('navirack.page_cache_minutes') ?: 10));
-    NavirackPageCache::start($dir, $ttl);
+    NavirackPageCache::start($ttl);
 })();
 
 final class NavirackPageCache
@@ -28,6 +35,8 @@ final class NavirackPageCache
     const MAX_FILES = 5000;
     const MAX_BYTES = 209715200;   // 200 MB
     const REBUILD = 30;            // seconds during which one visitor rebuilds an expired page and the others get the old one
+    // Written by WP-CLI, which may run in a container of its own: only the files of the site are common to both.
+    const SHARED = '/wp-content/cache/navirack-changed';
     // Cookies that only scripts in the browser read. Any other one sends the visitor to WordPress.
     const HARMLESS = '/^(_ga|_ga_[A-Z0-9]+|_gid|_gat|_gat_[A-Za-z0-9_]+|_gcl_au|_fbp|_fbc|_pk_id\.[a-z0-9.]+|_pk_ses\.[a-z0-9.]+|_hj[A-Za-z0-9_]+|_clck|_clsk|__cf_bm|cf_clearance|_cfuvid)$/';
     const TRACKING = '/^(utm_[a-z_]+|gclid|gbraid|wbraid|fbclid|msclkid|ttclid|mc_cid|mc_eid)$/';
@@ -38,24 +47,23 @@ final class NavirackPageCache
     private static $began;
     private static $store = false;
 
-    public static function start($dir, $ttl)
+    public static function start($ttl)
     {
-        self::$dir = $dir;
         self::$ttl = $ttl;
         self::$began = microtime(true);
-        self::watchChanges();
         $why = self::refuses();
         if ($why !== '') {
             header('X-Navirack-Cache: BYPASS');
             return;
         }
-        self::$file = $dir . '/' . self::key();
+        self::$file = self::$dir . '/' . self::key();
         if (self::serve()) {
             exit;
         }
         header('X-Navirack-Cache: MISS');
         if (self::$store) {
-            ob_start([__CLASS__, 'keep']);
+            // Past the largest page kept, the answer goes out as it comes: a download never fills the memory.
+            ob_start([__CLASS__, 'keep'], self::MAX_PAGE + 1);
         }
     }
 
@@ -133,7 +141,8 @@ final class NavirackPageCache
 
     private static function changedAt()
     {
-        return (float) @file_get_contents(self::$dir . '/changed');
+        $shared = rtrim((string) $_SERVER['DOCUMENT_ROOT'], '/') . self::SHARED;
+        return max((float) @file_get_contents(self::$dir . '/changed'), is_file($shared) ? (float) @file_get_contents($shared) : 0);
     }
 
     private static function serve()
@@ -177,7 +186,8 @@ final class NavirackPageCache
     public static function keep($html, $phase)
     {
         try {
-            if (($phase & PHP_OUTPUT_HANDLER_START) && ($phase & PHP_OUTPUT_HANDLER_FINAL) && self::isPublic($html)) {
+            // CLEAN: an extension takes the page back to change it, what is here is not what the visitor gets.
+            if (!($phase & PHP_OUTPUT_HANDLER_CLEAN) && ($phase & PHP_OUTPUT_HANDLER_START) && ($phase & PHP_OUTPUT_HANDLER_FINAL) && self::isPublic($html)) {
                 self::write($html);
             }
         } catch (\Throwable $e) {
@@ -305,6 +315,21 @@ final class NavirackPageCache
     /** Forgets every page. Kept simple on purpose: a change may show anywhere (menus, latest posts, counters). */
     public static function forget()
     {
+        if (PHP_SAPI === 'cli') {
+            $content = defined('ABSPATH') ? rtrim(ABSPATH, '/') . '/wp-content' : '';
+            if (is_dir($content)) {
+                $file = $content . substr(self::SHARED, strlen('/wp-content'));
+                foreach ([dirname($file), $file] as $p) {
+                    $new = !file_exists($p);
+                    $p === $file ? @file_put_contents($p, sprintf('%.6F', microtime(true))) : $new && @mkdir($p, 0755);
+                    if ($new) { // run as root, it must not leave a folder the site cannot write in
+                        @chown($p, (int) fileowner($content));
+                        @chgrp($p, (int) filegroup($content));
+                    }
+                }
+            }
+            return;
+        }
         if (is_dir(self::$dir) || @mkdir(self::$dir, 0700, true)) {
             $tmp = self::$dir . '/changed.' . bin2hex(random_bytes(6));
             if (@file_put_contents($tmp, sprintf('%.6F', microtime(true))) !== false) {
@@ -314,8 +339,9 @@ final class NavirackPageCache
     }
 
     /** WordPress reads hooks declared before it starts (WP_Hook::build_preinitialized_hooks). */
-    private static function watchChanges()
+    public static function watchChanges($dir)
     {
+        self::$dir = $dir;
         $on = static function ($hook, $f, $args = 1) {
             $GLOBALS['wp_filter'][$hook][10]['navirack_page_cache'] = ['function' => $f, 'accepted_args' => $args];
         };
@@ -352,9 +378,9 @@ final class NavirackPageCache
             }
         }, 2);
         $on('updated_option', static function ($name) use ($forget) {
-            // A setting saved by the owner, not the counters extensions write at each visit.
-            if (!preg_match('/^(_transient|_site_transient|cron$|.*_(log|queue|lock|count)$)/', (string) $name) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
-                && function_exists('current_user_can') && function_exists('wp_get_current_user') && did_action('init') && current_user_can('edit_theme_options')) {
+            // A setting saved by the owner, not the counters extensions write at each visit or scheduled task.
+            if (!preg_match('/^(_transient|_site_transient|cron$|.*_(log|queue|lock|count)$)/', (string) $name) && (PHP_SAPI === 'cli' && !(defined('DOING_CRON') && DOING_CRON) || ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+                && function_exists('current_user_can') && function_exists('wp_get_current_user') && did_action('init') && current_user_can('edit_theme_options'))) {
                 $forget();
             }
         });
