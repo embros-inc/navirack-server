@@ -87,7 +87,7 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "backup":
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
-		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.Create, x.Target)
+		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.DBUser, x.DBPassword, x.Create, x.Target)
 	case "verifyBackup":
 		return a.verifyBackup(x.EnvSlug, x.SnapshotRef, x.Database, x.Target)
 	case "checkRepository":
@@ -167,6 +167,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.usage(x.EnvSlug)
 	case "dumpDatabase":
 		return a.dumpDatabase(x.DBName)
+	case "claimDatabase":
+		return a.claimDatabase(x.DBName, x.DBUser, x.DBPassword)
 	case "importDatabase":
 		return nil, a.importAs(x.DBName, x.DBUser, x.DBPassword, bytesReader(x.Data))
 	case "logs":
