@@ -30,7 +30,7 @@ export interface FirewallStatus {
 }
 export interface FirewallApplyResult { token: string; deadline: string; applied: boolean; pending: boolean; warnings: string[] }
 
-const addr = z.string().trim().min(2).max(64).refine((s) => {
+export const networkAddress = z.string().trim().min(2).max(64).refine((s) => {
   const [ip, bits, extra] = s.split('/');
   if (extra !== undefined) return false;
   const v4 = z.ipv4().safeParse(ip).success, v6 = z.ipv6().safeParse(ip).success;
@@ -47,7 +47,7 @@ export const firewallRule = z.object({
   proto: z.enum(['tcp', 'udp', 'both']).default('tcp'),
   action: z.enum(['allow', 'deny']).default('allow'),
   from: z.enum(['anyone', 'internal', 'list']).default('anyone'),
-  sources: z.array(addr).max(2000).default([]),
+  sources: z.array(networkAddress).max(2000).default([]),
   comment: z.string().max(80).regex(/^[^"\\\u0000-\u001f]*$/).default(''),
 });
 export const firewallConfig = z.object({
@@ -55,9 +55,9 @@ export const firewallConfig = z.object({
   enabled: z.boolean(),
   ping: z.boolean().default(true),
   rules: z.array(firewallRule).max(200).default([]),
-  blocked: z.array(addr).max(2000).default([]),
-  trusted: z.array(addr).max(2000).default([]),
-  internal: z.array(addr).max(2000).default([]),
+  blocked: z.array(networkAddress).max(2000).default([]),
+  trusted: z.array(networkAddress).max(2000).default([]),
+  internal: z.array(networkAddress).max(2000).default([]),
 });
 
 /** Simulation for development, tests and the demo: same rules as the agent for what the panel can see. */

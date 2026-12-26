@@ -113,6 +113,7 @@ func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte
 		defer release()
 		args = append(a.waitForLock(args[0]), args...)
 	}
+	args = append(a.backupRateArgs(), args...)
 	restoring := slices.Contains(args, "restore")
 	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
 	// restic's memory grows with the repository (index, pack buffers): far beyond the agent's limit, so it always

@@ -105,6 +105,7 @@ export function serverArea(me: Me, s: any): Area {
         reachable && { to: `${base}/security-tools`, label: t('Security tools'), icon: Wrench, keywords: 'clamav crowdsec fail2ban install' },
       ]],
       [t('Configuration'), [
+        reachable && { to: `${base}/capacity`, label: t('Capacity'), icon: Gauge, keywords: 'limits connections visitors proxy database memory upload performance' },
         reachable && { to: `${base}/upkeep`, label: t('Builds and disk'), icon: Container, keywords: 'docker cleanup volumes cache' },
         s.is_local && { to: `${base}/resources`, label: t('Background work'), icon: Cpu, keywords: 'resources queue limits frequency' },
         s.is_local && { to: `${base}/database-managers`, label: t('Database tools'), icon: Database, keywords: 'adminer phpmyadmin' },

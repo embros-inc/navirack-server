@@ -233,6 +233,9 @@ export interface Agent {
   dbToolPull(tool: string): Promise<void>;
   /** Uninstalls a tool: removes its container and its image. */
   dbToolRemove(tool: string): Promise<void>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
   // Host firewall of the server (agent/firewall.go): nftables table inet navirack, change rolled back unless confirmed.
   firewallStatus(): Promise<FirewallStatus>;
   /** Applies the rules for timeoutS seconds (30-900); firewallConfirm with the returned token keeps them. Turning off applies at once. */
@@ -293,6 +296,7 @@ import { join as joinPath } from 'node:path';
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { FakeFirewall, type FirewallApplyResult, type FirewallConfig, type FirewallStatus } from './lib/firewall.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 import { WP_LOCKED, wpConfigProblem, wpConfigSecret, type WpConfigChange, type WpConfigEntry, type WpConfigKind } from './lib/wp-config.js';
 
@@ -1012,6 +1016,9 @@ export class FakeAgent implements Agent {
   dbToolPullError: string | null = null;
   async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
   async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
   firewall = new FakeFirewall();
   async firewallStatus() { return this.firewall.status(); }
   async firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number) { return this.firewall.apply(config, callerIp, timeoutS); }

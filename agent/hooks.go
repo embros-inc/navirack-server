@@ -32,7 +32,7 @@ func releaseCreateArgs(slug, name, image, volume, envFile string, r runSpec, roo
 		"--restart", "no", "--log-opt", "max-size=5m", "--log-opt", "max-file=1",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--entrypoint", "sh"}
-	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image, "-c", cmd)
 }
