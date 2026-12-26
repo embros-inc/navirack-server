@@ -541,13 +541,6 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     return r;
   });
 
-  app.get('/api/clients', async (req) => {
-    requireStaff(me(req));
-    return (await db.query(`SELECT c.*, p.name AS plan_name, (SELECT count(*)::int FROM sites s WHERE s.client_id=c.id) AS sites,
-                                   pc.name AS parent_name, (SELECT count(*)::int FROM clients k WHERE k.parent_id=c.id) AS sub_clients
-                               FROM clients c JOIN plans p ON p.id=c.plan_id LEFT JOIN clients pc ON pc.id=c.parent_id ORDER BY c.name`)).rows;
-  });
-
   app.post('/api/clients', async (req) => {
     const a = me(req); requireStaff(a);
     const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(),
@@ -669,17 +662,6 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ sites
-  app.get('/api/sites', async (req) => {
-    const a = me(req);
-    const base = `SELECT s.*, c.name AS client_name,
-        COALESCE((SELECT json_agg(json_build_object('id',e.id,'name',e.name,'slug',e.slug,'status',e.status,'runtime_branch',e.runtime_branch,'domains',e.domains) ORDER BY e.id)
-                  FROM environments e WHERE e.site_id=s.id), '[]') AS environments
-      FROM sites s JOIN clients c ON c.id=s.client_id`;
-    if (isStaff(a)) return (await db.query(`${base} WHERE NOT c.private ORDER BY s.id DESC`)).rows;
-    if (a.clientRole === 'owner') return (await db.query(`${base} WHERE s.client_id=$1 ORDER BY s.id DESC`, [a.clientId])).rows;
-    return (await db.query(`${base} JOIN site_permissions sp ON sp.site_id=s.id AND sp.user_id=$1 ORDER BY s.id DESC`, [a.id])).rows;
-  });
-
   app.post('/api/sites', async (req) => createSite(ctx, me(req), parse(siteBody, req.body)));
 
   app.get('/api/sites/:id', async (req) => {
@@ -1027,16 +1009,6 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     return (await db.query(`SELECT id, kind, status, error, created_at, started_at, finished_at FROM operations WHERE environment_id=$1 ORDER BY id DESC LIMIT 30`, [env.id])).rows;
   });
 
-  // ------------------------------------------------------------------ audit (staff)
-  app.get('/api/audit', async (req) => {
-    requireStaff(me(req));
-    return (await db.query(`SELECT ev.*, u.email AS actor_email, imp.email AS impersonator_email, c.name AS client_name
-                               FROM audit_events ev LEFT JOIN users u ON u.id=ev.actor_id LEFT JOIN users imp ON imp.id=ev.impersonator_id
-                               LEFT JOIN clients c ON c.id=ev.client_id
-                              -- A private customer only shows its account events (creation, status, privacy) to the team.
-                              WHERE c.id IS NULL OR NOT c.private OR (ev.environment_id IS NULL AND ev.action LIKE 'client.%')
-                              ORDER BY ev.id DESC LIMIT 500`)).rows;
-  });
 }
 
 // ---------------------------------------------------------------------------

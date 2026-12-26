@@ -1601,3 +1601,15 @@ ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS dns_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS connect_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS tls_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
+
+-- v65: lists of one environment, newest first, and lookups that read whole tables until now.
+CREATE INDEX IF NOT EXISTS operations_env ON operations (environment_id, id);
+CREATE INDEX IF NOT EXISTS backups_env ON backups (environment_id, id);
+CREATE INDEX IF NOT EXISTS access_sessions_env ON access_sessions (environment_id, id);
+CREATE INDEX IF NOT EXISTS environments_ref ON environments (orchestrator_ref);
+CREATE INDEX IF NOT EXISTS users_client ON users (client_id);
+CREATE INDEX IF NOT EXISTS users_email_lower ON users (lower(email));
+CREATE INDEX IF NOT EXISTS mail_outbox_queue ON mail_outbox (id) WHERE status = 'queued';
+-- Measurements arrive in time order: a few kilobytes of BRIN index are enough to find the old ones to purge.
+CREATE INDEX IF NOT EXISTS uptime_checks_at ON uptime_checks USING brin (at);
+CREATE INDEX IF NOT EXISTS usage_samples_at ON usage_samples USING brin (at);

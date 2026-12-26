@@ -22,6 +22,7 @@ import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
 import { registerPreferences } from './routes/preferences.js';
 import { registerSearch } from './routes/search.js';
+import { registerLists } from './routes/lists.js';
 import { registerSoftware } from './routes/software.js';
 import { registerGitCredentials } from './routes/git-credentials.js';
 import { registerRegistryCredentials } from './routes/registry-credentials.js';
@@ -303,6 +304,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerSoftware(app, ctx);
   registerPreferences(app, ctx);
   registerSearch(app, ctx);
+  registerLists(app, ctx);
   registerGitCredentials(app, ctx);
   registerRegistryCredentials(app, ctx);
   registerForges(app, ctx);
