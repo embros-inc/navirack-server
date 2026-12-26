@@ -154,7 +154,7 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
   // Work that is alone is said by its name too, with where it is at.
   const named = panel ?? (n === 1 ? active[0] : undefined);
   const at = !named?.progress ? '' : named.progress.total ? `${Math.min(named.progress.done! + 1, named.progress.total)}/${named.progress.total}` : named.progress.percent !== null ? `${named.progress.percent} %` : '';
-  const label = named ? (n > 1 ? t('{name} and {n} other(s)', { name: activityLabel(named), n: n - 1 }) : activityLabel(named)) : n ? t('{n} in progress', { n }) : '';
+  const label = named ? (n > 2 ? t('{name} and {n} others', { name: activityLabel(named), n: n - 1 }) : n > 1 ? t('{name} and 1 other', { name: activityLabel(named) }) : activityLabel(named)) : n ? t('{n} in progress', { n }) : '';
   const failedRecently = recent.some((r) => r.status === 'failed');
   const btn = compact
     ? `relative rounded-md p-1.5 text-shell-muted hover:bg-white/10 hover:text-shell-ink`
