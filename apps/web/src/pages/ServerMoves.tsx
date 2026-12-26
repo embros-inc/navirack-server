@@ -200,7 +200,7 @@ function SiteRow({ s, item, checked, onToggle, closed, onCancel, cancelling }: {
         {s.blocker && <Note tone="warn">{s.blocker}</Note>}
         {s.taken_domains.length > 0 && <Note tone="warn">{t('Already used on this server: {names}. The site can be copied, but not put in service with this name.', { names: s.taken_domains.join(', ') })}</Note>}
         {item?.status === 'running' && <ProgressLine p={item.progress ?? { step: t('Preparing the site'), percent: null, done: null, total: null }} className="max-w-md pt-1" />}
-        {item?.status === 'waiting' && <Note tone="warn">{t('The old server does not answer. The copy tries again by itself and goes on where it stopped.')} {item.error}</Note>}
+        {item?.status === 'waiting' && <Note tone="warn">{t('One of the two servers does not answer. The copy tries again by itself and goes on where it stopped.')} {item.error}</Note>}
         {item?.status === 'failed' && <p role="alert" className="break-words text-xs text-red-700">{item.error}</p>}
         {item?.status === 'copied' && (
           <p className="text-xs text-stone-600">{t('Copied on {date}', { date: fmtDate(item.copied_at) })}{item.report.files != null && ` · ${t('{n} file(s)', { n: item.report.files })}`}{(item.report.bytes ?? 0) >= 1e5 && `, ${fmtBytes(item.report.bytes)}`}{(item.report.mariadb_bytes ?? 0) >= 1e5 && ` · ${t('database: {size}', { size: fmtBytes(item.report.mariadb_bytes) })}`}</p>

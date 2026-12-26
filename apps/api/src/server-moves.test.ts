@@ -1,7 +1,7 @@
 /** Moving sites between two panels that really talk to each other over HTTP; only the agents are simulated. */
 import { createServer } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FakeAgent } from './agent.js';
+import { AgentUnreachable, FakeAgent } from './agent.js';
 import { decryptSecret } from './lib/core.js';
 import { open, seal } from './lib/seal.js';
 import { FakeOrchestrator } from './orchestrator.js';
@@ -206,7 +206,25 @@ describe('moving sites between two Navirack servers', () => {
     await fresh.admin('POST', `/api/server-moves/${moveId}/start`, { sites: [envId] });
     await fresh.drain();
     expect(await row()).toMatchObject({ status: 'failed', error: 'agent : not enough free disk space on this server' });
+    // Its own agent restarting (an update) is not a failure: the copy waits, then goes on.
+    fresh.agent.onMovePull = () => { throw new AgentUnreachable('agent injoignable'); };
+    await fresh.admin('POST', `/api/server-moves/${moveId}/start`, { sites: [envId] });
+    await fresh.drain();
+    expect(await row()).toMatchObject({ status: 'waiting' });
     fresh.agent.onMovePull = null;
+    await fresh.ctx.db.query(`UPDATE operations SET not_before=NULL WHERE status='queued'`);
+    await fresh.drain();
+    expect((await row()).status).toBe('copied');
+  });
+
+  it('does not take the provisional address of the old server for a name of the site', async () => {
+    const { slug, domains } = (await old.ctx.db.query(`SELECT slug, domains FROM environments WHERE id=$1`, [envId])).rows[0];
+    await old.ctx.db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [envId, JSON.stringify([`${slug}.preview.localhost`, 'boutique.ci'])]);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+    const site = (await fresh.admin('GET', `/api/server-moves/${moveId}`)).body.sites.find((x: any) => x.id === envId);
+    expect(site).toMatchObject({ domains: ['boutique.ci'], blocker: null });
+    await old.ctx.db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [envId, JSON.stringify(domains)]);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
   });
 
   it('never copies over a site already in service here', async () => {

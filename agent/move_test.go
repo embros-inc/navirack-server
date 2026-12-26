@@ -480,6 +480,18 @@ func TestSettleWpConfig(t *testing.T) {
 			t.Errorf("%s missing in\n%s", want, out)
 		}
 	}
+	// Its own address is set aside, and comes back as it was; doing it twice changes nothing more.
+	own := "<?php\r\ndefine('WP_HOME', 'https://boutique.ci'); // main\r\n  define( \"WP_SITEURL\", 'https://boutique.ci' );\r\n$x = 1;\r\n"
+	trial := settleWpConfig([]byte(own), nil, nil, "https://essai.example")
+	if strings.Count(string(trial), "\ndefine") != 1 || !strings.Contains(string(trial), "  // navirack transfer, set aside: define( \"WP_SITEURL\"") {
+		t.Fatal(string(trial))
+	}
+	if got := settleWpConfig(trial, nil, nil, "https://essai.example"); string(got) != string(trial) {
+		t.Fatal(string(got))
+	}
+	if got := string(settleWpConfig(trial, nil, nil, "")); got != own {
+		t.Fatalf("%q", got)
+	}
 	// The switch takes the trial address away, and nothing else.
 	if got := string(settleWpConfig([]byte(out), nil, nil, "")); strings.Contains(got, "WP_HOME") || !strings.Contains(got, "// config") {
 		t.Fatal(got)

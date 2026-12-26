@@ -956,16 +956,20 @@ type moveSettleResult struct {
 }
 
 const moveHomeMark = " // navirack transfer: until the switch"
+const moveAside = "// navirack transfer, set aside: "
 
 var (
 	moveHomeRe = regexp.MustCompile(`(?m)^define\( 'WP_HOME'.*` + regexp.QuoteMeta(moveHomeMark) + `\n`)
+	// The site's own address, when it is written there: set aside meanwhile, PHP complains of a constant defined twice.
+	moveOwnRe  = regexp.MustCompile(`(?m)^([ \t]*)(define\s*\(\s*['"]WP_(?:HOME|SITEURL)['"][^;\n]*;[ \t]*(?:(?://|#)[^\n]*)?\r?)$`)
+	moveBackRe = regexp.MustCompile(`(?m)^([ \t]*)` + regexp.QuoteMeta(moveAside) + `(define[^\n]*)$`)
 	phpOpenRe  = regexp.MustCompile(`^\s*<\?php[^\n]*\n`)
 )
 
 // settleWpConfig gives wp-config.php the database settings of this server, where it holds the former ones as they are (a
 // value read from the environment needs nothing), and the address the site answers on until the switch.
 func settleWpConfig(src []byte, before, after map[string]string, home string) []byte {
-	out := moveHomeRe.ReplaceAll(src, nil)
+	out := moveBackRe.ReplaceAll(moveHomeRe.ReplaceAll(src, nil), []byte("$1$2"))
 	for _, k := range []string{"DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST"} {
 		if before[k] == "" || after[k] == "" || before[k] == after[k] {
 			continue
@@ -981,6 +985,7 @@ func settleWpConfig(src []byte, before, after map[string]string, home string) []
 	}
 	if home != "" {
 		if at := phpOpenRe.FindIndex(out); at != nil {
+			out = moveOwnRe.ReplaceAll(out, []byte("${1}"+moveAside+"${2}"))
 			line := "define( 'WP_HOME', " + phpString(home) + " ); define( 'WP_SITEURL', " + phpString(home) + " );" + moveHomeMark + "\n"
 			out = append(append(append([]byte{}, out[:at[1]]...), line...), out[at[1]:]...)
 		}

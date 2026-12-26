@@ -2879,7 +2879,7 @@ export const fr: Record<string, string> = {
   "database": "base de données",
   "Already used on this server: {names}. The site can be copied, but not put in service with this name.": "Déjà utilisé sur ce serveur : {names}. Le site peut être copié, mais pas mis en service avec ce nom.",
   "Preparing the site": "Préparation du site",
-  "The old server does not answer. The copy tries again by itself and goes on where it stopped.": "L'ancien serveur ne répond pas. La copie réessaie toute seule et reprend où elle s'est arrêtée.",
+  "One of the two servers does not answer. The copy tries again by itself and goes on where it stopped.": "L'un des deux serveurs ne répond pas. La copie réessaie toute seule et reprend où elle s'est arrêtée.",
   "Copied on {date}": "Copié le {date}",
   "{n} file(s)": "{n} fichier(s)",
   "database: {size}": "base : {size}",

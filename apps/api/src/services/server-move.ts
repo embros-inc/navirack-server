@@ -16,7 +16,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { APP_VERSION } from '../db/index.js';
-import type { MoveFrom, MoveStream } from '../agent.js';
+import { AgentUnreachable, type MoveFrom, type MoveStream } from '../agent.js';
 import { audit, decryptSecret, encryptSecret, HttpError, randomPassword, sha256 } from '../lib/core.js';
 import { domainsInUse } from '../lib/domain-claims.js';
 import { newDatabaseHost, SHARED_DATABASE_HOST, STABLE_DATABASE_HOST } from '../lib/database-address.js';
@@ -148,6 +148,12 @@ export async function answerMove(ctx: Ctx, code: any, body: Buffer, ip: string):
   return ctx.agent.moveStream(env.slug, method, { key: key.toString('base64'), context, dump: b.dump, offset: b.offset, items: b.items });
 }
 
+/** The names a site is known by: the provisional address an environment gets here is not one, the new server gives its own. */
+async function ownDomains(ctx: Ctx, env: { slug: string; client_id: number; domains: string[] }): Promise<string[]> {
+  const given = await provisionalAddress(ctx.db, env.slug, env.client_id);
+  return env.domains.filter((d) => d !== given && !d.endsWith('.preview.localhost'));
+}
+
 /** An environment a new server may take: the sites of private customers are not the team's to move. */
 async function movableEnv(ctx: Ctx, envId: number) {
   const env = (await ctx.db.query(
@@ -168,6 +174,7 @@ async function inventory(ctx: Ctx) {
             (SELECT COALESCE(jsonb_agg(kind), '[]') FROM coolify_services v WHERE v.environment_id=e.id) AS services,
             (SELECT disk_mb FROM usage_samples u WHERE u.environment_id=e.id ORDER BY at DESC LIMIT 1) AS disk_mb
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE NOT c.private AND c.status <> 'terminated' ORDER BY s.name, e.id`)).rows;
+  for (const s of sites) s.domains = await ownDomains(ctx, s);
   const count = async (sql: string) => Number((await db.query(sql)).rows[0].n);
   return {
     clients: clients.map((c: any) => ({ id: c.id, name: c.name, status: c.status, private: c.private, reseller: c.is_reseller, parent: c.parent_id })), sites,
@@ -203,7 +210,7 @@ async function describeSite(ctx: Ctx, env: any) {
                         FROM users u WHERE u.client_id=$1 AND u.role='client' AND NOT u.is_service ORDER BY u.id`, [client.id, env.site_id]),
     site: { id: env.site_id, name: env.site_name, slug: env.site_slug, runtime_pack: env.runtime_pack, mode: env.mode },
     env: { id: env.id, name: env.name, slug: env.slug, ...pick(env, ENV_COLUMNS), env_vars: env.env_vars ?? {}, stopped: env.status === 'stopped', deployed: last },
-    held: { domains: env.domains, sleep_after_min: env.sleep_after_min, wp_auto_update: env.wp_auto_update, backup_off: env.backup_off,
+    held: { domains: await ownDomains(ctx, env), sleep_after_min: env.sleep_after_min, wp_auto_update: env.wp_auto_update, backup_off: env.backup_off,
       mail_mode: (await all(`SELECT mode FROM mail_accounts WHERE environment_id=$1`))[0]?.mode ?? 'deliver' },
     database: (await all(`SELECT engine, name, username, password_enc FROM databases WHERE environment_id=$1`)).map((d) => ({ engine: d.engine, name: d.name, username: d.username, password: plain(d.password_enc) }))[0] ?? null,
     services: await all(`SELECT kind, env_var FROM coolify_services WHERE environment_id=$1 ORDER BY id`),
@@ -624,14 +631,14 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
   const item = await itemRow(ctx.db, op.payload.itemId);
   if (!item || item.status === 'cancelled') return;
   if (item.environment_id !== env.id) throw new Error(t('Transfer not found'));
-  if ((item.held.domains ?? []).some((d: string) => env.domains.includes(d))) throw new Error(ALREADY_LIVE);
   await ctx.db.query(`UPDATE move_items SET status='running', error=NULL WHERE id=$1`, [item.id]);
   try {
+    if ((item.held.domains ?? []).some((d: string) => env.domains.includes(d))) throw new Error(ALREADY_LIVE);
     if (await copyTurn(ctx, env, item, op)) return;
     const again = (await ctx.db.query(`UPDATE move_items SET tries=0 WHERE id=$1 AND status='running' RETURNING id, environment_id`, [item.id])).rows[0];
     if (again) await queueItem(ctx.db, again, op.requested_by);
   } catch (e) {
-    const lost = e instanceof Unreachable || /old server unreachable|old server: HTTP 5|old server: HTTP 429|unexpected EOF/.test(String((e as Error).message));
+    const lost = e instanceof Unreachable || e instanceof AgentUnreachable || /old server unreachable|old server: HTTP 5|old server: HTTP 429|unexpected EOF/.test(String((e as Error).message));
     await setback(ctx, item, lost && !(e instanceof Unreachable) ? new Unreachable((e as Error).message) : e, op.requested_by);
   } finally {
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
