@@ -1034,6 +1034,7 @@ export const fr: Record<string, string> = {
   "database connections must be between 10 and 100000": "Les connexions à la base de données doivent être entre 10 et 100000",
   "The table of connections is nearly full ({count} of {size}): raise \"Connections followed by the server\" before the sites stop answering": "La table des connexions est presque pleine ({count} sur {size}) : augmentez « Connexions suivies par le serveur » avant que les sites ne répondent plus",
   "The connections followed by the server must be between {min} and {max}, a third of its memory": "Les connexions suivies par le serveur doivent être entre {min} et {max}, soit un tiers de sa mémoire",
+  "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under “command”, then restart the proxy: {line}": "Le proxy de Coolify coupe les envois de plus de 60 secondes. Dans Coolify, ouvrez Servers > votre serveur > Proxy, ajoutez cette ligne sous « command », puis redémarrez le proxy : {line}",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas installé : la limite par adresse n'est pas appliquée",
   "DNS servers": "Serveurs DNS",
   "{servers} not answering": "{servers} ne répond pas",

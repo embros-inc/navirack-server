@@ -243,6 +243,19 @@ func (a *Agent) ownProxy() bool {
 	return err == nil && a.cfg.Engine.ProxyMode == "navirack" && !a.legacyProxyLeft()
 }
 
+// coolifyWarning: next to Coolify the sites go through its proxy, which Navirack never changes. As Coolify delivers it,
+// Traefik cuts any request that takes longer than 60 s to arrive (measured: a slow upload is lost after 61 s).
+func (a *Agent) coolifyWarning() string {
+	if a.cfg.Engine.ProxyMode != "coolify" {
+		return ""
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.Config.Image}} {{json .Config.Cmd}}", "coolify-proxy"}, Timeout: 20 * time.Second})
+	if s := strings.ToLower(string(out)); err != nil || !strings.HasPrefix(s, "traefik") || strings.Contains(s, "readtimeout") {
+		return ""
+	}
+	return "Coolify's proxy cuts uploads longer than 60 seconds"
+}
+
 // proxyLimitsInForce reads the ceilings of the running proxy.
 func (a *Agent) proxyInForce(v capacityValues) bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Env}} {{json .HostConfig.PortBindings}}", proxyContainer}, Timeout: 20 * time.Second})
@@ -448,6 +461,9 @@ func (a *Agent) capacityStatus() (capacityStatus, error) {
 		if _, err := lookPath("nft"); err != nil && st.Values.AddressConns > 0 {
 			st.Warnings = append(st.Warnings, "nftables (nft) is not installed: the limit per address is not in force")
 		}
+	}
+	if w := a.coolifyWarning(); w != "" {
+		st.Warnings = append(st.Warnings, w)
 	}
 	if w := trackedWarning(); w != "" {
 		st.Warnings = append(st.Warnings, w)
