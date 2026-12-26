@@ -28,6 +28,8 @@ export class AgentHub {
 
   call(serverId: number, serverName: string, method: string, args: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
     if (!this.online(serverId)) return Promise.reject(new Error(t('server “{serverName}” unreachable: its agent has not connected for more than {value} s', { serverName, value: Math.round(this.offlineAfterMs / 1000) })));
+    // Files given by people run with the site's own account: an agent that cannot do it yet does not get them.
+    if ((method === 'importDatabase' || method === 'importSite') && !this.features.get(serverId)?.has('site-account')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
     return new Promise((resolve, reject) => {
       const p: Pending = { id: randomUUID(), method, args, resolve, reject, timer: setTimeout(() => {
         this.drop(serverId, p.id);

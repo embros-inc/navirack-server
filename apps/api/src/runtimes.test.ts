@@ -278,7 +278,11 @@ describe('only what a site needs is installed', () => {
     expect(lean.dockerfile).not.toContain('imagick');
     // A site that never chose keeps the defaults it always had loaded.
     const legacy = render(php, '8.4', 'apache');
-    expect(legacy.dockerfile).toContain(`RUN install-php-extensions ${[...php.extensions!.default_enabled].sort().join(' ')} `);
+    const kept = [...php.extensions!.default_enabled].sort().map((e) => (e === 'redis' ? 'redis-6.3.0' : e));
+    expect(legacy.dockerfile).toContain(`RUN install-php-extensions ${kept.join(' ')} `);
+    // Its configuration file keeps the plain name; PHP 8.6 needs the newest release.
+    expect(legacy.dockerfile).toContain('pdo_mysql redis sodium zip; do rm -f');
+    expect(render(php, '8.6', 'apache').dockerfile).toContain(' redis sodium zip \\\n');
     // Two different choices never share a runtime tag.
     expect(lean.imageTag).not.toBe(legacy.imageTag);
     expect(lean.imageTag).toMatch(/^navirack\/php:8\.4\.\d+-apache-[0-9a-f]{8}$/);

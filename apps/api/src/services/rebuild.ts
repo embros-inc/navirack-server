@@ -4,6 +4,7 @@
  * backup, then its container: image built again, domains, certificates. A site still there is restored as usual, with
  * a safety backup first.
  */
+import { siteDatabase } from './site-database.js';
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit, decryptSecret } from '../lib/core.js';
@@ -92,7 +93,7 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
     await runBackup(ctx, env, safety);
     await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [safety]);
   }
-  await ctx.agent.restore(env.slug, backup.snapshot_ref, dbName, await storedOn(ctx, backup.target_id), { create: true });
+  await ctx.agent.restore(env.slug, backup.snapshot_ref, await siteDatabase(ctx, dbName), await storedOn(ctx, backup.target_id), { create: true });
   // Nothing to go back to on a new server: the restore is final.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, status, decided_at)

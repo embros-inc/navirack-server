@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -14,6 +15,8 @@ type Args struct {
 	User        string                       `json:"user"`
 	Password    string                       `json:"password"`
 	DBName      string                       `json:"dbName"`
+	DBUser      string                       `json:"dbUser"`
+	DBPassword  string                       `json:"dbPassword"`
 	SnapshotRef string                       `json:"snapshotRef"`
 	Refs        []string                     `json:"refs"`
 	Target      *Target                      `json:"target"`
@@ -147,7 +150,7 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 	case "backup":
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
-		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables, Create: x.Create})
+		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.DBUser, x.DBPassword, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables, Create: x.Create})
 	case "verifyBackup":
 		return a.verifyBackup(x.EnvSlug, x.SnapshotRef, x.Database, x.Target)
 	case "checkRepository":
@@ -259,8 +262,10 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 		return nil, a.dockerVolumeRemove(x.Name)
 	case "dumpDatabase":
 		return a.dumpDatabase(x.DBName)
+	case "claimDatabase":
+		return a.claimDatabase(x.DBName, x.DBUser, x.DBPassword)
 	case "importDatabase":
-		return nil, a.importStream(x.DBName, bytesReader(x.Data))
+		return nil, a.importAs(x.DBName, x.DBUser, x.DBPassword, a.progress.reader(x.EnvSlug, "load", bytes.NewReader(x.Data), int64(len(x.Data))))
 	case "logs":
 		return a.logs(x.EnvSlug, x.Kind, x.Lines)
 	case "wpAvailableUpdates":
