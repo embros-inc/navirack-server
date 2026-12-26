@@ -15,7 +15,6 @@ import { createDeployment } from '../services/operations.js';
 import { isCloudflareIp } from '../lib/dns.js';
 import { entryTargets } from './certs.js';
 import { declaredStorage } from '../lib/storage.js';
-import bcrypt from 'bcryptjs';
 import { auditChanges, auditListChanges } from '../lib/audit-diff.js';
 import { maintenanceActive, noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
@@ -232,7 +231,7 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
       const kept = current.basic_auth.users.find((x) => x.user === u.user);
       if (u.password) {
         if (u.password.length < 8) throw new HttpError(422, t('Password of {user}: 8 characters minimum', { user: u.user }));
-        users.push({ user: u.user, hash: await bcrypt.hash(u.password, 10) });
+        users.push({ user: u.user, hash: await (await import('bcryptjs')).default.hash(u.password, 10) });
       } else if (kept) users.push(kept);
       else throw new HttpError(422, t('Password required for {user}', { user: u.user }));
     }

@@ -23,15 +23,9 @@ import {
   deploymentManifest, envKey, envSecretManifest, envSelector, ingressManifest, L_COMPONENT, L_DB, L_ENV, L_MANAGED, limitRangeManifest, namespaceManifest,
   pullSecretManifest, pvcManifest, quotaManifest, tenantRoleBindingManifest, serviceManifest, siteName, siteNetworkPolicy, SLUG_RE, validateSite, type K8sConfig, type SiteSpec,
 } from './k8s/manifests.js';
+import { K8S_DATABASE_RE, K8S_DEPLOYMENT_RE, K8S_PROJECT_RE, K8S_RESOURCE_RE } from './k8s/refs.js';
 import type { DeployHandle, DeploySpec, EngineDeployment, Orchestrator } from './orchestrator.js';
 import { t } from './lib/i18n.js';
-
-const NS = 'navirack-[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?';
-const SLUG = '[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?';
-export const K8S_PROJECT_RE = new RegExp(`^${NS}$`);
-export const K8S_RESOURCE_RE = new RegExp(`^(${NS})/(${SLUG})$`);
-export const K8S_DEPLOYMENT_RE = new RegExp(`^(${NS})/(${SLUG})@([br][0-9]{10}-[0-9a-f]{6})$`);
-export const K8S_DATABASE_RE = new RegExp(`^(${NS})/(navirackdb-(redis|pg)-[a-z0-9-]{1,46})$`);
 
 export class K8sIsolationError extends Error {}
 

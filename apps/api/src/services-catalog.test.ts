@@ -44,8 +44,8 @@ describe('import', () => {
     expect(r.warnings.length).toBe(1);
   });
 
-  it('converts a Coolify template: magic variables, bind mounts, dependency order', () => {
-    const r = importCompose(`
+  it('converts a Coolify template: magic variables, bind mounts, dependency order', async () => {
+    const r = await importCompose(`
 services:
   app:
     image: ghcr.io/example/app:1.2.0
@@ -72,11 +72,11 @@ services:
     expect(r.warnings.join(' ')).toMatch(/\.\/data/);
   });
 
-  it('refuses what would give away the server', () => {
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).toThrow(/privil/i);
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).toThrow(/hôte|host/);
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n')).toThrow(/Docker/);
-    expect(() => importCompose('services:\n  a:\n    build: .\n')).toThrow(/Dockerfile/);
+  it('refuses what would give away the server', async () => {
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).rejects.toThrow(/privil/i);
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).rejects.toThrow(/hôte|host/);
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n')).rejects.toThrow(/Docker/);
+    await expect(importCompose('services:\n  a:\n    build: .\n')).rejects.toThrow(/Dockerfile/);
   });
 });
 
