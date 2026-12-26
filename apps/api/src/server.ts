@@ -91,6 +91,7 @@ import { registerServerUpkeep } from './routes/server-upkeep.js';
 import { registerNetworkSecurity } from './routes/network-security.js';
 import { loadEgressPolicy } from './lib/egress.js';
 import { isBanned, loadIpBans } from './services/ip-bans.js';
+import { registerCapacity } from './routes/capacity.js';
 import { registerFirewall } from './routes/firewall.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
@@ -287,6 +288,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServerUpkeep(app, ctx);
   registerNetworkSecurity(app, ctx);
   registerFirewall(app, ctx);
+  registerCapacity(app, ctx);
   registerImports(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);

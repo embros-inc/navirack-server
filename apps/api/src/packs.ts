@@ -189,10 +189,13 @@ export function parseSize(v: unknown): number {
 /**
  * Values derived from the plan, usable in schemas as @plan.<name> like the plan's own columns.
  * workers_max: one process per half CPU plus one, and at least 128 MB of memory per process.
+ * php_workers: PHP waits on its database more than it computes, so memory decides: one process per 64 MB (8 for 512 MB),
+ * one per 16 MB at most when someone sets it by hand.
  */
 export function planBounds(plan: PlanLimits) {
   const workers_max = Math.max(1, Math.min(Math.floor(Number(plan.cpu_limit) * 2) + 1, Math.floor(plan.memory_mb / 128)));
-  return { ...plan, workers_max, workers_default: Math.min(2, workers_max) };
+  const php_workers = Math.max(2, Math.floor(plan.memory_mb / 64)), php_workers_max = Math.max(8, Math.floor(plan.memory_mb / 16));
+  return { ...plan, workers_max, workers_default: Math.min(2, workers_max), php_workers, php_workers_max };
 }
 
 /** Resolves an @plan.x / @pack.x reference of a schema (default, min, max, values); other values are returned as is. */
@@ -578,7 +581,13 @@ export function buildArtifacts(
     const docroot = safeText(pack, s, 'web.document_root').replace(/\/+$/, '');
     vars.document_root = docroot ? `/var/www/html/${docroot}` : '/var/www/html';
     vars.port = Number(out.env.PORT) || pack.contract?.default_port || 8080;
-    vars.workers = Number(s['runtime.workers']) || 10;
+    const bounds = planBounds(plan);
+    vars.workers = Math.min(Math.max(1, Math.floor(Number(s['runtime.workers'])) || bounds.php_workers), bounds.php_workers_max);
+    // Apache also spends processes on images and scripts: two and a half times as many.
+    vars.apache_workers = Math.ceil(vars.workers as number * 2.5);
+    vars.spare_workers = Math.max(3, Math.ceil(vars.workers as number / 4));
+    // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
+    vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
     // workers are written into its own files, shipped in the build context.
     if (env.runtime_variant === 'ols') {

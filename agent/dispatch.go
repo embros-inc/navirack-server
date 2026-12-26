@@ -53,6 +53,7 @@ type Args struct {
 	Certs       []certInput                  `json:"certs"`
 	Key         string                       `json:"key"`
 	Firewall    fwConfig                     `json:"firewall"`
+	Capacity    capacitySettings             `json:"capacity"`
 	CallerIP    string                       `json:"callerIp"`
 	Token       string                       `json:"token"`
 	TakeOver    bool                         `json:"takeOver"`
@@ -260,6 +261,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return map[string]string{"version": v}, err
 	case "systemStatus":
 		return a.systemStatus()
+	case "capacityStatus":
+		return a.capacityStatus()
+	case "capacityApply":
+		return a.capacityApply(x.Capacity)
 	case "hostInfo":
 		return a.hostInfo()
 	case "intrusions":

@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import type { Agent, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
+import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 import type { WpConfigChange, WpConfigEntry } from './lib/wp-config.js';
 
@@ -190,6 +191,8 @@ export class HostAgent implements Agent {
   dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
   dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
   dbToolRemove(tool: string) { return this.call<void>('dbToolRemove', { tool }, 180_000); }
+  capacityStatus() { return this.call<CapacityStatus>('capacityStatus', {}, 60_000); }
+  capacityApply(settings: CapacitySettings) { return this.call<CapacityStatus>('capacityApply', { capacity: settings }, 5 * 60_000); }
   firewallStatus() { return this.call<FirewallStatus>('firewallStatus', {}, 60_000); }
   firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean) {
     // Installing nftables when missing can take a few minutes.
