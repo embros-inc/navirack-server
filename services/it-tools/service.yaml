@@ -1,0 +1,23 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: it-tools
+name: IT Tools
+category: devtools
+description: 'Plus de 80 petits outils pour développeurs : JSON, encodage, hash, UUID, QR codes…'
+details: Convertisseurs, générateurs et formateurs utiles au quotidien, réunis sur une page qui tourne entièrement dans le navigateur.
+tags:
+- outils
+- json
+- base64
+- uuid
+website: https://it-tools.tech
+license: GPL-3.0
+containers:
+- name: app
+  image: corentinth/it-tools:2024.10.22-7ca5933
+  memory_mb: 32
+  cpu: 0.25
+web:
+  container: app
+  port: 80
+  domain: required

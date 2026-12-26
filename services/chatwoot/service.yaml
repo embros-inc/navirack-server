@@ -1,0 +1,85 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: chatwoot
+name: Chatwoot
+category: crm
+description: 'Messagerie client unifiée : chat du site, WhatsApp, e-mail, Facebook, Instagram.'
+details: 'Toutes les conversations de vos clients dans une seule boîte partagée par l''équipe : widget de chat pour vos sites, WhatsApp, e-mail, réseaux sociaux, réponses types, rapports. Une alternative
+  libre à Intercom et Zendesk.'
+tags:
+- support
+- whatsapp
+- live chat
+- intercom
+website: https://www.chatwoot.com
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: SECRET_KEY
+  generate: hex:64
+containers:
+- name: db
+  image: pgvector/pgvector:0.8.7-pg17
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: chatwoot
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: redis
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: redis
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: app
+  image: chatwoot/chatwoot:v4.21.0
+  command:
+  - sh
+  - -c
+  - bundle exec rails db:chatwoot_prepare && exec bundle exec rails s -p 3000 -b 0.0.0.0
+  env: &id001
+    SECRET_KEY_BASE: '{{SECRET_KEY}}'
+    FRONTEND_URL: '{{url}}'
+    RAILS_ENV: production
+    NODE_ENV: production
+    INSTALLATION_ENV: docker
+    POSTGRES_HOST: db
+    POSTGRES_USERNAME: postgres
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DATABASE: chatwoot
+    REDIS_URL: redis://redis:6379
+    ENABLE_ACCOUNT_SIGNUP: 'false'
+    RAILS_LOG_TO_STDOUT: 'true'
+    DEFAULT_LOCALE: fr
+    ACTIVE_STORAGE_SERVICE: local
+  volumes:
+  - name: storage
+    path: /app/storage
+  memory_mb: 1024
+  cpu: 1
+- name: worker
+  image: chatwoot/chatwoot:v4.21.0
+  command:
+  - bundle
+  - exec
+  - sidekiq
+  - -C
+  - config/sidekiq.yml
+  env: *id001
+  volumes:
+  - name: storage
+    path: /app/storage
+  memory_mb: 768
+  cpu: 0.5
+web:
+  container: app
+  port: 3000
+  domain: required
+requirements:
+  disk_mb: 4096
+notes: Créez le compte administrateur à la première ouverture.

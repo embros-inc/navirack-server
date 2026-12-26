@@ -1,0 +1,75 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: limesurvey
+name: LimeSurvey
+category: productivity
+description: 'Questionnaires et enquêtes : satisfaction, inscriptions, évaluations.'
+details: Créez des enquêtes avec logique conditionnelle, quotas, plusieurs langues et invitations par e-mail, puis exportez les réponses vers un tableur ou SPSS. Une référence libre, très utilisée dans
+  l'enseignement et les administrations, alternative à Google Forms et Typeform.
+tags:
+- formulaire
+- enquête
+- questionnaire
+- google forms
+website: https://www.limesurvey.org
+license: GPL-2.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: SECRET_BOX_KEY
+  generate: hex:64
+- key: NONCE
+  generate: hex:48
+- key: ADMIN_EMAIL
+  label: E-mail de l'administrateur
+  required: true
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+ask:
+- ADMIN_EMAIL
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_DATABASE: limesurvey
+    MARIADB_USER: limesurvey
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: martialblog/limesurvey:7.15.0-261215-apache
+  env:
+    DB_TYPE: mysql
+    DB_HOST: db
+    DB_PORT: '3306'
+    DB_NAME: limesurvey
+    DB_USERNAME: limesurvey
+    DB_PASSWORD: '{{DB_PASSWORD}}'
+    ADMIN_USER: admin
+    ADMIN_NAME: Administrateur
+    ADMIN_EMAIL: '{{ADMIN_EMAIL}}'
+    ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    PUBLIC_URL: '{{url}}'
+    BASE_URL: '{{url}}'
+    URL_FORMAT: path
+    LISTEN_PORT: '8080'
+    ENCRYPT_SECRET_BOX_KEY: '{{SECRET_BOX_KEY}}'
+    ENCRYPT_NONCE: '{{NONCE}}'
+  volumes:
+  - name: upload
+    path: /var/www/html/upload/surveys
+  memory_mb: 384
+  cpu: 1
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché, sur /admin.'

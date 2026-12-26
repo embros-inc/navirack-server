@@ -1,0 +1,23 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: ollama
+name: Ollama
+category: ai
+description: Faites tourner des modèles d'IA (Llama, Mistral, Qwen…) sur votre serveur.
+website: https://ollama.com
+license: MIT
+containers:
+- name: llm
+  image: ollama/ollama:0.40.22
+  volumes:
+  - name: models
+    path: /root/.ollama
+  memory_mb: 4096
+  cpu: 2
+provides:
+  container: llm
+  port: 11434
+  variables:
+    OLLAMA_HOST: http://{{host}}:11434
+    OLLAMA_BASE_URL: http://{{host}}:11434
+notes: Reliez-le à Open WebUI ou à un site. Les modèles demandent beaucoup de mémoire.

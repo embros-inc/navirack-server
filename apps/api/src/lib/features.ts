@@ -12,6 +12,7 @@ export const FEATURES = {
   mailboxes: t('Mailboxes'),
   database: t('Database tools (export, import)'),
   db_tools: t('phpMyAdmin and Adminer'),
+  services: t('Services (catalogue, Docker images)'),
   sync: t('Copy between environments'),
   web_rules: t('Web rules (redirects, protection)'),
   api_tokens: "Jetons d'API",
@@ -30,6 +31,8 @@ const RULES: [RegExp, string | null, Feature][] = [
   [/^\/api\/environments\/\d+\/mail/, null, 'site_mail'],
   [/^\/api\/(mail|mailboxes)\//, null, 'mailboxes'],
   [/^\/api\/environments\/\d+\/database\//, null, 'database'],
+  // Those already there stay visible and removable.
+  [/^\/api\/services(\/import\/\w+)?$/, 'POST', 'services'],
   [/^\/api\/environments\/\d+\/sync/, null, 'sync'],
   [/^\/api\/environments\/\d+\/web-rules/, 'PUT', 'web_rules'],
   [/^\/api\/me\/tokens/, 'POST', 'api_tokens'],

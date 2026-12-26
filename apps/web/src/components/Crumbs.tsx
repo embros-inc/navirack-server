@@ -1,12 +1,13 @@
 /**
- * Breadcrumb of a site, as in Coolify (team / project / environment): customer › site › environment, then its state.
- * Each level is also a switcher: one click lists the other sites, or the other environments of the site, so you jump
- * from production to staging without going back.
+ * Breadcrumb of a site, as in Coolify (team / project / environment / resource): customer › site › environment ›
+ * resource, then the resource's state. Each level is also a switcher: one click lists the other sites, the other
+ * environments of the site, or the resources of the environment (the site's application and its services), so you
+ * jump from production to staging, or from the site to its database, without going back.
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { Check, ChevronsUpDown, Globe, Layers, Plus, Search } from 'lucide-react';
+import { AppWindow, Boxes, Check, ChevronsUpDown, Globe, Layers, Plus, Search } from 'lucide-react';
 import { get } from '../api';
 import { isStaff, useMe } from '../me';
 import { CrumbSep, TopbarCrumbs } from './Topbar';
@@ -124,14 +125,17 @@ interface TrailProps {
   siteId?: number;
   /** The environment being viewed, if any. */
   envId?: number;
+  /** The resource being viewed: 'app' (the site's application) or a service id. */
+  resource?: 'app' | number;
   /** The state shown after the last level. */
   status?: string;
 }
 
-/** customer › site › environment · state, put in the top bar. */
-export function SiteTrail({ siteId, envId, status }: TrailProps) {
+/** customer › site › environment › resource · state, put in the top bar. */
+export function SiteTrail({ siteId, envId, resource, status }: TrailProps) {
   const me = useMe();
   const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites'), staleTime: 30_000 });
+  const res = useQuery<any>({ queryKey: ['services', 'env', envId], queryFn: () => get(`/environments/${envId}/resources`), enabled: !!envId && resource !== undefined, staleTime: 15_000 });
   const site = sites.data?.find((s) => (siteId ? s.id === siteId : s.environments?.some((e: any) => e.id === envId)));
   if (!site) return null;
   const env = site.environments?.find((e: any) => e.id === envId);
@@ -142,6 +146,13 @@ export function SiteTrail({ siteId, envId, status }: TrailProps) {
   const envOptions: SwitchOption[] = (site.environments ?? []).map((e: any) => ({
     key: `e${e.id}`, label: e.name, hint: (e.domains ?? [])[0] ?? e.runtime_branch, to: `/environments/${e.id}`, status: e.status,
   }));
+  const services: any[] = res.data?.attached ?? [];
+  const resOptions: SwitchOption[] = env ? [
+    { key: 'app', label: t('Application'), hint: (env.domains ?? [])[0] ?? site.runtime_pack, to: `/environments/${env.id}`, status: env.status },
+    ...services.map((s) => ({ key: `svc${s.id}`, label: s.name, hint: s.template_id ?? s.source, to: `/services/${s.id}`, status: s.status })),
+  ] : [];
+  const currentRes = resource === 'app' ? 'app' : resource !== undefined ? `svc${resource}` : '';
+  const resLabel = resource === 'app' ? t('Application') : services.find((s) => s.id === resource)?.name ?? '';
   return (
     <TopbarCrumbs>
       <ol className="flex min-w-0 items-center gap-0.5 max-lg:w-max max-lg:shrink-0">
@@ -156,11 +167,33 @@ export function SiteTrail({ siteId, envId, status }: TrailProps) {
         {env && (
           <>
             <li aria-hidden><CrumbSep /></li>
-            <li className="min-w-0"><CrumbSwitcher label={env.name} to={`/environments/${env.id}`} options={envOptions} current={`e${env.id}`} title={t('Switch environment')} strong
+            <li className="min-w-0"><CrumbSwitcher label={env.name} to={`/environments/${env.id}`} options={envOptions} current={`e${env.id}`} title={t('Switch environment')} strong={resource === undefined}
               footer={<Link to={`/sites/${site.id}`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Manage environments')}</Link>} /></li>
           </>
         )}
+        {env && resource !== undefined && (
+          <>
+            <li aria-hidden><CrumbSep /></li>
+            <li className="min-w-0"><CrumbSwitcher label={resLabel || '…'} to={resource === 'app' ? `/environments/${env.id}` : `/services/${resource}`} icon={resource === 'app' ? AppWindow : Boxes}
+              options={resOptions} current={currentRes} title={t('Resources of this environment')} strong
+              footer={<Link to={`/environments/${env.id}/services`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Add a service')}</Link>} /></li>
+          </>
+        )}
         {status && <li className="shrink-0 pl-1"><CrumbState status={status} /></li>}
+      </ol>
+    </TopbarCrumbs>
+  );
+}
+
+/** Services › service · state, for a service shared by several sites (no single environment to show). */
+export function ServiceTrail({ name, status }: { name: string; status: string }) {
+  return (
+    <TopbarCrumbs>
+      <ol className="flex min-w-0 items-center gap-0.5 max-lg:w-max max-lg:shrink-0">
+        <li className="shrink-0"><Link to="/services" className="rounded-md px-1.5 py-1 text-sm text-stone-500 transition-colors duration-150 hover:bg-stone-100 hover:text-stone-800">{t('Services')}</Link></li>
+        <li aria-hidden><CrumbSep /></li>
+        <li className="min-w-0 truncate px-1.5 text-sm font-semibold text-stone-900">{name}</li>
+        <li className="shrink-0 pl-1"><CrumbState status={status} /></li>
       </ol>
     </TopbarCrumbs>
   );

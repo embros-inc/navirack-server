@@ -1,0 +1,50 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: calcom
+name: Cal.com
+category: productivity
+description: Prise de rendez-vous en ligne, synchronisée avec vos agendas.
+details: Partagez un lien de réservation, laissez vos clients choisir un créneau libre, recevez la réunion dans votre agenda Google ou Outlook avec rappels. Une alternative libre à Calendly.
+tags:
+- rendez-vous
+- agenda
+- calendly
+- réservation
+website: https://cal.com
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: NEXTAUTH_SECRET
+  generate: hex:32
+- key: ENCRYPTION_KEY
+  generate: hex:32
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: calcom
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: calcom/cal.com:v6.2.0
+  env:
+    DATABASE_URL: postgresql://postgres:{{DB_PASSWORD}}@db:5432/calcom
+    DATABASE_DIRECT_URL: postgresql://postgres:{{DB_PASSWORD}}@db:5432/calcom
+    NEXTAUTH_SECRET: '{{NEXTAUTH_SECRET}}'
+    CALENDSO_ENCRYPTION_KEY: '{{ENCRYPTION_KEY}}'
+    NEXT_PUBLIC_WEBAPP_URL: '{{url}}'
+    NEXTAUTH_URL: '{{url}}/api/auth'
+    CALCOM_TELEMETRY_DISABLED: '1'
+    NODE_ENV: production
+  memory_mb: 1536
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

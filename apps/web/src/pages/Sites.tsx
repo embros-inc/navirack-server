@@ -13,7 +13,9 @@ export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(n
 
 export function SitesPage() {
   const me = useMe();
-  const [open, setOpen] = useState(false);
+  // /sites?new=git: opened from the Services page (an application built from its code is a site).
+  const fromCode = new URLSearchParams(location.search).get('new') === 'git';
+  const [open, setOpen] = useState(fromCode);
   const [filter, setFilter] = useState('');
   const q = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const canCreate = isStaff(me) || me.clientRole === 'owner';
@@ -47,7 +49,7 @@ export function SitesPage() {
           </table>
         </div>
       )}
-      <NewSiteModal open={open} onClose={() => setOpen(false)} />
+      <NewSiteModal open={open} onClose={() => setOpen(false)} git={fromCode} />
     </>
   );
 }

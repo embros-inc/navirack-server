@@ -1,0 +1,34 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: postgresql
+name: PostgreSQL
+category: database
+description: Base de données relationnelle robuste (JSON, recherche plein texte, extensions).
+website: https://www.postgresql.org
+license: PostgreSQL
+variables:
+- key: PASSWORD
+  generate: password
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_USER: app
+    POSTGRES_DB: app
+    POSTGRES_PASSWORD: '{{PASSWORD}}'
+  volumes:
+  - name: data
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+provides:
+  container: db
+  port: 5432
+  variables:
+    DATABASE_URL: postgres://app:{{PASSWORD}}@{{host}}:5432/app
+    DB_HOST: '{{host}}'
+    DB_PORT: '5432'
+    DB_DATABASE: app
+    DB_USERNAME: app
+    DB_PASSWORD: '{{PASSWORD}}'
+notes: 'Reliez-la à un site : il reçoit DATABASE_URL et les variables DB_*.'
