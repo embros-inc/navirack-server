@@ -1221,7 +1221,7 @@ CREATE TABLE IF NOT EXISTS db_tool_grants (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS db_tool_grants_target ON db_tool_grants (tool, scope, COALESCE(site_id, 0), COALESCE(client_id, 0));
 
--- v41: where the response time of a check went (name, connection, encryption, wait for the page), in ms
+-- v42: where the response time of a check went (name, connection, encryption, wait for the page), in ms
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS dns_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS connect_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS tls_ms INTEGER;
