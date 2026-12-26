@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func filtered(t *testing.T, sql string) string {
@@ -73,6 +74,20 @@ func TestSQLFilter(t *testing.T) {
 	}
 }
 
+func TestSQLFilterBlankLines(t *testing.T) {
+	start := time.Now()
+	for _, line := range []string{"\n", "--\n", "-- it's\n", "\t\n"} {
+		sql := strings.Repeat(line, 4<<20/len(line)) + "SELECT 1;\n"
+		b, err := io.ReadAll(newSQLFilter(strings.NewReader(sql)))
+		if err != nil || string(b) != sql {
+			t.Fatal("changed", err)
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("16 MB of blank lines took %s", d)
+	}
+}
+
 // With NAVIRACK_TEST_MARIADB=<container>, root password "rootpw": against a real server.
 func TestImportAccountReal(t *testing.T) {
 	ct := os.Getenv("NAVIRACK_TEST_MARIADB")
@@ -82,7 +97,7 @@ func TestImportAccountReal(t *testing.T) {
 	a := &Agent{cfg: &Config{MariaDB: ct, MariaDBRootPW: "rootpw", DataDir: t.TempDir()}, run: execRunner{}}
 	os.MkdirAll(filepath.Join(a.cfg.DataDir, "agent"), 0o700)
 	ask := func(sql string) string {
-		out, _ := exec.Command("docker", "exec", "-e", "MYSQL_PWD=rootpw", ct, "mariadb", "-uroot", "-N", "-B", "-e", sql).CombinedOutput()
+		out, _ := exec.Command("docker", "exec", "-e", "MYSQL_PWD=rootpw", ct, "mariadb", "-uroot", "--default-character-set=utf8mb4", "-N", "-B", "-e", sql).CombinedOutput()
 		return strings.TrimSpace(string(out))
 	}
 	load := func(name, sql string) error { return a.importAs(name, name, "pw-"+name, strings.NewReader(sql)) }
@@ -139,13 +154,20 @@ func TestImportAccountReal(t *testing.T) {
 		"CREATE DEFINER=root@localhost TRIGGER tr2 AFTER INSERT ON t FOR EACH ROW SET @x=1; CREATE DEFINER=root@localhost EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1")
 	// Two of them out of reach of the site, one broken: none of them holds the others back, nor stays.
 	ask("USE imp_1_one; CREATE DEFINER=root@localhost VIEW a_out AS SELECT x FROM imp_2_two.other; CREATE TABLE gone (y INT); CREATE DEFINER=root@localhost VIEW b_gone AS SELECT y FROM gone; DROP TABLE gone; " +
-		"CREATE DEFINER=root@localhost VIEW c_ok AS SELECT id AS n FROM t; CREATE DEFINER=root@localhost VIEW b_on_c AS SELECT n FROM c_ok")
+		"CREATE DEFINER=root@localhost VIEW c_ok AS SELECT id AS n FROM t WHERE 'é😀\t\nERROR 1205' <> 'Épicé' COLLATE utf8mb4_bin; CREATE DEFINER=root@localhost VIEW b_on_c AS SELECT n FROM c_ok")
 	if n, err := a.claimDatabase(one, one, "pw-"+one); err != nil || n != 8 {
 		t.Fatalf("%d, %v", n, err)
 	}
 	mine("claim")
 	if got := ask("SELECT CONCAT((SELECT SUM(n) FROM imp_1_one.b_on_c),(SELECT GROUP_CONCAT(Select_priv,Insert_priv) FROM mysql.db WHERE User='imp_reader'))"); got != "3YN" {
 		t.Fatal(got)
+	}
+	if got := ask("SELECT HEX(SUBSTRING(VIEW_DEFINITION, LOCATE('é', VIEW_DEFINITION), 1)) FROM information_schema.VIEWS WHERE TABLE_NAME='c_ok'"); got != "C3A9" {
+		t.Fatal(got)
+	}
+	show, _ := exec.Command("docker", "exec", "-e", "MYSQL_PWD=rootpw", ct, "mariadb", "-uroot", "--default-character-set=utf8mb4", "-N", "-B", "-e", "SHOW CREATE VIEW imp_1_one.c_ok").Output()
+	if !strings.Contains(string(show), "é😀") || !strings.Contains(string(show), "utf8mb4_bin") {
+		t.Fatalf("view changed: %s", show)
 	}
 	if kept, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "agent", "claimed", one+"-*.sql")); len(kept) != 1 {
 		t.Fatal(kept)
