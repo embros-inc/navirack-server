@@ -53,7 +53,7 @@ export async function serverTarget(db: Queryable, envId: number, fallback: strin
   if (!s) return fallback;
   return addressOf(s, fallback);
 }
-const addressOf = (s: { public_ip: string | null; is_local: boolean; agent_ip: string | null }, fallback: string | null) =>
+export const addressOf = (s: { public_ip: string | null; is_local: boolean; agent_ip: string | null }, fallback: string | null) =>
   s.public_ip ?? (s.is_local ? fallback : s.agent_ip ?? null);
 
 /**

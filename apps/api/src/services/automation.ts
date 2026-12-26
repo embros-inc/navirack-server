@@ -244,13 +244,21 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   // Sites given to another server: opened again when it says nothing more; brought from one: settled once the DNS has moved.
   if (await due(ctx.db, 'moved-sites', 30 * min, now)) {
     const sw = await import('./server-switch.js');
-    if (await sw.reopenAbandoned(ctx, now) + await sw.settleSwitched(ctx, now)) ran.push('moved-sites');
+    const apps = await import('./server-move-apps.js');
+    if (await sw.reopenAbandoned(ctx, now) + await sw.settleSwitched(ctx, now) + await apps.settleApps(ctx, now)) ran.push('moved-sites');
   }
   // Mailboxes brought from another server: the next look at the old ones, until the DNS leads here.
   if (await due(ctx.db, 'moved-mail', min, now)) {
     ran.push('moved-mail');
     const { runMailMoves } = await import('./server-move-mail.js');
     await slow('moved-mail', () => runMailMoves(ctx, now));
+  }
+  // Applications brought from another server: copies and switches due, taken up again after a restart.
+  if (await due(ctx.db, 'moved-apps', min, now)) {
+    ran.push('moved-apps');
+    const { runAppMoves } = await import('./server-move-apps.js');
+    await slow('moved-apps', () => runAppMoves(ctx, now, 'switches'));
+    await slow('moved-apps-copies', () => runAppMoves(ctx, now, 'copies'));
   }
   // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
   if (await due(ctx.db, 'panel-backup', 10 * min, now)) {

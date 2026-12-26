@@ -408,7 +408,8 @@ export function ServicePage() {
   const [remove, setRemove] = useState(false);
   const del = useMutation({ mutationFn: () => api('DELETE', `/services/${id}`, { confirm: q.data.name }), onSuccess: () => { refresh(); toast(t('Service removed')); nav('/services'); } });
   if (!q.data) return <Loading error={q.error} />;
-  const s = q.data;
+  // Between two servers (its message says which): seen, not changed.
+  const s = { ...q.data, can_manage: q.data.can_manage && !q.data.moved }, removable = q.data.can_manage && q.data.moved?.state !== 'closing';
   const running = s.status === 'running';
   // Breadcrumb: the environment the service belongs to, or the only one it serves; otherwise Services › name.
   const trailEnv: number | undefined = s.environment_id ?? (s.connections?.length === 1 ? s.connections[0].environment_id : undefined);
@@ -421,6 +422,7 @@ export function ServicePage() {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2"><h1 className="text-[22px] font-semibold leading-tight md:text-[28px]">{s.name}</h1><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
           <div className="mt-0.5 text-sm text-stone-500">{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {s.server_name} · {memLabel(s.memory_mb)}{s.disk_mb != null ? ` · ${t('{size} on disk', { size: memLabel(s.disk_mb) })}` : ''}</div>
+          {s.moved && <p className="mt-1 text-sm text-amber-800">{s.moved.message}</p>}
           {s.suspended && <p className="mt-1 text-sm text-amber-800">{t('Stopped with the suspended customer: it starts again when the customer is reactivated.')}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-2"><ScopeBadge scope={s.scope} />{s.environment_label && <span className="text-xs text-stone-500">{s.environment_label}</span>}</div>
         </div>
@@ -466,7 +468,7 @@ export function ServicePage() {
       {s.notes && <p className="mt-4 text-sm text-stone-600">{s.notes}</p>}
       {s.can_manage && <p className="mt-4 text-sm text-stone-600">{t('The data of a service is kept on the server but is not part of the backups of the sites yet. Export what matters from the application itself.')}</p>}
       {s.can_manage && s.status !== 'deploying' && <LogsPanel s={s} />}
-      {s.can_manage && (
+      {removable && (
         <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0"><h3 className="text-sm font-semibold text-red-800">{t('Remove the service')}</h3>
@@ -661,7 +663,7 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
             {s.here.variables.map((v: string) => <code key={v} className="rounded-sm bg-stone-100 px-1.5 py-px text-[11px] text-stone-700">{v}</code>)}</div>
         ) : <div className="mt-0.5 text-xs text-stone-500">{s.template_id ?? SOURCE[s.source]} · {memLabel(s.memory_mb)}{s.domain ? ` · ${s.domain}` : ''}</div>}
       </div>
-      {canEdit && here && s.can_manage && (s.status === 'running' || s.status === 'stopped') && <EnableSwitch on={s.status === 'running'} pending={action.isPending} onChange={(v) => action.mutate({ sid: s.id, a: v ? 'start' : 'stop' })} />}
+      {canEdit && here && s.can_manage && !s.moved && (s.status === 'running' || s.status === 'stopped') && <EnableSwitch on={s.status === 'running'} pending={action.isPending} onChange={(v) => action.mutate({ sid: s.id, a: v ? 'start' : 'stop' })} />}
       {canEdit && here && s.here && s.scope !== 'environment' && <button className="btn-ghost" onClick={() => { if (confirm(t('Disconnect {site}? Its variables {vars} are removed and it is redeployed.', { site: s.name, vars: s.here.variables.join(', ') }))) disconnect.mutate({ sid: s.id, cid: s.here.connection_id }); }}><Unlink className="h-4 w-4" />{t('Disconnect')}</button>}
       {canEdit && !here && <button className="btn-ghost" disabled={connect.isPending || !(s.status === 'running' || s.status === 'stopped')} onClick={() => connect.mutate(s.id)}><Link2 className="h-4 w-4" />{t('Connect')}</button>}
     </li>

@@ -53,6 +53,7 @@ func (e permanentError) Error() string { return e.msg }
 type movePeer struct {
 	url, id, peer string
 	env           int
+	volume        string
 	key           []byte
 	client        *http.Client
 }
@@ -68,7 +69,7 @@ func newMovePeer(m moveSpec) (*movePeer, error) {
 	if err := assertPublicHost(u.Hostname()); err != nil {
 		return nil, err
 	}
-	return &movePeer{url: strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/") + "/transfer/v1/call", id: m.ID, peer: m.Peer, env: m.Remote, key: m.Key,
+	return &movePeer{url: strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/") + "/transfer/v1/call", id: m.ID, peer: m.Peer, env: m.Remote, volume: m.Volume, key: m.Key,
 		client: &http.Client{
 			// No proxy: the guard on the address reached would only see the proxy's (as in downloadHTTPS).
 			Transport:     &http.Transport{DialContext: guardedDialer().DialContext, TLSHandshakeTimeout: 30 * time.Second, ResponseHeaderTimeout: moveIdle, ForceAttemptHTTP2: true},
@@ -102,6 +103,10 @@ func (p *movePeer) open(op string, args map[string]interface{}) (io.ReadCloser, 
 	}
 	nonce := hex.EncodeToString(raw)
 	req := map[string]interface{}{"op": op, "env": p.env, "nonce": nonce, "peer": p.peer}
+	if p.volume != "" {
+		delete(req, "env")
+		req["svc"], req["volume"] = p.env, p.volume
+	}
 	for k, v := range args {
 		req[k] = v
 	}
@@ -223,13 +228,17 @@ type puller struct {
 	got   int64
 }
 
-func (a *Agent) movePull(slug string, m moveSpec) (movePullResult, error) {
+func (a *Agent) movePull(x *Args) (movePullResult, error) {
+	slug, m := x.EnvSlug, x.Move
+	if m.Volume != "" {
+		slug = x.SvcSlug
+	}
 	res := movePullResult{Unreadable: []string{}}
 	peer, err := newMovePeer(m)
 	if err != nil {
 		return res, err
 	}
-	vol, err := a.volumePath(slug)
+	vol, _, err := a.moveRoot(x, true)
 	if err != nil {
 		return res, err
 	}
@@ -271,7 +280,7 @@ func (a *Agent) movePull(slug string, m moveSpec) (movePullResult, error) {
 
 // owner gives the account a file belongs to here: the sites' account may have another number on this server.
 func (p *puller) owner(id int) int {
-	if id == p.from {
+	if id == p.from && p.peer.volume == "" {
 		return p.a.cfg.SiteUID
 	}
 	return id

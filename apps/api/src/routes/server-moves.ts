@@ -11,8 +11,9 @@ import { t } from '../lib/i18n.js';
 import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
 import { rpFor } from '../services/passkeys.js';
 import { answerMove, cancelItem, closeMove, createMoveCode, describeMove, listMoveCodes, listMoves, liveCode, MOVE_HEADER, openMove, refreshMove, revokeMoveCode, startMove } from '../services/server-move.js';
+import { appDns, cancelApp, startApps } from '../services/server-move-apps.js';
 import { startMails, stopMail } from '../services/server-move-mail.js';
-import { dnsOf, listGone, startBack, startSwitch, takeBack } from '../services/server-switch.js';
+import { dnsOf, listGone, startAppBack, startBack, startSwitch, takeAppBack, takeBack } from '../services/server-switch.js';
 
 const id = z.coerce.number().int().positive();
 
@@ -50,6 +51,7 @@ export function registerServerMoves(app: FastifyInstance, ctx: Ctx) {
 
   // Sites given to another server, and taking one back without it.
   app.get('/api/server-moves/gone', async (req) => { owner(req); return listGone(ctx); });
+  app.post('/api/server-moves/gone/apps/:app/back', async (req) => takeAppBack(ctx, owner(req), id.parse((req.params as any).app)));
   app.post('/api/server-moves/gone/:env/back', async (req) => takeBack(ctx, owner(req), id.parse((req.params as any).env)));
 
   // ---------------------------------------------------------------- new server
@@ -65,8 +67,17 @@ export function registerServerMoves(app: FastifyInstance, ctx: Ctx) {
   // Mailboxes, by domain: copied, then followed until the DNS leads here.
   app.post('/api/server-moves/:id/mail', async (req) => startMails(ctx, owner(req), id.parse((req.params as any).id), z.object({ domains: z.array(id).min(1).max(5000) }).parse(req.body).domains));
   app.post('/api/server-moves/:id/mail/:mail/stop', async (req) => stopMail(ctx, owner(req), id.parse((req.params as any).id), id.parse((req.params as any).mail)));
+  // Catalogue applications, with their data.
+  const ids = (req: FastifyRequest, k: string) => [id.parse((req.params as any).id), id.parse((req.params as any)[k])] as const;
+  app.post('/api/server-moves/:id/apps', async (req) => startApps(ctx, owner(req), id.parse((req.params as any).id), z.object({ apps: z.array(id).min(1).max(5000) }).parse(req.body).apps));
+  app.post('/api/server-moves/:id/apps/:app/stop', async (req) => cancelApp(ctx, owner(req), ...ids(req, 'app')));
+  app.post('/api/server-moves/:id/apps/:app/back', async (req) => startAppBack(ctx, owner(req), ...ids(req, 'app')));
+  app.get('/api/server-moves/:id/apps/:app/dns', async (req) => { owner(req); return appDns(ctx, ...ids(req, 'app')); });
   // Going live here, and back.
-  app.post('/api/server-moves/:id/switch', async (req) => startSwitch(ctx, owner(req), id.parse((req.params as any).id), z.object({ items: z.array(id).min(1).max(500) }).parse(req.body).items));
+  app.post('/api/server-moves/:id/switch', async (req) => {
+    const a = owner(req), b = z.object({ items: z.array(id).max(500).default([]), apps: z.array(id).max(500).default([]) }).parse(req.body);
+    return startSwitch(ctx, a, id.parse((req.params as any).id), b.items, b.apps);
+  });
   app.post('/api/server-moves/:id/items/:item/back', async (req) => startBack(ctx, owner(req), id.parse((req.params as any).id), id.parse((req.params as any).item)));
   app.get('/api/server-moves/:id/items/:item/dns', async (req) => {
     owner(req);

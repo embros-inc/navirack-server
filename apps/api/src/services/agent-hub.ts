@@ -13,6 +13,7 @@ import type { SpooledFile } from '../lib/spool.js';
 interface Ticket { serverId: number; resolve: (r: Readable) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 interface Pending { id: string; method: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 
+const SERVICE_MOVE_CALLS = new Set(['engineSvcVolumes', 'engineSvcRoutes']);
 const MOVE_CALLS = new Set(['moveVolume', 'movePull', 'moveDatabase', 'moveSettle', 'moveDump', 'moveCerts']);
 
 export class AgentHub {
@@ -43,6 +44,7 @@ export class AgentHub {
     // Said before anything is sent or created there.
     if ((method === 'checkDatabase' || method === 'loadDatabase' || (method === 'uploadStart' && args.purpose === 'sql')) && !this.features.get(serverId)?.has('database-load')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
     if (MOVE_CALLS.has(method) && !this.features.get(serverId)?.has('site-move')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before a transfer', { serverName })));
+    if ((SERVICE_MOVE_CALLS.has(method) || (method === 'movePull' && args.svcSlug)) && !this.features.get(serverId)?.has('service-move')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before a transfer', { serverName })));
     return new Promise((resolve, reject) => {
       const p: Pending = { id: randomUUID(), method, args, resolve, reject, timer: setTimeout(() => {
         this.drop(serverId, p.id);

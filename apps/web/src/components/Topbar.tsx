@@ -81,7 +81,7 @@ export function Topbar({ groups, area, setSlot, onMenu }: { groups: NavGroup[]; 
 
 // ---------------------------------------------------------------------------------------------------- activity
 export interface ActivityItem {
-  key: string; type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
+  key: string; type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'move-app' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
   environment_id: number | null; environment_name: string | null; site_id: number | null; site_name: string | null; client_name: string | null;
   deployment_id: number | null; service_id: number | null; service_name: string | null;
   subject: string | null; target: string | null; progress: WorkProgress | null;
@@ -103,6 +103,7 @@ export function activityLabel(i: ActivityItem): string {
     case 'tool': return t('Installing {name}', { name: i.subject ?? '' });
     case 'mail': return MAIL_KIND[i.kind] ?? i.kind;
     case 'mail-import': return t('Import of mailboxes');
+    case 'move-app': return i.kind === 'switch' ? t('Switch to this server') : t('Import from another Navirack');
     case 'panel': return PANEL_KIND[i.kind] ?? i.kind;
     default: return KIND[i.kind] ?? i.kind;
   }
@@ -113,6 +114,7 @@ export function activityHref(i: ActivityItem): string {
   if (i.type === 'panel') return `/updates?run=${i.target}`;
   if (i.type === 'service') return `/services/${i.service_id}`;
   if (i.type === 'tool') return i.target ? `/servers/${i.target}/database-managers` : '/servers';
+  if (i.type === 'move-app') return `/settings/import?move=${i.target}&part=apps`;
   if (i.type === 'mail-import') return `/mail/import/${i.target}`;
   if (i.type === 'mail') return i.kind === 'backup' || i.kind === 'restore' ? '/mail/backups' : `/mail/${i.target}`;
   if (['move-prepare', 'move-copy', 'move-switch'].includes(i.kind) && i.target) return `/settings/import?move=${i.target}`;

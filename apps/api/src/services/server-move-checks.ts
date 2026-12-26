@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { FORGE_PROVIDERS, isRepoFullName, normalizeForgeUrl } from '../lib/forges.js';
 import { isImageRef, normalizeRegistryHost } from '../lib/image-ref.js';
+import { templateSchema } from '../lib/service-catalog.js';
 import { webRulesSchema } from '../lib/webrules.js';
 import { accountBody } from '../routes/access.js';
 import { deployCommandSchema, dockerfilePathSchema, gitRepoSchema, inlineDockerfileSchema } from '../routes/api.js';
@@ -30,6 +31,29 @@ export const customerShape = {
   users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
     disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
 };
+
+// ---- the switch (server-switch.ts, server-move-apps.ts)
+const pem = z.string().max(64_000).regex(/^-----BEGIN [A-Z ]+-----[\s\S]+-----END [A-Z ]+-----\s*$/);
+export const address = z.string().max(45).refine((v) => /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-f:]+$/i.test(v));
+const relayToken = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/);
+export const switchRequest = { closing: z.string().regex(/^[a-f0-9]{16}$/).optional(), token: relayToken.optional(), to: address.optional(), certs: z.array(pem).max(100).optional() };
+export const closed = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/), page: z.boolean(), address: address.nullable() });
+export const certsShape = z.object({ certs: z.array(z.object({ pasted: z.boolean().optional(), cert: pem, key: pem, domains: z.array(z.string().max(253)).min(1).max(100) })).max(100) });
+export const relayed = z.object({ relay: z.boolean(), dns: z.array(z.string().max(253)).max(100) });
+
+// ---- catalogue applications (server-move-apps.ts)
+export const APP_OPS = ['app', 'appClose', 'appCerts', 'appRelay', 'appReopen'] as const;
+/** A volume of a service, as the agent names it. */
+export const volumeName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,60}$/);
+export const appRequest = { svc: z.number().int().positive().optional(), volume: volumeName.optional(), asked: z.boolean().optional() };
+export const appInventory = z.array(z.object({ id: z.number().int(), name: text, source: text, template_id: text.nullable(), client_id: z.number().int().nullable(), scope: z.enum(['environment', 'client', 'server']), domain: z.string().max(253).nullable(),
+  status: text, disk_mb: z.number().nullable(), memory_mb: z.number(), sites: z.array(z.number().int()), hidden_site: z.boolean() })).max(5000);
+export const appShape = z.object({
+  customer: z.object(customerShape).nullable(), volumes: z.array(volumeName).max(200),
+  app: z.object({ id: z.number().int(), name: z.string().min(1).max(60), source: z.enum(['catalog', 'image', 'compose']), template_id: z.string().max(60).nullable(), template: templateSchema, values: z.record(z.string().max(100), z.string().max(10_000)),
+    domain: z.string().max(253).nullable(), scope: z.enum(['environment', 'client', 'server']), environment_id: z.number().int().nullable(), shared_clients: z.array(z.number().int()).max(5000), stopped: z.boolean() }),
+  connections: z.array(z.object({ env: z.number().int(), alias: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), env_keys: z.array(z.string().max(200)).max(200), env_sums: z.record(z.string().max(200), z.string().max(64)) })).max(1000),
+});
 
 /** Requests about mail (server-move-mail.ts). */
 export const MAIL_OPS = ['mail', 'mailFolders', 'mailList', 'mailRead'] as const;

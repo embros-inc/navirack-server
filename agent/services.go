@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,9 @@ type svcSpec struct {
 	Containers  []svcContainer  `json:"containers"`
 	Web         *svcWeb         `json:"web"`
 	Connections []svcConnection `json:"connections"`
+	// Only downloads the images: a service brought from another server then opens without waiting for them.
+	PullOnly    bool `json:"pullOnly"`
+	LocalImages bool `json:"localImages"` // an image already here is used as it is
 }
 
 func checkSvcSlug(s string) error {
@@ -249,6 +253,21 @@ func svcRunArgs(c EngineConfig, slug string, k svcContainer, envFile, labelFile 
 	args = append(args, svcCapArgs(rootUser)...)
 	args = append(args, k.Image)
 	return append(args, k.Command...)
+}
+
+// svcEarlyChecks: an image that checks itself often does it once a minute, and the proxy sends nobody to it before the
+// first success. While it starts, Docker checks every two seconds instead. An image without a check of its own is not
+// affected. Docker 25 or newer: an older one waits for the first check of the image.
+func (a *Agent) svcEarlyChecks() []string {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"version", "-f", "{{.Server.Version}}"}, Timeout: 20 * time.Second})
+	if err != nil {
+		return nil
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(string(out)), ".")
+	if n, _ := strconv.Atoi(major); n < 25 {
+		return nil
+	}
+	return []string{"--health-start-period", "5m", "--health-start-interval", "2s"}
 }
 
 func (a *Agent) svcDir(slug string) string {
@@ -477,21 +496,29 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 			return deployResult{}, fmt.Errorf("isolation: container %s was not created by Navirack for this service", svcContainerName(slug, k.Name))
 		}
 	}
-	id := newJobID()
-	return a.startJobOn(a.engine().svcSlot, slug, id, "", func(j *job) error {
+	// Closed to its visitors meanwhile: an image already here is not asked for again, and nothing waits for the downloads of others.
+	local, slot := map[string]bool{}, a.engine().svcSlot
+	if s.LocalImages {
 		for _, k := range s.Containers {
-			j.log("Téléchargement de l'image %s…", k.Image)
-			lw := &lineWriter{j: j}
-			res, err := a.run.Run(Cmd{Name: "docker", Args: []string{"pull", k.Image}, Stdout: lw, Stderr: lw, Timeout: 30 * time.Minute, Background: true, Cancel: j.cancel})
-			lw.Flush()
-			if err != nil {
-				return err
+			r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Id}}", k.Image}, Timeout: 20 * time.Second})
+			if err == nil && r.ExitCode == 0 {
+				local[k.Image] = true
+			}
+		}
+		if !slices.ContainsFunc(s.Containers, func(k svcContainer) bool { return !local[k.Image] }) {
+			slot = make(chan struct{}, 1)
+		}
+	}
+	id := newJobID()
+	return a.startJobOn(slot, slug, id, "", func(j *job) error {
+		for _, k := range s.Containers {
+			if !local[k.Image] {
+				if err := a.svcPull(j, k.Image); err != nil {
+					return err
+				}
 			}
 			if j.cancelled() {
 				return nil
-			}
-			if res.ExitCode != 0 {
-				return fmt.Errorf("impossible de télécharger %s (code %d)", k.Image, res.ExitCode)
 			}
 			// The labels of an image are the container's too: the proxy would obey them (any domain, the panel's included).
 			bad, err := a.reservedLabels(slug, k.Image)
@@ -501,6 +528,9 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 			if len(bad) > 0 {
 				return fmt.Errorf("l'image %s utilise des étiquettes réservées au serveur (%s) : elle ne peut pas être installée ici", k.Image, strings.Join(bad, ", "))
 			}
+		}
+		if s.PullOnly {
+			return nil
 		}
 		if err := a.svcEnsureNetwork(slug); err != nil {
 			return err
@@ -533,7 +563,7 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 				return err
 			}
 			j.log("Démarrage du conteneur %s…", k.Name)
-			if _, err := a.must(Cmd{Name: "docker", Args: svcRunArgs(a.ecfg(), slug, k, envFile, labelFile, a.imageRunsAsRoot(k.Image)), Timeout: 5 * time.Minute, Background: true}); err != nil {
+			if _, err := a.must(Cmd{Name: "docker", Args: append([]string{"run"}, append(a.svcEarlyChecks(), svcRunArgs(a.ecfg(), slug, k, envFile, labelFile, a.imageRunsAsRoot(k.Image))[1:]...)...), Timeout: 5 * time.Minute, Background: true}); err != nil {
 				return err
 			}
 			if s.Web != nil && s.Web.Container == k.Name && len(s.Web.Domains) > 0 && c.ProxyMode != "none" {
@@ -559,6 +589,18 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 		}
 		return unplugged // said, or the site would wait for a service it cannot reach
 	}), nil
+}
+
+// svcPull downloads an image. Nothing is said of a download that was cancelled.
+func (a *Agent) svcPull(j *job, image string) error {
+	j.log("Téléchargement de l'image %s…", image)
+	lw := &lineWriter{j: j}
+	res, err := a.run.Run(Cmd{Name: "docker", Args: []string{"pull", image}, Stdout: lw, Stderr: lw, Timeout: 30 * time.Minute, Background: true, Cancel: j.cancel})
+	lw.Flush()
+	if err == nil && res.ExitCode != 0 && !j.cancelled() {
+		err = fmt.Errorf("impossible de télécharger %s (code %d)", image, res.ExitCode)
+	}
+	return err
 }
 
 // svcWaitRunning: every container must be running and not restarting in a loop; otherwise the job fails with its last log lines.
@@ -656,7 +698,7 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 			}
 		}
 		return nil
-	case "remove", "purge":
+	case "remove", "hold", "purge": // hold: the images stay too, the service is expected back
 		images := map[string]bool{}
 		for _, n := range names {
 			if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.Config.Image}}", n}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 {
@@ -667,7 +709,7 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 			}
 		}
 		for i := range images { // kept by Docker when something else still uses it
-			if i != "" {
+			if i != "" && action != "hold" {
 				_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"image", "rm", i}, Timeout: 2 * time.Minute})
 			}
 		}
@@ -697,6 +739,7 @@ type svcContainerStatus struct {
 	Name     string `json:"name"`
 	State    string `json:"state"` // running, exited, restarting, created, paused, dead
 	Restarts int    `json:"restarts"`
+	Health   string `json:"health,omitempty"` // the proxy sends nobody to a container before it is healthy
 }
 
 func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
@@ -714,7 +757,7 @@ func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
 		if err != nil || !st.Exists || !st.Managed || st.Env != slug {
 			continue
 		}
-		out = append(out, svcContainerStatus{Name: strings.TrimPrefix(n, prefix), State: st.Status, Restarts: st.Restarts})
+		out = append(out, svcContainerStatus{Name: strings.TrimPrefix(n, prefix), State: st.Status, Restarts: st.Restarts, Health: st.Health})
 	}
 	return out, nil
 }
