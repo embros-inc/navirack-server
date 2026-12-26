@@ -1034,6 +1034,8 @@ var fr = {
   "upload time must be between 1 minute and 7 days": "L'envoi le plus long doit \xEAtre compris entre 1 minute et 7 jours",
   "connections per address must be at least 20, or no limit": "Il faut au moins 20 connexions par adresse, ou aucune limite",
   "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
+  'The table of connections is nearly full ({count} of {size}): raise "Connections followed by the server" before the sites stop answering': "La table des connexions est presque pleine ({count} sur {size}) : augmentez \xAB Connexions suivies par le serveur \xBB avant que les sites ne r\xE9pondent plus",
+  "The connections followed by the server must be between {min} and {max}, a third of its memory": "Les connexions suivies par le serveur doivent \xEAtre entre {min} et {max}, soit un tiers de sa m\xE9moire",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
   "DNS servers": "Serveurs DNS",
   "{servers} not answering": "{servers} ne r\xE9pond pas"

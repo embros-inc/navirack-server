@@ -17,7 +17,7 @@ const networkAddress = z.string().trim().min(2).max(64).refine((s) => {
 
 export interface CapacityValues {
   proxyMemoryMb: number; proxyCpus: number; uploadMinutes: number; addressConns: number;
-  dbMemoryMb: number; dbPoolMb: number; dbConnections: number; backupMbps: number; http3?: boolean; bbrOff?: boolean;
+  dbMemoryMb: number; dbPoolMb: number; dbConnections: number; backupMbps: number; trackedConns?: number; http3?: boolean; bbrOff?: boolean;
 }
 /** 0: automatic (backupMbps: no limit). addressConns -1: no limit. */
 export const capacitySettings = z.object({
@@ -29,6 +29,8 @@ export const capacitySettings = z.object({
   dbMemoryMb: z.number().int().min(0).default(0),
   dbConnections: z.number().int().min(0).default(0),
   backupMbps: z.number().int().min(0).default(0),
+  /** Size of the kernel's table of connections (agent/conntrack.go). */
+  trackedConns: z.number().int().min(0).default(0),
   /** HTTP/3 on UDP 443, beside HTTP/2. */
   http3: z.boolean().default(false),
   /** Keep the system's own congestion control instead of BBR. */
@@ -52,7 +54,7 @@ export class FakeCapacity {
   host = { cpus: 4, memoryMb: 8192 };
   status(): CapacityStatus {
     const db = Math.max(512, this.host.memoryMb / 4);
-    const auto: CapacityValues = { proxyMemoryMb: Math.max(256, this.host.memoryMb / 4), proxyCpus: 0, uploadMinutes: 30, addressConns: 1000, dbMemoryMb: db, dbPoolMb: db / 2 - 128, dbConnections: Math.floor(db * 0.3), backupMbps: 0, http3: false, bbrOff: false };
+    const auto: CapacityValues = { proxyMemoryMb: Math.max(256, this.host.memoryMb / 4), proxyCpus: 0, uploadMinutes: 30, addressConns: 1000, dbMemoryMb: db, dbPoolMb: db / 2 - 128, dbConnections: Math.floor(db * 0.3), backupMbps: 0, trackedConns: Math.max(65536, this.host.memoryMb * 100), http3: false, bbrOff: false };
     const values = { ...auto };
     for (const k of Object.keys(auto) as (keyof CapacityValues)[]) if (k !== 'dbPoolMb' && this.settings[k]) (values as any)[k] = this.settings[k];
     const services = ([['panel', 768, 8], ['postgres', 192, 16], ['mail', 512, 8], ['sftp', 128, 32]] as const).map(([key, minMb, part]) => {
