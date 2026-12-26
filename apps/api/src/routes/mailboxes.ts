@@ -9,7 +9,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
-import { createMailDomain } from '../services/mail-domains.js';
+import { assertNotPanelDomain, createMailDomain, keepSigningKey } from '../services/mail-domains.js';
 import { mergeSpf } from './mail.js';
 import { t } from '../lib/i18n.js';
 
@@ -97,6 +97,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     await canManage(a, clientId);
     const domain = b.domain.trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN.test(domain)) throw new HttpError(422, 'Domaine invalide');
+    if (!isStaff(a)) await assertNotPanelDomain(ctx, domain);
     const d = await createMailDomain(ctx, clientId, domain);
     await log(a, clientId, 'domain_added', { domain }, req.ip);
     return d;
@@ -128,6 +129,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== d.domain) throw new HttpError(422, t('Type “{domain}” to confirm', { domain: d.domain }));
     const boxes = (await db.query(`SELECT address FROM mailboxes WHERE domain_id=$1`, [d.id])).rows.map((r: any) => r.address);
+    await keepSigningKey(db, d.id);
     await db.query(`DELETE FROM mail_domains WHERE id=$1`, [d.id]);
     for (const addr of boxes) await ms().purgeAccount(addr);
     await ms().removeDomain(d.domain);

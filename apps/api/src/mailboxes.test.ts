@@ -64,13 +64,13 @@ describe('domaines de messagerie', () => {
     let d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect(d.records.find((r: any) => r.type === 'MX').value).toBe('10 mail.hebergeur.test');
     expect(Object.values(d.dns).filter((x: any) => x?.ok === true)).toHaveLength(0);
-    const dkim = d.records.find((r: any) => r.name === 'navirack._domainkey').value;
+    const { name: dkimName, value: dkim } = d.records.find((r: any) => /^navirack-[0-9a-f]{8}\._domainkey$/.test(r.name));
     dns['cabinet-diallo.ci'] = [['v=spf1 include:_spf.google.com ~all']];
     d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect(d.records.find((r: any) => r.purpose.startsWith('SPF')).value).toBe('v=spf1 include:_spf.google.com mx ~all');
     mx['cabinet-diallo.ci'] = [{ exchange: 'mail.hebergeur.test.', priority: 10 }];
     dns['cabinet-diallo.ci'] = [['v=spf1 include:_spf.google.com mx ~all']];
-    dns['navirack._domainkey.cabinet-diallo.ci'] = [[dkim.slice(0, 200), dkim.slice(200)]];
+    dns[`${dkimName}.cabinet-diallo.ci`] = [[dkim.slice(0, 200), dkim.slice(200)]];
     dns['_dmarc.cabinet-diallo.ci'] = [['v=DMARC1; p=quarantine']];
     d = (await owner.call('GET', `/api/mail/domains/${domainId}`)).body;
     expect([d.dns.mx.ok, d.dns.spf.ok, d.dns.dkim.ok, d.dns.dmarc.ok]).toEqual([true, true, true, true]);

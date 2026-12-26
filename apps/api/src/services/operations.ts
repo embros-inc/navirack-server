@@ -902,14 +902,20 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
     const { flushNotifications } = await import('./notifications.js');
     const { flushOutbox } = await import('./mail.js');
     const { flushWebhooks } = await import('./webhooks.js');
+    const { directMailIdle, kickDirectMail } = await import('./mail-direct.js');
+    const { resolveRelay } = await import('./mail-relay.js');
     while (!stopped) {
       // Notification channels first: their e-mails then leave in the same turn. One that fails never holds the others.
       for (const flush of [() => flushNotifications(ctx), () => flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl), () => flushWebhooks(ctx)]) {
         if (stopped) break;
         await flush().catch((e) => console.error('delivery error', e));
       }
+      // Not awaited: a slow mail server on the other side holds nothing here.
+      const way = await resolveRelay(ctx.db, ctx.cfg).catch(() => null);
+      if (way && !stopped) kickDirectMail(ctx.db, ctx.cfg, ctx.dns.target, way.source === 'direct', () => stopped);
       await sleep(deliveryMs);
     }
+    await directMailIdle();
   };
   /** Until every database has answered: after a minute, then less and less often, at most once an hour. */
   const databaseOwners = async () => {

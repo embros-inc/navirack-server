@@ -399,7 +399,7 @@ dump_db() { # dump_db <file.sql.gz>: consistent export of the panel database (wr
 }
 dump_db_try() { # same, returns 1 instead of stopping when the export is empty (database not reachable)
   mkdir -p "$(dirname "$1")"
-  dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" </dev/null 2>"$1.err" | gzip > "$1.tmp" || true
+  dc exec -T postgres pg_dump -U "$PANEL_DB" --exclude-table-data=mail_queue_chunks --clean --if-exists "$PANEL_DB" </dev/null 2>"$1.err" | gzip > "$1.tmp" || true
   if gzip -dc "$1.tmp" 2>/dev/null | head -c 1 | grep -q .; then mv "$1.tmp" "$1"; rm -f "$1.err"; return 0; fi
   # Why it failed, for the message that follows (database stopped, wrong name, memory…).
   [ -s "$1.err" ] && tail -n 5 "$1.err" | sed 's/^/    pg_dump : /' >&2
@@ -1496,7 +1496,7 @@ cmd_uninstall() {
   fi
   if [ "${NO_FINAL_BACKUP:-0}" != 1 ]; then
     final="${NAVIRACK_FINAL_BACKUP_DIR:-/root}/navirack-final-$(date +%Y%m%d-%H%M%S).sql.gz"
-    if dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists "$PANEL_DB" 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
+    if dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists --exclude-table-data=mail_queue_chunks "$PANEL_DB" 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
       chmod 600 "$final"
       say "Dernier export conservé hors du dossier supprimé : $final"
       say "(il ne contient pas la clé de chiffrement : les mots de passe stockés y restent illisibles)"
