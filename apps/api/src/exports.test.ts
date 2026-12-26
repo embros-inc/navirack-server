@@ -46,6 +46,16 @@ describe('history exports', () => {
     expect(j[0].site).toBe('Site Kouadio');
     expect((await admin.call('GET', '/api/exports/deployments?format=json')).body).toContain('Site Bamba');
   });
+  it('has no maximum: everything comes, once, batch after batch', async () => {
+    await ctx.db.query(`INSERT INTO host_logins (at, username, ip, method) SELECT now() - (n || ' seconds')::interval, 'user' || n, '203.0.113.9', 'password' FROM generate_series(1, 2500) n`);
+    const j = JSON.parse((await admin.call('GET', '/api/exports/host_logins?format=json')).body);
+    expect([j.length, new Set(j.map((x: any) => x.id)).size]).toEqual([2500, 2500]);
+    const lines = (await admin.call('GET', '/api/exports/host_logins')).body.trim().split('\r\n');
+    expect([lines.length, lines.filter((l: string) => l.startsWith('id,')).length]).toEqual([2501, 0]); // the BOM comes first
+    expect(lines[0].slice(1)).toMatch(/^id,at,username/);
+    const e = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='export.downloaded' ORDER BY id DESC LIMIT 1`)).rows[0].details;
+    expect(e).toEqual({ kind: 'host_logins', format: 'csv', rows: 2500 });
+  });
   it('server SSH logins: staff only; export list by role; export audited', async () => {
     expect((await owner.call('GET', '/api/exports/host_logins')).status).toBe(403);
     expect((await admin.call('GET', '/api/exports/host_logins')).status).toBe(200);

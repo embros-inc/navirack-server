@@ -86,6 +86,14 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     return { accepted: ctx.hub.result(s.id, b) };
   });
 
+  /** The file of an upload call, fetched by the agent with the call's ticket. */
+  app.get('/api/agent/upload/:ticket', async (req, reply) => {
+    const s = await serverFromToken(req);
+    const file = ctx.hub.takeUpload(s.id, z.string().regex(/^[A-Za-z0-9_-]{32,64}$/).parse((req.params as { ticket: string }).ticket));
+    if (!file) throw new HttpError(404, t('Unknown or expired stream'));
+    return reply.header('content-type', 'application/octet-stream').header('content-length', file.size).header('cache-control', 'no-store').send(file.open());
+  });
+
   /** Bytes of a streamed call (file download, database export), posted by the agent for its ticket. */
   app.register(async (scope) => {
     scope.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload));

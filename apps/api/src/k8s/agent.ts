@@ -14,6 +14,7 @@
  * volume root and refuses anything (symbolic links included) that leads outside it. [P-1] relies on sh, readlink -f,
  * stat -c, head -c and timeout in the site image (busybox and coreutils both have them; distroless images do not).
  */
+import type { Readable } from 'node:stream';
 import type { Agent, FileEntry } from '../agent.js';
 import type { Queryable } from '../db/index.js';
 import { KubernetesOrchestrator } from '../orchestrator-kubernetes.js';
@@ -32,7 +33,7 @@ export const FS_SCRIPT = [
   'stat) [ -e "$3" ] || [ -L "$3" ] || exit 2; p=$(real "$3") || out outside; stat -c "%F|%s|%Y" -- "$p";;',
   'list) p=$(real "$3") || out outside; [ -d "$p" ] || { echo notdir >&2; exit 4; }; cd -- "$p" || exit 1; for f in * .[!.]* ..?*; do if [ -e "$f" ] || [ -L "$f" ]; then stat -c "%F|%s|%Y|%n" -- "$f"; fi; done;;',
   'read) p=$(real "$3") || out outside; [ -f "$p" ] || { echo notfile >&2; exit 4; }; cat -- "$p";;',
-  'write) t=$(dest "$3") || out outside; [ ! -d "$t" ] || { echo isdir >&2; exit 4; }; tmp="${t%/*}/.navirack-upload.$$"; if head -c "$4" > "$tmp" && mv -f -- "$tmp" "$t"; then :; else rm -f -- "$tmp"; exit 1; fi;;',
+  'write) t=$(dest "$3") || out outside; [ ! -d "$t" ] || { echo isdir >&2; exit 4; }; tmp="${t%/*}/.navirack-upload.$$"; if head -c "$4" > "$tmp" && [ "$(wc -c < "$tmp")" -eq "$4" ] && mv -f -- "$tmp" "$t"; then :; else rm -f -- "$tmp"; exit 1; fi;;',
   'mkdir) t=$(dest "$3") || out outside; mkdir -p -- "$t";;',
   'rename) s=$(dest "$3") || out outside; [ "$s" != "$R" ] || out root; t=$(dest "$4") || out outside; [ ! -e "$t" ] || { echo exists >&2; exit 5; }; mv -- "$s" "$t";;',
   'delete) [ -e "$3" ] || [ -L "$3" ] || exit 2; t=$(dest "$3") || out outside; [ "$t" != "$R" ] || out root; rm -rf -- "$t";;',
@@ -58,11 +59,11 @@ export function kubernetesAgent(base: Agent, orch: KubernetesOrchestrator, db: (
     return /^navirack-[a-z0-9-]+$/.test(r.orchestrator_ref ?? '') ? r.orchestrator_ref as string : clientNamespace(r.slug);
   };
   /** op, then paths inside the volume (prefixed with its mount point), then plain arguments (a size). */
-  const fs = async (slug: string, op: string, paths: string[], extra: string[] = [], stdin?: Buffer) => {
+  const fs = async (slug: string, op: string, paths: string[], extra: string[] = [], stdin?: Buffer | Readable) => {
     const ns = await nsOf(slug);
     const { pod, volumePath } = await orch.sitePod(ns, slug);
     return k.exec(ns, pod, SITE_CONTAINER, ['sh', '-c', FS_SCRIPT, 'navirack-fs', op, volumePath, ...paths.map((p) => `${volumePath}${p}`), ...extra],
-      { stdin, timeoutMs: stdin ? 300_000 : 120_000 });
+      { stdin, timeoutMs: stdin ? (Buffer.isBuffer(stdin) ? 300_000 : 3600_000) : 120_000 });
   };
   const check = (r: { exitCode: number; stderr: Buffer }, p: string) => {
     if (r.exitCode === 0) return;
@@ -87,6 +88,7 @@ export function kubernetesAgent(base: Agent, orch: KubernetesOrchestrator, db: (
     async fsRead(slug, p) { const r = await fs(slug, 'read', [p]); check(r, p); return r.stdout; },
     // The script reads exactly data.length bytes from stdin (no end-of-stream signal needed).
     async fsWrite(slug, p, data) { const r = await fs(slug, 'write', [p], [String(data.length)], data); check(r, p); },
+    async fsWriteFile(slug, p, file) { const r = await fs(slug, 'write', [p], [String(file.size)], file.open()); check(r, p); },
     async fsMkdir(slug, p) { check(await fs(slug, 'mkdir', [p]), p); },
     async fsRename(slug, from, to) { check(await fs(slug, 'rename', [from, to]), from); },
     async fsDelete(slug, p) { const r = await fs(slug, 'delete', [p]); if (r.exitCode !== 2) check(r, p); },

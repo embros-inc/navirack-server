@@ -108,6 +108,8 @@ export interface Agent {
   /** Same bytes as fsRead, streamed: neither the agent nor the panel holds the whole file (downloads up to 10 GB). */
   fsReadStream(envSlug: string, path: string): Promise<Readable>;
   fsWrite(envSlug: string, path: string, data: Buffer): Promise<void>;
+  /** Same as fsWrite with the bytes streamed from the panel's disk, checked by the agent before the file is replaced. */
+  fsWriteFile(envSlug: string, path: string, file: SpooledFile): Promise<void>;
   fsMkdir(envSlug: string, path: string): Promise<void>;
   fsRename(envSlug: string, from: string, to: string): Promise<void>;
   /** Recursive for directories. */
@@ -148,6 +150,8 @@ export interface Agent {
   claimDatabase(database: SiteDatabase): Promise<number>;
   /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
   importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string): Promise<void>;
+  /** Same as importDatabase, streamed. */
+  importDatabaseFile(dbName: string, file: SpooledFile, account: DatabaseAccount, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -299,6 +303,7 @@ export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'inva
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
+import type { SpooledFile } from './lib/spool.js';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { Readable } from 'node:stream';
@@ -716,6 +721,7 @@ export class FakeAgent implements Agent {
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);
   }
+  async importDatabaseFile(dbName: string, file: SpooledFile, account: DatabaseAccount, envSlug?: string) { return this.importDatabase(dbName, await file.read(), account, envSlug); }
 
   extraLogs: string[] = [];
   async logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) {
@@ -1064,6 +1070,7 @@ export class FakeAgent implements Agent {
   }
   async fsReadStream(env: string, p: string) { return Readable.from([await this.fsRead(env, p)]); }
   async fsWrite(env: string, p: string, data: Buffer) { this.vol(env).write(p, data); }
+  async fsWriteFile(env: string, p: string, file: SpooledFile) { return this.fsWrite(env, p, await file.read()); }
   async fsMkdir(env: string, p: string) {
     const v = this.vol(env);
     if (v.get(p)) throw new Error(t('{p} already exists', { p }));

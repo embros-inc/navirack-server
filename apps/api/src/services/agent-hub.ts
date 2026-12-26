@@ -7,6 +7,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { t } from '../lib/i18n.js';
+import type { SpooledFile } from '../lib/spool.js';
 
 interface Ticket { serverId: number; resolve: (r: Readable) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 interface Pending { id: string; method: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
@@ -18,6 +19,7 @@ export class AgentHub {
   private lastPoll = new Map<number, number>();
   private features = new Map<number, Set<string>>();
   private tickets = new Map<string, Ticket>();
+  private uploads = new Map<string, { serverId: number; file: SpooledFile }>();
 
   constructor(private offlineAfterMs = 90_000) {}
   /** Set by the agent router; called when servers are added or removed. */
@@ -88,6 +90,28 @@ export class AgentHub {
         this.tickets.delete(ticket); clearTimeout(tk.timer); reject(e);
       });
     });
+  }
+
+  /**
+   * Runs a call whose data is a file of the panel: the agent fetches the bytes from /api/agent/upload/<ticket>. Their size
+   * and checksum are in the call, which is signed. False when the agent does not know uploads (older version).
+   */
+  async upload(serverId: number, serverName: string, method: string, args: Record<string, unknown>, file: SpooledFile, timeoutMs: number): Promise<boolean> {
+    if (!this.features.get(serverId)?.has('upload')) return false;
+    const ticket = randomBytes(32).toString('base64url');
+    this.uploads.set(ticket, { serverId, file });
+    try {
+      await this.call(serverId, serverName, 'upload', { ticket, method, args: { ...args, size: file.size, sha256: file.sha256 } }, timeoutMs);
+      return true;
+    } finally { this.uploads.delete(ticket); }
+  }
+
+  /** The file behind a ticket of this server, given once. */
+  takeUpload(serverId: number, ticket: string): SpooledFile | null {
+    const u = this.uploads.get(ticket);
+    if (!u || u.serverId !== serverId) return null;
+    this.uploads.delete(ticket);
+    return u.file;
   }
 
   /** Bytes (or an error) posted by a server for one of its tickets. Settles once the reader is done with
