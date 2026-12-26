@@ -103,8 +103,8 @@ export interface Agent {
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Gives the site's account the views, triggers, routines and events of its database that belong to another one. Returns how many. */
   claimDatabase(database: SiteDatabase): Promise<number>;
-  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
-  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount): Promise<void>;
+  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account; `envSlug` empties that site's page cache. */
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -512,7 +512,7 @@ export class FakeAgent implements Agent {
   async claimDatabase(database: SiteDatabase) { this.claimed.push(database.name); return 0; }
   /** Account of the last import. */
   importedAs: DatabaseAccount | null = null;
-  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) {
+  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, _envSlug?: string) {
     this.importedAs = account;
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');

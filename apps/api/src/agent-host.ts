@@ -136,7 +136,7 @@ export class HostAgent implements Agent {
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   claimDatabase(d: SiteDatabase) { return this.call<number>('claimDatabase', { dbName: d.name, dbUser: d.user, dbPassword: d.password }, 30 * 60_000); }
-  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) { return this.call<void>('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, data: data.toString('base64') }); }
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string) { return this.call<void>('importDatabase', { dbName, envSlug, dbUser: account.user, dbPassword: account.password, data: data.toString('base64') }); }
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
   wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }
   wpMaintenance(envSlug: string, on?: boolean) { return this.call<boolean>('wpMaintenance', on === undefined ? { envSlug } : { envSlug, on }); }

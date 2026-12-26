@@ -58,7 +58,27 @@ type Args struct {
 
 const maxFile = 64 << 20
 
+// contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
+var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
+	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
+
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
+	res, err := a.dispatchCall(method, raw)
+	if contentMethods[method] {
+		var x struct {
+			EnvSlug string `json:"envSlug"`
+			SyncTo  envRef `json:"syncTo"`
+		}
+		if json.Unmarshal(raw, &x) == nil {
+			a.forgetPages(x.EnvSlug)
+			a.forgetPages(x.SyncTo.Slug)
+		}
+	}
+	return res, err
+}
+
+func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, error) {
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)

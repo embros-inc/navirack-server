@@ -8,6 +8,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -f /etc/nginx/sites-enabled/default
 {{tools_all}}
 COPY navirack/ /usr/local/navirack/
+{{page_cache}}
 # Our own nginx and PHP-FPM configuration (port, document root, front controller, PHP workers).
 RUN cp /usr/local/navirack/fpm/nginx.conf /etc/nginx/nginx.conf \
     && cp /usr/local/navirack/fpm/zz-navirack.conf /usr/local/etc/php-fpm.d/zz-navirack.conf \

@@ -569,18 +569,25 @@ export function buildArtifacts(
     vars.fpm_spare_workers = Math.min(vars.workers as number, vars.spare_workers as number);
     // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
     vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
+    // Page cache of WordPress: the script and the line that loads it go into the image together, so that a site never
+    // looks for a file its image does not have.
+    if (s['wordpress.page_cache'] === true) {
+      const iniDir = env.runtime_variant === 'ols' ? `/usr/local/lsws/lsphp${vars.branch_nodot}/etc/php/${branch.branch}/mods-available` : '/usr/local/etc/php/conf.d';
+      vars.page_cache = `RUN printf 'auto_prepend_file = /usr/local/navirack/cache/page-cache.php\\nnavirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n' > ${iniDir}/98-navirack-page-cache.ini`;
+      out.files = [{ path: 'navirack/cache/page-cache.php', content: readFileSync(join(pack.dir, 'images/cache/page-cache.php'), 'utf8') }];
+    } else vars.page_cache = '# Page cache off for this site';
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
     // workers are written into its own files, shipped in the build context.
     if (env.runtime_variant === 'ols') {
-      out.files = ['httpd_config.conf', 'vhconf.conf', 'watch-htaccess.sh'].map((f) => ({
+      out.files = [...(out.files ?? []), ...['httpd_config.conf', 'vhconf.conf', 'watch-htaccess.sh'].map((f) => ({
         path: `navirack/ols/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/ols', f), 'utf8'), vars),
-      }));
+      }))];
     }
     // nginx + PHP-FPM: nginx configuration, FPM pool and the start script that runs both.
     if (env.runtime_variant === 'fpm') {
-      out.files = ['nginx.conf', 'zz-navirack.conf', 'start.sh'].map((f) => ({
+      out.files = [...(out.files ?? []), ...['nginx.conf', 'zz-navirack.conf', 'start.sh'].map((f) => ({
         path: `navirack/fpm/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/fpm', f), 'utf8'), vars),
-      }));
+      }))];
     }
   }
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);
