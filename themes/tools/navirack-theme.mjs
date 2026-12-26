@@ -1208,6 +1208,7 @@ var fr = {
   "The hosting team requires at least one scan a day for every site": "L'h\xE9bergeur exige au moins une analyse par jour pour chaque site",
   "This customer is private: the hosting team cannot sign in as its users": "Ce client est priv\xE9 : l'\xE9quipe d'h\xE9bergement ne peut pas se connecter \xE0 la place de ses utilisateurs",
   "This customer is private: only its owners manage its users": "Ce client est priv\xE9 : seuls ses propri\xE9taires g\xE8rent ses utilisateurs",
+  "A private customer needs an owner: add one first": "Un client priv\xE9 doit avoir un propri\xE9taire : ajoutez-en un d'abord",
   "The receiving customer is private: it must move the site itself": "Le client destinataire est priv\xE9 : c'est \xE0 lui de d\xE9placer le site",
   "Only an owner can change this": "Seul un propri\xE9taire peut modifier ce r\xE9glage",
   "Only an owner of the account can turn off private mode": "Seul un propri\xE9taire du compte peut d\xE9sactiver le mode priv\xE9",

@@ -550,17 +550,21 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/clients', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(), owner: z.object({ name: z.string().min(2), email: z.string().email() }),
+    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(),
+      // A name and a plan are enough: the owner can be invited later from the customer's page.
+      owner: z.object({ name: z.string().min(2), email: z.string().email() }).nullish(),
       private: z.boolean().default(false) }), req.body);
+    // Only an owner can lift the private mode, and the team cannot add one afterwards: nobody could open the account.
+    if (b.private && !b.owner) throw new HttpError(422, t('A private customer needs an owner: add one first'));
     return db.tx(async (q) => {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
       const client = (await q.query(`INSERT INTO clients (name, slug, plan_id, private, private_since) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
         [b.name, slug, b.plan_id, b.private, b.private ? new Date() : null])).rows[0];
-      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl);
+      const user = b.owner ? await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl) : null;
       await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name, private: b.private } });
       // A private customer chooses its own password from the invitation e-mail: the team never holds it.
-      return { client, owner: { id: user.id, email: user.email }, initialPassword: b.private ? undefined : user.initialPassword };
+      return { client, owner: user ? { id: user.id, email: user.email } : null, initialPassword: b.private ? undefined : user?.initialPassword };
     });
   });
 
