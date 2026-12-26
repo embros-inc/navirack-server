@@ -78,6 +78,45 @@ describe('availability check settings', () => {
     await checkUptime(ctx, probe, new Date(t0 + 300_000));
     expect(probed.length).toBe(n);
   });
+
+  it('a long interval delays neither the alert nor the return, and 0 turns the monitoring off', async () => {
+    const at = (min: number) => checkUptime(ctx, probe, new Date(Date.parse('2030-01-01T14:00:00Z') + min * 60_000));
+    const set = (b: object) => owner.call('PUT', `/api/environments/${env.id}/monitoring`, b);
+    const state = async () => (await owner.call('GET', `/api/environments/${env.id}/uptime`)).body.state;
+    expect((await set({ uptime_interval_min: 1440, uptime_fail_threshold: 2 })).status).toBe(200);
+    await at(0);
+    let n = probed.length;
+    await at(720);
+    expect(probed.length).toBe(n); // once a day
+    down = true;
+    await at(1440);
+    expect(await state()).toBe('up');
+    await at(1441); // looked at again a minute later
+    expect(await state()).toBe('down');
+    await at(1443);
+    down = false;
+    await at(1446); // down: every five minutes
+    expect(await state()).toBe('up');
+    down = true;
+    await at(2 * 1440 + 10); await at(2 * 1440 + 11);
+    expect(await state()).toBe('down');
+    expect((await set({ uptime_interval_min: 0 })).status).toBe(200);
+    n = probed.length;
+    await at(9 * 1440);
+    expect(probed.length).toBe(n);
+    expect(await state()).toBe('unknown');
+    down = false;
+    // The server's default may be off too; a site with its own interval is still watched.
+    await set({ uptime_interval_min: null });
+    await checkUptime(ctx, probe, new Date('2030-02-01T00:00:00Z'), 0);
+    expect(probed.length).toBe(n);
+    await set({ uptime_interval_min: 5 });
+    await checkUptime(ctx, probe, new Date('2030-02-01T00:01:00Z'), 0);
+    expect(probed.length).toBe(n + 1);
+    await set({ uptime_interval_min: null, uptime_fail_threshold: 2 });
+    await ctx.db.query(`DELETE FROM uptime_checks`);
+    await ctx.db.query(`UPDATE environments SET uptime_state='unknown', uptime_last_check=NULL`);
+  });
 });
 
 describe('notification channels', () => {

@@ -28,6 +28,9 @@ const SHEETS_SCRIPT = `function doPost(e) {
 }`;
 const DEFAULT_EVENTS = ['uptime.down', 'uptime.up', 'wordpress.update_rolled_back', 'deployment.failed'];
 
+export const every = (n: number) => n === 0 ? t('never (monitoring off)') : n === 1 ? t('every minute') : n === 60 ? t('every hour') : n === 1440 ? t('once a day')
+  : n % 60 === 0 ? t('every {n} hours', { n: n / 60 }) : t('every {n} minutes', { n });
+
 /** Monitoring tab: how often the site is checked, after how many failures it is declared down, and who is told. */
 export function MonitoringTab({ envId }: { envId: number }) {
   const can = useCan();
@@ -49,7 +52,6 @@ export function MonitoringTab({ envId }: { envId: number }) {
   if (!q.data) return <Loading error={q.error} />;
   const m = q.data;
   const editable = can('settings');
-  const every = (n: number) => n === 1 ? t('every minute') : n === 60 ? t('every hour') : t('every {n} minutes', { n });
   return (
     <div className="space-y-6">
       <section className="card p-4">
@@ -70,6 +72,9 @@ export function MonitoringTab({ envId }: { envId: number }) {
           </div>
         </div>
         <p className="mt-2 text-xs text-stone-500">{t('The home page is requested over HTTPS; an answer under 500 counts as up. Last check: {date}.', { date: fmtDate(m.last_check) })}</p>
+        {(m.uptime_interval_min ?? m.default_interval_min) === 0
+          ? <p className="mt-1 text-xs text-amber-700">{t('This site is not watched: nobody is told if it stops answering.')}</p>
+          : <p className="mt-1 text-xs text-stone-500">{t('A failure is checked again a minute later, even with a long interval, so that the alert is not late.')}</p>}
       </section>
 
       <section>

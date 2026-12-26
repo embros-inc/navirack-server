@@ -21,7 +21,7 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
   ] },
   { title: t('Periodic jobs'), intro: t('Each measurement and check costs a little processor and network on every run.'), fields: [
     { key: 'hostSampleMin', label: t('Server measurement'), hint: t('Processor, memory, disk and SSH access.'), unit: 'min', min: 1, max: 60 },
-    { key: 'uptimeMin', label: t('Site availability'), hint: t('One HTTPS request per site.'), unit: 'min', min: 1, max: 60 },
+    { key: 'uptimeMin', label: t('Site availability'), hint: t('One HTTPS request per site. 0: never. Each site can have its own value.'), unit: 'min', min: 0, max: 1440 },
     { key: 'usageMin', label: t('Resource use per site'), hint: t('Disk and memory of each site, quota alerts.'), unit: 'min', min: 5, max: 1440 },
     { key: 'reconcileMin', label: t('Reconciliation with the engine'), hint: t('Compares the state of each site with its containers.'), unit: 'min', min: 1, max: 60 },
     { key: 'backupsCheckMin', label: t('Scheduled backups check'), hint: t('Looks for backups that are due.'), unit: 'min', min: 1, max: 60 },
