@@ -134,7 +134,9 @@ export function importCompose(text: string): ImportResult {
     for (const p of s.ports ?? []) {
       const port = portOf(p);
       if (port && !webPort) webPort = { container: cname, port };
-      else if (port) warnings.push(t('“{n}”: port {port} stays private (reachable by the other containers and the connected sites).', { n, port }));
+      else if (port) warnings.push(webPort?.container === cname
+        ? t('“{n}”: port {port} is not opened to the internet, but with a domain the other sites of the server can reach it: protect it with a password.', { n, port })
+        : t('“{n}”: port {port} stays private (reachable by the other containers and the connected sites).', { n, port }));
     }
     if (!webPort && Array.isArray(s.expose) && /SERVICE_FQDN|SERVICE_URL/.test(JSON.stringify(rawEnv ?? {}))) webPort = { container: cname, port: Number(s.expose[0]) || 80 };
     let command: string[] | undefined;

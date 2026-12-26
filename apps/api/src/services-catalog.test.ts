@@ -363,6 +363,55 @@ describe('services from the panel', () => {
     await setPlan({ disabled_features: [] });
   });
 
+  it('a burst of requests cannot go past the plan', async () => {
+    const n = (await ctx.db.query(`SELECT count(*)::int AS n FROM service_instances WHERE client_id=$1 AND status <> 'removed'`, [clientId])).rows[0].n;
+    await setPlan({ services_max: n + 1 });
+    const r = await Promise.all(Array.from({ length: 6 }, (_, i) => owner.call('POST', '/api/services', { catalog_id: 'valkey', name: `Burst ${i}` })));
+    expect(r.filter((x) => x.status === 200).length).toBe(1);
+    expect(r.filter((x) => x.status === 409).length).toBe(5);
+    await waitRunning(owner, r.find((x) => x.status === 200)!.body.id);
+    await setPlan({ services_max: 100 });
+  });
+
+  it('keeps an address until its containers no longer answer on it', async () => {
+    const take = (domain: string) => other.call('POST', '/api/services', { catalog_id: 'mailpit', domain });
+    const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Inbox', domain: 'inbox.atelier.test' })).body.id;
+    const { slug } = await waitRunning(owner, sid);
+    const served = () => agent.services.get(slug)!.spec.web!.domains;
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'stop' })).status).toBe(200);
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'new.atelier.test' })).status).toBe(200);
+    expect((await take('inbox.atelier.test')).status).toBe(409);
+    // Started: its containers are created again with the new address, and only then is the former one free.
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })).status).toBe(200);
+    expect((await take('inbox.atelier.test')).status).toBe(409);
+    await waitRunning(owner, sid);
+    expect(served()).toEqual(['new.atelier.test']);
+    // A change that fails: the containers may still answer on the former address, or already on the new one.
+    agent.failNextSvcApply = true;
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'third.atelier.test' })).status).toBe(200);
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'fourth.atelier.test' })).status).toBe(409);
+    expect((await waitRunning(owner, sid)).status).toBe('failed');
+    for (const d of ['new.atelier.test', 'third.atelier.test']) expect((await take(d)).status).toBe(409);
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })).status).toBe(200);
+    expect((await waitRunning(owner, sid)).status).toBe('running');
+    const taken = await take('inbox.atelier.test');
+    expect(taken.status).toBe(200);
+    await waitRunning(other, taken.body.id);
+    expect((await take('third.atelier.test')).status).toBe(409);
+  });
+
+  it('a variable changed by hand stays when the service is disconnected', async () => {
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Mine', connect_environment_id: envId });
+    const key = r.body.connection.variables.find((k: string) => k.endsWith('REDIS_HOST'));
+    await waitRunning(owner, r.body.id);
+    await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [envId, JSON.stringify({ [key]: 'redis.elsewhere.test' })]);
+    expect((await owner.call('DELETE', `/api/services/${r.body.id}`, { confirm: 'Mine' })).status).toBe(200);
+    const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    expect(vars[key]).toBe('redis.elsewhere.test');
+    for (const k of r.body.connection.variables) if (k !== key) expect(vars[k]).toBeUndefined();
+    await ctx.db.query(`UPDATE environments SET env_vars = env_vars - $2::text WHERE id=$1`, [envId, key]);
+  });
+
   it('redeploys the site once the service runs, without anyone looking', async () => {
     const before = await deployments(envId);
     const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Late', connect_environment_id: envId });
@@ -395,13 +444,15 @@ describe('services from the panel', () => {
     const offId = (await ctx.db.query(`SELECT id FROM service_instances WHERE slug=$1`, [off])).rows[0].id;
     expect((await owner.call('POST', `/api/services/${offId}/actions`, { action: 'stop' })).status).toBe(200);
     expect(running.length).toBeGreaterThan(0);
+    // One marked as failed may still have its containers running.
+    await ctx.db.query(`UPDATE service_instances SET status='failed' WHERE slug=$1`, [running[0]]);
     expect((await admin.call('POST', `/api/clients/${clientId}/status`, { status: 'suspended', reason: 'unpaid' })).status).toBe(200);
     await ctx.servicesTick();
     for (const s of running) expect(agent.services.get(s)!.state).toBe('exited');
     const id0 = (await ctx.db.query(`SELECT id FROM service_instances WHERE slug=$1`, [running[0]])).rows[0].id;
     expect((await admin.call('POST', `/api/services/${id0}/actions`, { action: 'start' })).status).toBe(409);
     expect((await admin.call('POST', `/api/clients/${clientId}/status`, { status: 'active', reason: 'paid' })).status).toBe(200);
-    await ctx.servicesTick();
+    for (let i = 0; i < 6; i++) await ctx.servicesTick();
     for (const s of running) expect(agent.services.get(s)!.state).toBe('running');
     expect(agent.services.get(off)!.state).toBe('exited');
   });

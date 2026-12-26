@@ -1275,8 +1275,13 @@ ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS shared_clients INTEGER[] 
 -- Stopped with its suspended customer, started again with it.
 ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS disk_mb INTEGER;
+-- Every address its containers may still answer on: a new one is added before they are recreated, the former ones
+-- only go once that succeeded. Nobody else can take them meanwhile.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS held_domains TEXT[] NOT NULL DEFAULT '{}';
 -- The site is redeployed with its new variables once the service runs.
 ALTER TABLE service_connections ADD COLUMN IF NOT EXISTS pending_redeploy BOOLEAN NOT NULL DEFAULT FALSE;
+-- Fingerprint of each value written into the site: one changed by hand since is not removed with the connection.
+ALTER TABLE service_connections ADD COLUMN IF NOT EXISTS env_sums JSONB NOT NULL DEFAULT '{}';
 -- What the services a customer adds may use altogether (the hosting team is not limited).
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_max INTEGER NOT NULL DEFAULT 10;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_cpu DOUBLE PRECISION NOT NULL DEFAULT 2;

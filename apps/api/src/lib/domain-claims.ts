@@ -46,7 +46,7 @@ export async function assertDomainsFree(q: Queryable, publicUrl: string, domains
     [except.environmentId ?? 0, list])).rows.map((r: any) => r.domain);
   if (sites.length) throw new HttpError(409, t('Already used by another site: {value}', { value: sites.join(', ') }));
   const services = (await q.query(
-    `SELECT domain FROM service_instances WHERE status <> 'removed' AND id <> $1 AND lower(domain) = ANY($2::text[])`,
-    [except.serviceId ?? 0, list])).rows.map((r: any) => r.domain);
+    `SELECT id FROM service_instances WHERE status <> 'removed' AND id <> $1 AND (lower(domain) = ANY($2::text[]) OR held_domains && $2::text[])`,
+    [except.serviceId ?? 0, list])).rows;
   if (services.length) throw new HttpError(409, t('This domain is already used by another service'));
 }

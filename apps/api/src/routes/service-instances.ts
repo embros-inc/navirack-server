@@ -9,10 +9,11 @@
  * customer accounts the team chose for it.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
+import type { Queryable } from '../db/index.js';
 import { requireFeature } from './api.js';
 import { envRecipients, queueMail } from '../services/mail.js';
 import { disabledFeatures } from '../services/branding.js';
@@ -45,6 +46,7 @@ const SELECT = `SELECT i.*, s.name AS server_name, c.name AS client_name, se.nam
   FROM service_instances i JOIN servers s ON s.id=i.server_id LEFT JOIN clients c ON c.id=i.client_id
   LEFT JOIN environments se ON se.id=i.environment_id LEFT JOIN sites ss ON ss.id=se.site_id`;
 
+const sumsOf = (vars: Record<string, unknown>) => Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, createHash('sha256').update(String(v)).digest('hex')]));
 const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'service';
 
 export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
@@ -64,11 +66,13 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   const engineError = (e: unknown) => new HttpError(502, /unknown method/.test((e as Error).message) ? t('The agent of this server is too old for the services: update it, then try again.') : (e as Error).message);
 
   /** What the plan allows, for what a customer adds or starts themselves. */
-  async function assertWithinPlan(a: Actor, clientId: number | null, tpl: ServiceTemplate, exceptId: number | null) {
+  async function assertWithinPlan(q: Queryable, a: Actor, clientId: number | null, tpl: ServiceTemplate, exceptId: number | null) {
     if (isStaff(a) || !clientId) return;
-    await requireFeature(db, clientId, 'services');
-    const p = (await db.query(`SELECT p.services_max, p.services_cpu, p.services_memory_mb, p.services_disk_mb FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [clientId])).rows[0];
-    const others = (await db.query(`SELECT template, status, disk_mb FROM service_instances WHERE client_id=$1 AND status <> 'removed' AND id IS DISTINCT FROM $2`, [clientId, exceptId])).rows as { template: ServiceTemplate; status: string; disk_mb: number | null }[];
+    // Simultaneous requests of one customer queue here, so each one counts what the previous ones wrote.
+    await q.query(`SELECT id FROM clients WHERE id=$1 FOR UPDATE`, [clientId]);
+    await requireFeature(q, clientId, 'services');
+    const p = (await q.query(`SELECT p.services_max, p.services_cpu, p.services_memory_mb, p.services_disk_mb FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [clientId])).rows[0];
+    const others = (await q.query(`SELECT template, status, disk_mb FROM service_instances WHERE client_id=$1 AND status <> 'removed' AND id IS DISTINCT FROM $2`, [clientId, exceptId])).rows as { template: ServiceTemplate; status: string; disk_mb: number | null }[];
     if (others.length >= p.services_max) throw new HttpError(409, t('Your plan includes {n} services: remove one, or ask your host', { n: p.services_max }));
     const on = others.filter((o) => o.status !== 'stopped');
     const memory = on.reduce((s, o) => s + memoryOf(o.template), memoryOf(tpl)), cpu = on.reduce((s, o) => s + cpuOf(o.template), cpuOf(tpl));
@@ -98,7 +102,8 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') {
         const status = job.status === 'succeeded' ? 'running' : 'failed';
         const err = status === 'failed' ? (job.logs.filter((l) => /error|erreur/i.test(l)).at(-1) ?? job.logs.at(-1) ?? null) : null;
-        const mine = (await db.query(`UPDATE service_instances SET status=$2, last_error=$3, updated_at=now() WHERE id=$1 AND status='deploying' AND last_job=$4 RETURNING id`, [row.id, status, err, row.last_job])).rows.length > 0;
+        const mine = (await db.query(`UPDATE service_instances SET status=$2, last_error=$3, held_domains=CASE WHEN $2='running' THEN array_remove(ARRAY[domain], NULL) ELSE held_domains END, updated_at=now()
+          WHERE id=$1 AND status='deploying' AND last_job=$4 RETURNING id`, [row.id, status, err, row.last_job])).rows.length > 0;
         if (mine && status === 'running') await redeployPending(row);
         return { ...row, status, last_error: err };
       }
@@ -117,20 +122,27 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   ctx.servicesTick = async () => {
     for (const row of (await db.query(`SELECT * FROM service_instances WHERE status='deploying'`)).rows) await refresh(row);
-    // A suspended customer: their services stop, and come back with them.
-    const move = (await db.query(`SELECT i.id, i.slug, c.status AS client_status FROM service_instances i JOIN clients c ON c.id=i.client_id
-      WHERE (c.status <> 'active' AND i.status='running') OR (c.status='active' AND i.suspended)`)).rows;
+    // The panel stopped between the record of a service and its installation: said, so that it can be started again.
+    await db.query(`UPDATE service_instances SET status='failed', last_error=$1, updated_at=now() WHERE status='deploying' AND last_job IS NULL AND updated_at < now() - interval '10 minutes'`, [t('The installation was interrupted: redeploy the service')]);
+    // A suspended customer: their services stop, and come back with them. A failed one may still have containers running.
+    const move = (await db.query(`SELECT i.*, c.status AS client_status FROM service_instances i JOIN clients c ON c.id=i.client_id
+      WHERE (c.status <> 'active' AND i.status IN ('running','failed')) OR (c.status='active' AND i.suspended)`)).rows;
     for (const r of move) {
       const stop = r.client_status !== 'active';
       try {
-        await ctx.agent.engineSvcAction(r.slug, stop ? 'stop' : 'start');
-        await db.query(`UPDATE service_instances SET status=$2, suspended=$3, updated_at=now() WHERE id=$1`, [r.id, stop ? 'stopped' : 'running', stop]);
+        if (stop) {
+          await ctx.agent.engineSvcAction(r.slug, 'stop');
+          await db.query(`UPDATE service_instances SET status='stopped', suspended=TRUE, updated_at=now() WHERE id=$1`, [r.id]);
+        } else {
+          await turnOn(r, 'start');
+          await db.query(`UPDATE service_instances SET suspended=FALSE WHERE id=$1`, [r.id]);
+        }
       } catch { /* tried again in a minute */ }
     }
   };
 
   ctx.servicesDisk = async (now = new Date()) => {
-    for (const r of (await db.query(`SELECT id, slug FROM service_instances WHERE status IN ('running','stopped')`)).rows) {
+    for (const r of (await db.query(`SELECT id, slug FROM service_instances WHERE status IN ('running','stopped','failed')`)).rows) {
       try { await db.query(`UPDATE service_instances SET disk_mb=$2 WHERE id=$1`, [r.id, Math.round(await ctx.agent.engineSvcDisk(r.slug))]); } catch { /* measured next time */ }
     }
     const full = (await db.query(`SELECT c.id, c.name, sum(i.disk_mb)::int AS used, p.services_disk_mb AS max FROM service_instances i JOIN clients c ON c.id=i.client_id JOIN plans p ON p.id=c.plan_id
@@ -145,9 +157,21 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     }
   };
 
+  /**
+   * Starts or restarts it. Its containers keep the address they were created with: they are created again when it
+   * changed since, when the last installation failed, or when they are not there (server rebuilt from a backup).
+   */
+  async function turnOn(row: any, action: 'start' | 'restart') {
+    const current = (row.held_domains as string[]).join() === (row.domain ?? '');
+    if (row.status === 'failed' || !current || !(await ctx.agent.engineSvcStatus(row.slug)).length) { await apply(row, row.template, values(row)); return; }
+    await ctx.agent.engineSvcAction(row.slug, action);
+    await db.query(`UPDATE service_instances SET status='running', updated_at=now() WHERE id=$1`, [row.id]);
+  }
+
   async function apply(row: any, tpl: ServiceTemplate, vals: Record<string, string>) {
     const conns = await connectionsOf(row.id);
     const spec = buildSpec(tpl, vals, row.domain, conns.map((c: any) => ({ envSlug: c.env_slug, alias: c.alias })), ctx.cfg.publicUrl ?? '');
+    if (row.domain) await db.query(`UPDATE service_instances SET held_domains = array_append(array_remove(held_domains, $2), $2) WHERE id=$1`, [row.id, row.domain]);
     const { jobId } = await ctx.agent.engineSvcApply(row.slug, spec);
     await db.query(`UPDATE service_instances SET status='deploying', last_job=$2, last_error=NULL, updated_at=now() WHERE id=$1`, [row.id, jobId]);
     return jobId;
@@ -203,7 +227,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       catch (e) { throw new HttpError(409, engineError(e).message); }
     }
     const cid = await db.tx(async (q) => {
-      const r = await q.query(`INSERT INTO service_connections (instance_id, environment_id, alias, env_keys, created_by, pending_redeploy) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [row.id, env.id, alias, JSON.stringify(Object.keys(vars)), a.id, o.redeploy && !o.live]);
+      const r = await q.query(`INSERT INTO service_connections (instance_id, environment_id, alias, env_keys, created_by, pending_redeploy, env_sums) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [row.id, env.id, alias, JSON.stringify(Object.keys(vars)), a.id, o.redeploy && !o.live, JSON.stringify(sumsOf(vars))]);
       await q.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify(vars)]);
       return r.rows[0].id as number;
     });
@@ -223,8 +247,10 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const tpl = row.template as ServiceTemplate;
     const container = tpl.provides?.container ?? tpl.web?.container ?? tpl.containers.at(-1)!.name;
     try { await ctx.agent.engineSvcConnect(row.slug, { envSlug: c.env_slug, container, alias: c.alias }, false); } catch { /* already gone */ }
-    await db.query(`DELETE FROM service_connections WHERE id=$1`, [c.id]);
-    const keys: string[] = c.env_keys ?? [];
+    const sums = ((await db.query(`DELETE FROM service_connections WHERE id=$1 RETURNING env_sums`, [c.id])).rows[0]?.env_sums ?? {}) as Record<string, string>;
+    // A variable its owner has since given another value is theirs now.
+    const now = sumsOf((await db.query(`SELECT env_vars FROM environments WHERE id=$1`, [c.environment_id])).rows[0]?.env_vars ?? {});
+    const keys = ((c.env_keys ?? []) as string[]).filter((k) => !sums[k] || sums[k] === now[k]);
     if (keys.length) await db.query(`UPDATE environments SET env_vars = env_vars - $2::text[] WHERE id=$1`, [c.environment_id, keys]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: c.client_id ?? undefined, environmentId: c.environment_id, action: 'service_instance.disconnected', details: { slug: row.slug, alias: c.alias } });
     if (!redeploy) return null;
@@ -416,8 +442,6 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       tpl = parsed.data; source = b.source; name ??= tpl.containers[0].name;
     }
 
-    await assertWithinPlan(a, clientId, tpl, null);
-
     // Server: the one asked, else the environment to connect to's, else the main one.
     let serverId = b.server_id ?? null;
     if (connectEnv) {
@@ -441,8 +465,12 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     let vals: Record<string, string>;
     try { vals = resolveVariables(tpl, b.variables); } catch (e) { throw new HttpError(422, (e as Error).message); }
     const slug = `svc-${slugify(name)}-${randomBytes(3).toString('hex')}`;
-    const row = (await db.query(`INSERT INTO service_instances (slug, client_id, server_id, name, source, template_id, template, values_enc, domain, created_by, scope, environment_id, shared_clients)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`, [slug, clientId, serverId, name, source, templateId, JSON.stringify(tpl), encryptSecret(ctx.cfg.appKey, JSON.stringify(vals)), domain, a.id, scope, scope === 'environment' ? connectEnv.id : null, scope === 'server' ? await knownClients(b.client_ids) : []])).rows[0];
+    const shared = scope === 'server' ? await knownClients(b.client_ids) : [];
+    const row = await db.tx(async (q) => {
+      await assertWithinPlan(q, a, clientId, tpl, null);
+      return (await q.query(`INSERT INTO service_instances (slug, client_id, server_id, name, source, template_id, template, values_enc, domain, created_by, scope, environment_id, shared_clients)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`, [slug, clientId, serverId, name, source, templateId, JSON.stringify(tpl), encryptSecret(ctx.cfg.appKey, JSON.stringify(vals)), domain, a.id, scope, scope === 'environment' ? connectEnv.id : null, shared])).rows[0];
+    });
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: clientId ?? undefined, action: 'service_instance.created', details: { slug, source, template: templateId, domain, scope } });
     // The site is connected at once: the first apply joins its network, the site is redeployed once the service runs.
     let connection: { alias: string; variables: string[] } | null = null;
@@ -465,18 +493,25 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const row = await refresh(await load(a, id.parse((req.params as any).id), true));
     const b = z.object({ action: z.enum(['start', 'stop', 'restart', 'redeploy']) }).parse(req.body);
+    if (row.status === 'deploying') throw new HttpError(409, t('Wait for the end of the installation'));
     if (b.action !== 'stop') {
       if (row.client_id && (await db.query(`SELECT status FROM clients WHERE id=$1`, [row.client_id])).rows[0].status !== 'active') throw new HttpError(409, t('This client is suspended: no new service'));
-      await assertWithinPlan(a, row.client_id, row.template, row.id);
+      // Counted as running from now on: another start at the same moment sees it.
+      await db.tx(async (q) => {
+        await assertWithinPlan(q, a, row.client_id, row.template, row.id);
+        await q.query(`UPDATE service_instances SET status='running' WHERE id=$1 AND status='stopped'`, [row.id]);
+      });
     }
-    if (row.status === 'deploying') throw new HttpError(409, t('Wait for the end of the installation'));
     try {
       if (b.action === 'redeploy') await apply(row, row.template, values(row));
-      else {
-        await ctx.agent.engineSvcAction(row.slug, b.action);
-        await db.query(`UPDATE service_instances SET status=$2, updated_at=now() WHERE id=$1`, [row.id, b.action === 'stop' ? 'stopped' : 'running']);
-      }
-    } catch (e) { throw engineError(e); }
+      else if (b.action === 'stop') {
+        await ctx.agent.engineSvcAction(row.slug, 'stop');
+        await db.query(`UPDATE service_instances SET status='stopped', updated_at=now() WHERE id=$1`, [row.id]);
+      } else await turnOn(row, b.action);
+    } catch (e) {
+      if (row.status === 'stopped') await db.query(`UPDATE service_instances SET status='stopped' WHERE id=$1 AND status='running'`, [row.id]);
+      throw engineError(e);
+    }
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: `service_instance.${b.action}`, details: { slug: row.slug } });
     return { ok: true };
   });
@@ -497,6 +532,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const row = await refresh(await load(a, id.parse((req.params as any).id), true));
     const tpl = row.template as ServiceTemplate;
     const b = z.object({ domain: z.string().max(253).nullable() }).parse(req.body);
+    if (row.status === 'deploying') throw new HttpError(409, t('Wait for the end of the installation'));
     const domain = b.domain ? normalizeDomain(b.domain) : null;
     if (domain && !tpl.web) throw new HttpError(422, t('This service has no web interface: it cannot have a domain'));
     if (!domain && tpl.web?.domain === 'required') throw new HttpError(422, t('This service needs a domain'));
@@ -504,7 +540,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     await db.query(`UPDATE service_instances SET domain=$2, updated_at=now() WHERE id=$1`, [row.id, domain]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.domain', details: { slug: row.slug, domain } });
     // The address can be inside the service's own variables ({{url}}): the containers are recreated.
-    // A stopped one takes it at its next start.
+    // A stopped one takes it at its next start (turnOn); its former address stays its own until then.
     if (row.status !== 'stopped') { try { await apply({ ...row, domain }, tpl, values(row)); } catch (e) { throw engineError(e); } }
     return { ok: true, domain };
   });

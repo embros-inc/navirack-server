@@ -491,6 +491,7 @@ function AccessPanel({ s }: { s: any }) {
       {editing ? (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
           <input className="input" aria-label={t('Domain')} placeholder="app.example.com" value={domain} onChange={(e) => setDomain(e.target.value)} autoFocus />
+          <p className="text-xs text-stone-500">{t('With a domain, the other sites of the server can also reach this container, on all its ports. Keep it protected by a password.')}</p>
           <ErrorBox error={m.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setEditing(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Save')}</button></div>
         </form>

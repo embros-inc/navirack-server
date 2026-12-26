@@ -120,12 +120,23 @@ type svcDocker struct {
 	volumes    string            // the folders every image declares, as docker prints them
 	pulling    chan struct{}     // when set, a download lasts until it is cancelled
 	removed    []string
+	fail       string // commands starting with this fail, as when Docker is slow or a volume is in use
+	noNetwork  bool   // the site was never deployed: its network does not exist until created
 }
 
 func (d *svcDocker) handle(c Cmd) (Result, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	a := c.Args
+	if d.fail != "" && strings.HasPrefix(strings.Join(a, " "), d.fail) {
+		return Result{ExitCode: 1, Stderr: []byte("refused")}, true
+	}
+	if site := a[len(a)-1]; d.noNetwork && strings.HasPrefix(site, "navirack_net_") {
+		if a[1] == "inspect" {
+			return Result{ExitCode: 1}, true
+		}
+		d.noNetwork = a[1] != "create"
+	}
 	switch {
 	case a[0] == "pull" && d.pulling != nil:
 		d.mu.Unlock()
@@ -161,6 +172,8 @@ func (d *svcDocker) handle(c Cmd) (Result, bool) {
 			return Result{Stdout: []byte("svc-umami-ab12cd\n")}, true
 		}
 		return Result{}, true
+	case a[0] == "network" && a[1] == "ls" && contains2(a, "--filter") > 0:
+		return Result{Stdout: []byte("net1\n")}, true
 	case a[0] == "network":
 		if a[1] == "inspect" && strings.Contains(strings.Join(a, " "), "navirack.env") {
 			return Result{Stdout: []byte(strings.TrimPrefix(a[len(a)-1], "navirack_net_") + "\n")}, true
@@ -291,6 +304,46 @@ func TestSvcRemovalStopsTheInstallation(t *testing.T) {
 	a.engine().mu.Unlock()
 	if s := j.view().Status; s != "cancelled" {
 		t.Fatal(s)
+	}
+}
+
+// Whatever could not be removed is said, so that the panel keeps the service and its removal can be tried again.
+func TestSvcRemovalSaysWhatStays(t *testing.T) {
+	for _, fail := range []string{"ps", "rm", "volume ls", "volume rm", "network rm"} {
+		a, fr, _ := newTestAgent(t)
+		d := &svcDocker{containers: map[string]map[string]string{"naviracksvc-svc-umami-ab12cd-db": {}}, fail: fail}
+		fr.docker = d.handle
+		if a.engineSvcAction("svc-umami-ab12cd", "purge") == nil {
+			t.Errorf("%s failed without a word", fail)
+		}
+	}
+	a, fr, _ := newTestAgent(t)
+	fr.docker = (&svcDocker{containers: map[string]map[string]string{}}).handle
+	if a.engineSvcAction("svc-umami-ab12cd", "start") == nil {
+		t.Error("a service without containers was started")
+	}
+}
+
+// A service ready before the first deployment of its site: the network of the site is created, not waited for.
+func TestSvcConnectsASiteNotDeployedYet(t *testing.T) {
+	apply := func(d *svcDocker) (string, string) {
+		a, fr, _ := newTestAgent(t)
+		d.containers = map[string]map[string]string{}
+		fr.docker = d.handle
+		a.engine().sleep = func(time.Duration) {}
+		res, err := a.engineSvcApply("svc-umami-ab12cd", validSvc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := waitJob(t, a, "svc-umami-ab12cd", res.JobID)
+		return v.Status, strings.Join(v.Logs, "\n")
+	}
+	d := &svcDocker{noNetwork: true}
+	if s, l := apply(d); s != "succeeded" || !strings.Contains(strings.Join(d.networks, "\n"), "navirack.env=boutique navirack_net_boutique") {
+		t.Fatal(s, l, d.networks)
+	}
+	if s, l := apply(&svcDocker{fail: "network connect --alias"}); s != "failed" || !strings.Contains(l, "boutique") {
+		t.Fatal(s, l)
 	}
 }
 

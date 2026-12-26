@@ -1092,6 +1092,8 @@ var fr = {
   "\u201C{n}\u201D mounts the Docker socket, refused: it would control the whole server.": "\xAB {n} \xBB monte le socket Docker, refus\xE9 : il donnerait le contr\xF4le de tout le serveur.",
   "\u201C{n}\u201D: the host folder {source} becomes a volume managed by Navirack ({target}).": "\xAB {n} \xBB : le dossier de l'h\xF4te {source} devient un volume g\xE9r\xE9 par Navirack ({target}).",
   "\u201C{n}\u201D: {source} looks like a configuration file; put it in the volume after installation.": "\xAB {n} \xBB : {source} ressemble \xE0 un fichier de configuration ; il faudra le d\xE9poser dans le volume apr\xE8s l'installation.",
+  "\u201C{n}\u201D: port {port} is not opened to the internet, but with a domain the other sites of the server can reach it: protect it with a password.": "\xAB {n} \xBB : le port {port} n'est pas ouvert sur internet, mais avec un domaine les autres sites du serveur peuvent le joindre : prot\xE9gez-le par un mot de passe.",
+  "The installation was interrupted: redeploy the service": "L'installation a \xE9t\xE9 interrompue : red\xE9ployez le service",
   "\u201C{n}\u201D: port {port} stays private (reachable by the other containers and the connected sites).": "\xAB {n} \xBB : le port {port} reste priv\xE9 (joignable par les autres conteneurs et les sites reli\xE9s).",
   "\u201C{n}\u201D: entrypoint ignored, the image's own is used.": "\xAB {n} \xBB : entrypoint ignor\xE9, celui de l'image est utilis\xE9.",
   "Web port of \u201C{c}\u201D unknown: 80 by default, correct it if needed.": "Port web de \xAB {c} \xBB inconnu : 80 par d\xE9faut, corrigez-le si besoin.",

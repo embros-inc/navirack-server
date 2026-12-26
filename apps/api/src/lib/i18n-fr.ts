@@ -1090,6 +1090,8 @@ export const fr: Record<string, string> = {
   "“{n}” mounts the Docker socket, refused: it would control the whole server.": "« {n} » monte le socket Docker, refusé : il donnerait le contrôle de tout le serveur.",
   "“{n}”: the host folder {source} becomes a volume managed by Navirack ({target}).": "« {n} » : le dossier de l'hôte {source} devient un volume géré par Navirack ({target}).",
   "“{n}”: {source} looks like a configuration file; put it in the volume after installation.": "« {n} » : {source} ressemble à un fichier de configuration ; il faudra le déposer dans le volume après l'installation.",
+  "“{n}”: port {port} is not opened to the internet, but with a domain the other sites of the server can reach it: protect it with a password.": "« {n} » : le port {port} n'est pas ouvert sur internet, mais avec un domaine les autres sites du serveur peuvent le joindre : protégez-le par un mot de passe.",
+  "The installation was interrupted: redeploy the service": "L'installation a été interrompue : redéployez le service",
   "“{n}”: port {port} stays private (reachable by the other containers and the connected sites).": "« {n} » : le port {port} reste privé (joignable par les autres conteneurs et les sites reliés).",
   "“{n}”: entrypoint ignored, the image's own is used.": "« {n} » : entrypoint ignoré, celui de l'image est utilisé.",
   "Web port of “{c}” unknown: 80 by default, correct it if needed.": "Port web de « {c} » inconnu : 80 par défaut, corrigez-le si besoin.",
