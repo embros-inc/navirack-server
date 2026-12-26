@@ -1021,6 +1021,7 @@ export const fr: Record<string, string> = {
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affiché à la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est déjà utilisée par un autre compte",
   "this panel is already set up": "ce panneau est déjà configuré",
+  "Service memory: between {min} MB and the server's memory ({max} MB)": "Mémoire du service : entre {min} Mo et la mémoire du serveur ({max} Mo)",
   "Proxy memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de l'entrée web : entre {min} Mo et la mémoire du serveur ({max} Mo)",
   "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entrée web : entre 0,1 et ceux du serveur ({max})",
   "Database memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de la base de données : entre {min} Mo et la mémoire du serveur ({max} Mo)",
