@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
 import { t } from './i18n';
+import { noteServedUi } from './served-ui';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public details?: any) { super(message); }
@@ -29,7 +30,8 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
       if (n < attempts) { await sleep(Math.min(500 * n, 3000)); continue; }
       throw new ApiError(503, t('The panel is restarting (update): try again in a few seconds'));
     }
-    seenVersion(res.headers.get('x-navirack-version'));
+    setPanelStatus({ unreachable: false });
+    noteServedUi(res);
     const text = await res.text();
     let data: any = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
@@ -42,21 +44,14 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   }
 }
 
-/** Panel reachability as an open page sees it: restarting (update in progress), or updated since the page was loaded. */
-export type PanelStatus = { unreachable: boolean; updated: boolean };
-let panelStatus: PanelStatus = { unreachable: false, updated: false };
-let loadedVersion: string | null = null;
+/** Panel reachability as an open page sees it: restarting (update in progress). An updated panel: see fresh.tsx. */
+export type PanelStatus = { unreachable: boolean };
+let panelStatus: PanelStatus = { unreachable: false };
 const statusListeners = new Set<() => void>();
 function setPanelStatus(p: Partial<PanelStatus>) {
   const next = { ...panelStatus, ...p };
-  if (next.unreachable === panelStatus.unreachable && next.updated === panelStatus.updated) return;
+  if (next.unreachable === panelStatus.unreachable) return;
   panelStatus = next; statusListeners.forEach((l) => l());
-}
-/** Every answer of the panel carries its version: a different one than at load means the page runs an older interface. */
-export function seenVersion(v: string | null) {
-  if (!v) return;
-  if (loadedVersion === null) loadedVersion = v;
-  setPanelStatus({ unreachable: false, updated: panelStatus.updated || v !== loadedVersion });
 }
 export const usePanelStatus = () => useSyncExternalStore((l) => { statusListeners.add(l); return () => { statusListeners.delete(l); }; }, () => panelStatus);
 
@@ -86,7 +81,10 @@ export function connectLive() {
   source = new EventSource('/api/events');
   const dispatch = (ev: MessageEvent) => { const e = JSON.parse(ev.data); listeners.forEach((l) => l(e)); };
   for (const t of ['environment.updated', 'deployment.updated', 'deployment.log', 'backup.updated', 'access.session']) source.addEventListener(t, dispatch);
-  source.onerror = () => { /* the browser reconnects automatically */ };
+  // The browser reconnects by itself. Back after a cut, the panel may have been updated: ask which interface it serves.
+  let cut = false;
+  source.onerror = () => { cut = true; };
+  source.onopen = () => { if (cut) { cut = false; fetch('/healthz').then(noteServedUi, () => undefined); } };
 }
 export function disconnectLive() { source?.close(); source = null; }
 

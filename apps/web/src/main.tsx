@@ -6,6 +6,7 @@ import { AnnouncementBanner } from './components/Announcements';
 import { AccountMenu, AreaButton, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
 import { ActivityIndicator, Topbar, TopbarProvider } from './components/Topbar';
 import { TodoBanner } from './components/TodoBanner';
+import { FreshPanel } from './fresh';
 import '@fontsource/bai-jamjuree/600.css';
 import '@fontsource-variable/gantari/wght.css';
 import '@fontsource-variable/azeret-mono/wght.css';
@@ -303,7 +304,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <BrowserRouter><App /></BrowserRouter>
+        <BrowserRouter><App /><FreshPanel /></BrowserRouter>
       </ToastProvider>
     </QueryClientProvider>
   </StrictMode>,

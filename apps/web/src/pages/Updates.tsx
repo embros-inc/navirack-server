@@ -12,6 +12,7 @@ import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, ExternalLink, GitB
 import { ApiError, get, post, queryClient } from '../api';
 import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
+import { reloadAfterUpdate, reloadPanel } from '../fresh';
 import { t } from '../i18n';
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
@@ -281,7 +282,7 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
         offset.current = r.offset;
         setRun(r.run);
         if (r.run.state === 'running') sawRunning.current = true;
-        if (r.run.state !== 'running') { if (sawRunning.current) onDone?.(r.run.state === 'succeeded'); queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); return; }
+        if (r.run.state !== 'running') { if (sawRunning.current) { onDone?.(r.run.state === 'succeeded'); if (r.run.state === 'succeeded') setTimeout(reloadAfterUpdate, 4000); } queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); return; }
         timer = setTimeout(tick, 1000);
       } catch (e) {
         if (stop) return;
@@ -307,7 +308,7 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
   const download = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([log], { type: 'text/plain' })); a.download = `navirack-${run.action}-${run.id}.log`; a.click(); URL.revokeObjectURL(a.href); };
 
   return (
-    <section className={bare ? '' : 'card mb-6 overflow-hidden'} aria-label={title} aria-busy={run.state === 'running'}>
+    <section data-update-run className={bare ? '' : 'card mb-6 overflow-hidden'} aria-label={title} aria-busy={run.state === 'running'}>
       <div className={`flex flex-wrap items-start justify-between gap-3 p-5 pb-4 ${bare ? 'pr-14' : ''}`}>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -394,7 +395,7 @@ function RunResult({ run, admin, total, versionChanged }: { run: Run; admin: boo
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-emerald-700/20 bg-emerald-50 px-5 py-4 text-sm text-emerald-900">
         <div className="flex items-start gap-2.5"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0" /><div><b>{run.message || t('Done.')}</b> <span className="text-emerald-800">{t('In {d}.', { d: fmtDur(total) })}</span>
           {run.action === 'update' && <div className="text-emerald-800">{t('If something is wrong in the coming days, the previous version can be put back from this page.')}</div>}</div></div>
-        {versionChanged && <button className="btn-primary" onClick={() => window.location.reload()}><RefreshCw aria-hidden className="h-4 w-4" />{t('Reload the page')}</button>}
+        {versionChanged && <button className="btn-primary" onClick={() => void reloadPanel(true)}><RefreshCw aria-hidden className="h-4 w-4" />{t('Reload the page')}</button>}
         {run.action === 'domain' && <a className="btn-primary" href={`https://${run.to}/login`}><ExternalLink aria-hidden className="h-4 w-4" />{t('Open {host}', { host: run.to })}</a>}
       </div>
     );
