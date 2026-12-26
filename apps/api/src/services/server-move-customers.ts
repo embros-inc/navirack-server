@@ -160,7 +160,7 @@ interface Brought { clients?: Record<string, { notes: string[]; error?: string }
  * domain to set again), but for what is settled since. Read again here, in the transaction: two requests may run at once.
  */
 async function sayOf(q: Queryable, moves: number[], remote: number, x: Said, error?: string) {
-  for (const m of (await q.query(`SELECT id, brought FROM moves WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [moves])).rows) {
+  for (const m of (await q.query(`SELECT id, brought FROM moves WHERE id = ANY($1::int[]) ORDER BY id FOR NO KEY UPDATE`, [moves])).rows) {
     const was = (m.brought as Brought).clients?.[remote]?.notes ?? [];
     const now = { notes: [...new Set([...was.filter((n) => !x.settled.includes(n)), ...x.notes])], ...(error ? { error } : {}) };
     await q.query(`UPDATE moves SET brought = brought || jsonb_build_object('clients', COALESCE(brought->'clients','{}'::jsonb) || $2::jsonb) WHERE id=$1`, [m.id, JSON.stringify({ [remote]: now })]);
