@@ -193,7 +193,7 @@ export async function startMails(ctx: Ctx, a: Actor, moveId: number, remote: num
     for (const d of chosen) {
       queued += (await q.query(`INSERT INTO move_mails (move_id, remote_id, domain, created_by, settled)
         VALUES ($1,$2,$3,$4, COALESCE((SELECT x.settled - 'created' FROM move_mails x JOIN moves o ON o.id=x.move_id WHERE o.source=$5 AND x.remote_id=$2 ORDER BY x.id DESC LIMIT 1), '{}'))
-        ON CONFLICT (move_id, remote_id) DO UPDATE SET status='queued', next_at=now(), tries=0, error=NULL, mx_since=NULL, asked=TRUE, box_tries=0, settled=move_mails.settled - 'created', created_by=EXCLUDED.created_by WHERE move_mails.status NOT IN ('queued','copying') RETURNING id`,
+        ON CONFLICT (move_id, remote_id) DO UPDATE SET status='queued', next_at=now(), tries=0, error=NULL, mx_since=NULL, asked=TRUE, starts=move_mails.starts+1, box_tries=0, settled=move_mails.settled - 'created', created_by=EXCLUDED.created_by WHERE move_mails.status NOT IN ('queued','copying') RETURNING id`,
       [moveId, d.id, d.domain, a.id, m.source])).rows.length;
     }
     await audit(q, { actorId: a.id, ip: a.ip, action: 'move.mail_started', details: { move: moveId, domains: chosen.map((d) => d.domain).join(', ') } });
@@ -228,7 +228,7 @@ export async function describeMails(ctx: Ctx, move: any) {
       const over = mine.filter((b: any) => ['succeeded', 'failed', 'cancelled'].includes(b.job)).length, now = mine.find((b: any) => b.job === 'running');
       const part = now ? Math.min(1, Number(now.progress?.seen ?? 0) / Math.max(1, Number(now.progress?.expected ?? 0))) : 0;
       return { ...d, blocker: others.has(d.domain) ? t('This domain already belongs to another customer of this server') : null,
-        item: i ? { id: i.id, status: i.status, mail_domain_id: i.mail_domain_id, error: i.error, notes: i.notes, first_copied_at: i.first_copied_at, last_pass_at: i.last_pass_at, mx_since: i.mx_since,
+        item: i ? { id: i.id, status: i.status, mail_domain_id: i.mail_domain_id, error: i.error, notes: i.notes, refused: i.settled.refused === true, first_copied_at: i.first_copied_at, last_pass_at: i.last_pass_at, mx_since: i.mx_since,
           messages: mine.reduce((n: number, b: any) => n + b.messages, 0), bytes: mine.reduce((n: number, b: any) => n + Number(b.bytes), 0),
           left: mine.filter((b: any) => b.errors.length).map((b: any) => ({ address: b.address, count: b.errors.length, first: b.errors[0].error })),
           stopped: mine.filter((b: any) => b.job === 'failed').map((b: any) => ({ address: b.address, error: b.job_error })),
@@ -267,38 +267,49 @@ async function mxHere(ctx: Ctx, domain: string, resolver: MxResolver, before: bo
   } catch { return before; }
 }
 
-async function step(ctx: Ctx, item: any, now: Date, resolver: MxResolver) {
+/** Stopped by a person, or started again: this step is no longer the one that counts. Held to the end of the transaction. */
+async function stillAsked(q: Queryable, item: any) {
+  if (!(await q.query(`SELECT 1 FROM move_mails WHERE id=$1 AND starts=$2 AND status IN ${ACTIVE} FOR UPDATE`, [item.id, item.starts])).rows.length) throw new Cancelled(t('cancelled'));
+}
+
+async function step(ctx: Ctx, due: any, now: Date, resolver: MxResolver) {
   const { db } = ctx;
+  // Read again: the domains before this one took their time.
+  const item = (await db.query(`SELECT x.*, m.source, m.url, m.code_id, m.secret_enc, m.peer_enc, m.name AS server FROM move_mails x JOIN moves m ON m.id=x.move_id WHERE x.id=$1 AND x.status=$2 AND x.starts=$3`, [due.id, due.status, due.starts])).rows[0];
+  if (!item) return;
   try {
     const here = await mxHere(ctx, item.domain, resolver, !!item.mx_since);
     const since = here ? item.mx_since ?? now.toISOString() : null;
     const parsed = mailShape.safeParse(await ask(linkOf(ctx, item), 'mail', { mail: item.remote_id }));
     if (!parsed.success) throw new HttpError(422, t('The old server described this mail domain in a way this version does not understand ({where})', { where: parsed.error.issues[0].path.join('.') }));
     if (parsed.data.domain.domain !== item.domain) throw new HttpError(422, t('This mail domain is no longer on the old server'));
-    const { domainId, clientId, notes } = await settle(ctx, item, parsed.data, here);
-    const goes = await db.tx(async (q) => {
-      // The last look is one that starts once every sender knows the new address: what came before it is then all there.
-      const closing = !!since && now.getTime() - new Date(since).getTime() >= MAIL_MOVE.settledHours * 3600_000;
-      const r = (await q.query(`UPDATE move_mails SET status='copying', mail_domain_id=$2, mx_since=$3, notes=$4, closing=$5, error=NULL WHERE id=$1 AND status <> 'cancelled' RETURNING id`, [item.id, domainId, since, JSON.stringify(notes), closing])).rows[0];
-      if (!r) return false;
+    // The last look is one that starts once every sender knows the new address: what came before it is then all there.
+    const closing = !!since && now.getTime() - new Date(since).getTime() >= MAIL_MOVE.settledHours * 3600_000;
+    const { domainId, clientId, notes } = await settle(ctx, item, parsed.data, here, closing);
+    await db.tx(async (q) => {
+      await stillAsked(q, item);
+      await q.query(`UPDATE move_mails SET status='copying', mail_domain_id=$2, mx_since=$3, notes=$4, closing=$5, error=NULL WHERE id=$1`, [item.id, domainId, since, JSON.stringify(notes), closing]);
       // The hourly looks leave one line per mailbox, not one an hour.
       await q.query(`DELETE FROM mail_jobs WHERE kind='move' AND status NOT IN ('queued','running') AND (options->>'move_mail_id')::int=$1`, [item.id]);
       await q.query(`INSERT INTO mail_jobs (mailbox_id, client_id, kind, options, created_by) SELECT mailbox_id, $2, 'move', jsonb_build_object('move_mail_id', $1::int), $3 FROM move_mailboxes WHERE move_mail_id=$1 ORDER BY mailbox_id`,
         [item.id, clientId, item.first_copied_at ? null : item.created_by]);
-      return true;
     });
-    // Stopped while its mailboxes were being created: none stays open.
-    if (goes) await finishPass(ctx, item.id, now); else await closeHeld(ctx, item.id, true);
+    await finishPass(ctx, item.id, now);
   } catch (e) {
+    if (e instanceof Cancelled) {
+      // Stopped while its mailboxes were being created: none stays open. Started again: the next step sees to them.
+      if ((await db.query(`SELECT 1 FROM move_mails WHERE id=$1 AND status='cancelled'`, [item.id])).rows.length) await closeHeld(ctx, item.id, true);
+      return;
+    }
     await setback(ctx, item, e, now);
   }
 }
 
-async function setback(ctx: Ctx, item: { id: number; tries: number; status: string }, e: unknown, now: Date) {
+async function setback(ctx: Ctx, item: { id: number; tries: number; status: string; starts: number }, e: unknown, now: Date) {
   const message = String((e as Error).message).slice(0, 1000);
   const again = !(e instanceof HttpError) && item.tries + 1 < MAIL_MOVE.maxTries;
-  await ctx.db.query(`UPDATE move_mails SET status=$2, tries=tries+1, error=$3, next_at=$4 WHERE id=$1 AND status IN ($5,'copying')`,
-    [item.id, again ? 'waiting' : 'failed', message, new Date(now.getTime() + pause(item.tries)).toISOString(), item.status]);
+  await ctx.db.query(`UPDATE move_mails SET status=$2, tries=tries+1, error=$3, next_at=$4 WHERE id=$1 AND starts=$6 AND status IN ($5,'copying')`,
+    [item.id, again ? 'waiting' : 'failed', message, new Date(now.getTime() + pause(item.tries)).toISOString(), item.status, item.starts]);
   if (!again || (await ctx.db.query(`SELECT 1 FROM move_mails WHERE id=$1 AND status='cancelled'`, [item.id])).rows.length) await closeHeld(ctx, item.id, true);
 }
 /** Longer after each failure, up to the usual hour. */
@@ -339,7 +350,7 @@ export const afterMailJob = (ctx: Ctx, job: any) => finishPass(ctx, Number(job.o
 // ---------------------------------------------------------------- new server: domain, mailboxes, aliases
 
 /** What was last written here for the domain: a later look tells by it what people changed since. */
-interface Settled { created?: boolean; aliases?: Record<string, number[]>; catch_all?: string | null; once?: string[] }
+interface Settled { created?: boolean; aliases?: Record<string, number[]>; catch_all?: string | null; once?: string[]; refused?: boolean }
 interface Settings { display_name: string; password_hash: string; quota_mb: number; active: boolean; autoresponder: unknown; filters: unknown; antispam: unknown; rules: boolean }
 
 /** What this server takes of a mailbox; `left` names what it does not. */
@@ -360,7 +371,7 @@ function boxSettings(m: RemoteBox, left: (what: string) => void): Settings {
  * Creates what is missing here and, as long as the old server is the one in use, brings what changed there. Once mail
  * arrives here, the settings here are the ones people change: they are left alone.
  */
-async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{ domainId: number; clientId: number; notes: string[] }> {
+async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean, last: boolean): Promise<{ domainId: number; clientId: number; notes: string[] }> {
   const { db } = ctx, domain = d.domain.domain, notes: string[] = [], by = item.created_by as number | null;
   const note = (n: string) => { if (!notes.includes(n)) notes.push(n); };
   const asked = item.asked as boolean, settled = item.settled as Settled;
@@ -384,6 +395,7 @@ async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{
   }
 
   const clientId = known && !asked ? known : await db.tx(async (q) => {
+    await stillAsked(q, item);
     await q.query(`SELECT pg_advisory_xact_lock(hashtext('server-move'))`);
     const once: string[] = [];
     const c = await putCustomer(q, item, d, once);
@@ -392,7 +404,15 @@ async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{
     return c;
   });
   notes.push(...settled.once ?? []);
+  const refused = (what: string, e: unknown) => {
+    settled.refused = true;
+    const reason = String((e as Error).message).slice(0, 200);
+    note(last ? t('{address}: the mail server did not take its settings ({reason}); check them on the page of the domain', { address: what, reason })
+      : t('{address}: the mail server did not take its settings ({reason}); tried again at the next check', { address: what, reason }));
+  };
+  delete settled.refused;
   if (!row) {
+    await db.tx((q) => stillAsked(q, item));
     await ctx.mailServer.ensureDomain(domain, { selector: d.domain.selector, privateKeyPem: key!.pem });
     row = (await db.query(`INSERT INTO mail_domains (client_id, domain, dkim_selector, dkim_public, dkim_private_enc) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [clientId, domain, d.domain.selector, key!.pub, encryptSecret(ctx.cfg.appKey, key!.pem)])).rows[0];
@@ -411,12 +431,12 @@ async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{
   for (const g of gone) (settled.once ??= []).push(t('{address} is no longer on the old server: what was copied of it stays here', { address: g.address }));
   notes.push(...gone.length ? settled.once!.slice(-gone.length) : []);
 
-  const changed: { id: number; address: string; seen: string; rules: boolean }[] = [];
+  const changed: { id: number; address: string; rules: boolean }[] = [];
   for (const m of inside) {
     const s = boxSettings(m, note);
     const seen = sha256(JSON.stringify(s));
-    const r = await db.tx((q) => putMailbox(q, item, row.id, m, s, seen, { here, asked }, note));
-    if (r) changed.push({ id: r, address: m.address, seen, rules: s.rules });
+    const r = await db.tx(async (q) => { await stillAsked(q, item); return putMailbox(q, item, row.id, m, s, seen, { here, asked }, note); });
+    if (r) changed.push({ id: r, address: m.address, rules: s.rules });
   }
   if (changed.length) await ctx.mailServer.accountsChanged();
   for (const c of changed) {
@@ -431,11 +451,11 @@ async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{
     } catch (e) {
       // Refused for this mailbox only: the others, and the messages, do not wait for it.
       if (!(await ctx.mailServer.ping()).ok) throw e;
-      note(t('{address}: the mail server did not take its size or its rules ({reason}); tried again at the next check', { address: c.address, reason: String((e as Error).message).slice(0, 200) }));
+      refused(c.address, e);
       continue;
     }
     // Only now: what the mail server refused is sent to it again by the next look.
-    await db.query(`UPDATE move_mailboxes SET seen=$3 WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, c.id, c.seen]);
+    await db.query(`UPDATE move_mailboxes SET unsent=FALSE WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, c.id]);
   }
   if (await putAliases(db, settled, row.id, clientId, d.aliases.filter((a) => a.address.endsWith(`@${domain}`)), { here, asked }, note)) await ctx.mailServer.accountsChanged();
   // The catch-all: as there, as long as nobody chose another one here.
@@ -443,12 +463,17 @@ async function settle(ctx: Ctx, item: any, d: MailDoc, here: boolean): Promise<{
   if ((was === undefined ? !row.catch_all : !here && row.catch_all === was) && d.domain.catch_all !== row.catch_all) {
     const to = d.domain.catch_all && (await db.query(`SELECT address FROM mailboxes WHERE address=$1 AND domain_id=$2`, [d.domain.catch_all, row.id])).rows[0]?.address;
     if (to || !d.domain.catch_all) {
-      await ctx.mailServer.setCatchAll(domain, to || null);
-      await db.query(`UPDATE mail_domains SET catch_all=$2 WHERE id=$1`, [row.id, to || null]);
-      settled.catch_all = to || null;
+      try {
+        await ctx.mailServer.setCatchAll(domain, to || null);
+        await db.query(`UPDATE mail_domains SET catch_all=$2 WHERE id=$1`, [row.id, to || null]);
+        settled.catch_all = to || null;
+      } catch (e) {
+        if (!(await ctx.mailServer.ping()).ok) throw e;
+        refused(domain, e);
+      }
     }
   } else if (was === undefined && row.catch_all === d.domain.catch_all) settled.catch_all = row.catch_all;
-  await db.query(`UPDATE move_mails SET settled=$2, asked=FALSE WHERE id=$1`, [item.id, JSON.stringify(settled)]);
+  await db.query(`UPDATE move_mails SET settled=$2, asked=FALSE WHERE id=$1 AND starts=$3`, [item.id, JSON.stringify(settled), item.starts]);
   return { domainId: row.id, clientId, notes };
 }
 
@@ -457,10 +482,10 @@ async function putMailbox(q: Queryable, item: any, domainId: number, m: RemoteBo
   const { remember } = linksOf(q, item.source);
   const link = (await q.query(`SELECT local_id FROM move_links WHERE source=$1 AND kind='mailbox' AND remote_id=$2`, [item.source, m.id])).rows[0]?.local_id ?? null;
   const box = (await q.query(`SELECT id, active FROM mailboxes WHERE address=$1`, [m.address])).rows[0];
-  const follow = (id: number, sha: string | null) => q.query(
-    `INSERT INTO move_mailboxes (move_mail_id, mailbox_id, remote_id, seen, folders)
-     VALUES ($1,$2,$3,$4, COALESCE((SELECT b.folders FROM move_mailboxes b JOIN move_mails x ON x.id=b.move_mail_id JOIN moves o ON o.id=x.move_id WHERE o.source=$5 AND b.mailbox_id=$2 AND b.remote_id=$3 ORDER BY b.looked_at DESC NULLS LAST, x.id DESC LIMIT 1), '{}'))
-     ON CONFLICT (move_mail_id, mailbox_id) DO UPDATE SET seen=EXCLUDED.seen, remote_id=EXCLUDED.remote_id, folders=CASE WHEN $6 THEN EXCLUDED.folders ELSE move_mailboxes.folders END`, [item.id, id, m.id, sha, item.source, at.asked]);
+  const follow = (id: number, sha: string | null, unsent: boolean) => q.query(
+    `INSERT INTO move_mailboxes (move_mail_id, mailbox_id, remote_id, seen, unsent, folders)
+     VALUES ($1,$2,$3,$4,$7, COALESCE((SELECT b.folders FROM move_mailboxes b JOIN move_mails x ON x.id=b.move_mail_id JOIN moves o ON o.id=x.move_id WHERE o.source=$5 AND b.mailbox_id=$2 AND b.remote_id=$3 ORDER BY b.looked_at DESC NULLS LAST, x.id DESC LIMIT 1), '{}'))
+     ON CONFLICT (move_mail_id, mailbox_id) DO UPDATE SET seen=EXCLUDED.seen, unsent=EXCLUDED.unsent, remote_id=EXCLUDED.remote_id, folders=CASE WHEN $6 THEN EXCLUDED.folders ELSE move_mailboxes.folders END`, [item.id, id, m.id, sha, item.source, at.asked, unsent]);
   const hold = (id: number) => q.query(`UPDATE move_mailboxes SET held_password=$3 WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, id, s.password_hash]);
   // Suspended there: open here only for its first copy, with a password nobody knows.
   const open = !box && !s.active;
@@ -471,33 +496,35 @@ async function putMailbox(q: Queryable, item: any, domainId: number, m: RemoteBo
     if ((await q.query(`SELECT 1 FROM mail_aliases WHERE address=$1`, [m.address])).rows.length) { note(t('{address} is already an alias here: its mailbox was not created', { address: m.address })); return null; }
     const id = (await q.query(`INSERT INTO mailboxes (domain_id, address, display_name, password_hash, quota_mb, active, autoresponder, filters, antispam) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [domainId, m.address, ...values])).rows[0].id;
     await remember('mailbox', m.id, id);
-    await follow(id, null);
+    await follow(id, seen, true);
     if (open) await hold(id);
     return id;
   }
   if (link !== box.id) {
     note(t('{address} was already on this server: its messages are added, its password and settings stay as they are', { address: m.address }));
-    await follow(box.id, null);
+    await follow(box.id, null, false);
     return null;
   }
-  const before = (await q.query(`SELECT seen, held_password FROM move_mailboxes WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, box.id])).rows[0];
-  // NULL while the mail server has not taken the settings; those here are then sent as they are, once mail arrives here.
-  const pending = !!before && before.seen === null;
-  const write = !at.here && before?.seen !== seen;
-  await follow(box.id, pending || write ? null : seen);
+  const before = (await q.query(`SELECT seen, unsent, held_password FROM move_mailboxes WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, box.id])).rows[0];
+  // Settings the mail server has not taken yet are sent again as they are here: people may have changed them since.
+  const pending = before?.unsent === true, write = !at.here && before?.seen !== seen;
   // Suspended before it was ever copied, by a copy stopped or given up: open again for the copy.
   if (at.asked && !s.active && !box.active && !(await q.query(`SELECT 1 FROM move_mailboxes WHERE mailbox_id=$1 AND copied_at IS NOT NULL LIMIT 1`, [box.id])).rows.length) {
+    await follow(box.id, before?.seen ?? null, true);
     await q.query(`UPDATE mailboxes SET active=TRUE, password_hash=$2 WHERE id=$1`, [box.id, await noPassword()]);
     await hold(box.id);
     return box.id;
   }
   if (before && before.held_password !== null) {
+    // What changed there meanwhile is written once it is closed.
+    await follow(box.id, before.seen, pending || s.active);
     if (!s.active) { await hold(box.id); return pending ? box.id : null; }
     // Opened again there meanwhile: open here too, with its own password.
     await q.query(`UPDATE move_mailboxes SET held_password=NULL WHERE move_mail_id=$1 AND mailbox_id=$2`, [item.id, box.id]);
     await q.query(`UPDATE mailboxes SET password_hash=$2 WHERE id=$1`, [box.id, hash]);
     return box.id;
   }
+  await follow(box.id, seen, pending || write);
   if (write) await q.query(`UPDATE mailboxes SET display_name=$2, password_hash=CASE WHEN $9 THEN $3 ELSE password_hash END, quota_mb=$4, active=$5, autoresponder=$6, filters=$7, antispam=$8 WHERE id=$1`, [box.id, ...values, !!s.password_hash]);
   return pending || write ? box.id : null;
 }
