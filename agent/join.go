@@ -196,7 +196,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		Signed string     `json:"signed"`
 		Sig    string     `json:"sig"`
 	}
-	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "upload", "firewall", "site-account"}}, &resp); err != nil {
+	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "upload", "firewall", "site-account", "partial-restore"}}, &resp); err != nil {
 		return 0, err
 	}
 	if j.key != nil {

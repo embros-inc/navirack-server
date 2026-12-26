@@ -66,12 +66,26 @@ func (a *Agent) gitHostKeys(host string, port int) ([]string, error) {
 		return nil, fmt.Errorf("invalid port")
 	}
 	// The same guard as the fetch: a customer's Git host must not make the server knock on its private network.
-	if _, err := resolveAllowedHost(host); err != nil {
-		return nil, err
-	}
-	out, err := a.must(Cmd{Name: "ssh-keyscan", Args: []string{"-T", "10", "-p", strconv.Itoa(port), "-t", "ed25519,ecdsa,rsa", "--", host}, Timeout: 30 * time.Second})
+	// The scan goes to the address just checked: a name resolved a second time could have become a private one.
+	ips, err := resolveAllowedHost(host)
 	if err != nil {
 		return nil, err
+	}
+	addr := ips[0].String()
+	for _, ip := range ips { // IPv4 first: many servers have no IPv6
+		if ip.To4() != nil {
+			addr = ip.String()
+			break
+		}
+	}
+	out, err := a.must(Cmd{Name: "ssh-keyscan", Args: []string{"-T", "10", "-p", strconv.Itoa(port), "-t", "ed25519,ecdsa,rsa", "--", addr}, Timeout: 30 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	// known_hosts form of a host: bare on port 22, [host]:port elsewhere.
+	name := host
+	if port != 22 {
+		name = fmt.Sprintf("[%s]:%d", host, port)
 	}
 	var keys []string
 	for _, l := range strings.Split(string(out), "\n") {
@@ -79,7 +93,9 @@ func (a *Agent) gitHostKeys(host string, port int) ([]string, error) {
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
-		keys = append(keys, l)
+		if _, key, ok := strings.Cut(l, " "); ok {
+			keys = append(keys, name+" "+key)
+		}
 	}
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("no SSH host key from %s:%d", host, port)

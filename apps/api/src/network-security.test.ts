@@ -7,9 +7,9 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { hashPassword } from './services/auth.js';
-import { checkTarget, egressFetch, EgressRefused, egressSchema, loadEgressPolicy, setEgressPolicy, type Resolver } from './lib/egress.js';
+import { checkTarget, customerHostAllowed, egressFetch, EgressRefused, egressSchema, loadEgressPolicy, setEgressPolicy, type Resolver } from './lib/egress.js';
 import { assertPublicHttps } from './services/webhooks.js';
-import { ingestServerFailures, loadIpBans, purgeIpBans, syncBansToServers } from './services/ip-bans.js';
+import { ingestServerFailures, loadIpBans, purgeIpBans, recordFailure, syncBansToServers } from './services/ip-bans.js';
 
 // Network security (plan 2.0, lane 2B, lot 2): attack tests for outgoing requests (SSRF) and brute force (IP bans).
 const agent = new FakeAgent();
@@ -88,6 +88,20 @@ describe('outgoing requests (SSRF)', () => {
     setEgressPolicy(egressSchema.parse({ teamPrivate: false }));
     await expect(checkTarget('https://intranet.lan/', { scope: 'team', resolver: r })).rejects.toBeInstanceOf(EgressRefused);
     defaults();
+  });
+
+  it('NAVIRACK_SSRF_ALLOW of the server settings still applies: networks, addresses, exact names', async () => {
+    const r = resolverOf({ 'gitea.lan': ['10.9.0.3'], 'other.lan': ['10.8.0.3'], 'x.gitea.lan': ['10.8.0.3'] });
+    process.env.NAVIRACK_SSRF_ALLOW = '10.7.0.0/16, 192.168.4.4,Gitea.lan,*.lan';
+    try {
+      defaults();
+      expect((await checkTarget('https://gitea.lan/a.git', { scope: 'customer', resolver: r })).address).toBe('10.9.0.3');
+      expect(await customerHostAllowed('gitea.lan', r)).toBe(true);
+      expect((await checkTarget('https://10.7.1.1/', { scope: 'customer' })).address).toBe('10.7.1.1');
+      expect((await checkTarget('https://192.168.4.4/', { scope: 'customer' })).address).toBe('192.168.4.4');
+      for (const h of ['other.lan', 'x.gitea.lan']) await expect(checkTarget(`https://${h}/`, { scope: 'customer', resolver: r })).rejects.toBeInstanceOf(EgressRefused);
+    } finally { delete process.env.NAVIRACK_SSRF_ALLOW; defaults(); }
+    await expect(checkTarget('https://gitea.lan/', { scope: 'customer', resolver: r })).rejects.toBeInstanceOf(EgressRefused);
   });
 
   describe('egressFetch', () => {
@@ -261,6 +275,32 @@ describe('IP bans (brute force)', () => {
     const after = (await ctx.db.query(`SELECT reason FROM access_sessions ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(last).toBeTruthy();
     expect(after.reason).toMatch(/banni|banned/);
+  });
+
+  it('an SSH client offering several keys is neither banned nor locked out', async () => {
+    const ip = '198.51.100.85';
+    const env = (await ctx.db.query(`SELECT id FROM environments LIMIT 1`)).rows[0]?.id ?? await (async () => {
+      const plan = (await call('GET', '/api/plans')).body[0];
+      const c = await call('POST', '/api/clients', { name: 'Clés', plan_id: plan.id });
+      return (await call('POST', '/api/sites', { client_id: c.body.client.id, name: 'Clés', runtime_pack: 'php', mode: 'files' })).body.environment.id;
+    })();
+    const good = 'ssh-ed25519 AAAAGood';
+    await ctx.db.query(`INSERT INTO access_accounts (environment_id, username, kind, public_keys) VALUES ($1,'cles','sftp',$2)`, [env, [good]]);
+    const offer = (public_key: string) => app.inject({ method: 'POST', url: '/hooks/sftpgo/auth', headers: { 'x-navirack-hook-secret': ctx.cfg.hookSecret }, payload: { username: 'cles', public_key, ip, protocol: 'SSH' } });
+    for (let i = 0; i < 12; i++) {
+      expect((await offer('ssh-ed25519 AAAAOther1')).statusCode).toBe(401);
+      expect((await offer('ssh-ed25519 AAAAOther2')).statusCode).toBe(401);
+      expect((await offer(good)).statusCode).toBe(200);
+    }
+    expect((await ctx.db.query(`SELECT 1 FROM ip_failures WHERE ip=$1`, [ip])).rows).toEqual([]);
+    expect((await app.inject(from(ip))).statusCode).not.toBe(403);
+  });
+
+  it('never bans a private address: Docker shows many visitors under its gateway', async () => {
+    for (const ip of ['172.18.0.1', 'fd00::1']) {
+      for (let i = 0; i < 12; i++) await recordFailure(ctx.db, 'wordpress', ip, 25);
+      expect((await ctx.db.query(`SELECT 1 FROM ip_bans WHERE ip=$1`, [ip])).rows).toEqual([]);
+    }
   });
 
   it('turns failed WordPress logins read on the servers into bans', async () => {

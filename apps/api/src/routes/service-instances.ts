@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
-import { buildSpec, connectionVariables, loadCatalog, memoryOf, resolveVariables, templateOf, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
+import { buildSpec, connectionVariables, cpuOf, loadCatalog, memoryOf, resolveVariables, templateOf, templateSchema, type ServiceTemplate } from '../lib/service-catalog.js';
 import { importCompose, importImage } from '../lib/compose-import.js';
 import { availability, catalogPolicyFor, catalogPolicySchema, readCatalogPolicy, writeCatalogPolicy } from '../lib/catalog-policy.js';
 import { auditChanges } from '../lib/audit-diff.js';
@@ -23,6 +23,7 @@ import { createDeployment } from '../services/operations.js';
 import { normalizeDomain } from './domains.js';
 import { assertDomainsFree } from '../lib/domain-claims.js';
 import { t } from '../lib/i18n.js';
+import { requireFeature } from './api.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -286,6 +287,15 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     catch (e) { return { status: 'unknown', logs: [(e as Error).message], service_status: fresh.status }; }
   });
 
+  /** All the services a customer adds share what the plan gives its sites: the memory and processors of one (one processor at least, the default of a container), times their number. */
+  const assertWithinPlan = async (clientId: number, tpl: ServiceTemplate) => {
+    const p = (await db.query(`SELECT p.memory_mb * p.max_sites AS mem, GREATEST(p.cpu_limit, 1) * p.max_sites AS cpu FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [clientId])).rows[0];
+    const others = (await db.query(`SELECT template FROM service_instances WHERE client_id=$1 AND status <> 'removed'`, [clientId])).rows.map((r: any) => r.template as ServiceTemplate);
+    const mem = [...others, tpl].reduce((n, x) => n + memoryOf(x), 0), cpu = [...others, tpl].reduce((n, x) => n + cpuOf(x), 0);
+    if (mem > Number(p.mem)) throw new HttpError(409, t('Your plan allows {max} MB of memory for all your services: with this one they would use {used} MB', { max: Number(p.mem), used: mem }));
+    if (cpu > Number(p.cpu)) throw new HttpError(409, t('Your plan allows {max} processors for all your services: with this one they would use {used}', { max: Number(p.cpu), used: Math.round(cpu * 100) / 100 }));
+  };
+
   app.post('/api/services', async (req) => {
     const a = me(req);
     requireEngine();
@@ -306,6 +316,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (scope !== 'server') {
       if (!clientId) throw new HttpError(422, t('Choose the client the service belongs to'));
       if (!canManageClient(a, clientId)) throw forbidden();
+      if (!isStaff(a)) await requireFeature(db, clientId, 'services');
       await assertNotPrivateForStaff(db, a, clientId);
       if (connectEnv && connectEnv.client_id !== clientId) throw new HttpError(422, t('This site belongs to another client'));
       const client = (await db.query(`SELECT id, status FROM clients WHERE id=$1`, [clientId])).rows[0];
@@ -350,6 +361,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (!domain && tpl.web?.domain === 'required') throw new HttpError(422, t('This service needs a domain'));
     if (domain) await checkDomain(domain, null);
 
+    if (!isStaff(a) && clientId) await assertWithinPlan(clientId, tpl);
     let vals: Record<string, string>;
     try { vals = resolveVariables(tpl, b.variables); } catch (e) { throw new HttpError(422, (e as Error).message); }
     const slug = `svc-${slugify(name)}-${randomBytes(3).toString('hex')}`;

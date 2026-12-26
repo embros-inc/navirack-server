@@ -94,13 +94,20 @@ let current: EgressPolicy = EGRESS_DEFAULTS;
 let allowed = new NetworkSet();
 let loadedAt = 0;
 
+// NAVIRACK_SSRF_ALLOW (1.x): addresses, networks and exact host names allowed by the server's own settings. It still
+// applies, on top of the stored policy: an internal forge set up that way goes on working after an update.
+let allowedNames = new Set<string>();
+
 /** Replaces the policy of this process. */
 export function setEgressPolicy(p: EgressPolicy) {
   current = p;
   allowed = new NetworkSet();
-  for (const n of p.allowNetworks) {
+  allowedNames = new Set();
+  const fromEnv = (process.env.NAVIRACK_SSRF_ALLOW ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  for (const n of [...p.allowNetworks, ...fromEnv]) {
     const x = parseNetwork(n);
     if (x) allowed.add(x.address, x.prefix, x.family);
+    else if (HOST_PATTERN.test(n) && !n.startsWith('*.')) allowedNames.add(n);
   }
   loadedAt = Date.now();
 }
@@ -127,7 +134,10 @@ export async function refreshEgressPolicy(db: Queryable) {
 /** Who chose the address: a customer (strictest), the team, or the panel itself (fixed vendor addresses). */
 export type EgressScope = 'customer' | 'team';
 
-export class EgressRefused extends Error {}
+export class EgressRefused extends Error {
+  /** `unresolved`: the name leads nowhere. `policy`: the address exists, and is not one the panel may reach. */
+  constructor(message: string, readonly kind: 'policy' | 'unresolved' = 'policy') { super(message); }
+}
 
 /** Whether one resolved address may be reached under the policy. */
 export function addressAllowed(ip: string, scope: EgressScope, p: EgressPolicy = current): boolean {
@@ -144,9 +154,10 @@ const systemResolver: Resolver = (host) => dnsLookup(host, { all: true, verbatim
 
 /**
  * Checks a URL and returns the address to connect to. Throws EgressRefused with the reason.
- * `httpsOnly` (default) refuses http://.
+ * `httpsOnly` (default) refuses http://. `ownAddresses` (uptime checks): the platform's servers, private or not; the
+ * list of allowed hosts, meant for what customers call, then does not apply.
  */
-export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver } ): Promise<{ url: URL; address: string; family: 4 | 6 }> {
+export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] } ): Promise<{ url: URL; address: string; family: 4 | 6 }> {
   let u: URL;
   try { u = new URL(url); } catch { throw new EgressRefused(t('invalid address')); }
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && opts.httpsOnly === false)) throw new EgressRefused(t('only https:// addresses are accepted'));
@@ -154,11 +165,11 @@ export async function checkTarget(url: string, opts: { scope: EgressScope; https
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
   const p = current;
   if (p.denyHosts.some((d) => hostMatches(host, d))) throw new EgressRefused(t('this host is refused by the platform'));
-  if (opts.scope === 'customer' && p.allowHostsOnly && !p.allowHosts.some((d) => hostMatches(host, d))) throw new EgressRefused(t('this host is not in the list of allowed hosts'));
+  if (opts.scope === 'customer' && p.allowHostsOnly && !opts.ownAddresses && !p.allowHosts.some((d) => hostMatches(host, d))) throw new EgressRefused(t('this host is not in the list of allowed hosts'));
   const addrs = isIP(host) ? [{ address: host, family: isIP(host) }] : await (opts.resolver ?? systemResolver)(host).catch(() => []);
-  if (!addrs.length) throw new EgressRefused(t('this host cannot be resolved'));
+  if (!addrs.length) throw new EgressRefused(t('this host cannot be resolved'), 'unresolved');
   // Every address must pass: a name that resolves to one public and one private address is refused.
-  if (addrs.some((a) => !addressAllowed(a.address, opts.scope, p))) throw new EgressRefused(t('private or local address refused'));
+  if (!allowedNames.has(host) && addrs.some((a) => !opts.ownAddresses?.includes(a.address) && !addressAllowed(a.address, opts.scope, p))) throw new EgressRefused(t('private or local address refused'));
   const first = addrs[0];
   return { url: u, address: first.address, family: first.family === 6 ? 6 : 4 };
 }
@@ -172,7 +183,7 @@ export interface EgressInit { onTimings?: (t: EgressTimings) => void; method?: s
  * fetch() to a checked address, connecting to the address that was checked (the Host header and TLS name stay the
  * host's). Redirects are returned as is, never followed. The body is cut after `maxBytes` (1 MB by default).
  */
-export async function egressFetch(url: string, init: EgressInit & { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver }): Promise<Response> {
+export async function egressFetch(url: string, init: EgressInit & { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] }): Promise<Response> {
   const began = performance.now();
   const { url: u, address, family } = await checkTarget(url, init);
   const resolved = performance.now();
@@ -240,6 +251,7 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
 export async function customerHostAllowed(host: string, resolver: Resolver = hostResolver): Promise<boolean> {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
   if (isIP(h)) return addressAllowed(h, 'customer');
+  if (allowedNames.has(h)) return true;
   const addrs = await resolver(h).catch(() => []);
   return addrs.every((a) => addressAllowed(a.address, 'customer'));
 }

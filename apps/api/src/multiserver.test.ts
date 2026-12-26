@@ -140,6 +140,14 @@ describe('plusieurs serveurs', () => {
   it('disconnected agent: clear error instead of waiting', async () => {
     stopRemote();
     const { AgentHub } = await import('./services/agent-hub.js');
+    const partial = new AgentHub(60_000);
+    void partial.poll(1, 1);
+    partial.setFeatures(1, ['stream', 'site-account']);
+    // An agent from before partial restores would put the whole site back.
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'files', tables: [] }, 50)).rejects.toThrow('restauration partielle');
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'all', tables: [] }, 50)).rejects.toThrow('délai dépassé');
+    partial.setFeatures(1, ['partial-restore']);
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'files', tables: [] }, 50)).rejects.toThrow('délai dépassé');
     const hub = new AgentHub(10);
     await new Promise((x) => setTimeout(x, 20));
     await expect(hub.call(1, 'vps-x', 'usage', {}, 1000)).rejects.toThrow('injoignable');

@@ -10,7 +10,7 @@ import { t } from './i18n.js';
 export interface GitAddress { protocol: 'https' | 'ssh'; host: string; port: number; path: string }
 
 const HOST = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
-const PATH = /^[A-Za-z0-9._~/-]{1,300}$/;
+const PATH = /^(?:[A-Za-z0-9._~/-]|%20){1,300}$/; // %20: Azure DevOps projects have spaces in their names
 
 /** https://host/owner/repo(.git), ssh://git@host[:port]/owner/repo.git or git@host:owner/repo.git; null otherwise. */
 export function parseGitAddress(input: string): GitAddress | null {
