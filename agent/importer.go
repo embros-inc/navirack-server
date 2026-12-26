@@ -1,10 +1,11 @@
 package main
 
 // Site import: a cPanel full backup (cpmove / backup-*.tar.gz), or any archive of a WordPress or
-// static/PHP site (tar, tar.gz, zip) with its SQL dump. The archive is read from the site's own
-// volume (uploaded by SFTP) or downloaded over HTTPS, extracted safely in the agent's staging area,
-// then copied over the web root; the database dump goes into the environment's database and
-// WordPress is pointed at its new database and address.
+// static/PHP site (tar, tar.gz, zip) with its SQL dump, in the same archive or in a file of its own.
+// They come from the site's own volume (uploaded by SFTP), from the panel (sent from a browser) or over
+// HTTPS. Everything is extracted and checked in the agent's staging area before the site is touched; then
+// the files take the place of the web root, the dump goes into the environment's database and WordPress is
+// pointed at its new database and address.
 
 import (
 	"archive/tar"
@@ -14,45 +15,81 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-	"time"
+	"syscall"
 )
 
-const (
-	importMaxBytes   = 20 << 30 // extracted size
-	importMaxEntries = 500_000
-)
+// importReserve is the disk an import never uses: the other sites, the databases and the panel live on it.
+const importReserve = 1 << 30
+
+// importRoom is what an archive may take once extracted in dir. No size is written in the code: the limit is the
+// machine's own disk (and its count of files), which also stops an archive made to swell without end.
+func importRoom(dir string) (bytes int64, entries int, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	bytes = int64(st.Bavail)*int64(st.Bsize) - importReserve
+	if bytes <= 0 {
+		return 0, 0, errors.New("not enough free disk to import (the site was not touched)")
+	}
+	entries = math.MaxInt
+	if st.Files > 0 { // 0: the file system has no such limit
+		entries = int(st.Ffree / 2)
+	}
+	return bytes, entries, nil
+}
 
 type importSpec struct {
-	Source string `json:"source"` // path inside the site ("/import/site.tar.gz") or https:// URL
-	URL    string `json:"url"`    // the site's new address (https://…)
-	DB     struct {
-		Host     string `json:"host"`
-		Name     string `json:"name"`
-		User     string `json:"user"`
-		Password string `json:"password"`
-	} `json:"db"`
+	// Path inside the site ("/import/site.tar.gz"), https:// URL, or "upload:<id>" for a file sent through the panel.
+	Source   string `json:"source"`
+	DBSource string `json:"dbSource"` // the database, when it is not in the archive: .sql, .sql.gz, or an archive that holds it
+	URL      string `json:"url"`      // the site's new address (https://…)
+	DB       siteDB `json:"db"`
+}
+
+// importNote is something the person should know about their site; the panel words it.
+type importNote struct {
+	Code  string `json:"code"`
+	Value string `json:"value,omitempty"`
 }
 
 type importReport struct {
-	Kind         string   `json:"kind"` // cpanel | wordpress | files
-	Files        int      `json:"files"`
-	Bytes        int64    `json:"bytes"`
-	SQLFile      string   `json:"sqlFile,omitempty"`
-	TablePrefix  string   `json:"tablePrefix,omitempty"`
-	OldURL       string   `json:"oldUrl,omitempty"`
-	Replacements int      `json:"replacements"`
-	Warnings     []string `json:"warnings"`
+	Kind         string       `json:"kind"` // cpanel | wordpress | files
+	Files        int          `json:"files"`
+	Bytes        int64        `json:"bytes"`
+	SQLFile      string       `json:"sqlFile,omitempty"`
+	TablePrefix  string       `json:"tablePrefix,omitempty"`
+	OldURL       string       `json:"oldUrl,omitempty"`
+	Replacements int          `json:"replacements"`
+	Warnings     []string     `json:"warnings"`
+	Notes        []importNote `json:"notes"`
 }
+
+func (r *importReport) note(code, value string) { r.Notes = append(r.Notes, importNote{code, value}) }
 
 // extractArchive unpacks tar, tar.gz or zip into dst. Absolute paths and ".." are refused,
 // links and special files are skipped (counted in skipped): nothing can land outside dst.
-func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int, bytes int64, skipped int, err error) {
+func extractArchive(file, dst string) (files int, bytes int64, skipped int, err error) {
+	return extractWatched(file, dst, func(int64, int64) {})
+}
+
+func extractWatched(file, dst string, read func(done, total int64)) (files int, bytes int64, skipped int, err error) {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return 0, 0, 0, err
+	}
+	maxBytes, maxEntries, err := importRoom(dst)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	entries := 0
 	f, err := os.Open(file)
 	if err != nil {
 		return 0, 0, 0, err
@@ -64,7 +101,14 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return 0, 0, 0, err
 	}
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	target := func(name string) (string, error) {
+		if entries++; entries > maxEntries {
+			return "", errors.New("too many files in the archive for this server's disk")
+		}
 		name = strings.ReplaceAll(name, "\\", "/")
 		if strings.HasPrefix(name, "/") || strings.ContainsRune(name, 0) {
 			return "", fmt.Errorf("unsafe path in archive: %q", name)
@@ -83,7 +127,7 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 		if err != nil {
 			return err
 		}
-		w, err := io.Copy(out, io.LimitReader(r, importMaxBytes-bytes+1))
+		w, err := io.Copy(out, io.LimitReader(r, maxBytes-bytes+1))
 		bytes += w
 		if cerr := out.Close(); err == nil {
 			err = cerr
@@ -91,13 +135,10 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 		if err != nil {
 			return err
 		}
-		if bytes > importMaxBytes {
-			return errors.New("archive too large once extracted (20 GB maximum)")
+		if bytes > maxBytes {
+			return errors.New("not enough free disk for this archive once extracted (the site was not touched)")
 		}
 		files++
-		if files > importMaxEntries {
-			return errors.New("too many files in the archive")
-		}
 		return nil
 	}
 	perm := func(m os.FileMode, dir bool) os.FileMode {
@@ -112,12 +153,17 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 
 	switch {
 	case len(head) >= 4 && string(head[:4]) == "PK\x03\x04":
-		fi, _ := f.Stat()
 		zr, err := zip.NewReader(f, fi.Size())
 		if err != nil {
 			return 0, 0, 0, err
 		}
+		var total, done int64
 		for _, e := range zr.File {
+			total += int64(e.CompressedSize64)
+		}
+		for _, e := range zr.File {
+			read(done, total)
+			done += int64(e.CompressedSize64)
 			p, err := target(e.Name)
 			if err != nil {
 				return files, bytes, skipped, err
@@ -129,6 +175,9 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 					return files, bytes, skipped, err
 				}
 			case m.IsRegular():
+				if e.Flags&1 != 0 {
+					return files, bytes, skipped, errors.New("this archive is protected by a password: make it again without one")
+				}
 				rc, err := e.Open()
 				if err != nil {
 					return files, bytes, skipped, err
@@ -144,11 +193,7 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 		}
 		return files, bytes, skipped, nil
 	default:
-		var r io.Reader = f
-		if read != nil {
-			r = read(f)
-		}
-		r = bufio.NewReader(r)
+		var r io.Reader = bufio.NewReader(&watchedReader{r: f, total: fi.Size(), read: read})
 		if len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
 			zr, err := gzip.NewReader(r)
 			if err != nil {
@@ -189,6 +234,20 @@ func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int,
 	}
 }
 
+// watchedReader tells how much of a file was read.
+type watchedReader struct {
+	r           io.Reader
+	done, total int64
+	read        func(done, total int64)
+}
+
+func (w *watchedReader) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	w.done += int64(n)
+	w.read(w.done, w.total)
+	return n, err
+}
+
 type located struct {
 	kind    string
 	webroot string
@@ -216,6 +275,9 @@ func walkDepth(root string, max int, fn func(p string, d os.DirEntry, depth int)
 		sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
 		for _, d := range des {
 			p := filepath.Join(dir, d.Name())
+			if d.Name() == "__MACOSX" { // the shadow copies macOS adds to its ZIP files
+				continue
+			}
 			fn(p, d, depth)
 			if d.IsDir() {
 				walk(p, depth+1)
@@ -238,7 +300,7 @@ func largest(files []string) string {
 // locateSite finds, in an extracted archive, the web root, the SQL dump and the WordPress settings.
 func locateSite(dir string) located {
 	var l located
-	var wpConfigs, sqls []string
+	var wpConfigs, wpDirs, sqls []string
 	var cpanelHome string
 	walkDepth(dir, 5, func(p string, d os.DirEntry, depth int) {
 		switch {
@@ -248,6 +310,8 @@ func locateSite(dir string) located {
 			}
 		case !d.IsDir() && d.Name() == "wp-config.php":
 			wpConfigs = append(wpConfigs, p)
+		case d.IsDir() && (d.Name() == "wp-content" || d.Name() == "wp-includes"):
+			wpDirs = append(wpDirs, p)
 		case !d.IsDir() && (strings.HasSuffix(d.Name(), ".sql") || strings.HasSuffix(d.Name(), ".sql.gz")):
 			sqls = append(sqls, p)
 		}
@@ -265,9 +329,14 @@ func locateSite(dir string) located {
 	} else if len(wpConfigs) > 0 {
 		sort.Slice(wpConfigs, func(i, j int) bool { return strings.Count(wpConfigs[i], "/") < strings.Count(wpConfigs[j], "/") })
 		l.kind, l.webroot = "wordpress", filepath.Dir(wpConfigs[0])
+	} else if len(wpDirs) > 0 { // a WordPress sent without its wp-config.php
+		sort.Slice(wpDirs, func(i, j int) bool { return strings.Count(wpDirs[i], "/") < strings.Count(wpDirs[j], "/") })
+		l.kind, l.webroot = "wordpress", filepath.Dir(wpDirs[0])
 	} else {
 		l.kind, l.webroot = "files", dir
-		if des, _ := os.ReadDir(dir); len(des) == 1 && des[0].IsDir() {
+		des, _ := os.ReadDir(dir)
+		des = slices.DeleteFunc(des, func(d os.DirEntry) bool { return d.Name() == "__MACOSX" || d.Name() == ".DS_Store" })
+		if len(des) == 1 && des[0].IsDir() {
 			l.webroot = filepath.Join(dir, des[0].Name())
 		}
 	}
@@ -316,79 +385,294 @@ func rewriteWpConfig(src []byte, vals map[string]string) ([]byte, []string) {
 	return []byte(out), missing
 }
 
-func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
-	rep := importReport{Warnings: []string{}}
+// importFile brings a source of the import within reach: the file itself when it was sent through the panel (nobody but
+// the agent writes there), a copy in stage otherwise.
+func (a *Agent) importFile(slug, vol, source, stage, name string) (string, error) {
+	if id, ok := strings.CutPrefix(source, "upload:"); ok {
+		return a.uploadPath(slug, id)
+	}
+	dst := filepath.Join(stage, name)
+	if strings.HasPrefix(source, "https://") {
+		// A client picks this URL, so guard it against SSRF: https only, private/local addresses
+		// refused (re-checked on the connected IP, so redirects and DNS rebinding are covered too),
+		// size-capped. Replaces curl -fsSL, which followed redirects to any address unguarded.
+		room, _, err := importRoom(stage)
+		if err != nil {
+			return "", err
+		}
+		return dst, a.downloadHTTPS(source, dst, room, func(r io.Reader, size int64) io.Reader { return a.progress.reader(slug, "fetch", r, size) })
+	}
+	p, err := resolve(vol, source)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", errors.New("archive not found in the site")
+	}
+	if room, _, err := importRoom(stage); err != nil {
+		return "", err
+	} else if fi.Size() > room {
+		return "", errors.New("not enough free disk to import (the site was not touched)")
+	}
+	return dst, copyFile(p, dst, 0o600)
+}
+
+func isArchive(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var r io.Reader = f
+	head := make([]byte, 262)
+	n, _ := io.ReadFull(f, head)
+	if n >= 4 && string(head[:4]) == "PK\x03\x04" {
+		return true
+	}
+	if n >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return false
+		}
+		if r, err = gzip.NewReader(f); err != nil {
+			return false
+		}
+		n, _ = io.ReadFull(r, head)
+	}
+	return n >= 262 && string(head[257:262]) == "ustar"
+}
+
+// locateDump finds the export in the file given for the database: the file itself, or the one its archive holds.
+func locateDump(file, stage, dbName string, rep *importReport, read func(done, total int64)) (string, error) {
+	if !isArchive(file) {
+		return file, nil
+	}
+	dir := filepath.Join(stage, "db")
+	if _, _, _, err := extractWatched(file, dir, read); err != nil {
+		return "", err
+	}
+	var sqls []string
+	walkDepth(dir, 5, func(p string, d os.DirEntry, _ int) {
+		if n := strings.ToLower(d.Name()); d.Type().IsRegular() && (strings.HasSuffix(n, ".sql") || strings.HasSuffix(n, ".sql.gz")) {
+			sqls = append(sqls, p)
+		}
+	})
+	if len(sqls) == 0 {
+		return "", errors.New("no .sql file in the archive given for the database")
+	}
+	best := largest(sqls)
+	for _, s := range sqls {
+		if base := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(s), ".gz"), ".sql"); dbName != "" && base == dbName {
+			best = s
+		}
+	}
+	if len(sqls) > 1 {
+		rep.note("several-sql", filepath.Base(best))
+	}
+	return best, nil
+}
+
+// moveTree empties src into dst. On one file system nothing is copied: a large site takes its place at once. Two mounts
+// of the same disk look alike and still refuse it: the rest is then copied.
+func moveTree(src, dst string) error {
+	des, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, d := range des {
+		err := os.Rename(filepath.Join(src, d.Name()), filepath.Join(dst, d.Name()))
+		if errors.Is(err, syscall.EXDEV) {
+			return copyTree(src, dst, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readyImport is an import read and checked, waiting to take the place of the site.
+type readyImport struct {
+	spec      importSpec
+	stage     string
+	site      located
+	rep       importReport
+	prefix    string
+	wordpress bool
+	load      bool // a dump goes into the database
+}
+
+func (a *Agent) importStage(slug string) string {
+	return filepath.Join(a.cfg.DataDir, "agent", "staging", "import-"+slug)
+}
+
+// importForget drops what importCheck prepared.
+func (a *Agent) importForget(slug string) {
+	a.ready.Delete(slug)
+	_ = os.RemoveAll(a.importStage(slug))
+}
+
+// importCheck extracts and checks everything aside: the site stays as it is, and a file that will not do is refused
+// before the site is even saved. importSite then goes on from there.
+func (a *Agent) importCheck(slug string, s importSpec) (err error) {
+	if err := checkSlug(slug); err != nil {
+		return err
+	}
+	a.importForget(slug)
+	defer func() {
+		if err != nil {
+			a.importForget(slug)
+		}
+	}()
+	r, err := a.prepareImport(slug, s)
+	if err == nil {
+		a.ready.Store(slug, r)
+	}
+	return err
+}
+
+func (a *Agent) prepareImport(slug string, s importSpec) (*readyImport, error) {
+	ready := &readyImport{spec: s}
+	rep := importReport{Warnings: []string{}, Notes: []importNote{}}
 	if !strings.HasPrefix(s.URL, "https://") || strings.ContainsAny(s.URL, " \n\x00") {
-		return rep, errors.New("invalid site address")
+		return nil, errors.New("invalid site address")
 	}
 	if s.DB.Name != "" && (!identRe.MatchString(s.DB.Name) || !identRe.MatchString(s.DB.User)) {
-		return rep, errors.New("invalid database parameters")
+		return nil, errors.New("invalid database parameters")
 	}
+	if s.DBSource != "" && s.DB.Name == "" {
+		return nil, errors.New("this site has no database: only its files can be imported")
+	}
+	vol, err := a.volumePath(slug)
+	if err != nil {
+		return nil, err
+	}
+	stage, err := a.stagingDir("import-" + slug)
+	if err != nil {
+		return nil, err
+	}
+	read := a.progress.step(slug, "extract")
+	archive, err := a.importFile(slug, vol, s.Source, stage, "archive")
+	if err != nil {
+		return nil, err
+	}
+	if !isArchive(archive) {
+		if s.DBSource != "" {
+			return nil, errors.New("the file given for the site is not an archive: put the .zip of the files here, and the .sql in the other place")
+		}
+		return nil, errors.New("unknown archive format (expected .tar, .tar.gz or .zip)")
+	}
+	out := filepath.Join(stage, "x")
+	_, _, skipped, err := extractWatched(archive, out, read)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(archive, stage) {
+		_ = os.Remove(archive)
+	}
+	if skipped > 0 {
+		rep.note("links-skipped", fmt.Sprint(skipped))
+	}
+	l := locateSite(out)
+	if s.DBSource != "" {
+		file, err := a.importFile(slug, vol, s.DBSource, stage, "database")
+		if err != nil {
+			return nil, err
+		}
+		if l.sql, err = locateDump(file, stage, l.dbName, &rep, read); err != nil {
+			return nil, err
+		}
+		rep.SQLFile = filepath.Base(l.sql)
+		if l.sql == file {
+			rep.SQLFile = "-" // the file given, whose name only the panel knows
+		}
+	} else if l.sql != "" {
+		rel, _ := filepath.Rel(out, l.sql)
+		rep.SQLFile = filepath.ToSlash(rel)
+	}
+	wordpress := l.kind != "files" && (l.prefix != "" || dirExists(filepath.Join(l.webroot, "wp-content")))
+	load := l.sql != "" && s.DB.Name != ""
+	var dump dumpInfo
+	if load {
+		if dump, err = checkDump(l.sql); err != nil {
+			return nil, err
+		}
+		if err := a.roomForDatabase(dump.bytes); err != nil {
+			return nil, err
+		}
+	} else if l.sql != "" {
+		rep.note("sql-ignored", rep.SQLFile)
+		rep.SQLFile = ""
+	}
+	if wordpress && s.DB.Name == "" {
+		return nil, errors.New("this is a WordPress site and this environment has no database: create a PHP site with a database for it")
+	}
+	if wordpress && !load {
+		// Without its content WordPress would offer its installation page to the first visitor.
+		if dump.prefixes, err = a.wordpressPrefixes(s.DB); err != nil {
+			return nil, err
+		}
+		if len(dump.prefixes) == 0 {
+			return nil, errors.New("this is a WordPress site without its database: add its .sql file")
+		}
+		rep.note("database-kept", "")
+	}
+	prefix := l.prefix
+	if wordpress {
+		if prefix, err = choosePrefix(l.prefix, dump.prefixes); err != nil {
+			return nil, err
+		}
+		if prefix != l.prefix && l.prefix != "" {
+			rep.note("prefix-corrected", prefix)
+		}
+	}
+	rep.Kind, rep.TablePrefix = l.kind, prefix
+	if err := roomToReplace(l.webroot, vol); err != nil {
+		return nil, err
+	}
+	ready.stage, ready.site, ready.rep, ready.prefix, ready.wordpress, ready.load = stage, l, rep, prefix, wordpress, load
+	return ready, nil
+}
+
+func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
+	if err := checkSlug(slug); err != nil {
+		return importReport{}, err
+	}
+	if r, ok := a.ready.Load(slug); !ok || r.(*readyImport).spec != s { // not checked before, or the agent restarted since
+		if err := a.importCheck(slug, s); err != nil {
+			return importReport{Warnings: []string{}, Notes: []importNote{}}, err
+		}
+	}
+	v, _ := a.ready.Load(slug)
+	r := v.(*readyImport)
+	defer a.importForget(slug)
+	stage, l, rep, load := r.stage, r.site, r.rep, r.load
 	vol, err := a.volumePath(slug)
 	if err != nil {
 		return rep, err
 	}
-	stage, err := a.stagingDir("import-" + slug)
-	if err != nil {
-		return rep, err
-	}
-	defer os.RemoveAll(stage)
-	archive := filepath.Join(stage, "archive")
-	a.progress.at(slug, "fetch", -1)
-	if strings.HasPrefix(s.Source, "https://") {
-		// A client picks this URL, so guard it against SSRF: https only, private/local addresses
-		// refused (re-checked on the connected IP, so redirects and DNS rebinding are covered too),
-		// size-capped. Replaces curl -fsSL, which followed redirects to any address unguarded.
-		if err := a.downloadHTTPS(s.Source, archive, int64(importMaxBytes), func(r io.Reader, size int64) io.Reader { return a.progress.reader(slug, "fetch", r, size) }); err != nil {
-			return rep, err
-		}
-	} else {
-		p, err := resolve(vol, s.Source)
-		if err != nil {
-			return rep, err
-		}
-		fi, err := os.Stat(p)
-		if err != nil || !fi.Mode().IsRegular() {
-			return rep, errors.New("archive not found in the site")
-		}
-		if err := copyFile(p, archive, 0o600); err != nil {
-			return rep, err
-		}
-	}
-	out := filepath.Join(stage, "x")
-	a.progress.at(slug, "extract", -1)
-	_, _, skipped, err := extractArchive(archive, out, func(f *os.File) io.Reader { return a.progress.file(slug, "extract", f) })
-	if err != nil {
-		return rep, err
-	}
-	_ = os.Remove(archive)
-	if skipped > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d lien(s) ou fichier(s) spéciaux ignorés", skipped))
-	}
-	l := locateSite(out)
-	rep.Kind, rep.TablePrefix = l.kind, l.prefix
-	if l.sql != "" {
-		rel, _ := filepath.Rel(out, l.sql)
-		rep.SQLFile = filepath.ToSlash(rel)
-	} else if l.kind != "files" {
-		rep.Warnings = append(rep.Warnings, "aucun fichier .sql trouvé : base de données non importée")
-	}
 
-	a.progress.at(slug, "files", -1)
-	if err := roomToReplace(l.webroot, vol); err != nil {
+	// The files take the place of the web root (the panel took a backup first). The dump never lands in it.
+	a.progress.step(slug, "files")
+	if l.sql != "" {
+		if rel, err := filepath.Rel(l.webroot, l.sql); err == nil && !strings.HasPrefix(rel, "..") {
+			aside := filepath.Join(stage, "dump")
+			if err := os.Rename(l.sql, aside); err != nil {
+				return rep, err
+			}
+			l.sql = aside
+		}
+	}
+	for _, junk := range []string{"__MACOSX", ".DS_Store"} {
+		_ = os.RemoveAll(filepath.Join(l.webroot, junk))
+	}
+	if err := adaptHostFiles(l.webroot, r.wordpress, &rep); err != nil {
 		return rep, err
 	}
-	// Replace the web root (the panel took a backup first). The dump never lands in the web root.
 	if err := emptyDir(vol, nil); err != nil {
 		return rep, err
 	}
-	exclude := map[string]bool{}
-	if l.sql != "" {
-		if rel, err := filepath.Rel(l.webroot, l.sql); err == nil && !strings.HasPrefix(rel, "..") {
-			exclude[filepath.ToSlash(rel)] = true
-		}
-	}
-	if err := copyTree(l.webroot, vol, exclude); err != nil {
+	if err := moveTree(l.webroot, vol); err != nil {
 		return rep, err
 	}
 	_ = filepath.Walk(vol, func(p string, fi os.FileInfo, err error) error {
@@ -402,52 +686,32 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		return nil
 	})
 
-	if wpc := filepath.Join(vol, "wp-config.php"); s.DB.Name != "" {
-		if b, err := readFileNoFollow(wpc); err == nil {
-			nb, missing := rewriteWpConfig(b, map[string]string{"DB_NAME": s.DB.Name, "DB_USER": s.DB.User, "DB_PASSWORD": s.DB.Password, "DB_HOST": s.DB.Host})
-			if len(missing) > 0 {
-				rep.Warnings = append(rep.Warnings, "wp-config.php : réglages absents "+strings.Join(missing, ", "))
-			}
-			if err := writeFileNoFollow(wpc, nb, 0o640); err != nil {
-				return rep, err
-			}
-			_ = os.Lchown(wpc, a.cfg.SiteUID, a.cfg.SiteUID)
+	// The database, emptied first: a dump that does not drop its tables would stop on those of the former site.
+	if load {
+		read := a.progress.step(slug, "database")
+		if err := a.recreateDatabase(s.DB.Name); err != nil {
+			return rep, err
 		}
-	}
-	if l.sql != "" && s.DB.Name != "" {
 		f, err := os.Open(l.sql)
 		if err != nil {
 			return rep, err
 		}
-		err = a.importStream(s.DB.Name, a.progress.file(slug, "database", f))
+		fi, err := f.Stat()
+		if err == nil {
+			err = a.importAs(s.DB.Name, s.DB.User, s.DB.Password, &watchedReader{r: f, total: fi.Size(), read: read})
+		}
 		f.Close()
 		if err != nil {
 			return rep, fmt.Errorf("database import: %w", err)
 		}
 	}
-	if l.kind != "files" && l.sql != "" && s.DB.Name != "" {
-		a.progress.at(slug, "addresses", -1)
-		old, err := a.wp(slug, 2*time.Minute, "option", "get", "siteurl")
-		if err != nil {
-			rep.Warnings = append(rep.Warnings, "adresse d'origine illisible : remplacement des URL non fait")
-			return rep, nil
+	if !r.wordpress {
+		if load {
+			rep.note("settings-by-hand", "")
 		}
-		rep.OldURL = strings.TrimRight(strings.TrimSpace(string(old)), "/")
-		newURL := strings.TrimRight(s.URL, "/")
-		if rep.OldURL != "" && rep.OldURL != newURL {
-			n, err := a.wpSearchReplace(slug, rep.OldURL, newURL)
-			if err != nil {
-				return rep, err
-			}
-			rep.Replacements += n
-			// Links written with the other scheme (http/https) or protocol-relative.
-			oh, nh := strings.SplitN(rep.OldURL, "://", 2), strings.SplitN(newURL, "://", 2)
-			if len(oh) == 2 && len(nh) == 2 && oh[1] != nh[1] {
-				if n, err := a.wpSearchReplace(slug, "//"+oh[1], "//"+nh[1]); err == nil {
-					rep.Replacements += n
-				}
-			}
-		}
+		return rep, nil
 	}
-	return rep, nil
+	pass := a.progress.step(slug, "addresses")
+	err = a.settleWordPress(slug, vol, l.sql, r.prefix, load, s, &rep, func(done, total int) { pass(int64(done), int64(total)) })
+	return rep, err
 }

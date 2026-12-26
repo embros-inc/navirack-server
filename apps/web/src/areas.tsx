@@ -154,7 +154,7 @@ export function environmentArea(me: Me, e: any, simple = false): Area {
         can('files') && { to: `${base}/files`, label: t('File manager'), icon: FolderOpen, keywords: 'upload editor' },
         can('files') && !simple && { to: `${base}/access`, label: t('SFTP / SSH accounts'), icon: Files, keywords: 'sftp ssh keys connection' },
         can('files') && can('ssh') && hasFeature(me, 'ssh') && !simple && { to: `${base}/terminal`, label: 'Terminal', icon: SquareTerminal, keywords: 'shell' },
-        canImport(e) && { to: `${base}/import`, label: t('Import a site'), icon: FolderInput, keywords: 'migrate archive' },
+        canImport(e) && { to: `${base}/import`, label: t('Import a site'), icon: FolderInput, keywords: 'migrate archive zip sql wordpress cpanel upload' },
       ]],
       [t('Database and services'), Database, [
         e.database && { to: `${base}/database`, label: t('Database'), icon: Database, keywords: 'sql export import adminer phpmyadmin password' },
@@ -182,7 +182,8 @@ export function environmentArea(me: Me, e: any, simple = false): Area {
     ),
   };
 }
-export const canImport = (e: any) => (!e.can || (e.can.includes('files') && e.can.includes('database'))) && ['php', 'static'].includes(e.runtime_pack);
+/** Files put in the web root of a Git site would vanish at its next deploy: it has no import. */
+export const canImport = (e: any) => e.mode !== 'git' && (!e.can || (e.can.includes('files') && e.can.includes('database'))) && ['php', 'static'].includes(e.runtime_pack);
 export const canDeleteEnv = (me: Me) => isStaff(me) || me.clientRole === 'owner';
 
 // ---------------------------------------------------------------------------------------------------- the current one

@@ -108,7 +108,7 @@ export function EnvironmentPage() {
         {page === 'database' && <DatabasePage env={e} />}
         {page === 'access' && <Access envId={id} />}
         {page === 'terminal' && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
-        {page === 'import' && <ImportTab envId={id} envName={e.name} />}
+        {page === 'import' && <ImportTab env={e} view={sub[1]} />}
         {page === 'backups' && <Backups envId={id} />}
         {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
         {page === 'journal' && <SiteLogs envId={id} />}

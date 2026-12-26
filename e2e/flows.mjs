@@ -369,11 +369,17 @@ try {
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');
   step = 'import';
-  await page.goto(B + '/environments/1/import'); await page.waitForSelector('h2:has-text("Importer un site existant")');
+  await page.goto(B + '/environments/1/import/archive'); await page.waitForSelector('h2:has-text("Importer un site existant")');
   await page.fill('#imp-source', 'https://ancien-hebergeur.ci/dl/cpmove-vitrine.tar.gz?signature=abc'); await page.fill('#imp-confirm', 'production');
   await page.click('main button:text-is("Importer") >> visible=true'); await toast('Import lancé');
-  await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
+  await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("Adresses remplacées : ")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
+  await page.goto(B + '/environments/1/import');
+  await page.setInputFiles('input[type=file] >> nth=0', { name: 'public_html.zip', mimeType: 'application/zip', buffer: Buffer.from('PK wp-content/') });
+  await page.setInputFiles('input[type=file] >> nth=1', { name: 'base.sql', mimeType: 'application/sql', buffer: Buffer.from('CREATE TABLE `wp_options` (id int);\n') });
+  await page.fill('#imp-confirm', 'production'); await page.click('button:has-text("Envoyer et importer")');
+  await page.waitForSelector('li:has-text("public_html.zip"):has-text("Site WordPress")', { timeout: 30000 });
+  ok('import depuis l\'ordinateur : un ZIP et un fichier SQL envoyés ensemble, adresses remplacées');
   // Private hosting providers module (resellers, white label): its flow lives in the module (navirack-pro/e2e), run only when
   // the panel under test has the module and a test licence.
   if (process.env.NAVIRACK_PRO_E2E) {

@@ -167,6 +167,15 @@ export interface Agent {
   /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
    *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
+  /** Extracts and checks the files of an import aside, before the site is saved and replaced; importSite goes on from there. */
+  importCheck(envSlug: string, spec: ImportSpec): Promise<void>;
+  /** Drops what importCheck prepared. */
+  importForget(envSlug: string): Promise<void>;
+  /** Files sent in pieces to the site's server, out of its web root; "upload:<id>" then names them as a source. A piece
+   *  that does not follow the last one is not written: the size returned says where to go on from. */
+  uploadStart(envSlug: string, id: string, size: number): Promise<void>;
+  uploadPiece(envSlug: string, id: string, offset: number, data: Buffer): Promise<number>;
+  uploadDrop(envSlug: string, id: string): Promise<void>;
   /** Where the long call under way on a site is at (backup, restore, import); phase '' when there is none. */
   siteProgress(envSlug: string): Promise<{ phase: string; percent: number | null }>;
   /** [P-1] Host system state, read on the host (not in the panel container):
@@ -287,8 +296,8 @@ export interface SiteCert { domains: string[]; issuer: string; notAfter: string;
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
-export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
-export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
+export interface ImportSpec { source: string; dbSource?: string | null; url: string; db: { host: string; name: string; user: string; password: string } | null }
+export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[]; notes?: { code: string; value?: string }[] }
 export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'invalid_user'; user: string; ip: string; method?: string }
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
@@ -608,14 +617,36 @@ export class FakeAgent implements Agent {
     this.passwords.set(`${envSlug}:${spec.adminUser}`, spec.adminPassword);
     return { version };
   }
+  uploads = new Map<string, Buffer>();
+  async uploadStart(envSlug: string, id: string, _size: number) { this.uploads.set(`${envSlug}/${id}`, Buffer.alloc(0)); }
+  async uploadPiece(envSlug: string, id: string, offset: number, data: Buffer) {
+    const had = this.uploads.get(`${envSlug}/${id}`);
+    if (!had) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (offset !== had.length) return had.length;
+    this.uploads.set(`${envSlug}/${id}`, Buffer.concat([had, data]));
+    return offset + data.length;
+  }
+  async uploadDrop(envSlug: string, id: string) { this.uploads.delete(`${envSlug}/${id}`); }
   imports: { envSlug: string; spec: ImportSpec }[] = [];
+  async importCheck(envSlug: string, spec: ImportSpec) {
+    if (!spec.source.startsWith('upload:')) return;
+    const [files, base] = [spec.source, spec.dbSource].map((x) => x && this.uploads.get(`${envSlug}/${x.slice(7)}`)?.toString());
+    if (!files) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (spec.dbSource && !/CREATE TABLE/.test(base ?? '')) throw new Error(t('the database file is not an SQL export: no table found in it'));
+  }
+  async importForget(_envSlug: string) { /* nothing kept */ }
   progress = new Map<string, { phase: string; percent: number | null }>();
   async siteProgress(envSlug: string) { return this.progress.get(envSlug) ?? { phase: '', percent: null }; }
   async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
     this.imports.push({ envSlug, spec });
     const v = this.vol(envSlug);
+    const sent = spec.source.startsWith('upload:');
+    if (sent) {
+      await this.importCheck(envSlug, spec);
+      spec = { ...spec, source: this.uploads.get(`${envSlug}/${spec.source.slice(7)}`)!.toString().includes('wp-content') ? '/wordpress.zip' : '/site.zip' };
+    }
     const remote = spec.source.startsWith('https://');
-    if (!remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error(t('archive not found in the site'));
+    if (!sent && !remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error(t('archive not found in the site'));
     const name = spec.source.split('?')[0].split('/').pop() ?? '';
     if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error(t('unknown archive format (expected: .tar, .tar.gz or .zip)'));
     const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';

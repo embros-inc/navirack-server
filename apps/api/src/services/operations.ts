@@ -9,6 +9,7 @@ import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { operationRecipients, queueMail } from './mail.js';
+import { dropUpload } from './uploads.js';
 import { t } from '../lib/i18n.js';
 import type { RestoreScope } from '../agent.js';
 import { databaseHostOf } from '../lib/database-address.js';
@@ -681,26 +682,32 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
  * if the import fails, the environment is put back as it was.
  */
 async function runImport(ctx: Ctx, env: any, op: any) {
-  const p = op.payload as { importId: number; source_enc?: string };
+  const p = op.payload as { importId: number; source_enc?: string; dbSource?: string; uploads?: string[] };
   const by = op.requested_by;
   const setImport = (fields: string, vals: unknown[]) => ctx.db.query(`UPDATE site_imports SET ${fields} WHERE id=$1`, [p.importId, ...vals]);
   try {
     if (!p.source_enc) throw new Error(t('source missing (operation already run)'));
     const source = decryptSecret(ctx.cfg.appKey, p.source_enc);
     await setImport(`status='running'`, []);
+    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+    const spec = {
+      source, dbSource: p.dbSource, url: `https://${main}`,
+      db: dbRow ? { host: databaseHostOf(env), name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
+    };
+    // A file that will not do is refused here: nothing was changed, there is nothing to put back.
+    await reportPhase(ctx.db, op.id, p.uploads?.length ? 'extract' : 'fetch');
+    await followSite(ctx, op.id, env.slug, ctx.agent.importCheck(env.slug, spec));
     const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change','Avant import de site',$2) RETURNING id`, [env.id, by])).rows[0];
     await runBackup(ctx, env, pre.id, op.id);
     await setImport(`safety_backup_id=$2`, [pre.id]);
-    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
     await markWriting(ctx, op.id, pre.id);
     try {
-      await reportPhase(ctx.db, op.id, 'fetch');
-      const report = await followSite(ctx, op.id, env.slug, ctx.agent.importSite(env.slug, {
-        source, url: `https://${main}`,
-        db: dbRow ? { host: databaseHostOf(env), name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
-      }));
+      await reportPhase(ctx.db, op.id, 'files');
+      const report = await followSite(ctx, op.id, env.slug, ctx.agent.importSite(env.slug, spec));
       await reportPhase(ctx.db, op.id, 'check');
+      // The files sent are kept when the import fails: only the wrong one has to be sent again.
+      for (const id of p.uploads ?? []) await dropUpload(ctx, env.slug, { id });
       if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push(t('The site does not answer correctly yet: check the error log (PHP extensions, PHP version).'));
       await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
       if (report.kind !== 'files') {
@@ -719,6 +726,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.import_failed', details: { error: (e as Error).message } });
     throw e;
   } finally {
+    await ctx.agent.importForget(env.slug).catch(() => { /* the agent clears its working copies when it starts */ });
     await ctx.db.query(`UPDATE operations SET payload = payload - 'source_enc' WHERE id=$1`, [op.id]);
   }
 }
