@@ -1830,3 +1830,37 @@ CREATE TABLE IF NOT EXISTS move_mailboxes (
 );
 ALTER TABLE move_mails ADD COLUMN IF NOT EXISTS starts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE move_mailboxes ADD COLUMN IF NOT EXISTS unsent BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- v75: catalogue applications brought from another server (services/server-move-apps.ts).
+-- Where an application is at between two servers, like environments.moved; copy: here, not in service yet.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS moved JSONB;
+-- Sites and the applications they use, switched (or given back) together.
+CREATE TABLE IF NOT EXISTS move_groups (
+  id         SERIAL PRIMARY KEY,
+  move_id    INTEGER NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+  back       BOOLEAN NOT NULL DEFAULT FALSE, -- all of it goes back to the old server
+  asked      BOOLEAN NOT NULL DEFAULT FALSE, -- because somebody asked for it
+  reason     TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE move_items ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES move_groups(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS move_services (
+  id          SERIAL PRIMARY KEY,
+  move_id     INTEGER NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+  remote_id   INTEGER NOT NULL,              -- the application on the old server
+  label       TEXT NOT NULL,
+  instance_id INTEGER REFERENCES service_instances(id) ON DELETE SET NULL,
+  group_id    INTEGER REFERENCES move_groups(id) ON DELETE SET NULL,
+  status      TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','copying','waiting','copied','failed','cancelled','switching','switched')),
+  next_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  tries       INTEGER NOT NULL DEFAULT 0,
+  state       JSONB NOT NULL DEFAULT '{}',   -- where the copy or the switch is at
+  progress    JSONB,
+  report      JSONB NOT NULL DEFAULT '{}',
+  error       TEXT,
+  copied_at   TIMESTAMPTZ,
+  switched_at TIMESTAMPTZ,
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (move_id, remote_id)
+);

@@ -27,50 +27,51 @@ import { checkDomain, DOMAIN, normalizeDomain, publicResolver, type Resolver } f
 import { CLAIM_LOCK } from './claim-lock.js';
 import { reportPhase } from './op-progress.js';
 import { applyRoutes } from './routes-live.js';
+import { appItem, appsOf, appsToldBack, assertAppsReady, backApps, groupRow, assertGoingOn, kickApps, listGoneApps, markBack, reopenAbandonedApps, reopenApp, Waiting, wakeGroup, wholeGroup } from './server-move-apps.js';
+import { address, certsShape, closed, relayed } from './server-move-checks.js';
 import { alreadyLive, ask, copyTurn, inService, inWords, itemRow, linkOf, ownDomains, queueItem, suspended, Unreachable } from './server-move.js';
 
 /** A site closed for its last copy, of which the new server says nothing more, opens again by itself. */
-const ABANDONED_HOURS = 6;
-const MAX_TRIES = 6;
+export const ABANDONED_HOURS = 6;
+export const SWITCH_TRIES = 6;
+/** Between two looks at the applications a site waits for. */
+const WAIT_MIN = 5 / 60;
 /** Visitors no longer pass through the old server once the DNS has been right for this long. */
-const DNS_SETTLED_HOURS = 24;
+export const DNS_SETTLED_HOURS = 24;
 /** The old server renews its certificates a month before they end. */
-const RENEW_DAYS = 25;
+export const RENEW_DAYS = 25;
 /** Turns (up to ten minutes apart) that try to tell the old server to open a site again. */
-const BACK_TRIES = 40;
+export const BACK_TRIES = 40;
+/** Once it opened here, the old server may be handing visitors over to a copy that is stopped again: nearly two days. */
+export const backTries = (s: { asked?: boolean; opened?: boolean }) => (s.asked ? SWITCH_TRIES : s.opened ? BACK_TRIES * 7 : BACK_TRIES);
 /** A DNS record that cannot be put back is tried again for this long. */
-const RESTORE_DAYS = 7;
-
-const pem = z.string().max(64_000).regex(/^-----BEGIN [A-Z ]+-----[\s\S]+-----END [A-Z ]+-----\s*$/);
-const address = z.string().max(45).refine((v) => /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-f:]+$/i.test(v));
-
-const relayToken = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/);
+export const RESTORE_DAYS = 7;
 
 // ---------------------------------------------------------------- old server
 
-export const switchRequest = { closing: z.string().regex(/^[a-f0-9]{16}$/).optional(), token: relayToken.optional(), to: address.optional(), certs: z.array(pem).max(100).optional() };
-
 const save = (q: Queryable, id: number, moved: Moved | null) => q.query(`UPDATE environments SET moved=$2 WHERE id=$1`, [id, moved && JSON.stringify(moved)]);
 /** Changes it only if nobody did meanwhile. */
-const swap = async (q: Queryable, id: number, was: Moved, moved: Moved | null) =>
-  (await q.query(`UPDATE environments SET moved=$2::jsonb WHERE id=$1 AND moved=$3::jsonb RETURNING id`, [id, moved && JSON.stringify(moved), JSON.stringify(was)])).rows.length > 0;
-const reopened = () => new HttpError(409, t('This site was opened again on the old server'));
+export const swap = async (q: Queryable, id: number, was: Moved, moved: Moved | null, table: 'environments' | 'service_instances' = 'environments') =>
+  (await q.query(`UPDATE ${table} SET moved=$2::jsonb WHERE id=$1 AND moved=$3::jsonb RETURNING id`, [id, moved && JSON.stringify(moved), JSON.stringify(was)])).rows.length > 0;
+export const reopened = () => new HttpError(409, t('This site was opened again on the old server'));
 /** Work queued that would find the site closed and must not be lost: it is waited for. */
 const PENDING = ['safety-restore', 'restore', 'restore-path', 'restore-revert', 'sync', 'import', 'db-import'];
 
 /** A code that holds a site closed cannot be stopped: the new server could no longer say that it gives the site back. */
 export async function assertCodeIdle(q: Queryable, codeId: number) {
-  if ((await q.query(`SELECT 1 FROM environments WHERE moved->>'state'='closing' AND (moved->>'code')::int=$1`, [codeId])).rows.length) {
+  if ((await q.query(`SELECT 1 FROM environments WHERE moved->>'state'='closing' AND (moved->>'code')::int=$1 UNION ALL SELECT 1 FROM service_instances WHERE moved->>'state'='closing' AND (moved->>'code')::int=$1`, [codeId])).rows.length) {
     throw new HttpError(409, t('A site is being put in service on the other server: wait until it is over, or take the site back first'));
   }
 }
 
 /** Addresses of this server and of those it runs: handing visitors to one of them would go round in circles. */
-async function ownAddresses(ctx: Ctx, envId: number): Promise<Set<string>> {
+export async function ownAddresses(ctx: Ctx, targets: string[]): Promise<Set<string>> {
   const rows = (await ctx.db.query(`SELECT public_ip, agent_ip FROM servers`)).rows;
-  return new Set([...rows.flatMap((x: any) => [x.public_ip, x.agent_ip]), ctx.dns.target, ...await entryTargets(ctx.db, envId, ctx.dns.target ?? null)].filter(Boolean));
+  return new Set([...rows.flatMap((x: any) => [x.public_ip, x.agent_ip]), ctx.dns.target, ...targets].filter(Boolean));
 }
-const publicAddress = async (ctx: Ctx, envId: number) => (await entryTargets(ctx.db, envId, ctx.dns.target ?? null)).find((a) => address.safeParse(a).success && !isPrivateAddress(a)) ?? null;
+const targetsOf = (ctx: Ctx, envId: number) => entryTargets(ctx.db, envId, ctx.dns.target ?? null);
+export const publicOf = (targets: string[]) => targets.find((a) => address.safeParse(a).success && !isPrivateAddress(a)) ?? null;
+const publicAddress = async (ctx: Ctx, envId: number) => publicOf(await targetsOf(ctx, envId));
 
 /** What the new server asks of this one for the switch. The site was already checked to be one it may take. */
 export async function answerSwitch(ctx: Ctx, code: any, env: any, b: { op: string; closing?: string; token?: string; to?: string; certs?: string[] }, ip: string) {
@@ -118,11 +119,11 @@ export async function answerSwitch(ctx: Ctx, code: any, env: any, b: { op: strin
   // relay
   const away = moved as Moved;
   if (!b.to || !b.token || isPrivateAddress(b.to)) throw new HttpError(422, t('Invalid data'));
-  if ((await ownAddresses(ctx, env.id)).has(b.to)) throw new HttpError(422, t('The two servers have the same public address: visitors cannot be handed over'));
+  if ((await ownAddresses(ctx, await targetsOf(ctx, env.id))).has(b.to)) throw new HttpError(422, t('The two servers have the same public address: visitors cannot be handed over'));
   let next: Moved = { ...away, state: 'relay', to: b.to, token: b.token, certs: b.certs ?? [], at: new Date().toISOString() };
   if (!await swap(db, env.id, away, next)) throw new HttpError(503, t('Another task is under way on this site'));
   const relay = await applyRoutes(ctx, env);
-  await pointDns(ctx, env, names, b.to, async (dns) => {
+  await pointDns(ctx, { client_id: env.client_id, targets: await targetsOf(ctx, env.id) }, names, b.to, async (dns) => {
     const now: Moved = { ...next, dns: [...(next.dns ?? []), dns] };
     if (!await swap(db, env.id, next, now)) return false;
     next = now;
@@ -151,7 +152,7 @@ export async function reopenSite(ctx: Ctx, env: any, by: Actor | null = null) {
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
 }
 
-const restoreAll = async (ctx: Ctx, moved: Moved) => {
+export const restoreAll = async (ctx: Ctx, moved: Moved) => {
   const failed: MovedDns[] = [];
   for (const d of moved.dns ?? []) await restoreDns(ctx, d, moved.to ?? null).catch((e) => { failed.push(d); console.error('DNS record not restored', d.name, (e as Error).message); });
   return failed;
@@ -163,14 +164,42 @@ const envWithClient = async (q: Queryable, id: number) => (await q.query(`SELECT
 export async function listGone(ctx: Ctx) {
   const rows = (await ctx.db.query(`SELECT e.id, e.name AS environment, s.name, e.domains, c.private, e.moved->>'state' AS state, e.moved->>'server' AS server, e.moved->>'to' AS "to", e.moved->>'at' AS at
                                       FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.moved->>'state' IN ('closing','relay') ORDER BY s.name, e.id`)).rows;
-  return rows.map(({ private: hidden, ...x }: any) => (hidden ? { ...x, name: t('Site of a private customer'), environment: 'production', domains: [] } : x));
+  return [...rows.map(({ private: hidden, ...x }: any) => (hidden ? { ...x, name: t('Site of a private customer'), environment: 'production', domains: [] } : x)), ...await listGoneApps(ctx)];
 }
 
 export async function takeBack(ctx: Ctx, a: Actor, envId: number) {
   const env = await envWithClient(ctx.db, envId);
   if (!env || !isAway(env.moved)) throw new HttpError(409, t('This site is already on this server'));
-  await reopenSite(ctx, env, a);
+  await reopenTogether(ctx, 'environment_id', envId, a);
   return { ok: true };
+}
+
+export async function takeAppBack(ctx: Ctx, a: Actor, id: number) {
+  const app = (await ctx.db.query(`SELECT * FROM service_instances WHERE id=$1`, [id])).rows[0];
+  if (!app || !isAway(app.moved)) throw new HttpError(409, t('This application is already on this server'));
+  await reopenTogether(ctx, 'instance_id', id, a);
+  return { ok: true };
+}
+
+/** A site or an application, with the applications and sites that left with it: the applications first, the sites need them. */
+async function reopenTogether(ctx: Ctx, from: 'environment_id' | 'instance_id', id: number, by: Actor | null) {
+  const envs = new Set<number>(from === 'environment_id' ? [id] : []), apps = new Set<number>(from === 'instance_id' ? [id] : []);
+  for (let size = -1; size !== envs.size + apps.size;) {
+    size = envs.size + apps.size;
+    for (const c of (await ctx.db.query(`SELECT c.environment_id, c.instance_id FROM service_connections c JOIN environments e ON e.id=c.environment_id JOIN service_instances i ON i.id=c.instance_id
+      WHERE (c.environment_id = ANY($1::int[]) OR c.instance_id = ANY($2::int[])) AND e.moved->>'state' IN ('closing','relay') AND i.moved->>'state' IN ('closing','relay')`, [[...envs], [...apps]])).rows) { envs.add(c.environment_id); apps.add(c.instance_id); }
+  }
+  // One that cannot be opened does not keep the others closed; what is left is taken up again by reopenAbandoned.
+  const failed: unknown[] = [], each = async (ids: Set<number>, open: (n: number) => Promise<unknown>) => { for (const n of ids) await open(n).catch((e) => { failed.push(e); }); };
+  await each(apps, async (n) => {
+    const app = (await ctx.db.query(`SELECT * FROM service_instances WHERE id=$1`, [n])).rows[0];
+    if (app && isAway(app.moved)) await reopenApp(ctx, app, by);
+  });
+  await each(envs, async (n) => {
+    const env = await envWithClient(ctx.db, n);
+    if (env && isAway(env.moved)) await reopenSite(ctx, env, by);
+  });
+  if (failed.length) throw failed[0];
 }
 
 export async function reopenAbandoned(ctx: Ctx, now = new Date()): Promise<number> {
@@ -180,20 +209,20 @@ export async function reopenAbandoned(ctx: Ctx, now = new Date()): Promise<numbe
     const dns = await restoreAll(ctx, moved), over = now.getTime() - new Date(moved.at!).getTime() > RESTORE_DAYS * 86_400_000;
     if (!dns.length || over || dns.length < moved.dns!.length) await swap(ctx.db, id, moved, dns.length && !over ? { ...moved, dns } : null);
   }
-  let n = 0;
+  let n = await reopenAbandonedApps(ctx, now, (id) => reopenTogether(ctx, 'instance_id', id, null));
   for (const r of rows) {
     // Read again: the new server may have come back since.
     const env = (await ctx.db.query(`SELECT e.*, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$3 AND ${LEFT}`, [now.toISOString(), ABANDONED_HOURS, r.id])).rows[0];
-    if (env) await reopenSite(ctx, env).then(() => { n++; }, (e) => console.error('site not opened again', r.id, e));
+    if (env) await reopenTogether(ctx, 'environment_id', env.id, null).then(() => { n++; }, (e) => console.error('site not opened again', r.id, e));
   }
   return n;
 }
 
 /** DNS zones linked to this server: the records of the site that led here now lead to the new one. */
-async function pointDns(ctx: Ctx, env: any, names: string[], to: string, keep: (d: MovedDns) => Promise<boolean>) {
-  const mine = new Set(await entryTargets(ctx.db, env.id, ctx.dns.target ?? null));
+export async function pointDns(ctx: Ctx, of: { client_id: number | null; targets: string[] }, names: string[], to: string, keep: (d: MovedDns) => Promise<boolean>) {
+  const mine = new Set(of.targets);
   const type = to.includes(':') ? 'AAAA' : 'A';
-  const zones = (await ctx.db.query(`SELECT z.*, a.credentials_enc FROM dns_zones z JOIN dns_accounts a ON a.id=z.account_id WHERE z.provider='cloudflare' AND (z.client_id=$1 OR z.client_id IS NULL) ORDER BY length(z.name) DESC`, [env.client_id])).rows;
+  const zones = (await ctx.db.query(`SELECT z.*, a.credentials_enc FROM dns_zones z JOIN dns_accounts a ON a.id=z.account_id WHERE z.provider='cloudflare' AND (z.client_id=$1 OR z.client_id IS NULL) ORDER BY length(z.name) DESC`, [of.client_id])).rows;
   const listed = new Map<number, Awaited<ReturnType<DnsProvider['listRecords']>>>();
   for (const name of names) {
     const row = zones.find((z: any) => name === z.name || name.endsWith(`.${z.name}`));
@@ -224,10 +253,6 @@ async function restoreDns(ctx: Ctx, d: MovedDns, to: string | null) {
 
 // ---------------------------------------------------------------- new server
 
-const closed = z.object({ id: z.string().regex(/^[a-f0-9]{16}$/), page: z.boolean(), address: address.nullable() });
-const certsShape = z.object({ certs: z.array(z.object({ pasted: z.boolean().optional(), cert: pem, key: pem, domains: z.array(z.string().max(253)).min(1).max(100) })).max(100) });
-const relayed = z.object({ relay: z.boolean(), dns: z.array(z.string().max(253)).max(100) });
-
 /** The domains a copy will answer on, checked like those a person types. */
 export function wantedDomains(held: any): string[] {
   const list = [...new Set(((held.domains ?? []) as string[]).map(normalizeDomain))];
@@ -242,35 +267,72 @@ const itemOf = async (q: Queryable, moveId: number, itemId: number) => {
   return i;
 };
 
-/** Puts copied sites in service here. */
-export async function startSwitch(ctx: Ctx, a: Actor, moveId: number, itemIds: number[]) {
-  const items = await Promise.all([...new Set(itemIds)].map((id) => itemOf(ctx.db, moveId, id)));
+/**
+ * Puts copied sites and applications in service here. A site and the applications it uses only reach each other on one
+ * server: all those tied together have to be asked for together, and form a group that succeeds or goes back as one.
+ */
+export async function startSwitch(ctx: Ctx, a: Actor, moveId: number, itemIds: number[], appIds: number[] = []) {
+  const { db } = ctx;
+  const items = await Promise.all([...new Set(itemIds)].map((id) => itemOf(db, moveId, id)));
+  const apps = await Promise.all([...new Set(appIds)].map((id) => appItem(db, moveId, id)));
+  const move = (await db.query(`SELECT * FROM moves WHERE id=$1`, [moveId])).rows[0];
+  if (!move || !items.length && !apps.length) throw new HttpError(422, t('Invalid data'));
+  linkOf(ctx, move);
+  const groups: { items: any[]; apps: any[] }[] = [];
+  for (const x of [...items.map((i) => ({ i, a: null as any })), ...apps.map((a) => ({ i: null as any, a }))]) {
+    if (groups.some((g) => g.items.includes(x.i) || g.apps.includes(x.a))) continue;
+    const all = wholeGroup(move.inventory, x.i ? [x.i.remote_env] : [], x.a ? [x.a.remote_id] : []);
+    const g = { items: items.filter((i) => all.sites.includes(i.remote_env)), apps: apps.filter((i) => all.apps.includes(i.remote_id)) };
+    if (g.items.length !== all.sites.length || g.apps.length !== all.apps.length) {
+      throw new HttpError(409, t('{name} has to be put in service together with the sites and applications tied to it: copy them all, then start again', { name: (x.i ?? x.a).label }));
+    }
+    groups.push(g);
+  }
   for (const i of items) {
-    linkOf(ctx, i);
     if (i.status !== 'copied' || !i.environment_id) throw new HttpError(409, t('{name}: copy this site first', { name: i.label }));
     // Orders may have come in since: the last copy would erase them.
-    if (await inService(ctx.db, await envWithClient(ctx.db, i.environment_id))
-      || (await ctx.db.query(`SELECT 1 FROM move_items WHERE environment_id=$1 AND id <> $2 AND status IN ('switching','switched')`, [i.environment_id, i.id])).rows.length) throw new HttpError(409, `${i.label} : ${alreadyLive()}`);
-    await assertDomainsFree(ctx.db, ctx.cfg.publicUrl, wantedDomains(i.held), { environmentId: i.environment_id });
+    if (await inService(db, await envWithClient(db, i.environment_id))
+      || (await db.query(`SELECT 1 FROM move_items WHERE environment_id=$1 AND id <> $2 AND status IN ('switching','switched')`, [i.environment_id, i.id])).rows.length) throw new HttpError(409, `${i.label} : ${alreadyLive()}`);
+    await assertDomainsFree(db, ctx.cfg.publicUrl, wantedDomains(i.held), { environmentId: i.environment_id });
     if (!await publicAddress(ctx, i.environment_id)) throw new HttpError(409, t('This server does not know its own public address: set it first (Servers page)'));
   }
-  for (const i of items) {
-    if (!(await ctx.db.query(`UPDATE move_items SET status='switching', error=NULL, tries=0, state='{}' WHERE id=$1 AND status='copied' RETURNING id`, [i.id])).rows.length) continue;
-    await queueSwitch(ctx.db, i, a.id);
-    await audit(ctx.db, { actorId: a.id, ip: a.ip, environmentId: i.environment_id, action: 'move.switch_started', details: { move: moveId, site: i.label } });
-  }
-  setTimeout((await import('./operations.js')).nudgeWorker, 50);
-  return { queued: items.length };
+  await assertAppsReady(ctx, apps);
+  for (const g of groups) await startGroup(ctx, a, moveId, g, false);
+  return { queued: items.length + apps.length };
 }
 
-/** Gives a site already in service here back to the old server. */
+/** All of a group starts, or nothing of it does. */
+async function startGroup(ctx: Ctx, a: Actor, moveId: number, g: { items: any[]; apps: any[] }, back: boolean) {
+  const from = back ? 'switched' : 'copied', state = back ? { back: true, asked: true } : {};
+  await ctx.db.tx(async (q) => {
+    const group = g.apps.length ? (await q.query(`INSERT INTO move_groups (move_id, back, asked) VALUES ($1,$2,$2) RETURNING id`, [moveId, back])).rows[0].id as number : null;
+    for (const i of g.items) {
+      if (!(await q.query(`UPDATE move_items SET status='switching', error=NULL, tries=0, state=$2, group_id=$3 WHERE id=$1 AND status=$4 RETURNING id`, [i.id, JSON.stringify(state), group, from])).rows.length) throw new HttpError(409, t('Another task is under way on this site'));
+      await queueSwitch(q, i, a.id);
+      await audit(q, { actorId: a.id, ip: a.ip, environmentId: i.environment_id, action: back ? 'move.back_started' : 'move.switch_started', details: { move: moveId, site: i.label } });
+    }
+    if (group) await backApps(q, group, g.apps.map((x) => x.id), state, from);
+    for (const x of g.apps) await audit(q, { actorId: a.id, ip: a.ip, action: back ? 'move.back_started' : 'move.switch_started', details: { move: moveId, application: x.label } });
+  });
+  kickApps(ctx);
+  setTimeout((await import('./operations.js')).nudgeWorker, 50);
+}
+
+/** Gives a site already in service here back to the old server, with those of its group. */
 export async function startBack(ctx: Ctx, a: Actor, moveId: number, itemId: number) {
   const i = await itemOf(ctx.db, moveId, itemId);
-  linkOf(ctx, i);
-  if (!i.environment_id || !(await ctx.db.query(`UPDATE move_items SET status='switching', error=NULL, tries=0, state='{"back":true,"asked":true}' WHERE id=$1 AND status='switched' RETURNING id`, [itemId])).rows.length) throw new HttpError(409, t('This site is not in service here'));
-  await queueSwitch(ctx.db, i, a.id);
-  await audit(ctx.db, { actorId: a.id, ip: a.ip, environmentId: i.environment_id, action: 'move.back_started', details: { move: moveId, site: i.label } });
-  setTimeout((await import('./operations.js')).nudgeWorker, 50);
+  if (!i.environment_id || i.status !== 'switched') throw new HttpError(409, t('This site is not in service here'));
+  return giveGroupBack(ctx, a, moveId, i.group_id, { items: [i], apps: [] });
+}
+export async function startAppBack(ctx: Ctx, a: Actor, moveId: number, id: number) {
+  const i = await appItem(ctx.db, moveId, id);
+  if (!i.instance_id || i.status !== 'switched') throw new HttpError(409, t('This application is not in service here'));
+  return giveGroupBack(ctx, a, moveId, i.group_id, { items: [], apps: [i] });
+}
+async function giveGroupBack(ctx: Ctx, a: Actor, moveId: number, group: number | null, alone: { items: any[]; apps: any[] }) {
+  linkOf(ctx, (await ctx.db.query(`SELECT * FROM moves WHERE id=$1`, [moveId])).rows[0]);
+  const g = group ? { items: (await ctx.db.query(`SELECT * FROM move_items WHERE group_id=$1 AND status IN ('switching','switched') AND environment_id IS NOT NULL`, [group])).rows, apps: (await appsOf(ctx.db, group)).filter((x) => ['switching', 'switched'].includes(x.status) && x.instance_id) } : alone;
+  await startGroup(ctx, a, moveId, g, true);
   return { ok: true };
 }
 
@@ -295,31 +357,41 @@ export async function runMoveSwitch(ctx: Ctx, env: any, op: any) {
     await queueSwitch(db, item, op.requested_by, wait);
   };
   try {
+    const group = await groupRow(db, item.group_id);
+    if (group?.back && !state.back) await put({ back: true, asked: group.asked, reason: group.reason ?? undefined });
     if (state.back) return await giveBack(ctx, env, item, state, put, op);
     if (!state.closed && await inService(db, env)) {
       await db.query(`UPDATE move_items SET status='copied', state='{}', error=$2 WHERE id=$1`, [item.id, alreadyLive()]);
+      await markBack(ctx, item.group_id, `${item.label} : ${alreadyLive()}`);
       return;
     }
     const more = await switchTurn(ctx, env, item, state, put, op);
     await db.query(`UPDATE move_items SET tries=0 WHERE id=$1`, [item.id]);
     if (more) await queueSwitch(db, item, op.requested_by);
   } catch (e) {
+    if (e instanceof Waiting) {
+      // One line in the list of tasks, however long it waits.
+      await db.query(`DELETE FROM operations WHERE kind='move-switch' AND status='succeeded' AND payload->>'waited'='true' AND (payload->>'itemId')::int=$1`, [item.id]);
+      await db.query(`UPDATE operations SET payload = payload || '{"waited":true}' WHERE id=$1`, [op.id]);
+      return void await queueSwitch(db, item, op.requested_by, WAIT_MIN);
+    }
     const m = String((e as Error).message);
     // Said by the old server, not a passing trouble: asking again would change nothing.
     const refused = e instanceof HttpError;
     if (state.back) {
-      // As long as the site could run in two places, or in none, it is done again without end.
-      const endless = state.told || !state.asked && (!state.held || state.opened);
-      if (!refused && (endless || item.tries + 1 < (state.asked ? MAX_TRIES : BACK_TRIES))) return void await later(m, Math.min(item.tries + 1, 10));
+      // As long as the site could run in two places, it is done again without end. An old server gone for good does not lock the copy for ever.
+      const endless = state.told || !state.asked && !state.held;
+      if (!refused && (endless || item.tries + 1 < backTries(state))) return void await later(m, Math.min(item.tries + 1, 10));
       // Asked for: still in service here. After a failure: a copy again, and the old server's administrator opens the site there.
       await db.query(`UPDATE move_items SET status=$2, error=$3, tries=0, state='{}' WHERE id=$1`, [item.id, state.asked ? 'switched' : 'copied',
-        [state.reason, t('The old server could not be told to open the site again: do it there (Settings, Change of server)')].filter(Boolean).join(' ')]);
+        [state.reason, state.asked && refused ? inWords(m).slice(0, 1000) : t('The old server could not be told to open the site again: do it there (Settings, Change of server)')].filter(Boolean).join(' ')]);
       throw e;
     }
     const away = e instanceof Unreachable || e instanceof AgentUnreachable || /old server (unreachable|busy)|unexpected EOF/.test(m);
-    if (away && item.tries + 1 < MAX_TRIES) return void await later(m, 1);
+    if (away && item.tries + 1 < SWITCH_TRIES) return void await later(m, 1);
     await db.query(`UPDATE move_items SET tries=0 WHERE id=$1`, [item.id]);
     await put({ back: true, reason: inWords(m).slice(0, 1000) });
+    await markBack(ctx, item.group_id, `${item.label} : ${inWords(m)}`);
     await queueSwitch(db, item, op.requested_by);
     throw e;
   } finally { ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id }); }
@@ -335,7 +407,7 @@ async function switchTurn(ctx: Ctx, env: any, item: any, state: State, put: (s: 
   await reportPhase(db, op.id, 'close');
   // Asked again on each turn: the old server then knows that the switch goes on, and this one that the site stayed closed.
   const c = closed.parse(await ask(link, 'close', { ...remote, closing: state.closed?.id }));
-  if (!state.closed) await put({ closed: c });
+  if (!state.closed) { await put({ closed: c }); await wakeGroup(ctx, item.group_id); }
   if (!state.opened) {
     if (!await copyTurn(ctx, env, await itemRow(db, item.id), op, true)) return true;
     // Read again with the settings the site had when it closed.
@@ -348,6 +420,7 @@ async function switchTurn(ctx: Ctx, env: any, item: any, state: State, put: (s: 
     await takeCerts(ctx, env, certs, names);
     await openHere(ctx, env, item, names, c);
     state.opened = true;
+    await wakeGroup(ctx, item.group_id);
   }
   env = await envWithClient(db, env.id);
   await publish(ctx, env, !!item.held.stopped || await suspended(db, env.client_id));
@@ -358,8 +431,12 @@ async function switchTurn(ctx: Ctx, env: any, item: any, state: State, put: (s: 
   if (ctx.pollMs) await new Promise((ok) => setTimeout(ok, 4000));
   const shown = await leaves(db, env.id, domains), known = shown.map((c) => new X509Certificate(c));
   const bare = shown.length ? domains.filter((d) => !d.endsWith('.localhost') && !known.some((x) => x.checkHost(d))) : [];
-  const r = domains.length ? relayed.parse(await ask(link, 'relay', { ...remote, closing: c.id, token: env.moved.token, to, certs: shown })) : { relay: false, dns: [] };
-  await db.query(`UPDATE move_items SET status='switched', switched_at=now(), state='{}', error=NULL, report = report || $2::jsonb WHERE id=$1`, [item.id, JSON.stringify({ relay: r.relay, dns: r.dns, bare })]);
+  // Without a domain too: this is what tells the old server that the site has left for good, not only for the time of a copy.
+  const r = relayed.parse(await ask(link, 'relay', { ...remote, closing: c.id, token: env.moved.token, to, certs: shown }));
+  await db.tx(async (q) => {
+    await assertGoingOn(q, item.group_id);
+    await q.query(`UPDATE move_items SET status='switched', switched_at=now(), state='{}', error=NULL, report = report || $2::jsonb WHERE id=$1`, [item.id, JSON.stringify({ relay: r.relay, dns: r.dns, bare })]);
+  });
   await audit(db, { actorId: op.requested_by, clientId: env.client_id, environmentId: env.id, action: 'move.switched', details: { move: item.move_id, server: item.server, domains } });
   return false;
 }
@@ -484,7 +561,7 @@ async function holdCopy(ctx: Ctx, env: any, item: any) {
 async function giveBack(ctx: Ctx, env: any, item: any, state: State, put: (s: Partial<State>) => Promise<unknown>, op: any) {
   const { db } = ctx;
   await reportPhase(db, op.id, 'back');
-  const tell = async () => { if (!state.told) { await ask(linkOf(ctx, item), 'reopen', { env: item.remote_env }); await put({ told: true }); } };
+  const tell = async () => { if (!state.told) { appsToldBack(await appsOf(db, item.group_id), !!state.asked); await ask(linkOf(ctx, item), 'reopen', { env: item.remote_env }); await put({ told: true }); } };
   if (state.asked) await tell();
   if (!state.held) { await holdCopy(ctx, env, item); await put({ held: true }); }
   await tell();
@@ -493,8 +570,8 @@ async function giveBack(ctx: Ctx, env: any, item: any, state: State, put: (s: Pa
 }
 
 /** Where the DNS of a site in service here leads. A record that sends part of the visitors elsewhere is not right. */
-export async function dnsOf(ctx: Ctx, envId: number, domains: string[], resolver: Resolver = publicResolver()) {
-  const targets = await entryTargets(ctx.db, envId, ctx.dns.target ?? null);
+export const dnsOf = async (ctx: Ctx, envId: number, domains: string[], resolver?: Resolver) => dnsTowards(await targetsOf(ctx, envId), domains, resolver);
+export async function dnsTowards(targets: string[], domains: string[], resolver: Resolver = publicResolver()) {
   return Promise.all(domains.filter((d) => !d.endsWith('.localhost')).map(async (domain) => {
     const c = await checkDomain(domain, targets, resolver);
     const v6 = c.status === 'ok' || c.status === 'unresolved' ? await resolver.resolve6?.(domain).catch(() => []) ?? [] : [];

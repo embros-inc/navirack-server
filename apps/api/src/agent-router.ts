@@ -17,7 +17,9 @@ const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepai
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
-const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcDisk', 'engineSvcConnect']);
+const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcDisk', 'engineSvcConnect', 'engineSvcVolumes', 'engineSvcRoutes']);
+// Also asked for a service brought from another server or given to one (services/server-move-apps.ts), by its slug.
+const BY_BOTH = new Set(['moveStream', 'moveCerts', 'movePull', 'siteProgress', 'engineCert']);
 const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'importDatabaseFile', 'claimDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
@@ -41,6 +43,8 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
   };
   const serverOfEnv = async (slug: string) =>
     (await db().query(`SELECT s.id, s.name, s.is_local FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.slug=$1`, [slug])).rows[0] as Remote | undefined;
+  const serverOfSvc = async (slug: string) =>
+    (await db().query(`SELECT s.id, s.name, s.is_local FROM service_instances i JOIN servers s ON s.id=i.server_id WHERE i.slug=$1`, [slug])).rows[0] as Remote | undefined;
   const serverOfDb = async (name: string) => {
     const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM databases d JOIN environments e ON e.id=d.environment_id ${PRIMARY_SERVER_JOIN} WHERE d.name=$1`, [name])).rows[0];
     if (r) return r as Remote;
@@ -57,8 +61,8 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
       if (!BY_ENV.has(prop) && !BY_DB.has(prop) && !BY_SVC.has(prop) && prop !== 'scanMalwareMany' && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
       return async (...args: any[]) => {
         if (!(await hasRemote())) return v.apply(target, args);
-        if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0])) as any)[prop](...args);
-        if (BY_SVC.has(prop)) return (agentFor((await db().query(`SELECT s.id, s.name, s.is_local FROM service_instances i JOIN servers s ON s.id=i.server_id WHERE i.slug=$1`, [args[0]])).rows[0] as Remote | undefined) as any)[prop](...args);
+        if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0]) ?? (BY_BOTH.has(prop) ? await serverOfSvc(args[0]) : undefined)) as any)[prop](...args);
+        if (BY_SVC.has(prop)) return (agentFor(await serverOfSvc(args[0])) as any)[prop](...args);
         if (BY_DB.has(prop)) return (agentFor(await serverOfDb(args[0])) as any)[prop](...args);
         // The caller groups the environments by server: the first one tells which.
         if (prop === 'scanMalwareMany') return args[0].length ? agentFor(await serverOfEnv(args[0][0])).scanMalwareMany(args[0]) : { results: {}, skipped: {} };

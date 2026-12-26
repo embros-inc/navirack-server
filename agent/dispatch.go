@@ -174,7 +174,11 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		}
 		return nil, a.ensureVolume(a.volumeName(x.EnvSlug), x.EnvSlug)
 	case "movePull":
-		return a.movePull(x.EnvSlug, x.Move)
+		if x.Move.Volume != "" {
+			defer a.sites.lock(x.SvcSlug)()
+			defer a.progress.end(x.SvcSlug)
+		}
+		return a.movePull(&x)
 	case "moveDatabase":
 		return a.moveDatabase(x.EnvSlug, x.Kind, x.DBName, x.DBUser, x.DBPassword, x.Move)
 	case "moveSettle":
@@ -413,6 +417,10 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return a.engineSvcStatus(x.SvcSlug)
 	case "engineSvcDisk":
 		return a.engineSvcDisk(x.SvcSlug)
+	case "engineSvcVolumes":
+		return a.engineSvcVolumes(x.SvcSlug)
+	case "engineSvcRoutes":
+		return a.engineSvcRoutes(x.SvcSlug, x.Domains, x.Middlewares)
 	case "engineSvcLogs":
 		return a.engineSvcLogs(x.SvcSlug, x.Container, x.Lines)
 	case "engineSvcConnect":

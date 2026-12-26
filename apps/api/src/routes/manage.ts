@@ -149,6 +149,8 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   async function reserveForDeletion(envIds: number[], by: number, message: string): Promise<void> {
     try {
       await db.tx(async (q) => {
+        // Between two steps nothing runs, but the applications and sites of its group wait for it.
+        if ((await q.query(`SELECT 1 FROM move_items WHERE environment_id = ANY($1::int[]) AND status='switching'`, [envIds])).rows.length) throw new HttpError(409, t('This site is being put in service, or given back to its old server: wait for the end'));
         for (const envId of envIds) {
           await q.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);
           await q.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);

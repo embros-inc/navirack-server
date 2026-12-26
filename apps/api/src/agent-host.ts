@@ -213,7 +213,7 @@ export class HostAgent implements Agent {
   wpConfigShuffleSalts(envSlug: string) { return this.call<void>('wpConfigShuffleSalts', { envSlug }, 180_000); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
   async moveStream(envSlug: string, method: MoveStream, move: MoveAnswer) {
-    const s = await this.stream(method, { envSlug, move });
+    const s = await this.stream(method, { ...(move.volume ? { svcSlug: envSlug } : { envSlug }), move });
     if (!s) throw new Error(t('Update the agent of this server first: it is too old for a transfer'));
     return s;
   }
@@ -222,7 +222,7 @@ export class HostAgent implements Agent {
   }
   moveCerts(envSlug: string, domains: string[], taken: string[]) { return this.call<SiteCertInput[]>('moveCerts', { envSlug, domains, taken }, 60_000); }
   async moveVolume(envSlug: string) { await this.call('moveVolume', { envSlug }, 60_000); }
-  movePull(envSlug: string, from: MoveFrom) { return this.call<MovePull>('movePull', { envSlug, move: from }); }
+  movePull(envSlug: string, from: MoveFrom) { return this.call<MovePull>('movePull', { ...(from.volume ? { svcSlug: envSlug } : { envSlug }), move: from }); }
   moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }) {
     return this.call<{ done: boolean; dump: string; bytes: number }>('moveDatabase', { envSlug, kind, dbName: db?.name ?? '', dbUser: db?.user ?? '', dbPassword: db?.password ?? '', move: from }, 12 * 3600_000);
   }
@@ -264,9 +264,11 @@ export class HostAgent implements Agent {
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
   engineSvcApply(svcSlug: string, spec: SvcSpec) { return this.call<{ jobId: string }>('engineSvcApply', { svcSlug, svc: spec }, 120_000); }
   engineSvcJob(svcSlug: string, jobId: string) { return this.call<EngineJob>('engineSvcJob', { svcSlug, jobId }, 60_000); }
-  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'hold' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
   engineSvcStatus(svcSlug: string) { return this.call<SvcContainerStatus[]>('engineSvcStatus', { svcSlug }, 60_000); }
   engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
+  engineSvcVolumes(svcSlug: string) { return this.call<string[]>('engineSvcVolumes', { svcSlug }, 60_000); }
+  engineSvcRoutes(svcSlug: string, domains: string[], middlewares: EngineSpec['middlewares']) { return this.call<EngineRoutesResult>('engineSvcRoutes', { svcSlug, domains, middlewares }, 60_000); }
   engineSvcDisk(svcSlug: string) { return this.call<number>('engineSvcDisk', { svcSlug }, 600_000); }
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
   // The first start may download the image.

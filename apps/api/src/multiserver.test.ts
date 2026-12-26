@@ -153,6 +153,11 @@ describe('plusieurs serveurs', () => {
     await expect(partial.call(1, 'vps-x', 'moveVolume', {}, 50)).rejects.toThrow('avant un transfert');
     partial.setFeatures(1, ['database-load', 'site-move', 'site-import']);
     for (const m of ['loadDatabase', 'moveVolume', 'uploadStart']) await expect(partial.call(1, 'vps-x', m, { purpose: 'sql' }, 50)).rejects.toThrow('délai dépassé');
+    // One that moves sites does not know the volumes of the applications yet.
+    await expect(partial.call(1, 'vps-x', 'movePull', { svcSlug: 'svc-n8n-ab12cd' }, 50)).rejects.toThrow('avant un transfert');
+    await expect(partial.call(1, 'vps-x', 'movePull', { slug: 'boutique' }, 50)).rejects.toThrow('délai dépassé');
+    partial.setFeatures(1, ['site-move', 'service-move']);
+    await expect(partial.call(1, 'vps-x', 'movePull', { svcSlug: 'svc-n8n-ab12cd' }, 50)).rejects.toThrow('délai dépassé');
     const hub = new AgentHub(10);
     await new Promise((x) => setTimeout(x, 20));
     await expect(hub.call(1, 'vps-x', 'usage', {}, 1000)).rejects.toThrow('injoignable');

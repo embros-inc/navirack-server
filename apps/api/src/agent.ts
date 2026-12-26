@@ -35,8 +35,8 @@ export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset
 /** Services (agent/services.go): containers on their own private network navirack_svc_<slug>, named volumes only. */
 export interface SvcContainerSpec { name: string; image: string; env: Record<string, string>; command: string[]; volumes: { name: string; path: string }[]; memoryMb: number; cpu: number }
 export interface SvcConnectionSpec { envSlug: string; container: string; alias: string }
-export interface SvcSpec { containers: SvcContainerSpec[]; web: { container: string; port: number; domains: string[] } | null; connections: SvcConnectionSpec[] }
-export interface SvcContainerStatus { name: string; state: string; restarts: number }
+export interface SvcSpec { containers: SvcContainerSpec[]; web: { container: string; port: number; domains: string[] } | null; connections: SvcConnectionSpec[]; /** Only downloads the images. */ pullOnly?: boolean; /** Uses the images already there as they are. */ localImages?: boolean }
+export interface SvcContainerStatus { name: string; state: string; restarts: number; /** Of an image with a check of its own: the proxy sends nobody there before "healthy". */ health?: string }
 
 /** What a restore puts back (see agent/backup.go restoreOpts). */
 export type RestoreScope = 'all' | 'files' | 'database';
@@ -61,9 +61,9 @@ export interface SiteDatabase extends DatabaseAccount { name: string }
 /** Transfer of a site between two Navirack servers (services/server-move.ts, agent/movesource.go, agent/movedest.go). */
 export type MoveStream = 'moveList' | 'moveFiles' | 'moveDumpRead';
 /** Old server: how the answer is sealed (key in base64), and what is asked for. */
-export interface MoveAnswer { key: string; context: string; items?: unknown[]; dump?: string; offset?: number }
+export interface MoveAnswer { /** A volume of a service, instead of the files of a site: the slug is then the service's. */ volume?: string; key: string; context: string; items?: unknown[]; dump?: string; offset?: number }
 /** New server: where the agent reads from, and for how many seconds one call may work. */
-export interface MoveFrom { key: string; url: string; id: string; peer: string; remote: number; sliceS: number }
+export interface MoveFrom { volume?: string; key: string; url: string; id: string; peer: string; remote: number; sliceS: number }
 export interface MoveDump { id: string; state: 'running' | 'ready' | 'failed' | 'none'; size: number; hash: string; error?: string }
 export interface MovePull { done: boolean; files: number; bytes: number; copied: number; received: number; left: number; deleted: number; skipped: number; changed: number; unreadable: string[] }
 
@@ -268,11 +268,15 @@ export interface Agent {
   engineSvcApply(svcSlug: string, spec: SvcSpec): Promise<{ jobId: string }>;
   engineSvcJob(svcSlug: string, jobId: string): Promise<EngineJob>;
   /** remove: containers only (data kept); purge: containers, volumes and network. */
-  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge'): Promise<void>;
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'hold' | 'purge'): Promise<void>;
   engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]>;
   engineSvcLogs(svcSlug: string, container: string, lines: number): Promise<string>;
   /** Megabytes held by its volumes. */
   engineSvcDisk(svcSlug: string): Promise<number>;
+  /** Volumes of the service, by name. */
+  engineSvcVolumes(svcSlug: string): Promise<string[]>;
+  /** Answers for the domains of a service that no longer runs here (maintenance page, relay); without either, its containers answer again. */
+  engineSvcRoutes(svcSlug: string, domains: string[], middlewares: EngineSpec['middlewares']): Promise<EngineRoutesResult>;
   /** Joins (connect=true) or leaves a site's private network under an alias. */
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
 
@@ -981,13 +985,14 @@ export class FakeAgent implements Agent {
     const logs = script.slice(0, Math.min(j.polls * 2, script.length));
     if (j.fail && j.polls >= 2) return { status: 'failed', logs: [...logs, t('ERROR: the container {name} does not stay running', { name: j.spec.containers.at(-1)!.name })], image: '' };
     if (logs.length < script.length) return { status: 'running', logs, image: '' };
+    if (j.spec.pullOnly) return { status: 'succeeded', logs, image: '' };
     this.services.set(svcSlug, { spec: j.spec, state: 'running' });
     this.svcConnections.set(svcSlug, new Set(j.spec.connections.map((c) => `${c.envSlug}:${c.container}:${c.alias}`)));
     return { status: 'succeeded', logs, image: '' };
   }
-  async engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') {
+  async engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'hold' | 'purge') {
     const s = this.services.get(svcSlug);
-    if (action === 'remove' || action === 'purge') { this.services.delete(svcSlug); this.svcConnections.delete(svcSlug); return; }
+    if (['remove', 'hold', 'purge'].includes(action)) { this.services.delete(svcSlug); this.svcConnections.delete(svcSlug); return; }
     if (s) s.state = action === 'stop' ? 'exited' : 'running';
   }
   async engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]> {
@@ -1000,6 +1005,10 @@ export class FakeAgent implements Agent {
     return `${new Date().toISOString()} ${container} started\n${new Date().toISOString()} ${container} listening\n`;
   }
   svcDisk = new Map<string, number>();
+  svcVolumes = new Map<string, string[]>();
+  async engineSvcVolumes(svcSlug: string) { return this.svcVolumes.get(svcSlug) ?? []; }
+  svcRoutes = new Map<string, { domains: string[]; middlewares: EngineSpec['middlewares'] }>();
+  async engineSvcRoutes(svcSlug: string, domains: string[], middlewares: EngineSpec['middlewares']) { this.svcRoutes.set(svcSlug, { domains, middlewares }); return { applied: true } as EngineRoutesResult; }
   async engineSvcDisk(svcSlug: string) { return this.svcDisk.get(svcSlug) ?? 1; }
   async engineSvcConnect(svcSlug: string, c: SvcConnectionSpec, connect: boolean) {
     // The real agent refuses a site never deployed (no private network); the simulation accepts any site.

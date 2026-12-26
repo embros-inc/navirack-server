@@ -13,6 +13,7 @@ import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DB_TOOLS, type DbToolId } from '../lib/db-tools.js';
 import { shownPhase, type ShownProgress } from '../services/op-progress.js';
+import { appStep } from '../services/server-move-apps.js';
 import { operationsHeld } from '../services/operations.js';
 import { latestPanelRun } from '../services/panel-runs.js';
 import { STATE_KEY as DB_TOOLS_STATE } from './db-tools.js';
@@ -24,8 +25,8 @@ const RECENT_MINUTES = 30;
 
 export interface ActivityItem {
   key: string;
-  /** operation: on a site or the server; service, tool: being installed; mail, mail-import: mailboxes; panel: Navirack's own update. */
-  type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'panel';
+  /** operation: on a site or the server; service, tool: being installed; mail, mail-import: mailboxes; move-app: application brought from another server; panel: Navirack's own update. */
+  type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'move-app' | 'panel';
   kind: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   error: string | null;
@@ -157,6 +158,8 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       `SELECT id, label, status, error, phase, progress, created_at, finished_at FROM mail_migrations
         WHERE status IN ('queued','running') OR (status IN ('done','failed','cancelled') AND finished_at > now() - ($1::int * interval '1 minute'))
         ORDER BY id DESC LIMIT 10`, [RECENT_MINUTES])).rows;
+    const moved = a.role !== 'superadmin' || ai ? [] : (await db.query(
+      `SELECT id, move_id, label, status, progress, created_at FROM move_services WHERE status IN ('queued','copying','waiting','switching') ORDER BY id LIMIT 20`)).rows;
     const tools = !team ? [] : await toolItems();
     const run = team ? await latestPanelRun(ctx) : null;
 
@@ -167,6 +170,8 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
         subject: m.label, target: String(m.id), progress: m.status === 'running' ? importProgress(m) : null, created_at: m.created_at, started_at: m.created_at, finished_at: m.finished_at })),
       ...mail.map((j: any): ActivityItem => ({ ...none, key: `mail-${j.id}`, type: 'mail', kind: j.kind, status: j.status, error: j.error ?? null, client_name: j.client_name,
         subject: j.address, target: String(j.domain_id), progress: j.status === 'running' ? mailProgress(j.progress) : null, created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at })),
+      ...moved.map((x: any): ActivityItem => ({ ...none, key: `moveapp-${x.id}`, type: 'move-app', kind: x.status === 'switching' ? 'switch' : 'copy', status: ['copying', 'switching'].includes(x.status) ? 'running' : 'queued', error: null,
+        subject: x.label, target: String(x.move_id), progress: appStep(x.progress), created_at: x.created_at, started_at: x.created_at, finished_at: null })),
       ...ops.filter((o: any) => allowed(o.client_id, o.site_id)).map((o: any): ActivityItem => ({
         ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,

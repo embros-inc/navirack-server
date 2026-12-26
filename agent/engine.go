@@ -1135,6 +1135,7 @@ func writePrivate(file string, data []byte) error {
 type ctrState struct {
 	Exists, Managed bool
 	Env, Status     string
+	Health          string // starting, healthy, unhealthy; empty when the image has no check of its own
 	Restarts        int
 }
 
@@ -1146,7 +1147,7 @@ func (a *Agent) inspectContainer(name string) (ctrState, error) {
 // former ones of a site created before the rename, see rename.go).
 func (a *Agent) inspectLabelled(name, managedKey, envKey string) (ctrState, error) {
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
-		`{{index .Config.Labels "` + managedKey + `"}}|{{index .Config.Labels "` + envKey + `"}}|{{.State.Status}}|{{.RestartCount}}`, name}, Timeout: 20 * time.Second})
+		`{{index .Config.Labels "` + managedKey + `"}}|{{index .Config.Labels "` + envKey + `"}}|{{.State.Status}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
 		return ctrState{}, err
 	}
@@ -1154,11 +1155,11 @@ func (a *Agent) inspectLabelled(name, managedKey, envKey string) (ctrState, erro
 		return ctrState{}, nil // no such container
 	}
 	f := strings.Split(strings.TrimSpace(string(r.Stdout)), "|")
-	for len(f) < 4 {
+	for len(f) < 5 {
 		f = append(f, "")
 	}
 	n, _ := strconv.Atoi(f[3])
-	return ctrState{Exists: true, Managed: f[0] == "true", Env: f[1], Status: f[2], Restarts: n}, nil
+	return ctrState{Exists: true, Managed: f[0] == "true", Env: f[1], Status: f[2], Restarts: n, Health: f[4]}, nil
 }
 
 // refuseForeign is the agent-side isolation guard: a container with this name that Navirack did not
