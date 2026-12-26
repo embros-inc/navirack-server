@@ -1,0 +1,43 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: wikijs
+name: Wiki.js
+category: docs
+description: Wiki puissant et rapide, en Markdown ou éditeur visuel.
+details: Base de connaissances avec éditeur Markdown ou visuel, recherche, droits par groupe, historique des pages et connexion par Google, Microsoft ou LDAP.
+tags:
+- wiki
+- documentation
+- markdown
+website: https://js.wiki
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: wiki
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: ghcr.io/requarks/wiki:2.5.314
+  env:
+    DB_TYPE: postgres
+    DB_HOST: db
+    DB_PORT: '5432'
+    DB_USER: postgres
+    DB_PASS: '{{DB_PASSWORD}}'
+    DB_NAME: wiki
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

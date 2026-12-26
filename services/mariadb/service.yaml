@@ -1,0 +1,37 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mariadb
+name: MariaDB
+category: database
+description: Base de données compatible MySQL, pour WordPress, Laravel et la plupart des applications PHP.
+website: https://mariadb.org
+license: GPL-2.0
+variables:
+- key: PASSWORD
+  generate: password
+- key: ROOT_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_ROOT_PASSWORD: '{{ROOT_PASSWORD}}'
+    MARIADB_DATABASE: app
+    MARIADB_USER: app
+    MARIADB_PASSWORD: '{{PASSWORD}}'
+  volumes:
+  - name: data
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+provides:
+  container: db
+  port: 3306
+  variables:
+    DATABASE_URL: mysql://app:{{PASSWORD}}@{{host}}:3306/app
+    DB_HOST: '{{host}}'
+    DB_PORT: '3306'
+    DB_DATABASE: app
+    DB_USERNAME: app
+    DB_PASSWORD: '{{PASSWORD}}'
+notes: 'Reliez-la à un site : il reçoit DATABASE_URL et les variables DB_*.'

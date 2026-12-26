@@ -1,0 +1,32 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: searxng
+name: SearXNG
+category: search
+description: Moteur de recherche privé qui interroge Google, Bing et d'autres sans vous pister.
+details: 'Un métamoteur de recherche hébergé chez vous : résultats de dizaines de moteurs, sans publicité ni profilage, utilisable comme moteur par défaut du navigateur.'
+tags:
+- recherche
+- vie privée
+- google
+website: https://docs.searxng.org
+license: AGPL-3.0
+variables:
+- key: SECRET
+  generate: hex:32
+containers:
+- name: app
+  image: searxng/searxng:2026.12.19-d32e8c0b9
+  env:
+    SEARXNG_BASE_URL: '{{url}}/'
+    SEARXNG_SECRET: '{{SECRET}}'
+    GRANIAN_HOST: 0.0.0.0
+  volumes:
+  - name: config
+    path: /etc/searxng
+  memory_mb: 256
+  cpu: 0.5
+web:
+  container: app
+  port: 8080
+  domain: required

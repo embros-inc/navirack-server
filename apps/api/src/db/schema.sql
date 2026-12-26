@@ -1226,3 +1226,59 @@ ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS dns_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS connect_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS tls_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
+
+-- v44: services (catalogue applications, Docker images, compose files) run by the engine beside the sites, on one
+-- server, in their own network. The template is kept as installed so a catalogue update never changes a running
+-- service by surprise; the variable values (passwords, keys) are encrypted with APP_KEY.
+CREATE TABLE IF NOT EXISTS service_instances (
+  id           SERIAL PRIMARY KEY,
+  slug         TEXT NOT NULL UNIQUE,
+  client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
+  server_id    INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  name         TEXT NOT NULL,
+  source       TEXT NOT NULL CHECK (source IN ('catalog','image','compose')),
+  template_id  TEXT,
+  template     JSONB NOT NULL,
+  values_enc   TEXT NOT NULL,
+  domain       TEXT UNIQUE,
+  status       TEXT NOT NULL DEFAULT 'deploying' CHECK (status IN ('deploying','running','stopped','failed','removed')),
+  last_job     TEXT,
+  last_error   TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS service_instances_client ON service_instances (client_id);
+-- A site connected to a service over the private network: the alias it reaches the service by and the variables
+-- written into the environment (removed with the connection).
+CREATE TABLE IF NOT EXISTS service_connections (
+  id             SERIAL PRIMARY KEY,
+  instance_id    INTEGER NOT NULL REFERENCES service_instances(id) ON DELETE CASCADE,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  alias          TEXT NOT NULL,
+  env_keys       JSONB NOT NULL DEFAULT '[]',
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (instance_id, environment_id)
+);
+-- v44 (continued): where a service lives, as in Coolify (team = client, project = site, environment, resource = service).
+-- environment: private to one environment (only its network sees it); client: shared by the client's sites on
+-- that server; server: open to every site of the server, created by the hosting team only (no client).
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'client';
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
+ALTER TABLE service_instances ALTER COLUMN client_id DROP NOT NULL;
+ALTER TABLE service_instances DROP CONSTRAINT IF EXISTS service_instances_scope;
+ALTER TABLE service_instances ADD CONSTRAINT service_instances_scope CHECK (scope IN ('environment','client','server'));
+CREATE INDEX IF NOT EXISTS service_instances_env ON service_instances (environment_id);
+-- v44 (continued): server: only the customer accounts chosen by the hosting team (shared_clients) see it, none at first.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS shared_clients INTEGER[] NOT NULL DEFAULT '{}';
+-- Stopped with its suspended customer, started again with it.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS disk_mb INTEGER;
+-- The site is redeployed with its new variables once the service runs.
+ALTER TABLE service_connections ADD COLUMN IF NOT EXISTS pending_redeploy BOOLEAN NOT NULL DEFAULT FALSE;
+-- What the services a customer adds may use altogether (the hosting team is not limited).
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_max INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_cpu DOUBLE PRECISION NOT NULL DEFAULT 2;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_memory_mb INTEGER NOT NULL DEFAULT 2048;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_disk_mb INTEGER NOT NULL DEFAULT 10240;

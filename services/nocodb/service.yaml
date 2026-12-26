@@ -1,0 +1,29 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: nocodb
+name: NocoDB
+category: database
+description: Tableurs-bases de données collaboratifs, alternative à Airtable.
+website: https://nocodb.com
+license: Sustainable Use License
+resale: false
+variables:
+- key: JWT_SECRET
+  generate: password
+containers:
+- name: app
+  image: nocodb/nocodb:2026.11.0
+  env:
+    NC_AUTH_JWT_SECRET: '{{JWT_SECRET}}'
+    NC_PUBLIC_URL: '{{url}}'
+    NC_DISABLE_TELE: 'true'
+  volumes:
+  - name: data
+    path: /usr/app/data
+  memory_mb: 768
+  cpu: 0.5
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: 'Licence Sustainable Use : pas revendable en service géré.'

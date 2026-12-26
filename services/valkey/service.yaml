@@ -1,0 +1,35 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: valkey
+name: Valkey (Redis)
+category: database
+description: Cache, sessions et files d'attente, compatible Redis.
+website: https://valkey.io
+license: BSD-3-Clause
+variables:
+- key: PASSWORD
+  generate: password
+containers:
+- name: cache
+  image: valkey/valkey:8.1.13-alpine
+  env:
+    VALKEY_PASSWORD: '{{PASSWORD}}'
+  command:
+  - sh
+  - -c
+  - umask 077; printf 'requirepass "%s"\nappendonly yes\ndir /data\n' "$VALKEY_PASSWORD" > /tmp/navirack.conf; chown valkey /tmp/navirack.conf; unset VALKEY_PASSWORD; exec docker-entrypoint.sh valkey-server
+    /tmp/navirack.conf
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 128
+  cpu: 0.5
+provides:
+  container: cache
+  port: 6379
+  variables:
+    REDIS_URL: redis://default:{{PASSWORD}}@{{host}}:6379/0
+    REDIS_HOST: '{{host}}'
+    REDIS_PORT: '6379'
+    REDIS_PASSWORD: '{{PASSWORD}}'
+notes: 'Reliez-le à un site : il reçoit REDIS_URL et les variables REDIS_*.'

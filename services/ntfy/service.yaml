@@ -1,0 +1,38 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: ntfy
+name: ntfy
+category: other
+description: Notifications push vers téléphone et ordinateur, par un simple appel HTTP.
+details: 'Envoyez une alerte depuis un script, un site ou une automatisation avec une seule requête : elle arrive sur l''application ntfy du téléphone. Idéal avec n8n, Activepieces ou Uptime Kuma.'
+tags:
+- notifications
+- push
+- alertes
+website: https://ntfy.sh
+license: Apache-2.0
+containers:
+- name: app
+  image: binwiederhier/ntfy:v2.38.4
+  command:
+  - serve
+  env:
+    NTFY_BASE_URL: '{{url}}'
+    NTFY_LISTEN_HTTP: :8080
+    NTFY_BEHIND_PROXY: 'true'
+    NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+    NTFY_AUTH_FILE: /var/lib/ntfy/auth.db
+    NTFY_AUTH_DEFAULT_ACCESS: read-write
+    NTFY_ATTACHMENT_CACHE_DIR: /var/cache/ntfy/attachments
+  volumes:
+  - name: cache
+    path: /var/cache/ntfy
+  - name: lib
+    path: /var/lib/ntfy
+  memory_mb: 64
+  cpu: 0.25
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: 'Choisissez des noms de sujets difficiles à deviner : quiconque connaît un sujet peut y publier.'

@@ -1,0 +1,24 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: vaultwarden
+name: Vaultwarden
+category: security
+description: Gestionnaire de mots de passe compatible avec les applications Bitwarden.
+website: https://github.com/dani-garcia/vaultwarden
+license: AGPL-3.0
+containers:
+- name: app
+  image: vaultwarden/server:1.37.5
+  env:
+    DOMAIN: '{{url}}'
+    SIGNUPS_ALLOWED: 'true'
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 128
+  cpu: 0.5
+web:
+  container: app
+  port: 80
+  domain: required
+notes: Créez vos comptes, puis fermez les inscriptions (SIGNUPS_ALLOWED=false).

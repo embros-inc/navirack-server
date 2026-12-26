@@ -47,6 +47,8 @@ const OAuthConsentPage = page(() => import('./pages/OAuthConsent'), 'OAuthConsen
 const PlansPage = page(() => import('./pages/Plans'), 'PlansPage');
 const LicencePage = page(() => import('./pages/Licence'), 'LicencePage');
 const ModulesPage = page(() => import('./pages/Modules'), 'ModulesPage');
+const ServicesPage = page(() => import('./pages/Services'), 'ServicesPage');
+const ServicePage = page(() => import('./pages/Services'), 'ServicePage');
 const ServersPage = page(() => import('./pages/Servers'), 'ServersPage');
 const DnsPage = page(() => import('./pages/Dns'), 'DnsPage');
 const DnsZonePage = page(() => import('./pages/Dns'), 'DnsZonePage');
@@ -218,6 +220,8 @@ function App() {
               <Route path="/" element={<DashboardPage />} />
               <Route path="/sites" element={<SitesPage />} />
               <Route path="/sites/:id" element={<SitePage />} />
+              <Route path="/services" element={<ServicesPage />} />
+              <Route path="/services/:id" element={<ServicePage />} />
               <Route path="/environments/:id/*" element={<EnvironmentPage />} />
               <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
               <Route path="/clients/:id/:tab?" element={<ClientPage />} />

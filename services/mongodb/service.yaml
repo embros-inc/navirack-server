@@ -1,0 +1,29 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mongodb
+name: MongoDB
+category: database
+description: Base de données orientée documents (JSON).
+website: https://www.mongodb.com
+license: SSPL-1.0
+resale: false
+variables:
+- key: PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mongo:8.0.40
+  env:
+    MONGO_INITDB_ROOT_USERNAME: app
+    MONGO_INITDB_ROOT_PASSWORD: '{{PASSWORD}}'
+  volumes:
+  - name: data
+    path: /data/db
+  memory_mb: 512
+  cpu: 0.5
+provides:
+  container: db
+  port: 27017
+  variables:
+    MONGODB_URI: mongodb://app:{{PASSWORD}}@{{host}}:27017/?authSource=admin
+notes: 'Licence SSPL : installable pour vos propres sites, pas revendable en service géré.'
