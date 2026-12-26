@@ -78,9 +78,9 @@ describe('database', () => {
     agent.claimed.length = 0;
     const claim = agent.claimDatabase;
     agent.claimDatabase = async () => { throw new Error('unreachable'); };
-    await claimDatabases(ctx);
+    expect((await claimDatabases(ctx)).left).toBeGreaterThan(0);
     agent.claimDatabase = claim;
-    await claimDatabases(ctx);
+    expect((await claimDatabases(ctx)).left).toBe(0);
     expect(agent.claimed).toContain(dbName);
     agent.claimed.length = 0;
     await claimDatabases(ctx);

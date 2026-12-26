@@ -785,8 +785,18 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
       await sleep(deliveryMs);
     }
   };
+  /** Until every database has answered: after a minute, then less and less often, at most once an hour. */
+  const databaseOwners = async () => {
+    for (let wait = 60_000; !stopped; wait = Math.min(3_600_000, wait * 2)) {
+      try {
+        const { moved, left } = await claimDatabases(ctx, () => stopped);
+        if (moved) console.log(`${moved} database object(s) given back to their site's account`);
+        if (!left) return;
+      } catch (e) { console.error('database owners not checked', e); }
+      await sleep(wait);
+    }
+  };
   const scheduler = async () => {
-    void claimDatabases(ctx).then((n) => { if (n) console.log(`${n} database object(s) given back to their site's account`); }).catch((e) => console.error('database owners not checked', e));
     const { schedulerTick } = await import('./automation.js');
     const background = new Map<string, Promise<unknown>>();
     while (!stopped) {
@@ -801,7 +811,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
     // Before any lane starts: whatever is "running" now was cut short by the last stop.
     await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
     await tune();
-    await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler()]);
+    await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler(), databaseOwners()]);
   };
   const done = run();
   // Stops taking new work and resolves once what is in progress (if any) has finished.
