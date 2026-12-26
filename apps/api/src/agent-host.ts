@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, WpComponent } from './agent.js';
+import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import { t } from './lib/i18n.js';
 
@@ -157,6 +157,12 @@ export class HostAgent implements Agent {
   engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
+  engineSvcApply(svcSlug: string, spec: SvcSpec) { return this.call<{ jobId: string }>('engineSvcApply', { svcSlug, svc: spec }, 120_000); }
+  engineSvcJob(svcSlug: string, jobId: string) { return this.call<EngineJob>('engineSvcJob', { svcSlug, jobId }, 60_000); }
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
+  engineSvcStatus(svcSlug: string) { return this.call<SvcContainerStatus[]>('engineSvcStatus', { svcSlug }, 60_000); }
+  engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
+  engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
   // The first start may download the image.
   dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
   dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }

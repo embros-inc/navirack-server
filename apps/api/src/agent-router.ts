@@ -15,6 +15,8 @@ const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepai
   'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'restorePath', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
+// Services: their containers live on the server recorded on the instance.
+const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcConnect']);
 const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
@@ -51,10 +53,11 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
       if (typeof prop !== 'string' || typeof v !== 'function') return v;
-      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
+      if (!BY_ENV.has(prop) && !BY_DB.has(prop) && !BY_SVC.has(prop) && prop !== 'syncEnvironment' && prop !== 'forget' && prop !== 'snapshotList') return v.bind(target);
       return async (...args: any[]) => {
         if (!(await hasRemote())) return v.apply(target, args);
         if (BY_ENV.has(prop)) return (agentFor(await serverOfEnv(args[0])) as any)[prop](...args);
+        if (BY_SVC.has(prop)) return (agentFor((await db().query(`SELECT s.id, s.name, s.is_local FROM service_instances i JOIN servers s ON s.id=i.server_id WHERE i.slug=$1`, [args[0]])).rows[0] as Remote | undefined) as any)[prop](...args);
         if (BY_DB.has(prop)) return (agentFor(await serverOfDb(args[0])) as any)[prop](...args);
         if (prop === 'snapshotList') {
           const r = (await db().query(`SELECT s.id, s.name, s.is_local FROM backups b JOIN environments e ON e.id=b.environment_id JOIN servers s ON s.id=e.server_id WHERE b.snapshot_ref=$1`, [args[0]])).rows[0];

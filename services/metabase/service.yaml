@@ -1,0 +1,29 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: metabase
+name: Metabase
+category: analytics
+description: Questions et tableaux de bord sur vos bases de données, sans écrire de SQL.
+website: https://www.metabase.com
+license: AGPL-3.0
+variables:
+- key: SESSION_SECRET
+  generate: hex:32
+containers:
+- name: app
+  image: metabase/metabase:v0.66.1.1
+  env:
+    MB_DB_FILE: /metabase-data/metabase.db
+    JAVA_OPTS: -Xmx1g
+    MB_SESSION_SECRET_KEY: '{{SESSION_SECRET}}'
+    MB_ANON_TRACKING_ENABLED: 'false'
+  volumes:
+  - name: data
+    path: /metabase-data
+  memory_mb: 1536
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Le premier démarrage prend une à deux minutes.

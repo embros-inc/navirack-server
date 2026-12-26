@@ -1,0 +1,57 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: listmonk
+name: listmonk
+category: email
+description: Newsletters et listes de diffusion rapides et légères.
+website: https://listmonk.app
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+- key: TIMEZONE
+  label: Fuseau horaire
+  default: Africa/Abidjan
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_USER: listmonk
+    POSTGRES_DB: listmonk
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: listmonk/listmonk:v6.2.0
+  command:
+  - sh
+  - -c
+  - ./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && exec ./listmonk --config ''
+  env:
+    LISTMONK_app__address: 0.0.0.0:9000
+    LISTMONK_db__host: db
+    LISTMONK_db__port: '5432'
+    LISTMONK_db__user: listmonk
+    LISTMONK_db__password: '{{DB_PASSWORD}}'
+    LISTMONK_db__database: listmonk
+    LISTMONK_db__ssl_mode: disable
+    LISTMONK_ADMIN_USER: admin
+    LISTMONK_ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    TZ: '{{TIMEZONE}}'
+  volumes:
+  - name: uploads
+    path: /listmonk/uploads
+  memory_mb: 256
+  cpu: 0.5
+web:
+  container: app
+  port: 9000
+  domain: required
+notes: Configurez l'envoi SMTP dans Paramètres, par exemple avec le relais de Navirack.

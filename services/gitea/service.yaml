@@ -1,0 +1,28 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: gitea
+name: Gitea
+category: devtools
+description: 'Forge Git légère : dépôts, demandes de fusion, tickets et CI.'
+website: https://about.gitea.com
+license: MIT
+containers:
+- name: app
+  image: gitea/gitea:1.27.3
+  env:
+    USER_UID: '1000'
+    USER_GID: '1000'
+    GITEA__server__ROOT_URL: '{{url}}/'
+    GITEA__server__DOMAIN: '{{domain}}'
+    GITEA__server__DISABLE_SSH: 'true'
+    GITEA__database__DB_TYPE: sqlite3
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 384
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Terminez l'installation à la première ouverture. Git passe par HTTPS (SSH désactivé).

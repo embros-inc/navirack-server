@@ -4,6 +4,7 @@ import { PageHeader } from '../components/ui';
 import { ExtensionSlot } from '../extensions';
 import { t } from '../i18n';
 import { useMe } from '../me';
+import { CatalogPolicySettings } from './CatalogPolicy';
 import { ComplianceSetting } from './Clients';
 import { MailSettings } from './MailRelay';
 import { PanelAddressSettings } from './PanelAddress';
@@ -15,6 +16,7 @@ import { PanelAddressSettings } from './PanelAddress';
 const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
   email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
   address: { title: t('Address of the panel'), subtitle: t('The domain name where you open the panel.'), render: () => <PanelAddressSettings /> },
+  applications: { title: t('Applications offered'), subtitle: t('Which applications of the catalogue your customers can install.'), superadmin: true, render: () => <CatalogPolicySettings /> },
   compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
   brand: { title: t('Brand'), subtitle: t('Name, logo and colour of the panel.'), render: () => <ExtensionSlot name="settings.brand" /> },
 };

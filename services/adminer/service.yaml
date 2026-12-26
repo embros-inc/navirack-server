@@ -1,0 +1,31 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: adminer
+name: Adminer
+category: devtools
+description: Gérez vos bases MySQL, MariaDB, PostgreSQL et SQLite depuis le navigateur.
+details: Un seul écran pour parcourir les tables, lancer des requêtes, importer et exporter. Connectez Adminer à un site pour joindre sa base par le réseau privé. Habillé aux couleurs du thème installé.
+tags:
+- mysql
+- postgresql
+- base de données
+- sql
+website: https://www.adminer.org
+license: Apache-2.0
+containers:
+- name: app
+  image: adminer:6.3.2
+  env:
+    ADMINER_DEFAULT_SERVER: db
+  command:
+  - sh
+  - -c
+  - printf '@import url("%s/api/catalog-theme/adminer.css");\n' "{{panel}}" > /var/www/html/adminer.css; exec php -S 0.0.0.0:8080 -t /var/www/html
+  memory_mb: 64
+  cpu: 0.25
+web:
+  container: app
+  port: 8080
+  domain: required
+theme: adminer
+notes: 'Serveur : le nom affiché dans les variables du site connecté (DB_HOST).'

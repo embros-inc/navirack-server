@@ -1,0 +1,38 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: n8n
+name: n8n
+category: automation
+description: 'Automatisez vos tâches : plus de 400 intégrations, WhatsApp, CRM, paiements et IA.'
+website: https://n8n.io
+license: Sustainable Use License
+resale: false
+variables:
+- key: ENCRYPTION_KEY
+  generate: password
+- key: TIMEZONE
+  label: Fuseau horaire
+  default: Africa/Abidjan
+containers:
+- name: app
+  image: n8nio/n8n:2.50.14
+  env:
+    N8N_HOST: '{{domain}}'
+    N8N_PROTOCOL: https
+    N8N_PORT: '5678'
+    N8N_LISTEN_ADDRESS: 0.0.0.0
+    WEBHOOK_URL: '{{url}}/'
+    N8N_ENCRYPTION_KEY: '{{ENCRYPTION_KEY}}'
+    GENERIC_TIMEZONE: '{{TIMEZONE}}'
+    TZ: '{{TIMEZONE}}'
+    N8N_DIAGNOSTICS_ENABLED: 'false'
+  volumes:
+  - name: data
+    path: /home/node/.n8n
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 5678
+  domain: required
+notes: 'Licence Sustainable Use : pour votre usage ou celui de vos clients, pas revendable en service géré.'

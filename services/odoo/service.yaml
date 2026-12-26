@@ -1,0 +1,49 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: odoo
+name: Odoo
+category: crm
+description: 'Gestion d''entreprise tout-en-un : ventes, CRM, facturation, stock, site web.'
+details: 'Le progiciel de gestion le plus utilisé au monde, en édition communautaire : CRM, devis et ventes, facturation, achats, stock, point de vente, site web et e-commerce, à activer module par module.'
+tags:
+- erp
+- crm
+- facturation
+- stock
+- pos
+website: https://www.odoo.com
+license: LGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: postgres
+    POSTGRES_USER: odoo
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: odoo:19.0-20261215
+  env:
+    HOST: db
+    PORT: '5432'
+    USER: odoo
+    PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: data
+    path: /var/lib/odoo
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 8069
+  domain: required
+requirements:
+  disk_mb: 4096
+notes: À la première ouverture, créez la base et notez le mot de passe principal (master password) qu'Odoo affiche.
