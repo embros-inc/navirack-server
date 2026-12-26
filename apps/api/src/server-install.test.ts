@@ -6,6 +6,7 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { loadSsh2 } from './lib/ssh2.js';
+import { generateSshKeyPair } from './lib/sshkeys.js';
 import { hostKeyFingerprint } from './services/server-install.js';
 
 let app: any, ctx: any, cookie = '', serverId = 0, sshd: any, port = 0, hostFp = '';
@@ -28,9 +29,11 @@ const waitDone = async () => {
 
 beforeAll(async () => {
   const ssh2: any = await loadSsh2();
-  const hostKey = ssh2.utils.generateKeyPairSync('ed25519');
-  clientKey = ssh2.utils.generateKeyPairSync('ed25519');
-  otherKey = ssh2.utils.generateKeyPairSync('ed25519');
+  // Not ssh2's own generator: it writes an unreadable key now and then (lib/sshkeys.ts).
+  const newKey = async () => { const k = await generateSshKeyPair('test'); return { public: k.publicKey, private: k.privateKey }; };
+  const hostKey = await newKey();
+  clientKey = await newKey();
+  otherKey = await newKey();
   const allowed = ssh2.utils.parseKey(clientKey.public);
   hostFp = hostKeyFingerprint(ssh2.utils.parseKey(hostKey.private).getPublicSSH());
   sshd = new ssh2.Server({ hostKeys: [hostKey.private] }, (client: any) => {
