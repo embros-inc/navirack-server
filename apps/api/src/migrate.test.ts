@@ -11,6 +11,22 @@ describe('migrations and recovery', () => {
     await db.close();
   });
 
+  it('starts again with a certificate of each kind', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    const id = async (sql: string) => (await db.query(`${sql} RETURNING id`)).rows[0].id;
+    const plan = await id(`INSERT INTO plans (name) VALUES ('P')`);
+    const client = await id(`INSERT INTO clients (name, slug, plan_id) VALUES ('C','c',${plan})`);
+    const site = await id(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES (${client},'S','s','php','files')`);
+    const env = await id(`INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant) VALUES (${site},'production','c-s','8.3','fpm-nginx')`);
+    const check = (await db.query(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname='environment_certs_kind_check'`)).rows[0].d as string;
+    const kinds = [...check.matchAll(/'(\w+)'/g)].map((m) => m[1]);
+    expect(kinds).toContain('manual');
+    for (const k of kinds) await db.query(`INSERT INTO environment_certs (environment_id, kind, domains, cert_pem, key_enc, fingerprint, not_after) VALUES ($1,$2,'[]','c','k','f',now())`, [env, k]);
+    await expect(migrate(db)).resolves.toMatchObject({ to: SCHEMA_VERSION });
+    await db.close();
+  });
+
   it('refuses to start an older version on newer data', async () => {
     const db = await openDb('pglite:memory');
     await migrate(db);
