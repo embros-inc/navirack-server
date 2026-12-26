@@ -6,7 +6,8 @@ package main
 // container keeps running and no image is rebuilt (SaaS sites add customer domains all day long).
 //
 // The container still carries its Traefik service (navirack-<slug>@docker): during a deployment both the old and the
-// new container serve that service, so the zero-downtime swap is unchanged. Its labels hold one router only,
+// new container serve that service. For the time of the switch the routes name the new container alone (pinnedTo), so that
+// no request is sent to the one that stops. Its labels hold one router only,
 // navirack-<slug>-idle, whose rule matches no client: without it the Docker provider would create a default router
 // (Host(`<container name>`)) that skips the site's middlewares (password, IP allow list).
 //
@@ -160,6 +161,14 @@ const (
 var compressTypes = []string{"text/html", "text/css", "text/plain", "text/xml", "text/javascript", "application/javascript",
 	"application/json", "application/manifest+json", "application/xml", "application/rss+xml", "image/svg+xml"}
 
+// Switch of a deployment. Traefik learns of a stopped container up to two seconds later (it groups Docker's events), and
+// a request sent meanwhile to an address that is gone waits up to 30 s. The routes therefore leave the old container
+// before it stops, and come back to the Docker service (which follows a change of address) once Traefik knows.
+const (
+	switchSuffix = "-switch"
+	routesSettle = 3 * time.Second
+)
+
 // siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
 // router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
 // traefik.http.middlewares.navirack-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
@@ -198,9 +207,14 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 	}
 	root := yamlNode{}
 	root.set([]string{"http", "middlewares", svc + "-compress", "compress"}, yamlNode{"includedContentTypes": compressTypes})
+	target := svc + "@docker"
+	if r.pinnedTo != "" {
+		target = svc + switchSuffix
+		root.set([]string{"http", "services", target, "loadBalancer", "servers"}, []map[string]string{{"url": r.pinnedTo}})
+	}
 	root.set([]string{"http", "middlewares", svc + "-retry", "retry"}, yamlNode{"attempts": retryAttempts, "initialInterval": retryInterval})
 	router := func(name, rule, entry string, mw []string) yamlNode {
-		n := yamlNode{"rule": rule, "entryPoints": []string{entry}, "service": svc + "@docker"}
+		n := yamlNode{"rule": rule, "entryPoints": []string{entry}, "service": target}
 		if len(mw) > 0 {
 			n["middlewares"] = mw
 		}
@@ -224,7 +238,7 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 		deny := svc + "-sensitive-deny"
 		root.set([]string{"http", "middlewares", deny, "ipAllowList", "sourceRange"}, []string{denyAllRange})
 		add := func(name, rule, entry string, tls yamlNode) {
-			n := yamlNode{"rule": sensitiveRule(rule), "priority": sensitivePriority, "entryPoints": []string{entry}, "service": svc + "@docker", "middlewares": []string{deny}}
+			n := yamlNode{"rule": sensitiveRule(rule), "priority": sensitivePriority, "entryPoints": []string{entry}, "service": target, "middlewares": []string{deny}}
 			if tls != nil {
 				n["tls"] = tls
 			}
