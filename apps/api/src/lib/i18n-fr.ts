@@ -1060,4 +1060,12 @@ export const fr: Record<string, string> = {
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas installé : la limite par adresse n'est pas appliquée",
   "DNS servers": "Serveurs DNS",
   "{servers} not answering": "{servers} ne répond pas",
+  "this host cannot be resolved": "ce nom de domaine ne mène à aucune adresse",
+  "response too large": "réponse trop volumineuse",
+  "this host is refused by the platform": "cet hôte est refusé par la plateforme",
+  "addresses with a user name or password are refused": "les adresses contenant un nom d'utilisateur ou un mot de passe sont refusées",
+  "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
+  "the connection failed": "la connexion a échoué",
+  "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilisé par un autre programme de ce serveur (souvent un VPN). Rien n'a été changé.",
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a été éteint : l'entrée web ne démarre pas avec lui sur ce serveur. Les sites répondent normalement.",
 };
