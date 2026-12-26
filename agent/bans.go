@@ -179,39 +179,54 @@ func parseAccessLine(l string) (accessEntry, bool) {
 
 // webAuthFailuresFrom counts failed WordPress logins per address in access log lines.
 func webAuthFailuresFrom(lines []string) []webAuthFailure {
-	agg := map[string]*webAuthFailure{}
+	c := webAuthCounter{}
 	for _, l := range lines {
-		e, ok := parseAccessLine(l)
-		if !ok || e.method != "POST" {
-			continue
-		}
-		path := e.path
-		if i := strings.IndexAny(path, "?#"); i >= 0 {
-			path = path[:i]
-		}
-		failed := (strings.HasSuffix(path, "/wp-login.php") && e.status == 200) || strings.HasSuffix(path, "/xmlrpc.php")
-		if !failed {
-			continue
-		}
-		// A Cloudflare address left here (no header) is never banned by the panel: counting it is harmless.
-		last := ""
-		if !e.at.IsZero() {
-			last = e.at.UTC().Format(time.RFC3339)
-		}
-		k := e.client.String()
-		f := agg[k]
-		if f == nil {
-			f = &webAuthFailure{IP: k}
-			agg[k] = f
-		}
-		f.Count++
-		if last > f.Last {
-			f.Last = last
-		}
-		if f.Host == "" {
-			f.Host = strings.TrimSuffix(strings.TrimSuffix(e.router, "@docker"), "@file")
-		}
+		c.add(l)
 	}
+	return c.list()
+}
+
+// webAuthCounter keeps the counts only: the access log goes through it one line at a time.
+type webAuthCounter map[string]*webAuthFailure
+
+func (agg webAuthCounter) add(l string) {
+	// Most lines are page views: they are told apart before the costly parsing.
+	if !strings.Contains(l, "POST") {
+		return
+	}
+	e, ok := parseAccessLine(l)
+	if !ok || e.method != "POST" {
+		return
+	}
+	path := e.path
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	failed := (strings.HasSuffix(path, "/wp-login.php") && e.status == 200) || strings.HasSuffix(path, "/xmlrpc.php")
+	if !failed {
+		return
+	}
+	// A Cloudflare address left here (no header) is never banned by the panel: counting it is harmless.
+	last := ""
+	if !e.at.IsZero() {
+		last = e.at.UTC().Format(time.RFC3339)
+	}
+	k := e.client.String()
+	f := agg[k]
+	if f == nil {
+		f = &webAuthFailure{IP: k}
+		agg[k] = f
+	}
+	f.Count++
+	if last > f.Last {
+		f.Last = last
+	}
+	if f.Host == "" {
+		f.Host = strings.TrimSuffix(strings.TrimSuffix(e.router, "@docker"), "@file")
+	}
+}
+
+func (agg webAuthCounter) list() []webAuthFailure {
 	out := make([]webAuthFailure, 0, len(agg))
 	for _, f := range agg {
 		out = append(out, *f)
@@ -224,12 +239,15 @@ func (a *Agent) webAuthFailures(since time.Time) ([]webAuthFailure, error) {
 	if time.Since(since) > 24*time.Hour {
 		since = time.Now().Add(-24 * time.Hour)
 	}
-	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--since", since.UTC().Format(time.RFC3339), a.ecfg().proxyContainer()}, Timeout: 60 * time.Second})
+	found := webAuthCounter{}
+	lines := &lineFeed{line: found.add}
+	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--since", since.UTC().Format(time.RFC3339), a.ecfg().proxyContainer()}, Stdout: lines, Timeout: 60 * time.Second})
 	if err != nil {
 		return nil, err
 	}
 	if r.ExitCode != 0 {
 		return []webAuthFailure{}, nil // no proxy on this server (Coolify or Kubernetes mode)
 	}
-	return webAuthFailuresFrom(splitLines(string(r.Stdout))), nil
+	lines.flush()
+	return found.list(), nil
 }

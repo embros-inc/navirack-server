@@ -3,13 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,93 +255,14 @@ func parseClamscan(out []byte, root, hostRoot string) []detection {
 		sig := strings.TrimSuffix(line[i+2:], " FOUND")
 		rel := "/" + strings.TrimPrefix(strings.TrimPrefix(full, root), "/")
 		sum := ""
-		if b, err := os.ReadFile(filepath.Join(hostRoot, rel)); err == nil {
-			h := sha256.Sum256(b)
-			sum = hex.EncodeToString(h[:])
+		if f, _, err := openRegularNoFollow(filepath.Join(hostRoot, rel)); err == nil {
+			h := sha256.New()
+			if _, err := io.Copy(h, f); err == nil {
+				sum = hex.EncodeToString(h.Sum(nil))
+			}
+			f.Close()
 		}
 		res = append(res, detection{Path: rel, Signature: sig, Sha256: sum})
 	}
 	return res
-}
-
-// quarantine moves a file out of the served tree into encrypted storage (AES-256-GCM).
-func (a *Agent) quarantine(slug, p string) (string, error) {
-	vol, err := a.volumePath(slug)
-	if err != nil {
-		return "", err
-	}
-	data, err := fsRead(vol, p, 200<<20)
-	if err != nil {
-		return "", err
-	}
-	id := make([]byte, 16)
-	_, _ = rand.Read(id)
-	ref := hex.EncodeToString(id)
-	enc, err := seal(a.cfg.QuarantineKey, data)
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(a.cfg.DataDir, "quarantine")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(dir, ref+".bin"), enc, 0o600); err != nil {
-		return "", err
-	}
-	full, _ := resolve(vol, p)
-	if err := os.Remove(full); err != nil {
-		return "", err
-	}
-	return ref, nil
-}
-
-func (a *Agent) restoreQuarantined(slug, ref, p string) error {
-	if !regexpHex.MatchString(ref) {
-		return errors.New("invalid quarantine reference")
-	}
-	vol, err := a.volumePath(slug)
-	if err != nil {
-		return err
-	}
-	enc, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "quarantine", ref+".bin"))
-	if err != nil {
-		return err
-	}
-	data, err := open(a.cfg.QuarantineKey, enc)
-	if err != nil {
-		return err
-	}
-	if err := fsWrite(vol, p, data, a.cfg.SiteUID); err != nil {
-		return err
-	}
-	return os.Remove(filepath.Join(a.cfg.DataDir, "quarantine", ref+".bin"))
-}
-
-func seal(key, plain []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	_, _ = rand.Read(nonce)
-	return gcm.Seal(nonce, nonce, plain, nil), nil
-}
-
-func open(key, enc []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	if len(enc) < gcm.NonceSize() {
-		return nil, errors.New("corrupted quarantine file")
-	}
-	return gcm.Open(nil, enc[:gcm.NonceSize()], enc[gcm.NonceSize():], nil)
 }

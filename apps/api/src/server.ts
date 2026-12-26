@@ -12,7 +12,6 @@ import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
 import { NativeOrchestrator } from './orchestrator-native.js';
-import { kubernetesEngine } from './k8s/setup.js';
 import { FakeAgent, type Agent } from './agent.js';
 import type { Mailer } from './services/mail.js';
 import { RelayMailer } from './services/mail-relay.js';
@@ -22,6 +21,7 @@ import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
 import { registerPreferences } from './routes/preferences.js';
 import { registerSearch } from './routes/search.js';
+import { registerLists } from './routes/lists.js';
 import { registerSoftware } from './routes/software.js';
 import { registerGitCredentials } from './routes/git-credentials.js';
 import { registerRegistryCredentials } from './routes/registry-credentials.js';
@@ -162,7 +162,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
   let agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
   // Kubernetes: the environments' files, commands and logs go through the cluster API instead of a host agent.
-  const k8s = !opts.orch && cfg.orchestrator === 'kubernetes' ? kubernetesEngine(agent, () => db) : null;
+  const k8s = !opts.orch && cfg.orchestrator === 'kubernetes' ? (await import('./k8s/setup.js')).kubernetesEngine(agent, () => db) : null;
   if (k8s) agent = k8s.agent;
   const orch = opts.orch ?? k8s?.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
@@ -303,6 +303,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerSoftware(app, ctx);
   registerPreferences(app, ctx);
   registerSearch(app, ctx);
+  registerLists(app, ctx);
   registerGitCredentials(app, ctx);
   registerRegistryCredentials(app, ctx);
   registerForges(app, ctx);

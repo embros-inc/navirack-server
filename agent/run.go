@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -96,6 +97,67 @@ type Result struct {
 	ExitCode int
 }
 
+// maxCapture bounds what a command may leave in the agent's memory. A command whose output has no known size is read as
+// it comes (Cmd.Stdout); one that goes past this is stopped instead of taking the whole agent down with it.
+const maxCapture = 64 << 20
+
+var errTooMuchOutput = errors.New("output too large, command stopped")
+
+type capture struct {
+	buf  bytes.Buffer
+	over bool
+	stop func()
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > maxCapture {
+		if !c.over {
+			c.over = true
+			c.stop()
+		}
+		return 0, errTooMuchOutput
+	}
+	return c.buf.Write(p)
+}
+
+// lineFeed hands a command's output over line by line, so that a long log never sits in memory whole. Call flush
+// once the command has ended. A line longer than maxLine is dropped.
+type lineFeed struct {
+	line func(string)
+	rest []byte
+	skip bool
+}
+
+const maxLine = 1 << 20
+
+func (w *lineFeed) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			break
+		}
+		if !w.skip && len(w.rest)+i <= maxLine {
+			w.line(string(append(w.rest, p[:i]...)))
+		}
+		w.rest, w.skip = w.rest[:0], false
+		p = p[i+1:]
+	}
+	if w.skip || len(w.rest)+len(p) > maxLine {
+		w.rest, w.skip = nil, true
+	} else {
+		w.rest = append(w.rest, p...)
+	}
+	return n, nil
+}
+
+func (w *lineFeed) flush() {
+	if !w.skip && len(w.rest) > 0 {
+		w.line(string(w.rest))
+	}
+	w.rest, w.skip = nil, false
+}
+
 type Runner interface {
 	Run(c Cmd) (Result, error)
 }
@@ -128,7 +190,7 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Dir = c.Dir
 	cmd.Stdin = c.Stdin
-	var out, errb bytes.Buffer
+	out, errb := capture{stop: cancel}, capture{stop: cancel}
 	if c.Stdout != nil {
 		cmd.Stdout = c.Stdout
 	} else {
@@ -140,9 +202,12 @@ func (execRunner) Run(c Cmd) (Result, error) {
 		cmd.Stderr = &errb
 	}
 	err := cmd.Run()
-	res := Result{Stdout: out.Bytes(), Stderr: errb.Bytes()}
+	res := Result{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes()}
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
+	if out.over || errb.over {
+		return res, fmt.Errorf("%s: %w", c.Name, errTooMuchOutput)
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return res, fmt.Errorf("%s: time limit (%s) exceeded", c.Name, c.Timeout)

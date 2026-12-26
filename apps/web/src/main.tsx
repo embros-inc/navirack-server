@@ -137,7 +137,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
-  const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
+  const sec = useQuery({ queryKey: ['security', 'summary'], queryFn: () => get('/security/summary'), staleTime: 60_000 });
   const upd = useQuery<{ version: string; behind: number; latest: string | null }>({ queryKey: ['panel-update-badge'], queryFn: () => get('/server/update/badge'), enabled: isStaff(me), staleTime: 5 * 60_000 });
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');

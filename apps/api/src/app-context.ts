@@ -145,6 +145,24 @@ export async function assertSitePermission(q: Queryable, a: Actor, siteId: numbe
   if (!perms.includes(perm) && !(perm === 'view' && perms.length)) throw rows[0] ? forbidden() : notFound();
 }
 
+/**
+ * SQL condition: the sites (alias `s`) the actor may see, the same rule as assertSitePermission(…, 'view') for a whole
+ * list at once. Its parameters are added to `params`.
+ */
+export function visibleSitesSql(a: Actor, params: unknown[], s = 's'): string {
+  const add = (v: unknown) => `$${params.push(v)}`;
+  const and: string[] = [];
+  const ai = a.token?.ai;
+  if (ai?.clientIds.length) and.push(`${s}.client_id = ANY(${add(ai.clientIds)}::int[])`);
+  if (ai?.siteIds.length) and.push(`${s}.id = ANY(${add(ai.siteIds)}::int[])`);
+  if (isStaff(a)) and.push(notPrivateSql(`${s}.client_id`));
+  else {
+    and.push(`${s}.client_id = ${add(a.clientId)}`);
+    if (a.clientRole !== 'owner') and.push(`EXISTS (SELECT 1 FROM site_permissions sp_ WHERE sp_.site_id=${s}.id AND sp_.user_id=${add(a.id)} AND sp_.permissions <> '[]')`);
+  }
+  return `(${and.join(' AND ')})`;
+}
+
 /** Permissions the actor actually has on a site (all of them for staff and owners). */
 export async function effectivePermissions(q: Queryable, a: Actor, siteId: number, clientId: number): Promise<Permission[]> {
   const ai = a.token?.ai;

@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertSitePermission, envFor, isStaff, requireStaff } from '../app-context.js';
+import { envFor, isStaff, requireStaff, visibleSitesSql } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { checkContract, parseDefinition } from '../lib/software.js';
@@ -16,6 +16,8 @@ import { offersFor, softwareInventory, type InventoryRow } from '../services/sof
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
+/** Applications named for each piece of software; `users` says how many there are in all. */
+const USERS_SHOWN = 20;
 export const MAX_DEFINITION_BYTES = 64 * 1024;
 
 /** A definition sent as YAML text or as an object. YAML is parsed without custom tags or aliases blowing up. */
@@ -33,15 +35,11 @@ export function registerSoftware(app: FastifyInstance, ctx: Ctx) {
 
   /** Rows the actor may see; each row only lists the applications the actor may see. */
   const visible = async (a: Actor, rows: InventoryRow[]) => {
-    const seen = new Map<number, boolean>();
-    const canView = async (siteId: number, clientId: number) => {
-      if (!seen.has(siteId)) seen.set(siteId, await assertSitePermission(db, a, siteId, clientId, 'view').then(() => true, () => false));
-      return seen.get(siteId)!;
-    };
-    const out: (InventoryRow & { hidden_users: number })[] = [];
+    const params: unknown[] = [];
+    const seen = new Set((await db.query(`SELECT s.id FROM sites s WHERE ${visibleSitesSql(a, params)}`, params)).rows.map((r: any) => r.id as number));
+    const out: (InventoryRow & { users: number; hidden_users: number })[] = [];
     for (const r of rows) {
-      const users = [];
-      for (const u of r.used_by) if (await canView(u.site_id, u.client_id)) users.push(u);
+      const users = r.used_by.filter((u) => seen.has(u.site_id));
       const owned = r.client_id == null || isStaff(a) ? true : r.client_id === a.clientId;
       // A client sees server-wide software and what belongs to them; a runtime only when one of their applications uses it.
       if (!isStaff(a)) {
@@ -49,7 +47,7 @@ export function registerSoftware(app: FastifyInstance, ctx: Ctx) {
         if (r.source === 'catalog' && !users.length) continue;
         if (r.scope === 'app' && r.environment_id != null && !users.length && !(await db.query(`SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$1 AND s.client_id=$2`, [r.environment_id, a.clientId])).rows.length) continue;
       }
-      out.push({ ...r, used_by: users, hidden_users: r.used_by.length - users.length });
+      out.push({ ...r, used_by: users.slice(0, USERS_SHOWN), users: users.length, hidden_users: r.used_by.length - users.length });
     }
     return out;
   };

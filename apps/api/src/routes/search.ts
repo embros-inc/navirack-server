@@ -25,7 +25,7 @@ export const likePattern = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c
 const ACCENTED = 'àâäáãåāçćčéèêëēęěíìîïīñńóòôöõøōśšúùûüūýÿžźż';
 const PLAIN = 'aaaaaaa' + 'ccc' + 'eeeeeee' + 'iiiii' + 'nn' + 'ooooooo' + 'ss' + 'uuuuu' + 'yy' + 'zzz';
 export const foldText = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-const foldSql = (expr: string) => `translate(lower(${expr}), '${ACCENTED}', '${PLAIN}')`;
+export const foldSql = (expr: string) => `translate(lower(${expr}), '${ACCENTED}', '${PLAIN}')`;
 
 /** The words of the query (at most 6), folded: each one must appear somewhere in what a hit is searched on. */
 export function queryWords(q: string): string[] {

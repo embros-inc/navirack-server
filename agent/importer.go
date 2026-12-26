@@ -271,7 +271,7 @@ func locateSite(dir string) located {
 			l.webroot = filepath.Join(dir, des[0].Name())
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(l.webroot, "wp-config.php")); err == nil {
+	if b, err := readFileNoFollow(filepath.Join(l.webroot, "wp-config.php")); err == nil {
 		if m := prefixDefRe.FindSubmatch(b); m != nil {
 			l.prefix = string(m[1])
 		}

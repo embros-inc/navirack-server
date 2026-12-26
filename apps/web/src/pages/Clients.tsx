@@ -5,6 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
+import { ShowMore, useDebounced, usePages } from '../components/Paged';
 import { ExtensionSlot, useHasSlot } from '../extensions';
 import { SectionTabs, type SectionTab } from '../components/SectionTabs';
 import { ExportsPanel } from '../components/Exports';
@@ -29,7 +30,9 @@ export function ComplianceSetting() {
 
 export function ClientsPage() {
   const me = useMe();
-  const q = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients') });
+  const [filter, setFilter] = useState('');
+  const dq = useDebounced(filter.trim(), 200);
+  const q = usePages(['clients', 'page'], '/clients', { q: dq });
   const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<any>(null);
@@ -48,10 +51,11 @@ export function ClientsPage() {
         <p className="text-stone-600">{t('You can already create its sites. To give it access to the panel, invite an owner from its page.')}{' '}<Link className="text-brand-700 hover:underline" to={`/clients/${created.client.id}`}>{t('Open the customer')}</Link></p></div>}
       {created?.owner && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div>
         {created.initialPassword ? <SecretOnce label={t('Initial password')} value={created.initialPassword} /> : <p className="text-sm text-stone-600">{t('Private customer: the owner chooses their password from the invitation, the team never sees it.')}</p>}</div>}
-      {!q.data ? <Loading error={q.error} /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
+      <input className="input mb-4 max-w-xs" placeholder={t('Search a customer…')} aria-label={t('Search a customer…')} value={filter} onChange={(e) => setFilter(e.target.value)} />
+      {!q.items ? <Loading error={q.error} /> : q.items.length === 0 ? <Empty>Aucun client.</Empty> : (<>
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">{t('Customer')}</th><th className="th">Revendeur</th><th className="th">Forfait</th><th className="th">Sites</th><th className="th">{t('State')}</th><th className="th">{t('Created on')}</th></tr></thead>
-          <tbody>{q.data.map((c: any) => (
+          <tbody>{q.items.map((c: any) => (
             <tr key={c.id} className="hover:bg-stone-50">
               <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/clients/${c.id}`}>{c.name}</Link>{c.is_reseller && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-[11px] text-brand-700">revendeur · {c.sub_clients} client(s)</span>}{c.private && <PrivateBadge />}</td>
               <td className="td text-stone-600">{c.parent_name ?? '—'}</td>
@@ -60,7 +64,8 @@ export function ClientsPage() {
             </tr>
           ))}</tbody>
         </table></div>
-      )}
+        <ShowMore q={q} />
+      </>)}
       <ExtensionSlot name="clients.list.after" />
       <Modal open={open} onClose={() => setOpen(false)} title="Nouveau client">
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
@@ -98,7 +103,7 @@ export function ClientPage() {
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['client', id], queryFn: () => get(`/clients/${id}`) });
-  const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const sites = useQuery<any[]>({ queryKey: ['sites', 'names', id], queryFn: () => get(`/sites?fields=name&client_id=${id}`) });
   const [created, setCreated] = useState<any>(null);
   // No role chosen yet: the first user of a customer without an owner is its owner, the next ones are collaborators.
   const [u, setU] = useState({ name: '', email: '', client_role: '' });
@@ -126,7 +131,7 @@ export function ClientPage() {
   const changePlan = useMutation({ mutationFn: (plan_id: number) => api('PATCH', `/clients/${id}`, { plan_id }), onSuccess: () => { toast(t('Plan changed')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   if (!q.data) return <Loading error={q.error} />;
   const c = q.data;
-  const clientSites = (sites.data ?? []).filter((s: any) => s.client_id === id);
+  const clientSites = sites.data ?? [];
   // Private customer seen by the team: the account only (plan, state, users' names to reach them), no management.
   const sealed = isStaff(me) && c.private && me.clientId !== id;
   const ownerHere = !isStaff(me) && me.clientRole === 'owner';

@@ -1,28 +1,17 @@
 import { RegistryAccess } from '../components/RegistryAccess';
 import { AuditChanges, otherDetails } from '../components/AuditChanges';
 import { RestoreDialog } from '../components/RestoreDialog';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { DbManagerButton } from './DbTools';
-const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
-import { EnvironmentProtection, EnvironmentSecurity } from './Security';
-import { FileManager } from './Files';
-import { DomainsTab, VariablesTab, WebRulesSection } from './Domains';
-import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
 import { LineChart } from '../components/LineChart';
 import { SiteLogs, UptimeCard } from './Observability';
-import { MonitoringTab } from './Monitoring';
-import { WordPressTab } from './WordPress';
-import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
-import { EnvironmentServicesTab } from './Services';
-import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
-import { MaintenanceCard } from '../components/MaintenanceCard';
 import { canDeleteEnv, environmentArea } from '../areas';
 import { SiteWork } from '../components/Topbar';
 import { SiteTrail } from '../components/Crumbs';
@@ -30,6 +19,23 @@ import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { PlaceButtons, useView } from '../view';
 import { HourGrid, localHour } from '../components/HourGrid';
+
+// Each page of an environment comes with its own code, read when it is opened.
+const part = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const FileManager = part(() => import('./Files'), 'FileManager');
+const DomainsTab = part(() => import('./Domains'), 'DomainsTab');
+const VariablesTab = part(() => import('./Domains'), 'VariablesTab');
+const WebRulesSection = part(() => import('./Domains'), 'WebRulesSection');
+const CronTab = part(() => import('./Cron'), 'CronTab');
+const MonitoringTab = part(() => import('./Monitoring'), 'MonitoringTab');
+const WordPressTab = part(() => import('./WordPress'), 'WordPressTab');
+const ImportTab = part(() => import('./Import'), 'ImportTab');
+const EnvironmentServicesTab = part(() => import('./Services'), 'EnvironmentServicesTab');
+const EnvironmentProtection = part(() => import('./Security'), 'EnvironmentProtection');
+const EnvironmentSecurity = part(() => import('./Security'), 'EnvironmentSecurity');
+const MaintenanceCard = part(() => import('../components/MaintenanceCard'), 'MaintenanceCard');
+const BackupBrowser = part(() => import('../components/BackupBrowser'), 'BackupBrowser');
+const TerminalTab = part(() => import('./Terminal'), 'TerminalTab');
 
 /** Statuses during which the page polls the server (see the environment query). */
 const BUSY = ['deploying', 'provisioning'];
@@ -91,7 +97,7 @@ export function EnvironmentPage() {
         <button type="button" className="text-brand-700 underline" onClick={() => view.setMode('full')}>{t('Show everything')}</button></p>}
       <CanCtx.Provider value={can}>
       {!allowed && <div className="card p-6 text-sm text-stone-600">{t('This page is not available for this environment, or your rights do not include it. The owner of the account can extend them.')}</div>}
-      {allowed && <>
+      {allowed && <Suspense fallback={<Loading />}>
         {page === '' && <Overview env={e} />}
         {page === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
         {page === 'services' && <><EnvironmentServicesTab envId={id} canEdit={can('settings')} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
@@ -107,7 +113,7 @@ export function EnvironmentPage() {
         {page === 'files' && <FileManager envId={id} />}
         {page === 'database' && <DatabasePage env={e} />}
         {page === 'access' && <Access envId={id} />}
-        {page === 'terminal' && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
+        {page === 'terminal' && <TerminalTab envId={id} />}
         {page === 'import' && <ImportTab envId={id} envName={e.name} />}
         {page === 'backups' && <Backups envId={id} />}
         {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
@@ -116,7 +122,7 @@ export function EnvironmentPage() {
         {page === 'security' && <EnvironmentSecurity envId={id} />}
         {page === 'protection' && <EnvironmentProtection envId={id} />}
         {page === 'manage' && <ManagePage env={e} />}
-      </>}
+      </Suspense>}
       </CanCtx.Provider>
     </>
   );
@@ -784,7 +790,7 @@ function Backups({ envId }: { envId: number }) {
           ))}</tbody>
         </table></div>
       )}
-      <BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} />
+      {browse !== null && <Suspense fallback={null}><BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} /></Suspense>}
       <RestoreDialog backup={restoring} hasDatabase={hasDatabase} onClose={() => setRestoring(null)} onStarted={() => { toast(t('Restore started: the current state is backed up first')); refresh(); }} />
     </div>
   );
@@ -1051,7 +1057,6 @@ function DbImport({ env }: { env: any }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   async function run(file: File) {
-    if (file.size > 50 * 1024 * 1024) { toast(t('File over 50 MB: import it over SSH'), 'error'); return; }
     let confirmName: string | undefined;
     if (env.name === 'production') {
       confirmName = prompt(t('Import {name} into the PRODUCTION database? Its current content will be replaced (a backup is made first).\nType “production” to confirm:', { name: file.name })) ?? '';
@@ -1059,8 +1064,7 @@ function DbImport({ env }: { env: any }) {
     } else if (!confirm(t('Import {name}? The current content of the database will be replaced (a backup is made first).', { name: file.name }))) return;
     setBusy(true);
     try {
-      const dataBase64 = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] ?? ''); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
-      await post(`/environments/${env.id}/database/import`, { dataBase64, filename: file.name, confirm: confirmName });
+      await api('POST', `/environments/${env.id}/database/import?${new URLSearchParams({ filename: file.name, ...(confirmName ? { confirm: confirmName } : {}) })}`, file);
       toast(t('Database imported. A backup of the previous state is available.'));
       invalidateEnv(env.id);
     } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(false); }

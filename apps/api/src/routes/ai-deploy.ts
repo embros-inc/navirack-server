@@ -199,7 +199,7 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
     } else if (kind === 'compose') {
       build = { mode: 'compose', pack: 'static', dockerfile_path: null, runtime_branch: null, runtime_variant: null, preset: null, port: null };
       try {
-        const imported = importCompose(b.compose!);
+        const imported = await importCompose(b.compose!);
         composeTemplate = imported.template;
         warnings.push(...imported.warnings);
         build.port = imported.template.web?.port ?? null;
@@ -400,7 +400,7 @@ export function registerAiDeploy(app: FastifyInstance, ctx: Ctx, opts: { resolve
       if (plan.target.kind === 'new_site' && kind === 'compose') {
         // A compose project is a service of the customer, through the services route itself (same checks and limits).
         newSiteScope(a, plan.target.client_id);
-        const imported = importCompose(src.compose!);
+        const imported = await importCompose(src.compose!);
         const res = await app.inject({ method: 'POST', url: '/api/services', headers: internal,
           payload: { client_id: plan.target.client_id, name: plan.target.name, template: imported.template, source: 'compose', domain: plan.target.domain, scope: 'client' } });
         const body = JSON.parse(res.body || '{}');

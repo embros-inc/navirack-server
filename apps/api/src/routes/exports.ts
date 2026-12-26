@@ -5,6 +5,7 @@
  * (operation payloads are left out; audit details are what the audit log already stores).
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { Readable } from 'node:stream';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { isStaff, notPrivateSql } from '../app-context.js';
@@ -12,7 +13,8 @@ import { audit, forbidden, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
-const MAX_ROWS = 50_000;
+/** Rows read and sent at a time: an export has no maximum, and costs the memory of one batch. */
+const BATCH = 1000;
 
 // Each kind: columns and the SQL; $1 = client scope (null for the team), $2/$3 = period, $4 = environment.
 const ENV_JOIN = `JOIN environments e ON e.id = t.environment_id JOIN sites s ON s.id = e.site_id`;
@@ -36,18 +38,18 @@ export const EXPORTS: Record<string, { label: string; staffOnly?: boolean; time:
      WHERE $1::int IS NULL AND t.at >= $2 AND t.at < $3 AND $4::int IS NULL` },
 };
 
-export function csv(rows: Record<string, unknown>[]): string {
-  if (!rows.length) return '';
-  const cols = Object.keys(rows[0]);
-  const cell = (v: unknown) => {
-    if (v == null) return '';
-    let s = v instanceof Date ? v.toISOString() : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    // Cells starting with = + - @ would run as formulas in a spreadsheet: neutralised.
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-  };
-  return '﻿' + [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\r\n') + '\r\n';
-}
+const cell = (v: unknown) => {
+  if (v == null) return '';
+  let s = v instanceof Date ? v.toISOString() : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  // Cells starting with = + - @ would run as formulas in a spreadsheet: neutralised.
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+type Row = Record<string, unknown>;
+const csvHead = (row: Row) => '\ufeff' + Object.keys(row).join(',') + '\r\n';
+const csvLines = (rows: Row[]) => rows.map((r) => Object.values(r).map(cell).join(',') + '\r\n').join('');
+
+export function csv(rows: Row[]): string { return rows.length ? csvHead(rows[0]) + csvLines(rows) : ''; }
 
 export function registerExports(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -65,13 +67,28 @@ export function registerExports(app: FastifyInstance, ctx: Ctx) {
     const q = z.object({ format: z.enum(['csv', 'json']).default('csv'), from: z.coerce.date().optional(), to: z.coerce.date().optional(),
       environment_id: z.coerce.number().int().positive().optional() }).parse(req.query);
     const to = q.to ?? new Date(Date.now() + 60_000), from = q.from ?? new Date(to.getTime() - 90 * 86400_000);
-    const sql = def.sql.replace(/\$TIME/g, def.time) + ` ORDER BY t.${def.time} DESC LIMIT ${MAX_ROWS + 1}`;
-    const rows = (await db.query(sql, [isStaff(a) ? null : a.clientId, from, to, q.environment_id ?? null])).rows;
-    if (rows.length > MAX_ROWS) throw new HttpError(413, t('Over {MAX_ROWS} lines: shorten the period', { MAX_ROWS }));
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: isStaff(a) ? null : a.clientId, action: 'export.downloaded', details: { kind, format: q.format, rows: rows.length } });
+    // Newest first, each batch starting where the previous one stopped: no cursor or connection is held in between.
+    const sql = def.sql.replace(/\$TIME/g, def.time) + ` AND ($5::bigint IS NULL OR t.id < $5) ORDER BY t.id DESC LIMIT ${BATCH}`;
+    const batch = async (before: unknown): Promise<Row[]> => (await db.query(sql, [isStaff(a) ? null : a.clientId, from, to, q.environment_id ?? null, before])).rows;
+    const first = await batch(null);
+    const json = q.format === 'json';
+    async function* content() {
+      let sent = 0, complete = false;
+      try {
+        if (json) yield '['; else if (first.length) yield csvHead(first[0]);
+        for (let rows = first; rows.length; rows = rows.length < BATCH ? [] : await batch(rows[rows.length - 1].id)) {
+          yield json ? (sent ? ',\n' : '\n') + rows.map((r) => JSON.stringify(r)).join(',\n') : csvLines(rows);
+          sent += rows.length;
+        }
+        if (json) yield '\n]\n';
+        complete = true;
+      } finally { // also when the download is given up halfway
+        await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: isStaff(a) ? null : a.clientId, action: 'export.downloaded',
+          details: { kind, format: q.format, rows: sent, ...(complete ? {} : { interrupted: true }) } });
+      }
+    }
     const name = `navirack-${kind}-${from.toISOString().slice(0, 10)}_${to.toISOString().slice(0, 10)}.${q.format}`;
-    reply.header('content-disposition', `attachment; filename="${name}"`).header('cache-control', 'no-store');
-    if (q.format === 'json') return reply.header('content-type', 'application/json; charset=utf-8').send(JSON.stringify(rows, null, 1));
-    return reply.header('content-type', 'text/csv; charset=utf-8').send(csv(rows));
+    return reply.header('content-disposition', `attachment; filename="${name}"`).header('cache-control', 'no-store')
+      .header('content-type', json ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8').send(Readable.from(content(), { objectMode: false }));
   });
 }

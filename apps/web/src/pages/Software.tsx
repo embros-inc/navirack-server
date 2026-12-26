@@ -88,7 +88,7 @@ function Row({ r, admin, multi }: { r: any; admin: boolean; multi: boolean }) {
   const remove = useMutation({ mutationFn: () => api('DELETE', `/software/${r.id}`), onSuccess: () => { toast(t('Software removed')); queryClient.invalidateQueries({ queryKey: ['software'] }); }, onError: (e: any) => toast(e.message, 'error') });
   const users: any[] = r.used_by ?? [];
   const usersText = users.length
-    ? users.slice(0, 3).map((u) => `${u.site} (${u.environment})`).join(', ') + (users.length > 3 ? ` +${users.length - 3}` : '')
+    ? users.slice(0, 3).map((u) => `${u.site} (${u.environment})`).join(', ') + (r.users > 3 ? ` +${r.users - 3}` : '')
     : r.hidden_users ? t('{n} private application(s)', { n: r.hidden_users }) : '—';
   return (
     <tr>

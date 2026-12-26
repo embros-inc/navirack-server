@@ -12,7 +12,6 @@ import { FORGE_DEFAULT_URL, FORGE_PROVIDERS, forgeAccount, forgeProjectFiles, fo
 import { analyzeProject, MANIFEST_FILES, MAX_LISTED_FILES, MAX_MANIFEST_FILE, MAX_MANIFEST_TOTAL } from '../lib/project-analysis.js';
 import { checkContract, type Check } from '../lib/software.js';
 import { offersFor } from '../services/software-inventory.js';
-import { parse as parseYaml } from 'yaml';
 import { requireFeature } from './api.js';
 import { t } from '../lib/i18n.js';
 import { accessOf, forgeFetchOf, prepareForgeRepo, publicForgeConnection, usableForge, type ForgeConnectionRow } from '../services/forges.js';
@@ -136,7 +135,7 @@ export function registerForges(app: FastifyInstance, ctx: Ctx) {
     const contract = read.contents[CONTRACT_FILE];
     if (contract !== undefined) {
       let requires: unknown = {};
-      try { requires = (parseYaml(contract, { maxAliasCount: 20 }) as any)?.requires ?? {}; } catch { requires = null; }
+      try { requires = ((await import('yaml')).parse(contract, { maxAliasCount: 20 }) as any)?.requires ?? {}; } catch { requires = null; }
       if (requires === null) checks = [{ status: 'fail', subject: CONTRACT_FILE, message: t('Unreadable YAML') }];
       else {
         const serverId = (await db.query(`SELECT id FROM servers WHERE is_local ORDER BY id LIMIT 1`)).rows[0]?.id ?? null;

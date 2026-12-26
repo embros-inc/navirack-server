@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -97,7 +98,12 @@ var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUp
 	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
 
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
-	res, err := a.dispatchCall(method, raw)
+	return a.dispatchWith(method, raw, nil)
+}
+
+// dispatchWith runs a call whose data may come apart from its arguments (upload.go).
+func (a *Agent) dispatchWith(method string, raw json.RawMessage, body io.Reader) (interface{}, error) {
+	res, err := a.dispatchCall(method, raw, body)
 	if contentMethods[method] {
 		var x struct {
 			EnvSlug string `json:"envSlug"`
@@ -111,7 +117,7 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	return res, err
 }
 
-func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, error) {
+func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader) (interface{}, error) {
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)
@@ -142,6 +148,9 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 		defer a.progress.end(x.EnvSlug)
 	}
 	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }
+	if body == nil {
+		body = bytes.NewReader(x.Data)
+	}
 	switch method {
 	case "createDatabase":
 		return nil, a.createDatabase(x.Name, x.User, x.Password)
@@ -207,7 +216,7 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 		if err != nil {
 			return nil, err
 		}
-		return nil, fsWrite(v, x.Path, x.Data, a.cfg.SiteUID)
+		return nil, fsWriteFrom(v, x.Path, body, a.cfg.SiteUID)
 	case "fsMkdir":
 		v, err := vol()
 		if err != nil {
@@ -265,7 +274,7 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 	case "claimDatabase":
 		return a.claimDatabase(x.DBName, x.DBUser, x.DBPassword)
 	case "importDatabase":
-		return nil, a.importAs(x.DBName, x.DBUser, x.DBPassword, a.progress.reader(x.EnvSlug, "load", bytes.NewReader(x.Data), int64(len(x.Data))))
+		return nil, a.importAs(x.DBName, x.DBUser, x.DBPassword, body)
 	case "logs":
 		return a.logs(x.EnvSlug, x.Kind, x.Lines)
 	case "wpAvailableUpdates":
