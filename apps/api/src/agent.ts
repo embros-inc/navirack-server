@@ -199,7 +199,7 @@ export interface Agent {
   importForget(envSlug: string): Promise<void>;
   /** Files sent in pieces to the site's server, out of its web root; "upload:<id>" then names them as a source. A piece
    *  that does not follow the last one is not written: the size returned says where to go on from. */
-  uploadStart(envSlug: string, id: string, size: number): Promise<void>;
+  uploadStart(envSlug: string, id: string, size: number, purpose?: string): Promise<void>;
   uploadPiece(envSlug: string, id: string, offset: number, data: Buffer): Promise<number>;
   uploadDrop(envSlug: string, id: string): Promise<void>;
   /** Old server: files or export of a site, sealed for the new server. */
@@ -338,7 +338,7 @@ export interface SiteCert { domains: string[]; issuer: string; notAfter: string;
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
-export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; db: SiteDatabase & { host: string } }
+export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; /** What the database may take; absent: no other limit than the disk. */ maxBytes?: number; db: SiteDatabase & { host: string } }
 /** prefix: the one the site will use, '' when a person has to choose among `prefixes`. */
 export interface DatabaseCheck { bytes: number; wordpress: boolean; prefixes: string[]; prefix: string }
 export interface DatabaseLoadReport extends DatabaseCheck { tables: number; formerPrefix?: string; oldUrl?: string; replacements: number; sqlFile?: string }

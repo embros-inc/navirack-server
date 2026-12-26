@@ -16,6 +16,7 @@ import type { ImportReport } from '../agent.js';
 import { t } from '../lib/i18n.js';
 import { awayMessage, isAway } from '../lib/moved.js';
 import { CLAIM_LOCK } from './claim-lock.js';
+import { assertNotMoving } from './server-move.js';
 import type { RestoreScope } from '../agent.js';
 import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
@@ -26,7 +27,11 @@ import { magicVariables, withMagic } from './deploy-extras.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
+/** What a person asks for that replaces the content of a site. */
+const REPLACES = new Set<OpKind>(['restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'app-install', 'wp-update']);
+
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
+  if (REPLACES.has(kind)) await assertNotMoving(q, envId, ...(typeof payload.fromId === 'number' ? [payload.fromId] : []));
   const { rows } = await q.query(
     `INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES ($1,$2,$3,$4) RETURNING *`,
     [envId, kind, JSON.stringify(payload), by]);
@@ -841,7 +846,7 @@ export async function recoverInterrupted(ctx: Ctx): Promise<number> {
 }
 
 /** Work asked by the team that runs the server, not by one of its customers. */
-async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boolean> {
+export async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boolean> {
   return by != null && ((await ctx.db.query(`SELECT role FROM users WHERE id=$1`, [by])).rows[0]?.role ?? '') !== 'client';
 }
 

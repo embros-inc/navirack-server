@@ -177,8 +177,8 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     }
     await unplugServices(ctx, env.id, env.slug);
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
-    // Never deployed: at most an empty network, created for one of its services.
-    else if (ctx.orch.name === 'native') { try { await ctx.agent.engineAction(env.slug, 'remove'); } catch { /* nothing runs in it */ } }
+    // Never deployed (a first copy stopped halfway): its volume and its services are there all the same, under a name another site may get.
+    else if (ctx.orch.name === 'native') await ctx.agent.engineAction(env.slug, 'remove');
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
     await forgetDeleted(db);

@@ -9,6 +9,7 @@ import { webRulesSchema } from '../lib/webrules.js';
 import { accountBody } from '../routes/access.js';
 import { deployCommandSchema, dockerfilePathSchema, gitRepoSchema, inlineDockerfileSchema } from '../routes/api.js';
 import { checkSchedule, jobBody } from '../routes/cron.js';
+import { UPTIME_INTERVALS } from '../routes/monitoring.js';
 import { CHANNEL_KINDS, checkTarget, NOTIFY_EVENTS } from './notifications.js';
 
 /** An Argon2 hash that costs no more than ours by far: checking a password must not take gigabytes. */
@@ -22,7 +23,7 @@ export const envColumns: Record<string, z.ZodType> = {
   version_policy: z.enum(['track', 'pin']), pinned_patch: z.string().regex(/^[0-9A-Za-z.+-]{1,40}$/), git_repo: gitRepoSchema,
   git_branch: z.string().regex(/^(?!-)[^\s~^:?*[\\\0]{1,200}$/), webhook_secret: z.string().regex(/^[A-Za-z0-9_-]{16,200}$/),
   backup_hour: hour, backup_hours: z.array(hour).max(24), backup_keep_last: z.number().int().min(1).max(1000), web_rules: webRulesSchema,
-  dockerfile_path: dockerfilePathSchema, app_port: z.number().int().min(1).max(65535), uptime_interval_min: z.number().int().min(1).max(1440),
+  dockerfile_path: dockerfilePathSchema, app_port: z.number().int().min(1).max(65535), uptime_interval_min: z.number().int().refine((n) => UPTIME_INTERVALS.includes(n)),
   uptime_fail_threshold: z.number().int().min(1).max(100), wp_auto_update_hour: hour, scan_mode: z.enum(['default', 'custom', 'off']), scan_hours: z.array(hour).max(24),
   source_image: z.string().max(300).refine(isImageRef), inline_dockerfile: inlineDockerfileSchema, forge_repo: z.string().refine(isRepoFullName),
   release_command: deployCommandSchema, post_deploy_command: deployCommandSchema,

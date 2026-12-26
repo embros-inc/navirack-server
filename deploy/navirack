@@ -427,6 +427,11 @@ DO $$ BEGIN
   IF to_regclass('public.restores') IS NOT NULL THEN UPDATE public.restores SET status = 'to_decide' WHERE status = 'reverting'; END IF;
   IF to_regclass('public.site_imports') IS NOT NULL THEN UPDATE public.site_imports SET status = 'failed', finished_at = now() WHERE status = 'queued'; END IF;
   IF to_regclass('public.platform_backups') IS NOT NULL THEN UPDATE public.platform_backups SET status = 'failed', finished_at = now() WHERE status = 'queued'; END IF;
+  -- A copy under way when the export was made would start again over a site that has lived on since.
+  IF to_regclass('public.move_items') IS NOT NULL THEN
+    UPDATE public.move_items SET status = CASE WHEN status = 'switching' THEN 'copied' ELSE 'failed' END, state = '{}', tries = 0, error = 'Interrompu : le panneau a été restauré'
+     WHERE status IN ('queued', 'running', 'waiting', 'switching');
+  END IF;
 END $$;
 SQL
 }
@@ -451,6 +456,8 @@ restore_db() { # restore_db <file.sql.gz> [stale] [older]: "stale" also takes ou
 DO $$ DECLARE r record; BEGIN
   FOR r IN SELECT viewname AS n FROM pg_views WHERE schemaname = 'public' LOOP EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.n); END LOOP;
   FOR r IN SELECT tablename AS n FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', r.n); END LOOP;
+  FOR r IN SELECT p.oid::regprocedure AS n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
+            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') LOOP EXECUTE format('DROP FUNCTION IF EXISTS %s CASCADE', r.n); END LOOP;
 END $$;
 SQL
     gunzip -c "$1"
@@ -1489,7 +1496,7 @@ cmd_uninstall() {
   fi
   if [ "${NO_FINAL_BACKUP:-0}" != 1 ]; then
     final="${NAVIRACK_FINAL_BACKUP_DIR:-/root}/navirack-final-$(date +%Y%m%d-%H%M%S).sql.gz"
-    if dc exec -T postgres pg_dump -U "$PANEL_DB" --exclude-table-data=mail_queue_chunks "$PANEL_DB" 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
+    if dc exec -T postgres pg_dump -U "$PANEL_DB" --clean --if-exists --exclude-table-data=mail_queue_chunks "$PANEL_DB" 2>/dev/null | gzip > "$final" && [ -s "$final" ]; then
       chmod 600 "$final"
       say "Dernier export conservé hors du dossier supprimé : $final"
       say "(il ne contient pas la clé de chiffrement : les mots de passe stockés y restent illisibles)"

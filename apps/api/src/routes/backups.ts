@@ -10,6 +10,7 @@ import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js'
 import { backupMode, cancelWaiting, getBackupPolicy, hoursOf, saveBackupPolicy } from '../services/backup-policy.js';
 import { getLocalRotation, LOCAL_ROTATION_DEFAULTS, saveLocalRotation, targetSpec } from '../services/backups.js';
 import { enqueue } from '../services/operations.js';
+import { assertNotMoving } from '../services/server-move.js';
 import { hoursSchema } from '../lib/scan-schedule.js';
 import { t } from '../lib/i18n.js';
 
@@ -256,6 +257,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (action === 'keep') {
       await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
     } else {
+      await assertNotMoving(db, env.id);
       await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]);
       await enqueue(db, env.id, 'restore-revert', { restoreId: r.id }, a.id);
     }
@@ -313,7 +315,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const p = (await db.query(`SELECT * FROM platform_backups WHERE id=$1`, [pid(req)])).rows[0];
     if (!p) throw notFound('Sauvegarde globale');
     if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, t('This platform backup is not finished'));
-    const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
+    const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'
+                                    AND NOT EXISTS (SELECT 1 FROM move_items i WHERE i.environment_id=b.environment_id AND i.status IN ('queued','running','waiting','switching'))`, [p.id])).rows;
     if (!items.length) throw new HttpError(409, t('No usable site backup in this set'));
     const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id, created_by) VALUES ($1,$2) RETURNING id`, [p.id, a.id])).rows[0];
     for (const it of items) await enqueue(db, it.environment_id, 'restore', { backupId: it.id, platformRestoreId: pr.id }, a.id);
@@ -334,6 +337,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const action = z.enum(['keep', 'revert']).parse((req.params as any).action);
     const list = (await db.query(`SELECT r.id, r.environment_id FROM restores r WHERE r.platform_restore_id=$1 AND r.status='to_decide'`, [pid(req)])).rows;
     if (!list.length) throw new HttpError(409, t('Nothing to decide for this platform restore'));
+    if (action === 'revert') await assertNotMoving(db, ...list.map((r) => r.environment_id as number));
     for (const r of list) {
       if (action === 'keep') await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
       else { await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]); await enqueue(db, r.environment_id, 'restore-revert', { restoreId: r.id }, a.id); }
