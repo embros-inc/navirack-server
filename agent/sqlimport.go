@@ -28,13 +28,25 @@ var errNoAccount = errors.New("database account missing: update the panel, then 
 
 // importAs feeds SQL (plain or gzip) into a database with the account of its site. What it creates belongs to that account.
 func (a *Agent) importAs(dbName, user, password string, r io.Reader) error {
+	return a.importWithin(sqlLimit, dbName, user, password, r)
+}
+
+// sqlLimit is how long a file of unknown size may run.
+const sqlLimit = 3 * time.Hour
+
+// importWithin is importAs with a limit of its own. Past it, what the server still runs for the account is stopped too.
+func (a *Agent) importWithin(limit time.Duration, dbName, user, password string, r io.Reader) error {
 	if !identRe.MatchString(dbName) || !identRe.MatchString(user) || user == "root" || password == "" {
 		return errNoAccount
 	}
 	if err := a.signIn(dbName, user, password); err != nil {
 		return err
 	}
-	return a.feed(dbName, user, password, r)
+	err := a.feed(limit, dbName, user, password, r)
+	if errors.Is(err, errTimeLimit) {
+		_ = a.mariadb("KILL USER '"+user+"'@'%';\n", "")
+	}
+	return err
 }
 
 // signIn checks that the account works, before anything is emptied or loaded. A site can change the password of its own
@@ -74,7 +86,7 @@ func sqlErrorCode(err error) string {
 	return m[len(m)-1][1]
 }
 
-func (a *Agent) feed(dbName, user, password string, r io.Reader) error {
+func (a *Agent) feed(limit time.Duration, dbName, user, password string, r io.Reader) error {
 	br := bufio.NewReader(r)
 	if head, _ := br.Peek(2); len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
 		zr, err := gzip.NewReader(br)
@@ -87,7 +99,7 @@ func (a *Agent) feed(dbName, user, password string, r io.Reader) error {
 		r = br
 	}
 	in := newSQLFilter(r)
-	err := a.runAs(dbName, user, password, in)
+	err := a.runWithin(limit, dbName, user, password, in)
 	if in.refused != nil {
 		return in.refused // rather than what the client says of a file that stops
 	}
@@ -95,8 +107,12 @@ func (a *Agent) feed(dbName, user, password string, r io.Reader) error {
 }
 
 func (a *Agent) runAs(dbName, user, password string, sql io.Reader, flags ...string) error {
+	return a.runWithin(sqlLimit, dbName, user, password, sql, flags...)
+}
+
+func (a *Agent) runWithin(limit time.Duration, dbName, user, password string, sql io.Reader, flags ...string) error {
 	args := append(append([]string{"exec", "-i", "-e", "MYSQL_PWD", a.cfg.MariaDB, "mariadb"}, clientFlags...), flags...)
-	_, err := a.must(Cmd{Name: "docker", Args: append(args, "-u"+user, dbName), Env: []string{"MYSQL_PWD=" + password}, Stdin: sql, Timeout: 3 * time.Hour})
+	_, err := a.must(Cmd{Name: "docker", Args: append(args, "-u"+user, dbName), Env: []string{"MYSQL_PWD=" + password}, Stdin: sql, Timeout: limit})
 	return err
 }
 

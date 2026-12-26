@@ -47,6 +47,9 @@ type Args struct {
 	Files       bool                         `json:"files"`
 	Database    bool                         `json:"database"`
 	Engine      engineSpec                   `json:"engine"`
+	UploadID    string                       `json:"uploadId"`
+	Offset      int64                        `json:"offset"`
+	Size        int64                        `json:"size"`
 	JobID       string                       `json:"jobId"`
 	Image       string                       `json:"image"`
 	Action      string                       `json:"action"`
@@ -314,6 +317,21 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return a.snapshotList(x.SnapshotRef, x.Path, x.Target)
 	case "restorePath":
 		return nil, a.restorePath(x.EnvSlug, x.SnapshotRef, x.Path, x.Target)
+	case "uploadStart":
+		return nil, a.uploadStart(x.EnvSlug, x.UploadID, x.Size)
+	case "uploadPiece":
+		return a.uploadPiece(x.EnvSlug, x.UploadID, x.Offset, x.Data)
+	case "uploadDrop":
+		return nil, a.uploadDrop(x.EnvSlug, x.UploadID)
+	case "importCheck":
+		defer a.progress.end(x.EnvSlug)
+		return nil, a.importCheck(x.EnvSlug, x.Import)
+	case "importForget":
+		if err := checkSlug(x.EnvSlug); err != nil {
+			return nil, err
+		}
+		a.importForget(x.EnvSlug)
+		return nil, nil
 	case "importSite":
 		return a.importSite(x.EnvSlug, x.Import)
 	case "installApp":

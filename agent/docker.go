@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,12 +81,30 @@ func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...strin
 		}
 		image = strings.TrimSpace(string(out))
 	}
-	base := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid,
+	name := toolName()
+	base := []string{"run", "--rm", "--name", name, "--volumes-from", cid, "--network", "container:" + cid,
 		"--user", strconv.Itoa(a.cfg.SiteUID), "-w", a.cfg.WebRoot,
 		"--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "managed-by=navirack-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
-	return a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
+	out, err := a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
+	a.stopTool(name, err)
+	return out, err
+}
+
+func toolName() string { return "navirack-tool-" + randomID() }
+
+func randomID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// stopTool removes the container of a tool that went over its time: the end of the docker command does not stop it.
+func (a *Agent) stopTool(name string, err error) {
+	if errors.Is(err, errTimeLimit) {
+		_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute})
+	}
 }
 
 // wp runs WP-CLI against the environment.
@@ -275,11 +296,14 @@ func (a *Agent) execIn(slug, command string, timeoutS int) (execResult, error) {
 		return execResult{}, err
 	}
 	image := strings.TrimSpace(string(out))
-	args := []string{"run", "--rm", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
+	name := toolName()
+	args := []string{"run", "--rm", "--name", name, "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--label", "managed-by=navirack-agent", image, "sh", "-c", command}
-	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second})
-	output := string(r.Stdout) + string(r.Stderr)
+	var last, errs lastOf // a command may print without end, several run at once: only the end is kept
+	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second, Stdout: &last, Stderr: &errs})
+	a.stopTool(name, err)
+	output := string(last.b) + string(r.Stdout) + string(errs.b) + string(r.Stderr)
 	if len(output) > 256<<10 {
 		output = output[len(output)-256<<10:]
 	}

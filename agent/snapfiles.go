@@ -108,8 +108,7 @@ func (a *Agent) restorePath(slug, ref, p string, t *Target) error {
 	if err != nil {
 		return err
 	}
-	dst, err := resolve(vol, rel)
-	if err != nil {
+	if _, err := resolve(vol, rel); err != nil {
 		return err
 	}
 	tg, err := a.target(t)
@@ -137,43 +136,72 @@ func (a *Agent) restorePath(slug, ref, p string, t *Target) error {
 	if err != nil {
 		return errors.New("path not found in this backup")
 	}
-	if err := makeParents(filepath.Dir(src), filepath.Dir(dst)); err != nil {
+	return placeIn(vol, strings.TrimPrefix(rel, "/"), src, fi)
+}
+
+// placeIn puts a file or a folder at rel in a volume, instead of what is there. The site's own code may be running and
+// change its folders into links meanwhile: everything goes through the volume opened as a root, which no path leaves.
+func placeIn(vol, rel, src string, fi os.FileInfo) error {
+	to, err := os.OpenRoot(vol)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	if err := makeParents(to, path.Dir(rel), filepath.Dir(src)); err != nil {
 		return err
 	}
 	if fi.IsDir() {
-		if err := os.RemoveAll(dst); err != nil {
+		if err := to.RemoveAll(rel); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(dst, fi.Mode().Perm()); err != nil {
+		if err := makeFolder(to, rel, fi); err != nil {
 			return err
 		}
-		if err := copyDirAccess(src, dst); err != nil {
+		from, err := os.OpenRoot(src)
+		if err != nil {
 			return err
 		}
-		return copyTree(src, dst, nil)
+		defer from.Close()
+		sub, err := to.OpenRoot(rel)
+		if err != nil {
+			return err
+		}
+		defer sub.Close()
+		return copyRoots(from, sub, nil)
 	}
 	if !fi.Mode().IsRegular() {
 		return errors.New("only files and folders can be restored")
 	}
-	if err := copyFile(src, dst, fi.Mode().Perm()); err != nil {
+	from, err := os.OpenRoot(filepath.Dir(src))
+	if err != nil {
 		return err
 	}
-	uid, gid := ownerOf(fi)
-	_ = os.Lchown(dst, uid, gid)
-	return nil
+	defer from.Close()
+	return copyInRoots(from, filepath.Base(src), to, rel)
+}
+
+// makeFolder makes a folder with the owner and the rights of another one.
+func makeFolder(to *os.Root, rel string, like os.FileInfo) error {
+	if err := to.Mkdir(rel, 0o755); err != nil {
+		return err
+	}
+	uid, gid := ownerOf(like)
+	_ = to.Lchown(rel, uid, gid)
+	return to.Chmod(rel, like.Mode()&(os.ModePerm|os.ModeSetgid|os.ModeSticky))
 }
 
 // makeParents creates the folders above a restored path that are missing, as they were in the backup: made by root,
 // they would refuse the site's own writes.
-func makeParents(src, dst string) error {
-	if _, err := os.Lstat(dst); err == nil {
+func makeParents(to *os.Root, rel, src string) error {
+	if _, err := to.Stat(rel); err == nil || rel == "." {
 		return nil
 	}
-	if err := makeParents(filepath.Dir(src), filepath.Dir(dst)); err != nil {
+	if err := makeParents(to, path.Dir(rel), filepath.Dir(src)); err != nil {
 		return err
 	}
-	if err := os.Mkdir(dst, 0o755); err != nil {
+	fi, err := os.Lstat(src)
+	if err != nil {
 		return err
 	}
-	return copyDirAccess(src, dst)
+	return makeFolder(to, rel, fi)
 }

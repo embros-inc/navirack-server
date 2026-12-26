@@ -91,6 +91,20 @@ func background(c Cmd) (string, []string) {
 	return name, args
 }
 
+var errTimeLimit = errors.New("time limit exceeded")
+
+// lastOf keeps the end of an output and lets the rest go.
+type lastOf struct{ b []byte }
+
+func (l *lastOf) Write(p []byte) (int, error) {
+	const keep = 1 << 20
+	l.b = append(l.b, p[max(0, len(p)-keep):]...)
+	if len(l.b) > 2*keep {
+		l.b = append(l.b[:0], l.b[len(l.b)-keep:]...)
+	}
+	return len(p), nil
+}
+
 type Result struct {
 	Stdout   []byte
 	Stderr   []byte
@@ -210,7 +224,7 @@ func (execRunner) Run(c Cmd) (Result, error) {
 		return res, fmt.Errorf("%s: %w", c.Name, errTooMuchOutput)
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return res, fmt.Errorf("%s: time limit (%s) exceeded", c.Name, c.Timeout)
+		return res, fmt.Errorf("%s: %w (%s)", c.Name, errTimeLimit, c.Timeout)
 	}
 	if err != nil {
 		if _, ok := err.(*exec.ExitError); ok {
