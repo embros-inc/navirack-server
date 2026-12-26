@@ -497,6 +497,11 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
 		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
+	// An image made with docker compose carries the project it was made for. Compose finds its containers by these
+	// labels: left as they are, a site could pass for a service of the panel's own project.
+	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
+		l["com.docker.compose."+k] = ""
+	}
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
@@ -1190,26 +1195,6 @@ func (a *Agent) ensureVolume(name, slug string) error {
 	return err
 }
 
-// refuseRoutingLabels refuses an image that carries labels a reverse proxy obeys. A container inherits its image's
-// labels, and the proxy reads them all: an image could otherwise claim the address of another customer's site.
-func (a *Agent) refuseRoutingLabels(image string) error {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
-	if err != nil {
-		return err
-	}
-	labels := map[string]string{}
-	if err := json.Unmarshal(out, &labels); err != nil {
-		return fmt.Errorf("labels of the image %s cannot be read: %v", image, err)
-	}
-	for k := range labels {
-		low := strings.ToLower(k)
-		if strings.HasPrefix(low, "traefik.") || low == "caddy" || strings.HasPrefix(low, "caddy.") || strings.HasPrefix(low, "caddy_") {
-			return fmt.Errorf("image refusée : elle porte l'étiquette de routage « %s », qui pourrait détourner l'adresse d'un autre site. Retirez-la de l'image (LABEL dans le Dockerfile)", k)
-		}
-	}
-	return nil
-}
-
 func (a *Agent) imageRunsAsRoot(image string) bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Config.User}}", image}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -1217,6 +1202,39 @@ func (a *Agent) imageRunsAsRoot(image string) bool {
 	}
 	u := strings.TrimSpace(string(out))
 	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
+}
+
+// refuseRoutingLabels: a container also carries the labels of its image, which a project with its own Dockerfile
+// writes. Traefik would obey them (any domain, the panel's included), and Navirack and Coolify would take the container
+// for another one of theirs. Only the labels put by the build itself are accepted (see buildArgs).
+func (a *Agent) refuseRoutingLabels(slug, image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &labels); err != nil {
+		return fmt.Errorf("étiquettes de l'image %s : %w", image, err)
+	}
+	var bad []string
+	for k, v := range labels {
+		if (k == labelManaged && v == "true") || (k == labelEnv && v == slug) || (k == labelCoolifyManaged && (v == "true" || v == "false")) ||
+			(k == legacyLabels.managed && v == "true") || (k == legacyLabels.env && v == slug) { // built before the rename
+			continue
+		}
+		// Proxies read their labels whatever their case (Coolify can run Caddy, with caddy, caddy.x and caddy_0).
+		for _, reserved := range []string{"traefik", "caddy", "navirack", "gsm", "coolify"} {
+			if l := strings.ToLower(k); l == reserved || strings.HasPrefix(l, reserved+".") || strings.HasPrefix(l, "caddy_") {
+				bad = append(bad, k)
+				break
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("l'image de ce projet utilise des étiquettes réservées au serveur (%s) : retirez ces lignes LABEL de son Dockerfile, puis redéployez. La version en ligne n'a pas changé", strings.Join(bad, ", "))
 }
 
 // swap starts the new container next to the running one, waits until it answers, then retires the
@@ -1239,6 +1257,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			return err
 		}
 	}
+	if err := a.refuseRoutingLabels(slug, r.Image); err != nil {
+		return err
+	}
 	volume := a.volumeName(slug)
 	if err := a.ensureVolume(volume, slug); err != nil {
 		return err
@@ -1249,9 +1270,6 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := writePrivate(envFile, nil); err != nil {
 			return err
 		}
-	}
-	if err := a.refuseRoutingLabels(r.Image); err != nil {
-		return err
 	}
 	if err := writePrivate(labelFile, keyValueFile(siteLabels(c, slug, r))); err != nil {
 		return err

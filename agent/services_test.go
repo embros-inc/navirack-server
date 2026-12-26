@@ -216,7 +216,7 @@ func TestSvcApplyRefusesImagesWithRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		v := waitJob(t, a, "svc-umami-ab12cd", res.JobID)
-		if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "étiquette de routage") || len(d.containers) != 0 {
+		if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "réservées") || len(d.containers) != 0 {
 			t.Fatalf("%s accepted: %s %v %v", l, v.Status, v.Logs, d.containers)
 		}
 	}

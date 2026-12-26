@@ -55,6 +55,7 @@ type Args struct {
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
+	Instance    string                       `json:"instance"`
 	Key         string                       `json:"key"`
 	Firewall    fwConfig                     `json:"firewall"`
 	Capacity    capacitySettings             `json:"capacity"`
@@ -387,9 +388,9 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 	case "engineSvcConnect":
 		return nil, a.engineSvcConnect(x.SvcSlug, x.Connection, x.Connect)
 	case "dbToolStart":
-		return a.dbToolStart(x.Tool, x.Key)
+		return a.dbToolStart(x.Tool, x.Instance, x.Key)
 	case "dbToolStop":
-		return nil, a.dbToolStop(x.Tool)
+		return nil, a.dbToolStop(x.Tool, x.Instance)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
 	case "dbToolRemove":

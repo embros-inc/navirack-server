@@ -347,7 +347,7 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 			if res.ExitCode != 0 {
 				return fmt.Errorf("impossible de télécharger %s (code %d)", k.Image, res.ExitCode)
 			}
-			if err := a.refuseRoutingLabels(k.Image); err != nil {
+			if err := a.refuseRoutingLabels("", k.Image); err != nil {
 				return err
 			}
 		}

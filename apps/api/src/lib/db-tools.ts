@@ -1,8 +1,9 @@
 /**
- * Database managers (Adminer by default, phpMyAdmin as an option) opened from the panel.
+ * Database managers (Adminer, phpMyAdmin) opened from the panel.
  *
- * One container per tool for the whole server, started by the host agent when someone opens it and removed
- * after a few idle minutes: nothing runs, nothing is exposed while nobody uses it. No port, no domain: the
+ * Added to one site, to one customer, or to the whole server, which then only shows the accounts the hosting team
+ * chose (table db_tool_grants): adding a tool somewhere never offers it elsewhere. Each of them has its own container, started by the host agent when someone
+ * opens it and removed after a few idle minutes: nothing runs, nothing is exposed while nobody uses it. No port, no domain: the
  * panel proxies it under /dbtools/<session>/ after checking the user, and sends the database to open in
  * headers (each user only ever reaches the database of the environment they opened).
  *
@@ -11,7 +12,7 @@
  * The integration contract: refuse any request without X-Navirack-Key, read the database to open from
  * X-Navirack-Db-{Driver,Server,Username,Password,Db} (base64), never show a login form.
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Queryable } from '../db/index.js';
 import { decryptSecret, encryptSecret } from './core.js';
@@ -29,13 +30,12 @@ export const SETTINGS_KEY = 'db_tools';
 const KEY_KEY = 'db_tools_key';
 
 export const settingsSchema = z.object({
-  enabled: z.array(z.enum(DB_TOOL_IDS as [DbToolId, ...DbToolId[]])).max(DB_TOOL_IDS.length),
-  default: z.enum(DB_TOOL_IDS as [DbToolId, ...DbToolId[]]),
-  idleMinutes: z.number().int().min(5).max(120),
+  idleMinutes: z.number().int().min(5).max(120).default(15),
+  /** The accounts a tool added to the whole server shows: chosen one by one, none at first. */
+  serverClients: z.array(z.number().int().positive()).max(1000).default([]),
 });
 export type DbToolSettings = z.infer<typeof settingsSchema>;
-/** Off until the hosting team turns it on (Server page); Adminer is the default tool. */
-export const DEFAULT_SETTINGS: DbToolSettings = { enabled: [], default: 'adminer', idleMinutes: 15 };
+export const DEFAULT_SETTINGS: DbToolSettings = settingsSchema.parse({});
 /** A session ends after this long, even if used. */
 export const MAX_SESSION_MS = 8 * 3600_000;
 
@@ -57,6 +57,26 @@ export async function toolKey(db: Queryable, appKey: Buffer): Promise<string> {
   const key = randomBytes(32).toString('base64url');
   await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [KEY_KEY, encryptSecret(appKey, key)]);
   return key;
+}
+
+export type GrantScope = 'site' | 'client' | 'server';
+export interface Grant { id: number; tool: DbToolId; scope: GrantScope; site_id: number | null; client_id: number | null; client_access: boolean }
+
+/** The container that serves a grant (agent/dbtools.go). */
+export const instanceOf = (g: Grant) => (g.scope === 'site' ? `site-${g.site_id}` : g.scope === 'client' ? `client-${g.client_id}` : 'server');
+
+/** The key of one instance: a container that learnt its own cannot open the others. */
+export const instanceKey = (key: string, instance: string) => createHmac('sha256', key).update(instance).digest('base64url');
+
+/**
+ * The grants a site benefits from, the closest first (site, customer, server). The server's only reaches the accounts
+ * chosen for it: a tool added to the whole server opens no other customer's database.
+ */
+export async function grantsFor(db: Queryable, s: DbToolSettings, siteId: number, clientId: number): Promise<Grant[]> {
+  return (await db.query(
+    `SELECT id, tool, scope, site_id, client_id, client_access FROM db_tool_grants
+      WHERE (scope='site' AND site_id=$1) OR (scope='client' AND client_id=$2) OR (scope='server' AND $3)
+      ORDER BY CASE scope WHEN 'site' THEN 1 WHEN 'client' THEN 2 ELSE 3 END`, [siteId, clientId, s.serverClients.includes(clientId)])).rows as Grant[];
 }
 
 // ---------------------------------------------------------------------------------------------
