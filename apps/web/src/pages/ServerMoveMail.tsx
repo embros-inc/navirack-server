@@ -8,7 +8,7 @@ import { Empty, ErrorBox, fmtBytes, fmtDate, Modal, ProgressLine, Status, useToa
 import { t } from '../i18n';
 
 export interface MailItem {
-  id: number; status: 'queued' | 'copying' | 'following' | 'waiting' | 'done' | 'failed' | 'cancelled'; mail_domain_id: number | null; error: string | null; notes: string[];
+  id: number; status: 'queued' | 'copying' | 'following' | 'waiting' | 'done' | 'failed' | 'cancelled'; mail_domain_id: number | null; error: string | null; notes: string[]; refused: boolean;
   first_copied_at: string | null; last_pass_at: string | null; mx_since: string | null; messages: number; bytes: number; left: { address: string; count: number; first: string }[]; stopped: { address: string; error: string | null }[]; progress: WorkProgress | null;
 }
 export interface MoveMail { ready: boolean; known: boolean; domains: { id: number; domain: string; client_id: number; mailboxes: number; used_mb: number | null; blocker: string | null; item: MailItem | null }[] }
@@ -45,8 +45,8 @@ function Row({ d, checked, onToggle, closed, onStop }: { d: Domain; checked: boo
         {i?.first_copied_at && followed(i) && (i.mx_since
           ? <Line>{t('New messages now arrive here (seen since {date}). The old mailboxes are still checked for two days, for the senders who do not know it yet.', { date: fmtDate(i.mx_since) })}</Line>
           : <Line warn>{t('New messages still arrive on the old server. They are brought here every hour, until you change the DNS of the domain: the records to set are on its page.')}</Line>)}
-        {i?.status === 'done' && i.left.length + i.stopped.length > 0 && <Line warn>{t('Finished: the DNS leads here. Before deleting the domain from the old server, see there to what is named below, which could not be copied.')}</Line>}
-        {i?.status === 'done' && !i.left.length && !i.stopped.length && <Line>{t('Finished: the DNS leads here and the last messages were brought. The domain can be deleted from the old server.')}</Line>}
+        {i?.status === 'done' && (i.refused || i.left.length + i.stopped.length > 0) && <Line warn>{t('Finished: the DNS leads here. Before deleting the domain from the old server, see there to what is named below, which could not be copied.')}</Line>}
+        {i?.status === 'done' && !i.refused && !i.left.length && !i.stopped.length && <Line>{t('Finished: the DNS leads here and the last messages were brought. The domain can be deleted from the old server.')}</Line>}
         {i?.notes.map((n) => <Line key={n}>{n}</Line>)}
         {i?.stopped.map((l) => <Line key={`s${l.address}`} warn>{l.address}{' : '}{l.error}</Line>)}
         {i?.left.map((l) => <Line key={l.address} warn>{t('{address}: {n} message(s) could not be copied ({reason})', { address: l.address, n: l.count, reason: l.first })}</Line>)}

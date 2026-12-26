@@ -332,6 +332,74 @@ describe('mailboxes brought from another Navirack', () => {
     expect(await fresh.one(`SELECT 1 FROM mail_domains WHERE domain='fin.ci'`)).toBeUndefined();
   });
 
+  it('creates nothing of a domain stopped meanwhile, and goes by the last start', async () => {
+    const c = await old.one(`SELECT client_id FROM mail_domains WHERE id=$1`, [domainId]);
+    const ids: number[] = [];
+    for (const x of ['aa.ci', 'bb.ci', 'cc.ci']) {
+      ids.push(await mailDomain(old, c.client_id, x));
+      await mailbox(`a@${x}`, ids.at(-1)!, { active: false });
+      old.ms.store(`a@${x}`).add('INBOX', msg(`a-${x}`));
+    }
+    const act = async (domain: string, stop: boolean) => {
+      const url = `/api/server-moves/${moveId}/mail`;
+      expect((stop ? await fresh.admin('POST', `${url}/${(await itemOf(domain)).id}/stop`) : await fresh.admin('POST', url, { domains: [ids[['aa.ci', 'bb.ci', 'cc.ci'].indexOf(domain)]] })).status).toBe(200);
+    };
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/mail`, { domains: ids });
+    // While the first one is prepared, the second is stopped; the third is stopped just before its mailboxes are created.
+    const real = fresh.ms.ensureDomain.bind(fresh.ms);
+    const spy = vi.spyOn(fresh.ms, 'ensureDomain').mockImplementation(async (...a) => { await act(a[0] === 'aa.ci' ? 'bb.ci' : a[0], true); return real(...a); });
+    await runMailMoves(fresh.ctx);
+    spy.mockRestore();
+    expect((await fresh.ctx.db.query(`SELECT domain FROM mail_domains WHERE domain IN ('aa.ci','bb.ci','cc.ci')`)).rows.map((r: any) => r.domain).sort()).toEqual(['aa.ci', 'cc.ci']);
+    expect((await fresh.ctx.db.query(`SELECT address FROM mailboxes WHERE address = ANY($1)`, [['a@aa.ci', 'a@bb.ci', 'a@cc.ci']])).rows).toEqual([{ address: 'a@aa.ci' }]);
+    expect(await itemOf('cc.ci')).toMatchObject({ status: 'cancelled' });
+
+    // Stopped and started again during the preparation: the second start opens the suspended mailbox for its copy.
+    await act('bb.ci', false);
+    vi.spyOn(fresh.ms, 'accountsChanged').mockImplementationOnce(async () => { await act('bb.ci', true); await act('bb.ci', false); });
+    await runMailMoves(fresh.ctx);
+    expect(await itemOf('bb.ci')).toMatchObject({ status: 'queued' });
+    await look();
+    expect(await itemOf('bb.ci')).toMatchObject({ status: 'following', stopped: [] });
+    expect(bodies(fresh, 'a@bb.ci')).toEqual(['a-bb.ci']);
+    expect(await fresh.one(`SELECT active, password_hash=$1 AS own FROM mailboxes WHERE address='a@bb.ci'`, [hash])).toEqual({ active: false, own: true });
+    for (const x of ['aa.ci', 'bb.ci']) await act(x, true);
+  });
+
+  it('keeps what people changed here while the mail server refuses the settings of a mailbox', async () => {
+    const was = mx;
+    mx = 'mail.ancien.ci';
+    const c = await old.one(`SELECT client_id FROM mail_domains WHERE id=$1`, [domainId]);
+    const d = await mailDomain(old, c.client_id, 'refus.ci');
+    const a = await mailbox('a@refus.ci', d, { filters: [{ field: 'from', contains: 'banque', action: 'move', folder: 'Banque' }] });
+    await old.ctx.db.query(`UPDATE mail_domains SET catch_all='a@refus.ci' WHERE id=$1`, [d]);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/mail`, { domains: [d] });
+    const sieve = vi.spyOn(fresh.ms, 'setSieve').mockRejectedValue(new Error('no such rule')), all = vi.spyOn(fresh.ms, 'setCatchAll').mockRejectedValue(new Error('no catch-all'));
+    await look();
+    expect(await itemOf('refus.ci')).toMatchObject({ status: 'following', refused: true, notes: [expect.stringContaining('no such rule'), expect.stringContaining('no catch-all')] });
+    await fresh.ctx.db.query(`UPDATE mailboxes SET password_hash='changed-here', quota_mb=777 WHERE address='a@refus.ci'`);
+    await look(at(HOUR * 1.1));
+    const here = () => fresh.one(`SELECT password_hash, quota_mb FROM mailboxes WHERE address='a@refus.ci'`);
+    expect(await here()).toEqual({ password_hash: 'changed-here', quota_mb: 777 });
+    // Taken at last, with what is here; then the old server is only followed for what changes there.
+    sieve.mockReset().mockResolvedValue(undefined as never); all.mockRestore();
+    await look(at(HOUR * 2.3));
+    expect(sieve).toHaveBeenCalledTimes(1);
+    expect(await itemOf('refus.ci')).toMatchObject({ refused: false, notes: [] });
+    expect(fresh.ms.domains.get('refus.ci')).toMatchObject({ catchAll: 'a@refus.ci' });
+    await look(at(HOUR * 3.5));
+    expect(sieve).toHaveBeenCalledTimes(1);
+    expect(await here()).toEqual({ password_hash: 'changed-here', quota_mb: 777 });
+    await old.ctx.db.query(`UPDATE mailboxes SET quota_mb=900 WHERE id=$1`, [a]);
+    await look(at(HOUR * 4.7));
+    expect(await here()).toEqual({ password_hash: hash, quota_mb: 900 });
+    sieve.mockRestore();
+    mx = was;
+    await fresh.admin('POST', `/api/server-moves/${moveId}/mail/${(await itemOf('refus.ci')).id}/stop`);
+  });
+
   it('does not take, after a cut, a message already brought for one that only looks the same', async () => {
     const c = await old.one(`SELECT client_id FROM mail_domains WHERE id=$1`, [domainId]);
     const d = await mailDomain(old, c.client_id, 'coupe.ci');
