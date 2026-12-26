@@ -98,7 +98,7 @@ export interface Agent {
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
-  importDatabase(dbName: string, data: Buffer): Promise<void>;
+  importDatabase(dbName: string, data: Buffer, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -502,7 +502,7 @@ export class FakeAgent implements Agent {
     return { output, closed: s.closed && !output, code: 0 };
   }
   async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
-  async importDatabase(dbName: string, data: Buffer) {
+  async importDatabase(dbName: string, data: Buffer, _envSlug?: string) {
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);

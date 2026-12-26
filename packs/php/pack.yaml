@@ -52,13 +52,13 @@ extensions:
 presets:
   wordpress:
     label: WordPress standard
-    settings: { php.memory_limit: 256M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 120 }
+    settings: { php.memory_limit: 256M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 120, wordpress.page_cache: true }
   woocommerce:
     label: WooCommerce
-    settings: { php.memory_limit: 512M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 180, php.max_input_vars: 5000 }
+    settings: { php.memory_limit: 512M, php.upload_max_filesize: 64M, php.post_max_size: 64M, php.max_execution_time: 180, php.max_input_vars: 5000, wordpress.page_cache: true }
   elementor:
     label: Elementor lourd
-    settings: { php.memory_limit: 512M, php.max_execution_time: 300, php.max_input_vars: 10000 }
+    settings: { php.memory_limit: 512M, php.max_execution_time: 300, php.max_input_vars: 10000, wordpress.page_cache: true }
   laravel:
     label: Laravel
     # Only public/ is served: .env, vendor/ and storage/ stay out of reach of the web.
