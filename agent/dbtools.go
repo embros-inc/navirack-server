@@ -2,8 +2,9 @@ package main
 
 // Database managers (Adminer, phpMyAdmin) started on demand for the panel.
 //
-// One container per tool for the whole server, started when someone opens it from the panel and removed
-// by the panel after a few idle minutes. No published port, no domain: it joins a network of its own, shared with
+// One container per tool and per instance: the site, the customer or the hosting team's own accounts it was added to
+// (instances share the image, nothing else). It is started when someone opens it from the panel and removed by the
+// panel after a few idle minutes. No published port, no domain: it joins a network of its own, shared with
 // the panel only (the panel proxies it, after checking the user), and the sites' network (to reach the shared
 // MariaDB). It never joins the network of the panel's database, nor Coolify's.
 // Every request must carry the key the panel chose when it started the container: anything else on
@@ -70,7 +71,25 @@ var dbTools = map[string]dbToolSpec{
 
 var dbToolKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
 
-func dbToolContainer(tool string) string { return "navirack-dbtool-" + tool }
+// Who a container serves, chosen by the panel. Empty: the single container of 1.2.0, only ever stopped now.
+var dbToolInstanceRe = regexp.MustCompile(`^(site-[1-9][0-9]{0,9}|client-[1-9][0-9]{0,9}|server)$`)
+
+func dbToolContainer(tool, instance string) string {
+	if instance == "" {
+		return "navirack-dbtool-" + tool
+	}
+	return "navirack-dbtool-" + tool + "-" + instance
+}
+
+func checkDbTool(tool, instance string) error {
+	if _, ok := dbTools[tool]; !ok {
+		return fmt.Errorf("unknown database tool %q", tool)
+	}
+	if instance != "" && !dbToolInstanceRe.MatchString(instance) {
+		return fmt.Errorf("invalid database tool instance %q", instance)
+	}
+	return nil
+}
 
 // dbToolHash identifies what a container was started with: the key, the image, the settings and the integration files.
 // After an agent update that changes them, the next opening replaces the container.
@@ -147,8 +166,8 @@ func (a *Agent) ensureDbToolNetwork() error {
 	return err
 }
 
-func dbToolRunArgs(tool string, s dbToolSpec, dir, envFile, keyHash, network string) []string {
-	name := dbToolContainer(tool)
+func dbToolRunArgs(tool, instance string, s dbToolSpec, dir, envFile, keyHash, network string) []string {
+	name := dbToolContainer(tool, instance)
 	args := []string{"run", "-d", "--name", name,
 		"--label", labelManaged + "=true", "--label", labelRole + "=dbtool", "--label", "navirack.dbtool=" + tool,
 		"--label", "navirack.dbtool.key=" + keyHash, "--label", "managed-by=navirack",
@@ -165,16 +184,17 @@ func dbToolRunArgs(tool string, s dbToolSpec, dir, envFile, keyHash, network str
 	return append(args, s.Command...)
 }
 
-// dbToolStart starts the tool's container with this key, or keeps it when it already runs with it.
-func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
-	s, ok := dbTools[tool]
-	if !ok {
-		return dbToolResult{}, fmt.Errorf("unknown database tool %q", tool)
+// dbToolStart starts the container of this instance with this key, or keeps it when it already runs with it.
+func (a *Agent) dbToolStart(tool, instance, key string) (dbToolResult, error) {
+	if err := checkDbTool(tool, instance); err != nil {
+		return dbToolResult{}, err
 	}
+	s := dbTools[tool]
 	if !dbToolKeyRe.MatchString(key) {
 		return dbToolResult{}, errors.New("invalid key")
 	}
-	name, hash := dbToolContainer(tool), dbToolHash(tool, key)
+	a.dbToolDropShared(tool, instance)
+	name, hash := dbToolContainer(tool, instance), dbToolHash(tool, key)
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
 		`{{index .Config.Labels "` + labelManaged + `"}}|{{index .Config.Labels "navirack.dbtool.key"}}|{{.State.Status}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -199,7 +219,7 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 	if err != nil {
 		return dbToolResult{}, err
 	}
-	envFile := filepath.Join(a.cfg.DataDir, "dbtools", tool+".env")
+	envFile := filepath.Join(a.cfg.DataDir, "dbtools", name+".env")
 	vars := map[string]string{"NAVIRACK_DBADMIN_KEY": key}
 	for k, v := range s.Env {
 		vars[k] = v
@@ -211,7 +231,7 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 		return dbToolResult{}, err
 	}
 	// The first start may download the image: up to 10 minutes.
-	if _, err := a.must(Cmd{Name: "docker", Args: dbToolRunArgs(tool, s, dir, envFile, hash, dbToolNetwork), Timeout: 10 * time.Minute}); err != nil {
+	if _, err := a.must(Cmd{Name: "docker", Args: dbToolRunArgs(tool, instance, s, dir, envFile, hash, dbToolNetwork), Timeout: 10 * time.Minute}); err != nil {
 		return dbToolResult{}, err
 	}
 	if _, err := a.must(Cmd{Name: "docker", Args: []string{"network", "connect", a.ecfg().EdgeNetwork, name}, Timeout: time.Minute}); err != nil {
@@ -221,39 +241,66 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 	return dbToolResult{Host: name, Port: s.Port, Started: true}, nil
 }
 
-// dbToolStop removes the tool's container (nothing to keep: the panel holds the sessions).
-func (a *Agent) dbToolStop(tool string) error {
-	if _, ok := dbTools[tool]; !ok {
-		return fmt.Errorf("unknown database tool %q", tool)
-	}
-	name := dbToolContainer(tool)
-	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{index .Config.Labels "` + labelManaged + `"}}`, name}, Timeout: 20 * time.Second})
-	if err != nil || r.ExitCode != 0 {
+// dbToolStop removes the container of this instance (nothing to keep: the panel holds the sessions).
+func (a *Agent) dbToolStop(tool, instance string) error {
+	if err := checkDbTool(tool, instance); err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(r.Stdout)) != "true" {
-		return fmt.Errorf("isolation: container %s was not created by Navirack, it is left untouched", name)
-	}
-	_, err = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute})
-	return err
+	a.dbToolDropShared(tool, instance)
+	return a.dbToolDelete(dbToolContainer(tool, instance))
 }
 
-// dbToolRemove uninstalls a tool: its container, then its image (the disk space comes back). The image is
-// kept if another container still uses it.
-func (a *Agent) dbToolRemove(tool string) error {
-	s, ok := dbTools[tool]
-	if !ok {
-		return fmt.Errorf("unknown database tool %q", tool)
+// dbToolDropShared removes the single container of 1.2.0, should its agent have started it again while the panel was
+// already updated: the panel does not know it.
+func (a *Agent) dbToolDropShared(tool, instance string) {
+	if instance != "" {
+		_ = a.dbToolDelete(dbToolContainer(tool, ""))
 	}
-	if err := a.dbToolStop(tool); err != nil {
+}
+
+func (a *Agent) dbToolDelete(name string) error {
+	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{index .Config.Labels "` + labelManaged + `"}}`, name}, Timeout: 20 * time.Second})
+	if err != nil {
 		return err
 	}
-	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"ps", "-aq", "--filter", "ancestor=" + s.Image}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 && strings.TrimSpace(string(r.Stdout)) != "" {
+	if r.ExitCode == 0 {
+		if strings.TrimSpace(string(r.Stdout)) != "true" {
+			return fmt.Errorf("isolation: container %s was not created by Navirack, it is left untouched", name)
+		}
+		if _, err = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
+			return err
+		}
+	}
+	_ = os.Remove(filepath.Join(a.cfg.DataDir, "dbtools", name+".env"))
+	return nil
+}
+
+// dbToolRemove uninstalls a tool from the server, once no site has it any more: all its containers, then its image
+// (the disk space comes back). The image is kept if another container still uses it.
+func (a *Agent) dbToolRemove(tool string) error {
+	if err := checkDbTool(tool, ""); err != nil {
+		return err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelRole + "=dbtool",
+		"--filter", "label=navirack.dbtool=" + tool, "--format", "{{.Names}}"}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if !strings.HasPrefix(name, "navirack-dbtool-") {
+			continue
+		}
+		if err := a.dbToolDelete(name); err != nil {
+			return err
+		}
+	}
+	image := dbTools[tool].Image
+	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"ps", "-aq", "--filter", "ancestor=" + image}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 && strings.TrimSpace(string(r.Stdout)) != "" {
 		return nil
 	}
-	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"image", "rm", s.Image}, Timeout: 2 * time.Minute})
+	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"image", "rm", image}, Timeout: 2 * time.Minute})
 	_ = os.RemoveAll(filepath.Join(a.cfg.DataDir, "dbtools", tool))
-	_ = os.Remove(filepath.Join(a.cfg.DataDir, "dbtools", tool+".env"))
+	_ = os.Remove(filepath.Join(a.cfg.DataDir, "dbtools", tool+".env")) // 1.2.0
 	return nil
 }
 

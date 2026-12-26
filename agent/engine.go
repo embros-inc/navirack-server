@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -49,10 +50,11 @@ const (
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
 type EngineConfig struct {
-	EdgeNetwork    string // network shared by the proxy and the site containers
-	ProxyMode      string // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
-	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
-	EntryHTTP      string // Traefik entrypoint names and certificate resolver
+	DNS            []string // DNS servers of the containers; empty: those of the machine (resolver.go)
+	EdgeNetwork    string   // network shared by the proxy and the site containers
+	ProxyMode      string   // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
+	CoolifyNetwork string   // Coolify's proxy network (interconnection mode)
+	EntryHTTP      string   // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
 	CertResolver   string
 	RoutesDir      string // proxy's watched directory (file provider): live routes of the sites (Navirack's proxy only)
@@ -185,6 +187,8 @@ type runSpec struct {
 	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
 	// keeps those routes instead of the ones it was sent.
 	RoutesAt int64 `json:"routesAt,omitempty"`
+	// pinnedTo: address the routes send visitors to during a switch, instead of the site's Docker service. Never stored.
+	pinnedTo string
 }
 
 var (
@@ -454,6 +458,11 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
 		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
+	// An image made with docker compose carries the project it was made for. Compose finds its containers by these
+	// labels: left as they are, a site could pass for a service of the panel's own project.
+	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
+		l["com.docker.compose."+k] = ""
+	}
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
@@ -565,9 +574,19 @@ func capArgs(rootUser bool) []string {
 	return append(args, "--security-opt", "no-new-privileges")
 }
 
+// cpuPeriodUs: the window over which a container's CPU allowance is counted. "--cpus" counts it over 100 ms: with half a
+// core, a page needing 100 ms of CPU ran for 50 ms, was frozen for 50 ms, and so on, on an otherwise idle server. Over
+// 500 ms the average limit is the same, but a page view runs at full speed.
+const cpuPeriodUs = 500_000
+
+// sitePids: processes and threads a site may have, against fork bombs; it follows its memory so that a large plan can
+// really run the PHP processes it pays for.
+func sitePids(memMb int) int { return max(512, memMb/4) }
+
 func limitArgs(cpu float64, memMb, pids int) []string {
 	m := strconv.Itoa(memMb) + "m"
-	return []string{"--cpus", strconv.FormatFloat(cpu, 'f', -1, 64), "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
+	quota := strconv.FormatInt(int64(math.Round(cpu*cpuPeriodUs)), 10)
+	return []string{"--cpu-period", strconv.Itoa(cpuPeriodUs), "--cpu-quota", quota, "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
 }
 
 // siteCreateArgs: `docker create` of a site container. No port published (the proxy reaches it on
@@ -575,10 +594,14 @@ func limitArgs(cpu float64, memMb, pids int) []string {
 func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFile string, r runSpec, rootUser bool) []string {
 	args := []string{"create", "--name", name, "--label-file", labelFile, "--env-file", envFile,
 		"--restart", "unless-stopped", "--stop-timeout", "20",
+		// The agent checks the site itself. With a check of the image's own, the proxy leaves the container out until its
+		// first result, 30 s by default: the site would be offline after each deployment and each restart.
+		"--no-healthcheck",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
-	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, dnsArgs(c.DNS)...)
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image)
 }
@@ -636,7 +659,7 @@ func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []s
 		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
 		"--network", privateNetwork(slug), "--network-alias", name}
-	args = append(args, limitArgs(0.5, memMb, 256)...)
+	args = append(args, limitArgs(max(0.5, float64(memMb)/1024), memMb, 256)...)
 	args = append(args, capArgs(true)...)
 	if kind == "redis" {
 		return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/data", c.RedisImage, "sh", "-c", redisScript)
@@ -773,6 +796,7 @@ func (a *Agent) ecfg() EngineConfig {
 		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in navirack-proxy by install.sh
 	}
 	a.adoptLegacyEngine(&c)
+	c.DNS = a.resolver().siteDNS()
 	return c
 }
 
@@ -1109,6 +1133,39 @@ func (a *Agent) imageRunsAsRoot(image string) bool {
 	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
 }
 
+// refuseRoutingLabels: a container also carries the labels of its image, which a project with its own Dockerfile
+// writes. Traefik would obey them (any domain, the panel's included), and Navirack and Coolify would take the container
+// for another one of theirs. Only the labels put by the build itself are accepted (see buildArgs).
+func (a *Agent) refuseRoutingLabels(slug, image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &labels); err != nil {
+		return fmt.Errorf("étiquettes de l'image %s : %w", image, err)
+	}
+	var bad []string
+	for k, v := range labels {
+		if (k == labelManaged && v == "true") || (k == labelEnv && v == slug) || (k == labelCoolifyManaged && (v == "true" || v == "false")) ||
+			(k == legacyLabels.managed && v == "true") || (k == legacyLabels.env && v == slug) { // built before the rename
+			continue
+		}
+		// Traefik reads its labels whatever their case.
+		for _, reserved := range []string{"traefik", "navirack", "gsm", "coolify"} {
+			if l := strings.ToLower(k); l == reserved || strings.HasPrefix(l, reserved+".") {
+				bad = append(bad, k)
+				break
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("l'image de ce projet utilise des étiquettes réservées au serveur (%s) : retirez ces lignes LABEL de son Dockerfile, puis redéployez. La version en ligne n'a pas changé", strings.Join(bad, ", "))
+}
+
 // swap starts the new container next to the running one, waits until it answers, then retires the
 // old one: Traefik serves both during the overlap (same service), so the site stays online. On any
 // failure the new container is removed and the previous version keeps serving.
@@ -1127,6 +1184,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
 			return err
 		}
+	}
+	if err := a.refuseRoutingLabels(slug, r.Image); err != nil {
+		return err
 	}
 	volume := a.volumeName(slug)
 	if err := a.ensureVolume(volume, slug); err != nil {
@@ -1165,6 +1225,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			for _, l := range splitLines(string(out.Stdout) + string(out.Stderr)) {
 				j.log("  %s", l)
 			}
+			if basedirRefused(out) {
+				j.log(basedirAdvice)
+			}
 		}
 		cleanup()
 		return err
@@ -1173,12 +1236,22 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		cleanup()
 		return nil
 	}
+	// Shown to the visitor, PHP's fatal error is an answer 200: only the log says that no page works.
+	if out, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", "50", next}, Timeout: 30 * time.Second}); err == nil && basedirRefused(out) {
+		j.log(basedirAdvice)
+		cleanup()
+		return errors.New("PHP refuse de s'exécuter à cause de open_basedir")
+	}
 	j.log("Contrôle de santé : réponse HTTP reçue")
 	// Routes and stored settings: a live change made during the build (engineRoutes) wins over the
 	// domains this deployment was sent.
 	e := a.engine()
 	e.routesMu.Lock()
 	defer e.routesMu.Unlock()
+	if j.cancelled() { // cancelled, or removed, while this waited
+		cleanup()
+		return nil
+	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "spec.json")); err == nil {
 		var prev runSpec
 		if json.Unmarshal(raw, &prev) == nil && prev.RoutesAt > j.created {
@@ -1196,12 +1269,52 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
 		return err
 	}
-	if err := a.takePlace(slug); err != nil {
+	if err := a.switchTo(slug, r); err != nil {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
 	a.pruneImages(slug, r.Image)
 	return nil
+}
+
+// basedirRefused: the site's own open_basedir keeps PHP from the script loaded before each page (packs/php).
+func basedirRefused(logs Result) bool {
+	s := string(logs.Stdout) + string(logs.Stderr)
+	return strings.Contains(s, "open_basedir") && strings.Contains(s, "/usr/local/navirack/")
+}
+
+const basedirAdvice = "PHP refuse un fichier à cause de open_basedir (.user.ini ou .htaccess du site) : ajoutez-y « :/usr/local/navirack », ou retirez cette ligne."
+
+// switchTo retires the site's current container for its "-next" one, without a request sent to the container that stops.
+func (a *Agent) switchTo(slug string, r runSpec) error {
+	e, c := a.engine(), a.ecfg()
+	if st, _ := a.inspectContainer(containerName(slug)); !st.Exists || !c.fileRoutes() || len(r.Domains) == 0 {
+		return a.takePlace(slug)
+	}
+	ip, err := a.addressOn(containerName(slug)+"-next", c.EdgeNetwork)
+	if err != nil || ip == "" {
+		return a.takePlace(slug)
+	}
+	pinned := r
+	pinned.pinnedTo = "http://" + ip + ":" + strconv.Itoa(r.Port)
+	if err := a.writeRoutes(slug, pinned); err != nil {
+		return err
+	}
+	e.sleep(routesSettle)
+	err = a.takePlace(slug)
+	if err == nil {
+		e.sleep(routesSettle)
+	}
+	if werr := a.writeRoutes(slug, r); err == nil {
+		err = werr
+	}
+	return err
+}
+
+// addressOn: address of a container on a network, empty when it has none.
+func (a *Agent) addressOn(name, network string) (string, error) {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
+	return strings.TrimSpace(string(out)), err
 }
 
 // takePlace replaces the site's current container, if any, with its "-next" one.
@@ -1243,8 +1356,7 @@ func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
 			return fmt.Errorf("le conteneur s'est arrêté au démarrage (état %s)", st.Status)
 		}
 		if st.Status == "running" {
-			out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
-			ip := strings.TrimSpace(string(out))
+			ip, err := a.addressOn(name, network)
 			if err == nil && ip != "" {
 				code, perr := e.probe("http://"+ip+":"+strconv.Itoa(r.Port)+r.HealthPath, host)
 				if perr == nil && code > 0 && code < 500 {
@@ -1443,6 +1555,17 @@ func (a *Agent) engineAction(slug, action string) error {
 		_, err := a.must(Cmd{Name: "docker", Args: []string{"restart", "-t", "20", name}, Timeout: 2 * time.Minute})
 		return err
 	case "remove":
+		// Its deployments stop, and a switch already begun ends first: it would write the routes of the removed site again.
+		e := a.engine()
+		e.mu.Lock()
+		for _, j := range e.jobs {
+			if j.Slug == slug {
+				j.cancelOnce.Do(func() { close(j.cancel) })
+			}
+		}
+		e.mu.Unlock()
+		e.routesMu.Lock()
+		defer e.routesMu.Unlock()
 		for _, n := range []string{name, name + "-next"} {
 			if s, _ := a.inspectContainer(n); s.Exists && s.Managed && s.Env == slug {
 				if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: 2 * time.Minute}); err != nil {

@@ -51,15 +51,37 @@ type Args struct {
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
+	Capacity    capacitySettings             `json:"capacity"`
 	Subset      int                          `json:"subset"`
 	Create      bool                         `json:"create"`
 	Tool        string                       `json:"tool"`
+	Instance    string                       `json:"instance"`
 	Key         string                       `json:"key"`
 }
 
 const maxFile = 64 << 20
 
+// contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
+var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
+	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
+
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
+	res, err := a.dispatchCall(method, raw)
+	if contentMethods[method] {
+		var x struct {
+			EnvSlug string `json:"envSlug"`
+			SyncTo  envRef `json:"syncTo"`
+		}
+		if json.Unmarshal(raw, &x) == nil {
+			a.forgetPages(x.EnvSlug)
+			a.forgetPages(x.SyncTo.Slug)
+		}
+	}
+	return res, err
+}
+
+func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, error) {
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)
@@ -205,6 +227,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return map[string]string{"version": v}, err
 	case "systemStatus":
 		return a.systemStatus()
+	case "capacityStatus":
+		return a.capacityStatus()
+	case "capacityApply":
+		return a.capacityApply(x.Capacity)
 	case "hostInfo":
 		return a.hostInfo()
 	case "intrusions":
@@ -250,9 +276,9 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "engineInfo":
 		return a.engineInfo()
 	case "dbToolStart":
-		return a.dbToolStart(x.Tool, x.Key)
+		return a.dbToolStart(x.Tool, x.Instance, x.Key)
 	case "dbToolStop":
-		return nil, a.dbToolStop(x.Tool)
+		return nil, a.dbToolStop(x.Tool, x.Instance)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
 	case "dbToolRemove":

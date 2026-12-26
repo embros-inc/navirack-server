@@ -361,11 +361,18 @@ write_proxy_config() {
   case "$ACME_EMAIL" in *[!A-Za-z0-9._%+@-]*) die "--acme-email invalide : $ACME_EMAIL" ;; esac
   cat > "$NAVIRACK_DATA/proxy/traefik.yml" <<EOT
 # Managed by Navirack (install.sh, navirack proxy). Static configuration of navirack-proxy. [P-1] checked against Traefik v3 documentation only.
+# readTimeout covers the whole request, body included: Traefik's 60 s would cut (502) any upload longer than a minute.
 entryPoints:
   web:
     address: ":80"
+    transport:
+      respondingTimeouts:
+        readTimeout: 30m
   websecure:
     address: ":443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 30m
 providers:
   docker:
     exposedByDefault: false
@@ -461,6 +468,8 @@ http:
 EOT
 }
 # navirack-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
+# Its limits come from the agent (agent/capacity.go): worked out from this server's memory, or set by its owner in the
+# panel. The fixed ones only serve while the agent is not installed yet.
 # The exact start command is kept in $NAVIRACK_DATA/proxy/run.sh, reused by "navirack proxy start|restart" and "navirack waf-setup".
 start_proxy() {
   write_proxy_config
@@ -468,6 +477,7 @@ start_proxy() {
 #!/bin/sh
 # Managed by Navirack (install.sh): (re)starts Navirack's reverse proxy. Only a navirack-proxy created by Navirack is ever replaced.
 set -eu
+LIMITS=\$(NAVIRACK_DATA='$NAVIRACK_DATA' '$NAVIRACK_AGENT_BIN' -proxy-limits 2>/dev/null) || LIMITS='--memory 512m --memory-swap 512m -e GOMEMLIMIT=400MiB --pids-limit 1024'
 if docker inspect navirack-proxy >/dev/null 2>&1; then
   [ "\$(docker inspect -f '{{index .Config.Labels "navirack.role"}}' navirack-proxy)" = proxy ] || { echo "navirack-proxy existe sans avoir été créé par Navirack : non touché" >&2; exit 1; }
   docker rm -f navirack-proxy >/dev/null
@@ -475,7 +485,7 @@ fi
 docker run -d --name navirack-proxy --restart unless-stopped \\
   --label navirack.managed=true --label navirack.role=proxy --label managed-by=navirack \\
   --network "$EDGE_NET" -p 80:80 -p 443:443 \\
-  --memory 160m --memory-swap 160m --cpus 1 --pids-limit 256 \\
+  \$LIMITS \\
   --read-only --tmpfs /tmp:size=16m --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \\
   --log-opt max-size=20m --log-opt max-file=5 \\
   -v /var/run/docker.sock:/var/run/docker.sock:ro \\

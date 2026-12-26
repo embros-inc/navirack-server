@@ -15,7 +15,8 @@ import { throttleIp } from '../services/auth.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
-export const UPTIME_INTERVALS = [1, 2, 3, 5, 10, 15, 30, 60];
+/** Minutes between two checks; 0: the site is not watched. */
+export const UPTIME_INTERVALS = [1, 2, 3, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 0];
 
 const publicChannel = (c: any) => ({ id: c.id, kind: c.kind, label: c.label, target: c.kind === 'telegram' || c.kind === 'email' ? c.target : maskUrl(c.target),
   events: c.events, active: c.active, last_status: c.last_status, last_error: c.last_error, last_at: c.last_at, created_at: c.created_at });

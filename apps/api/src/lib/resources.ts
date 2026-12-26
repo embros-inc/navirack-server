@@ -31,7 +31,7 @@ export const resourceSchema = z.object({
   updateWaitMin: int(1, 10_080, 120),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
-  uptimeMin: int(1, 60, 5),
+  uptimeMin: int(0, 1440, 5),
   usageMin: int(5, 1440, 5),
   reconcileMin: int(1, 60, 5),
   backupsCheckMin: int(1, 60, 5),

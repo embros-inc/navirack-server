@@ -103,8 +103,8 @@ export interface Agent {
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Gives the site's account the views, triggers, routines and events of its database that belong to another one. Returns how many. */
   claimDatabase(database: SiteDatabase): Promise<number>;
-  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
-  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount): Promise<void>;
+  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account; `envSlug` empties that site's page cache. */
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -168,14 +168,19 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
 
   // Database managers (lib/db-tools.ts), on the panel's own host.
-  /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
-  dbToolStart(tool: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
-  dbToolStop(tool: string): Promise<void>;
-  /** Installs a tool: downloads its image (only the tools the hosting team chose). */
+  /** Starts the container of an instance ("site-<id>", "client-<id>", "server") with this key (kept when it already
+   *  runs with it): where the panel reaches it. */
+  dbToolStart(tool: string, instance: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
+  /** Removes the container of an instance ("": the single container of 1.2.0). */
+  dbToolStop(tool: string, instance: string): Promise<void>;
+  /** Installs a tool: downloads its image, shared by all its instances. */
   dbToolPull(tool: string): Promise<void>;
-  /** Uninstalls a tool: removes its container and its image. */
+  /** Uninstalls a tool nobody has any more: removes its containers and its image. */
   dbToolRemove(tool: string): Promise<void>;
 
   // Panel self-update (local host only).
@@ -222,6 +227,7 @@ export interface IntrusionDecision { id: string; ip: string; scenario: string; o
 
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
@@ -521,7 +527,7 @@ export class FakeAgent implements Agent {
   async claimDatabase(database: SiteDatabase) { this.claimed.push(database.name); return 0; }
   /** Account of the last import. */
   importedAs: DatabaseAccount | null = null;
-  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) {
+  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, _envSlug?: string) {
     this.importedAs = account;
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
@@ -739,19 +745,24 @@ export class FakeAgent implements Agent {
   dbTools = new Map<string, { host: string; port: number }>(
     (process.env.NAVIRACK_DEMO_DBTOOLS ?? '').split(',').map((x) => x.trim().split('=')).filter((x) => x.length === 2 && x[1].includes(':'))
       .map(([k, v]) => [k, { host: v.slice(0, v.lastIndexOf(':')), port: Number(v.slice(v.lastIndexOf(':') + 1)) }]));
+  /** "tool" or "tool:instance" → its key. */
   dbToolRunning = new Map<string, string>();
   dbToolPulled = new Set<string>();
-  async dbToolStart(tool: string, key: string) {
+  async dbToolStart(tool: string, instance: string, key: string) {
     const target = this.dbTools.get(tool);
     if (!target) throw new Error(t('Database managers need Docker on the server (not available in demo mode)'));
-    const started = this.dbToolRunning.get(tool) !== key;
-    this.dbToolRunning.set(tool, key);
+    const name = instance ? `${tool}:${instance}` : tool;
+    const started = this.dbToolRunning.get(name) !== key;
+    this.dbToolRunning.set(name, key);
     return { ...target, started };
   }
-  async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
+  async dbToolStop(tool: string, instance: string) { this.dbToolRunning.delete(instance ? `${tool}:${instance}` : tool); }
   dbToolPullError: string | null = null;
   async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
-  async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
+  async dbToolRemove(tool: string) { for (const k of [...this.dbToolRunning.keys()]) if (k.split(':')[0] === tool) this.dbToolRunning.delete(k); this.dbToolPulled.delete(tool); }
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

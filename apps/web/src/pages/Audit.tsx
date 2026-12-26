@@ -13,7 +13,7 @@ export function AuditPage() {
     <>
       <PageHeader title="Journal d'audit" subtitle={t('Who did what, when and from where (last 500 events).')} />
       <ExportsPanel />
-      <input className="input mb-4 max-w-xs" placeholder="Filtrer (action, utilisateur, client, IP)…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <input className="input mb-4 max-w-xs" aria-label="Filtrer (action, utilisateur, client, IP)" placeholder="Filtrer (action, utilisateur, client, IP)…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       {!q.data ? <Loading error={q.error} /> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">Action</th><th className="th">Utilisateur</th><th className="th">{t('Customer')}</th><th className="th">IP</th><th className="th">{t('Details')}</th></tr></thead>

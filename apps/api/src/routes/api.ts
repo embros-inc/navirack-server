@@ -382,7 +382,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
                                    (SELECT COALESCE(max(n),0)::int FROM (SELECT count(*) AS n FROM sites s JOIN clients c ON c.id=s.client_id WHERE c.plan_id=p.id GROUP BY c.id) x) AS max_sites_used
                               FROM plans p ORDER BY p.id`)).rows;
   });
-  const planBody = z.object({ name: z.string().trim().min(2).max(40), max_sites: z.number().int().min(1).max(1000), cpu_limit: z.number().positive().max(64), memory_mb: z.number().int().min(128).max(262144),
+  const planBody = z.object({ name: z.string().trim().min(2).max(40), max_sites: z.number().int().min(1).max(1000), cpu_limit: z.number().positive().max(1024), memory_mb: z.number().int().min(128).max(16_777_216),
     disk_mb: z.number().int().min(256), php_memory_max: z.string().regex(/^\d+[MG]$/), backup_retention_days: z.number().int().min(1).max(365), allow_sleep: z.boolean().default(true),
     mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500),
     mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048),
