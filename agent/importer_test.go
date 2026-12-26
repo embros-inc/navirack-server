@@ -34,7 +34,7 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: "ok/link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink})
 	})
 	out := filepath.Join(d, "x")
-	files, _, skipped, err := extractArchive(a, out)
+	files, _, skipped, err := extractArchive(a, out, nil)
 	if err != nil || files != 1 || skipped != 1 {
 		t.Fatalf("files=%d skipped=%d err=%v", files, skipped, err)
 	}
@@ -43,7 +43,7 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 	}
 	bad := filepath.Join(d, "b.tar.gz")
 	writeTarGz(t, bad, map[string]string{"../../evil.php": "x"}, nil)
-	if _, _, _, err := extractArchive(bad, filepath.Join(d, "y")); err == nil || !strings.Contains(err.Error(), "unsafe") {
+	if _, _, _, err := extractArchive(bad, filepath.Join(d, "y"), nil); err == nil || !strings.Contains(err.Error(), "unsafe") {
 		t.Fatalf("escape accepted: %v", err)
 	}
 	// zip with an absolute path
@@ -54,12 +54,12 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 	w.Write([]byte("x"))
 	zw.Close()
 	f.Close()
-	if _, _, _, err := extractArchive(z, filepath.Join(d, "z")); err == nil {
+	if _, _, _, err := extractArchive(z, filepath.Join(d, "z"), nil); err == nil {
 		t.Fatal("absolute zip path accepted")
 	}
 	junk := filepath.Join(d, "junk.bin")
 	os.WriteFile(junk, []byte("not an archive at all"), 0o644)
-	if _, _, _, err := extractArchive(junk, filepath.Join(d, "j")); err == nil || !strings.Contains(err.Error(), "unknown archive") {
+	if _, _, _, err := extractArchive(junk, filepath.Join(d, "j"), nil); err == nil || !strings.Contains(err.Error(), "unknown archive") {
 		t.Fatalf("junk: %v", err)
 	}
 }

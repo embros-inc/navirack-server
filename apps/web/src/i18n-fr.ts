@@ -2810,4 +2810,10 @@ export const fr: Record<string, string> = {
   "{name}, in progress": "{name}, en cours",
   "Step {n} of {total}": "Étape {n} sur {total}",
   "Follow the progress": "Suivre l'avancement",
+  "for {time}": "depuis {time}",
+  "{n} min": "{n} min",
+  "{n} s": "{n} s",
+  "{h} h {m} min": "{h} h {m} min",
+  "You can leave this page: the work goes on, and the top bar leads back here.": "Vous pouvez quitter cette page : le travail continue, et la barre du haut ramène ici.",
+  "Waiting for its turn": "En attente de son tour",
 };

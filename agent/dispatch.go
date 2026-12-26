@@ -114,6 +114,14 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 		return a.hostTerm(method, raw)
 	case "panelUpdateInfo", "panelUpdateCheck", "panelUpdateStart", "panelUpdateRun":
 		return a.panelUpdate(method, raw)
+	case "siteProgress":
+		var x struct {
+			EnvSlug string `json:"envSlug"`
+		}
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+		return a.progress.get(x.EnvSlug), nil
 	}
 	var x Args
 	if len(raw) > 0 {
@@ -128,6 +136,7 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 	}
 	if siteWrites[method] {
 		defer a.sites.lock(x.EnvSlug, x.SyncFrom.Slug, x.SyncTo.Slug)()
+		defer a.progress.end(x.EnvSlug)
 	}
 	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }
 	switch method {

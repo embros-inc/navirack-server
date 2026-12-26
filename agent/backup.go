@@ -105,6 +105,11 @@ func (a *Agent) waitForLock(command string) []string {
 }
 
 func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.resticTold(t, timeout, nil, args...)
+}
+
+// resticTold is restic with its progress told as it goes (commands run with --json only).
+func (a *Agent) resticTold(t *Target, timeout time.Duration, tell func(int), args ...string) ([]byte, error) {
 	if len(args) > 0 {
 		release, err := a.holdRepository(t, args[0])
 		if err != nil {
@@ -118,7 +123,15 @@ func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte
 	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
 	// restic's memory grows with the repository (index, pack buffers): far beyond the agent's limit, so it always
 	// runs in a scope of its own.
-	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: !restoring, OwnScope: true})
+	c := Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: !restoring, OwnScope: true}
+	if tell == nil {
+		return a.must(c)
+	}
+	// Without a terminal restic only tells its progress when asked for a rate: here once a second.
+	out := &resticOutput{tell: tell}
+	c.Env, c.Stdout = append(c.Env, "RESTIC_PROGRESS_FPS=1"), out
+	rest, err := a.must(c)
+	return append(out.bytes(), rest...), err
 }
 
 // dropStaleLocks removes the locks left by a restic that was killed (power cut, crash, reboot). One left by a prune
@@ -237,6 +250,7 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 		return snapshotResult{}, err
 	}
 	paths := []string{vol}
+	a.progress.at(slug, "dump", -1)
 	if dbName != "" {
 		st, err := a.stagingDir(slug)
 		if err != nil {
@@ -264,7 +278,8 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 		paths = append(paths, dump)
 	}
 	args := append([]string{"backup", "--json", "--host", "navirack", "--tag", "navirack", "--tag", "env=" + slug}, paths...)
-	out, err := a.restic(tg, 6*time.Hour, args...)
+	a.progress.at(slug, "store", -1)
+	out, err := a.resticTold(tg, 6*time.Hour, func(pct int) { a.progress.at(slug, "store", pct) }, args...)
 	if err != nil {
 		return snapshotResult{}, err
 	}
@@ -457,10 +472,12 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 			}
 		}
 	}
+	a.progress.at(slug, "read", -1)
 	if _, err := a.restic(tg, 6*time.Hour, args...); err != nil {
 		return err
 	}
 	if o.Scope != scopeDatabase {
+		a.progress.at(slug, "files", -1)
 		filesSrc := filepath.Join(tmp, filesPath)
 		if err := emptyDir(vol, nil); err != nil {
 			return err
@@ -474,6 +491,7 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 		}
 	}
 	if o.Scope != scopeFiles && dbName != "" && dumpPath != "" {
+		a.progress.at(slug, "database", -1)
 		f, err := os.Open(filepath.Join(tmp, dumpPath))
 		if err != nil {
 			return err
@@ -502,6 +520,8 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 			pr, pw := io.Pipe()
 			go func() { pw.CloseWithError(filterDumpTables(f, pw, o.Tables)) }()
 			r = pr
+		} else {
+			r = a.progress.file(slug, "database", f)
 		}
 		if err := a.importStream(dbName, r); err != nil {
 			return err
