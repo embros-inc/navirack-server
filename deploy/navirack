@@ -1319,6 +1319,8 @@ http:
         bouncer:
           enabled: true
           crowdsecMode: stream
+          # Without it, sites answer 403 to everybody a minute after CrowdSec stops.
+          updateMaxFailure: -1
           crowdsecLapiHost: "$gw:8080"
           crowdsecLapiKey: "$key"
           crowdsecAppsecEnabled: true
