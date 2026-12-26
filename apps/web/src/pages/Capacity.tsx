@@ -47,9 +47,9 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
   const shown = FIELDS.filter((f) => !f.needs || d[f.needs]);
   const text = (f: Field, v: number) => (f.key === 'proxyCpus' || f.key === 'backupMbps' ? v <= 0 : v < 0) ? t('no limit') : `${nf.format(v)} ${f.unit}`.trim();
   const addresses = trusted.split(/[\s,]+/).filter(Boolean);
-  const changed = services.some((x) => (servicesOf(form)[x.key] ?? 0) !== (servicesOf(d.settings)[x.key] ?? 0)) || shown.some((f) => form[f.key] !== d.settings[f.key]) || addresses.join() !== d.settings.trustedAddresses.join();
+  const changed = services.some((x) => (servicesOf(form)[x.key] ?? 0) !== (servicesOf(d.settings)[x.key] ?? 0)) || shown.some((f) => form[f.key] !== d.settings[f.key]) || !!form.http3 !== !!d.settings.http3 || addresses.join() !== d.settings.trustedAddresses.join();
   const manual = shown.filter((f) => d.settings[f.key] !== 0).length + services.filter((x) => servicesOf(d.settings)[x.key]).length;
-  const proxyRestart = d.proxy && (['proxyMemoryMb', 'proxyCpus', 'uploadMinutes'] as Key[]).some((k) => form[k] !== d.settings[k]);
+  const proxyRestart = d.proxy && (['proxyMemoryMb', 'proxyCpus', 'uploadMinutes'] as Key[]).some((k) => form[k] !== d.settings[k]) || d.proxy && !!form.http3 !== !!d.settings.http3;
   return (
     <section className="card mb-6 p-4" aria-labelledby="capacity-title">
       <h3 id="capacity-title" className="text-sm font-semibold">{t('Capacity')}</h3>
@@ -93,6 +93,11 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
               <textarea id="cap-trusted" className="input mt-1 h-20 w-full font-mono" value={trusted} onChange={(e) => setTrusted(e.target.value)} placeholder="203.0.113.0/24" />
               <p className="mt-1 text-xs text-stone-500">{t('Load balancer, CDN other than Cloudflare, large office. One address or network per line.')}</p>
             </div>}
+            {d.proxy && d.values.http3 !== undefined && <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={!!form.http3} onChange={(e) => setForm({ ...form, http3: e.target.checked })} />
+              <span>{t('Faster protocol for mobile visitors (HTTP/3)')}
+                <span className="block text-xs text-stone-500">{t('Opens port 443 in UDP: allow it in the firewall too, and at your host. Browsers that cannot use it keep HTTP/2. Of no use behind Cloudflare, which already does it.')}</span></span>
+            </label>}
           </fieldset>
           {services.length > 0 && <fieldset disabled={!canEdit} className="border-t border-stone-200 pt-3">
             <legend className="float-left w-full text-sm font-medium">{t("Memory of Navirack's own services")}</legend>
@@ -122,7 +127,7 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
             {proxyRestart && <p className="text-xs text-amber-800">{t('Saving restarts the web entrance: the sites do not answer for about a second.')}</p>}
             <div className="flex flex-wrap gap-2">
               <button type="submit" className="btn-primary" disabled={!changed || save.isPending}>{save.isPending ? t('Saving…') : t('Save')}</button>
-              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : k === 'services' ? {} : 0]))); }}>{t('Everything automatic')}</button>
+              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : k === 'services' ? {} : k === 'http3' ? form[k] : 0]))); }}>{t('Everything automatic')}</button>
             </div>
           </> : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
         </form>
