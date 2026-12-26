@@ -10,9 +10,11 @@ const FIELDS: [string, string, 'int' | 'num' | 'text' | 'bool', string?][] = [
   ['name', t('Name'), 'text'], ['max_sites', 'Sites maximum', 'int'], ['cpu_limit', t('CPU (cores)'), 'num'], ['memory_mb', t('Memory per site (MB)'), 'int'],
   ['disk_mb', 'Disque (Mo)', 'int'], ['php_memory_max', 'memory_limit PHP maximal', 'text', 'ex. 512M'], ['backup_retention_days', t('Backup retention (days)'), 'int'], ['backups_per_day_max', t('Backups per day (maximum)'), 'int'],
   ['mail_per_hour', t('E-mails sent per hour (sites)'), 'int'], ['mail_per_day', t('E-mails sent per day (sites)'), 'int'],
-  ['mailboxes_max', t('Mailboxes'), 'int'], ['mailbox_quota_mb', t('Max mailbox size (MB)'), 'int'], ['allow_sleep', t('Automatic sleep allowed'), 'bool'],
+  ['mailboxes_max', t('Mailboxes'), 'int'], ['mailbox_quota_mb', t('Max mailbox size (MB)'), 'int'], 
+  ['services_max', t('Services (maximum)'), 'int'], ['services_cpu', t('Services: processor cores in all'), 'num'], ['services_memory_mb', t('Services: memory in all (MB)'), 'int'], ['services_disk_mb', t('Services: disk in all (MB)'), 'int'],
+  ['allow_sleep', t('Automatic sleep allowed'), 'bool'],
 ];
-const empty = { disabled_features: [] as string[], name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, backups_per_day_max: 4, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
+const empty = { disabled_features: ['services'] as string[], services_max: 10, services_cpu: 2, services_memory_mb: 2048, services_disk_mb: 10240, name: '', max_sites: 5, cpu_limit: 1, memory_mb: 1024, disk_mb: 10240, php_memory_max: '256M', backup_retention_days: 14, backups_per_day_max: 4, mail_per_hour: 100, mail_per_day: 500, mailboxes_max: 10, mailbox_quota_mb: 2048, allow_sleep: true };
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
 
 export function PlansPage() {
@@ -35,7 +37,7 @@ export function PlansPage() {
           <section key={p.id} className="card flex flex-col p-5">
             <div className="mb-3 flex items-start justify-between gap-2">
               <div><h2 className="text-lg font-semibold">{p.name}</h2><p className="text-xs text-stone-500">{p.clients} client(s)</p></div>
-              {admin && <button className="rounded-md p-2 text-stone-500 hover:bg-stone-100" aria-label={`Modifier ${p.name}`} onClick={() => setForm({ ...p, cpu_limit: Number(p.cpu_limit) })}><Pencil className="h-4 w-4" /></button>}
+              {admin && <button className="rounded-md p-2 text-stone-500 hover:bg-stone-100" aria-label={`Modifier ${p.name}`} onClick={() => setForm({ ...p, cpu_limit: Number(p.cpu_limit), services_cpu: Number(p.services_cpu) })}><Pencil className="h-4 w-4" /></button>}
             </div>
             <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm">
               <dt className="text-stone-500">Sites</dt><dd className="tabular-nums">{p.max_sites}</dd>
@@ -46,6 +48,7 @@ export function PlansPage() {
               <dt className="text-stone-500">Sauvegardes</dt><dd className="tabular-nums">{p.backups_per_day_max}/jour · {p.backup_retention_days} j</dd>
               <dt className="text-stone-500">{t('Mailboxes')}</dt><dd className="tabular-nums">{p.mailboxes_max} × {go(p.mailbox_quota_mb)}</dd>
               <dt className="text-stone-500">{t('Site sending')}</dt><dd className="tabular-nums">{p.mail_per_hour}/h · {p.mail_per_day}/j</dd>
+              {!p.disabled_features?.includes('services') && <><dt className="text-stone-500">{t('Services')}</dt><dd className="tabular-nums">{p.services_max} · {go(p.services_memory_mb)} · {t('{n} core(s)', { n: Number(p.services_cpu) })} · {go(p.services_disk_mb)}</dd></>}
               <dt className="text-stone-500">Mise en veille</dt><dd>{p.allow_sleep ? 'oui' : 'non'}</dd>
               <dt className="text-stone-500">{t('Features')}</dt><dd>{p.disabled_features?.length ? `${(features.data?.length ?? 0) - p.disabled_features.length} / ${features.data?.length ?? '…'}` : 'toutes'}</dd>
             </dl>

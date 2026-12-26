@@ -269,6 +269,8 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   if (ctx.dbToolsIdle && await due(ctx.db, 'db-tools-idle', min, now)) {
     if ((await ctx.dbToolsIdle(now)).length) ran.push('db-tools-idle');
   }
+  if (ctx.servicesTick && await due(ctx.db, 'services-tick', min, now)) await slow('services-tick', () => ctx.servicesTick!());
+  if (ctx.servicesDisk && await due(ctx.db, 'services-disk', 60 * min, now)) await slow('services-disk', () => ctx.servicesDisk!(now));
   // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');

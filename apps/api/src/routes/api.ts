@@ -96,6 +96,7 @@ export async function setClientStatus(ctx: Ctx, a: Actor, cid: number, status: '
     await db.query(`UPDATE access_accounts SET status='suspended' WHERE environment_id IN (SELECT e.id FROM environments e JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1)`, [cid]);
     for (const u of (await db.query(`SELECT email FROM users WHERE client_id=$1 AND client_role='owner'`, [cid])).rows) await queueMail(db, u.email, 'site.suspended', { site: client.name, reason });
   }
+  void ctx.servicesTick?.().catch(() => { /* the scheduler tries again */ });
   await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: cid, action: `client.${status}`, details: { reason, ...(viaParent ? { via_reseller: true } : {}) } });
   if (client.is_reseller) {
     const kids = status === 'suspended'
@@ -515,9 +516,11 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     mail_per_hour: z.number().int().min(0).max(100000).default(100), mail_per_day: z.number().int().min(0).max(1000000).default(500),
     mailboxes_max: z.number().int().min(0).max(10000).default(10), mailbox_quota_mb: z.number().int().min(100).max(1048576).default(2048),
     backups_per_day_max: z.number().int().min(1).max(24).default(4),
-    disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default(['ai_agents']) })
+    disabled_features: z.array(z.enum(FEATURE_KEYS as [Feature, ...Feature[]])).max(20).default(['ai_agents', 'services']),
+    services_max: z.number().int().min(0).max(10_000).default(10), services_cpu: z.number().positive().max(1024).default(2),
+    services_memory_mb: z.number().int().min(64).max(10_485_760).default(2048), services_disk_mb: z.number().int().min(256).max(1_073_741_824).default(10_240) })
     .refine((p) => p.mail_per_day >= p.mail_per_hour, { message: t('The daily quota must be at least the hourly quota'), path: ['mail_per_day'] });
-  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'backups_per_day_max', 'disabled_features'] as const;
+  const PLAN_COLS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'backups_per_day_max', 'disabled_features', 'services_max', 'services_cpu', 'services_memory_mb', 'services_disk_mb'] as const;
   app.post('/api/plans', async (req) => {
     const a = me(req); requireSuperadmin(a);
     const b = parse(planBody, req.body);

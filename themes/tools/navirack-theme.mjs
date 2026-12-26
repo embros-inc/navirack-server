@@ -1664,7 +1664,26 @@ var fr = {
   "Adapting WordPress": "Adaptation de WordPress",
   "This file is larger than the limit set for database imports ({max} MB): the administrator of the server can raise it in Server > Resources": "Ce fichier d\xE9passe la limite r\xE9gl\xE9e pour l'import des bases de donn\xE9es ({max} Mo) : l'administrateur du serveur peut l'augmenter dans Serveur > Ressources",
   "The file is not entirely sent yet": "Le fichier n'est pas encore enti\xE8rement envoy\xE9",
-  "Client suspended: its sites cannot be changed": "Client suspendu : ses sites ne peuvent pas \xEAtre modifi\xE9s"
+  "Client suspended: its sites cannot be changed": "Client suspendu : ses sites ne peuvent pas \xEAtre modifi\xE9s",
+  "\u201C{n}\u201D: port {port} is not opened to the internet, but with a domain the other sites of the server can reach it: protect it with a password.": "\xAB {n} \xBB : le port {port} n'est pas ouvert sur internet, mais avec un domaine les autres sites du serveur peuvent le joindre : prot\xE9gez-le par un mot de passe.",
+  "A site of a private customer": "Un site d'un client priv\xE9",
+  "The installation was interrupted: redeploy the service": "L'installation a \xE9t\xE9 interrompue : red\xE9ployez le service",
+  "A value of this service is too long": "Une valeur de ce service est trop longue",
+  "Disk of the services almost full: {client}": "Disque des services presque plein : {client}",
+  "Hello,\n\nThe services of {client} use {used} MB of {limit} MB ({pct} %).\nBeyond that, no service can be added or started. Free some space in them, or move to a bigger plan.\n": "Bonjour,\n\nLes services de {client} utilisent {used} Mo sur {limit} Mo ({pct} %).\nAu-del\xE0, aucun service ne pourra \xEAtre ajout\xE9 ni d\xE9marr\xE9. Lib\xE9rez de la place dans ces services, ou passez \xE0 un forfait plus grand.\n",
+  "Services (catalogue, Docker images)": "Services (catalogue, images Docker)",
+  "The agent of this server is too old for the services: update it, then try again.": "L'agent de ce serveur est trop ancien pour les services : mettez-le \xE0 jour, puis r\xE9essayez.",
+  "The services already use {n} MB of the {max} MB of disk of your plan: free some space, or ask your host": "Les services utilisent d\xE9j\xE0 {n} Mo sur les {max} Mo de disque de votre forfait : lib\xE9rez de la place, ou demandez \xE0 votre h\xE9bergeur",
+  "This service has a single password, already used by another customer: they would read each other's data. Install one for each customer.": "Ce service n'a qu'un mot de passe, d\xE9j\xE0 utilis\xE9 par un autre client : chacun lirait les donn\xE9es de l'autre. Installez-en un par client.",
+  "This service is not open to the account of this site: add it to the accounts first": "Ce service n'est pas ouvert au compte de ce site : ajoutez d'abord ce compte",
+  "This service is not open to the whole server": "Ce service n'est pas ouvert \xE0 tout le serveur",
+  "This site is connected to shared services ({names}): disconnect it first": "Ce site est reli\xE9 \xE0 des services partag\xE9s ({names}) : d\xE9connectez-le d'abord",
+  "Your plan gives {max} MB of memory to the services, {n} MB would be needed: stop one, or ask your host": "Votre forfait donne {max} Mo de m\xE9moire aux services, il en faudrait {n} Mo : arr\xEAtez-en un, ou demandez \xE0 votre h\xE9bergeur",
+  "Your plan gives {max} processor core(s) to the services, {n} would be needed: stop one, or ask your host": "Votre forfait donne {max} c\u0153ur(s) de processeur aux services, il en faudrait {n} : arr\xEAtez-en un, ou demandez \xE0 votre h\xE9bergeur",
+  "Your plan includes {n} services: remove one, or ask your host": "Votre forfait comprend {n} services : supprimez-en un, ou demandez \xE0 votre h\xE9bergeur",
+  "{site} is still connected to it: disconnect it first": "{site} y est encore reli\xE9 : d\xE9connectez-le d'abord",
+  "\u201C{n}\u201D: extra_hosts ignored.": "\xAB {n} \xBB : extra_hosts ignor\xE9.",
+  "\u201C{n}\u201D: user ignored, the image's own is used.": "\xAB {n} \xBB : user ignor\xE9, celui de l'image est utilis\xE9."
 };
 
 // apps/api/src/lib/i18n.ts

@@ -500,17 +500,21 @@ func hostRule(domains []string) string {
 	return strings.Join(parts, " || ")
 }
 
+// blankComposeLabels: an image made with docker compose carries the project it was made for. Compose finds its containers
+// by these labels: left as they are, a container could pass for a service of the panel's own project.
+func blankComposeLabels(l map[string]string) {
+	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
+		l["com.docker.compose."+k] = ""
+	}
+}
+
 // siteLabels returns every label of a site container: ownership, then Traefik routing (one HTTP and
 // one HTTPS router per environment, the web-rule middlewares in order, the shared firewall first).
 func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
 		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
-	// An image made with docker compose carries the project it was made for. Compose finds its containers by these
-	// labels: left as they are, a site could pass for a service of the panel's own project.
-	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
-		l["com.docker.compose."+k] = ""
-	}
+	blankComposeLabels(l)
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
@@ -829,13 +833,14 @@ type engineState struct {
 	routesMu sync.Mutex // route files and spec.json: live route changes against the end of a swap
 	jobs     map[string]*job
 	slot     chan struct{} // one build at a time on this server: the sites keep the machine
+	svcSlot  chan struct{} // one service installation at a time, beside the builds: a long download holds back no site
 	probe    func(url, host string) (int, error)
 	sleep    func(time.Duration)
 }
 
 func (a *Agent) engine() *engineState {
 	a.engOnce.Do(func() {
-		a.eng = &engineState{jobs: map[string]*job{}, slot: make(chan struct{}, 1), probe: httpProbe, sleep: time.Sleep}
+		a.eng = &engineState{jobs: map[string]*job{}, slot: make(chan struct{}, 1), svcSlot: make(chan struct{}, 1), probe: httpProbe, sleep: time.Sleep}
 	})
 	return a.eng
 }
@@ -903,6 +908,11 @@ type deployResult struct {
 }
 
 func (a *Agent) startJob(slug, id, image string, work func(j *job) error) deployResult {
+	return a.startJobOn(a.engine().slot, slug, id, image, work)
+}
+
+// startJobOn runs the work in the background once the slot is free.
+func (a *Agent) startJobOn(slot chan struct{}, slug, id, image string, work func(j *job) error) deployResult {
 	j := &job{ID: id, Slug: slug, Status: "queued", Image: image, cancel: make(chan struct{}), created: time.Now().UnixNano()}
 	e := a.engine()
 	e.mu.Lock()
@@ -911,12 +921,12 @@ func (a *Agent) startJob(slug, id, image string, work func(j *job) error) deploy
 	a.saveJob(j)
 	go func() {
 		select {
-		case e.slot <- struct{}{}:
+		case slot <- struct{}{}:
 		case <-j.cancel:
 			a.setStatus(j, "cancelled")
 			return
 		}
-		defer func() { <-e.slot }()
+		defer func() { <-slot }()
 		a.setStatus(j, "running")
 		err := work(j)
 		switch {
@@ -1216,17 +1226,17 @@ func (a *Agent) imageRunsAsRoot(image string) bool {
 	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
 }
 
-// refuseRoutingLabels: a container also carries the labels of its image, which a project with its own Dockerfile
+// reservedLabels: a container also carries the labels of its image, which a project with its own Dockerfile
 // writes. Traefik would obey them (any domain, the panel's included), and Navirack and Coolify would take the container
 // for another one of theirs. Only the labels put by the build itself are accepted (see buildArgs).
-func (a *Agent) refuseRoutingLabels(slug, image string) error {
+func (a *Agent) reservedLabels(slug, image string) ([]string, error) {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var labels map[string]string
 	if err := json.Unmarshal(bytes.TrimSpace(out), &labels); err != nil {
-		return fmt.Errorf("étiquettes de l'image %s : %w", image, err)
+		return nil, fmt.Errorf("étiquettes de l'image %s : %w", image, err)
 	}
 	var bad []string
 	for k, v := range labels {
@@ -1242,10 +1252,15 @@ func (a *Agent) refuseRoutingLabels(slug, image string) error {
 			}
 		}
 	}
-	if len(bad) == 0 {
-		return nil
-	}
 	sort.Strings(bad)
+	return bad, nil
+}
+
+func (a *Agent) refuseRoutingLabels(slug, image string) error {
+	bad, err := a.reservedLabels(slug, image)
+	if err != nil || len(bad) == 0 {
+		return err
+	}
 	return fmt.Errorf("l'image de ce projet utilise des étiquettes réservées au serveur (%s) : retirez ces lignes LABEL de son Dockerfile, puis redéployez. La version en ligne n'a pas changé", strings.Join(bad, ", "))
 }
 

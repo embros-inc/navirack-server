@@ -36,6 +36,7 @@ beforeAll(async () => {
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[1];
+  await ctx.db.query(`UPDATE plans SET disabled_features = array_remove(disabled_features, 'services') WHERE id=$1`, [plan.id]);
   const a = (await admin.call('POST', '/api/clients', { name: 'Alpha', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@alpha.test' } })).body;
   ids.alpha = a.client.id; ids.alphaOwner = a.owner.id;
   await alpha.login('ama@alpha.test', a.initialPassword);

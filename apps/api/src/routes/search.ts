@@ -74,9 +74,9 @@ export function registerSearch(app: FastifyInstance, ctx: Ctx) {
                 WHERE ${siteScope} AND $MATCH ORDER BY length(d.name), d.name`, ['d.name'], scopeValue,
       (r) => ({ kind: 'domain', id: r.id, label: r.domain, hint: `${r.site} › ${r.env}`, to: `/environments/${r.id}/domains` }));
 
-    // Services: same rule as the Services page (the customer's own and those opened to the whole server).
+    // Services: same rule as the Services page (the customer's own and those opened to its account).
     await run(`SELECT i.id, i.name, i.template_id FROM service_instances i
-                WHERE i.status <> 'removed' AND $MATCH AND ${staff ? notPrivateSql('i.client_id') : `(i.client_id = $SCOPE OR i.scope = 'server')`}
+                WHERE i.status <> 'removed' AND $MATCH AND ${staff ? notPrivateSql('i.client_id') : `(i.client_id = $SCOPE OR (i.scope = 'server' AND $SCOPE = ANY(i.shared_clients)))`}
                 ORDER BY i.name`, ['i.name'], a.clientId ?? 0,
       (r) => ({ kind: 'service', id: r.id, label: r.name, hint: r.template_id ?? null, to: `/services/${r.id}` }));
 
