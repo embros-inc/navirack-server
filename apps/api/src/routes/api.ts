@@ -421,14 +421,16 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/clients', async (req) => {
     const a = me(req); requireStaff(a);
-    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(), owner: z.object({ name: z.string().min(2), email: z.string().email() }) }), req.body);
+    const b = parse(z.object({ name: z.string().min(2), plan_id: z.number().int(),
+      // A name and a plan are enough: the owner can be invited later from the customer's page.
+      owner: z.object({ name: z.string().min(2), email: z.string().email() }).nullish() }), req.body);
     return db.tx(async (q) => {
       let slug = slugify(b.name);
       if ((await q.query(`SELECT 1 FROM clients WHERE slug=$1`, [slug])).rows.length) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
       const client = (await q.query(`INSERT INTO clients (name, slug, plan_id) VALUES ($1,$2,$3) RETURNING *`, [b.name, slug, b.plan_id])).rows[0];
-      const user = await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl);
+      const user = b.owner ? await createUser(q, { ...b.owner, role: 'client', clientId: client.id, clientRole: 'owner' }, ctx.cfg.publicUrl) : null;
       await audit(q, { ...auditFor(a), clientId: client.id, action: 'client.created', details: { name: b.name } });
-      return { client, owner: { id: user.id, email: user.email }, initialPassword: user.initialPassword };
+      return { client, owner: user ? { id: user.id, email: user.email } : null, initialPassword: user?.initialPassword };
     });
   });
 
