@@ -1,0 +1,74 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: twenty
+name: Twenty
+category: crm
+description: 'CRM moderne et libre : contacts, entreprises, opportunités, tâches.'
+details: Suivez vos prospects et clients dans des vues tableau ou kanban, personnalisez les champs, importez vos contacts, automatisez les relances. Une alternative libre à Salesforce et HubSpot.
+tags:
+- crm
+- ventes
+- hubspot
+- salesforce
+website: https://twenty.com
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: APP_SECRET
+  generate: hex:32
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: default
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: redis
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: redis
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: server
+  image: twentycrm/twenty:v2.74.0
+  env:
+    PG_DATABASE_URL: postgres://postgres:{{DB_PASSWORD}}@db:5432/default
+    SERVER_URL: '{{url}}'
+    REDIS_URL: redis://redis:6379
+    APP_SECRET: '{{APP_SECRET}}'
+    STORAGE_TYPE: local
+    NODE_PORT: '3000'
+  volumes:
+  - name: storage
+    path: /app/packages/twenty-server/.local-storage
+  memory_mb: 1024
+  cpu: 1
+- name: worker
+  image: twentycrm/twenty:v2.74.0
+  command:
+  - yarn
+  - worker:prod
+  env:
+    PG_DATABASE_URL: postgres://postgres:{{DB_PASSWORD}}@db:5432/default
+    SERVER_URL: '{{url}}'
+    REDIS_URL: redis://redis:6379
+    APP_SECRET: '{{APP_SECRET}}'
+    STORAGE_TYPE: local
+    DISABLE_DB_MIGRATIONS: 'true'
+    DISABLE_CRON_JOBS_REGISTRATION: 'true'
+  volumes:
+  - name: storage
+    path: /app/packages/twenty-server/.local-storage
+  memory_mb: 768
+  cpu: 0.5
+web:
+  container: server
+  port: 3000
+  domain: required
+notes: Créez votre espace de travail à la première ouverture.

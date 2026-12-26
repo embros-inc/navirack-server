@@ -34,6 +34,11 @@ export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string
 
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
+/** Services (agent/services.go): containers on their own private network navirack_svc_<slug>, named volumes only. */
+export interface SvcContainerSpec { name: string; image: string; env: Record<string, string>; command: string[]; volumes: { name: string; path: string }[]; memoryMb: number; cpu: number }
+export interface SvcConnectionSpec { envSlug: string; container: string; alias: string }
+export interface SvcSpec { containers: SvcContainerSpec[]; web: { container: string; port: number; domains: string[] } | null; connections: SvcConnectionSpec[] }
+export interface SvcContainerStatus { name: string; state: string; restarts: number }
 
 export interface Agent {
   readonly name: string;
@@ -160,6 +165,15 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** Services: pulls the images, then (re)creates every container in the background; volumes are kept. */
+  engineSvcApply(svcSlug: string, spec: SvcSpec): Promise<{ jobId: string }>;
+  engineSvcJob(svcSlug: string, jobId: string): Promise<EngineJob>;
+  /** remove: containers only (data kept); purge: containers, volumes and network. */
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge'): Promise<void>;
+  engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]>;
+  engineSvcLogs(svcSlug: string, container: string, lines: number): Promise<string>;
+  /** Joins (connect=true) or leaves a site's private network under an alias. */
+  engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
 
   // Database managers (lib/db-tools.ts), on the panel's own host.
   /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
@@ -603,6 +617,53 @@ export class FakeAgent implements Agent {
     const ref = `navirackdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }
   async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
+  // ---- services, simulated: a job of three steps, then every container runs.
+  services = new Map<string, { spec: SvcSpec; state: 'running' | 'exited' }>();
+  svcConnections = new Map<string, Set<string>>();
+  /** Set to make the next service apply fail (tests). */
+  failNextSvcApply = false;
+  private svcJobs = new Map<string, { slug: string; polls: number; fail: boolean; spec: SvcSpec }>();
+  async engineSvcApply(svcSlug: string, spec: SvcSpec) {
+    if (!/^svc-[a-z0-9][a-z0-9-]{0,60}$/.test(svcSlug)) throw new Error(`invalid service slug ${svcSlug}`);
+    for (const c of spec.containers) for (const v of Object.values(c.env)) if (/[\n\r]/.test(v)) throw new Error(t('multi-line variable not supported'));
+    const jobId = `j${String(1764500000 + ++this.engineSeq).padStart(10, '0')}-${(this.engineSeq * 2654435).toString(16).slice(-6).padStart(6, '0')}`;
+    const fail = this.failNextSvcApply; this.failNextSvcApply = false;
+    this.svcJobs.set(jobId, { slug: svcSlug, polls: 0, fail, spec });
+    return { jobId };
+  }
+  async engineSvcJob(svcSlug: string, jobId: string): Promise<EngineJob> {
+    const j = this.svcJobs.get(jobId);
+    if (!j || j.slug !== svcSlug) throw new Error(`unknown job ${jobId}`);
+    const script = [...j.spec.containers.map((c) => t('Downloading the image {image}…', { image: c.image })), ...j.spec.containers.map((c) => t('Starting the container {name}…', { name: c.name })), t('Service running.')];
+    j.polls++;
+    const logs = script.slice(0, Math.min(j.polls * 2, script.length));
+    if (j.fail && j.polls >= 2) return { status: 'failed', logs: [...logs, t('ERROR: the container {name} does not stay running', { name: j.spec.containers.at(-1)!.name })], image: '' };
+    if (logs.length < script.length) return { status: 'running', logs, image: '' };
+    this.services.set(svcSlug, { spec: j.spec, state: 'running' });
+    this.svcConnections.set(svcSlug, new Set(j.spec.connections.map((c) => `${c.envSlug}:${c.container}:${c.alias}`)));
+    return { status: 'succeeded', logs, image: '' };
+  }
+  async engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') {
+    const s = this.services.get(svcSlug);
+    if (action === 'remove' || action === 'purge') { this.services.delete(svcSlug); this.svcConnections.delete(svcSlug); return; }
+    if (s) s.state = action === 'stop' ? 'exited' : 'running';
+  }
+  async engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]> {
+    const s = this.services.get(svcSlug);
+    return s ? s.spec.containers.map((c) => ({ name: c.name, state: s.state, restarts: 0 })) : [];
+  }
+  async engineSvcLogs(svcSlug: string, container: string, _lines: number) {
+    const s = this.services.get(svcSlug);
+    if (!s?.spec.containers.some((c) => c.name === container)) throw new Error(`container ${container} of the service not found`);
+    return `${new Date().toISOString()} ${container} started\n${new Date().toISOString()} ${container} listening\n`;
+  }
+  async engineSvcConnect(svcSlug: string, c: SvcConnectionSpec, connect: boolean) {
+    // The real agent refuses a site never deployed (no private network); the simulation accepts any site.
+    const set = this.svcConnections.get(svcSlug) ?? new Set<string>();
+    const key = `${c.envSlug}:${c.container}:${c.alias}`;
+    if (connect) set.add(key); else set.delete(key);
+    this.svcConnections.set(svcSlug, set);
+  }
   // Panel self-update, simulated: each step takes updateStepMs; the version changes once the run succeeds.
   updateStepMs = 1800;
   /** tags: production (release tags); branch: dev-env, every commit. */

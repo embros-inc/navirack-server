@@ -1,0 +1,87 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: authentik
+name: authentik
+category: security
+description: Connexion unique (SSO) et gestion des identités pour toutes vos applications.
+details: 'Un seul compte pour toutes vos applications : OAuth2/OpenID Connect, SAML, LDAP, double authentification, inscription et récupération de mot de passe personnalisables.'
+tags:
+- sso
+- oauth
+- ldap
+- 2fa
+- identité
+website: https://goauthentik.io
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: SECRET_KEY
+  generate: password
+- key: ADMIN_EMAIL
+  label: E-mail de l'administrateur
+  required: true
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (akadmin)
+  show: true
+ask:
+- ADMIN_EMAIL
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: authentik
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: server
+  image: ghcr.io/goauthentik/server:2026.11.1
+  command:
+  - server
+  env:
+    AUTHENTIK_SECRET_KEY: '{{SECRET_KEY}}'
+    AUTHENTIK_POSTGRESQL__HOST: db
+    AUTHENTIK_POSTGRESQL__USER: postgres
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: '{{DB_PASSWORD}}'
+    AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+    AUTHENTIK_WEB__BASE_URL: '{{url}}'
+    AUTHENTIK_LISTEN__HTTP: 0.0.0.0:9000
+    AUTHENTIK_LISTEN__HTTPS: 0.0.0.0:9443
+    AUTHENTIK_LISTEN__METRICS: 0.0.0.0:9300
+    AUTHENTIK_BOOTSTRAP_PASSWORD: '{{ADMIN_PASSWORD}}'
+    AUTHENTIK_BOOTSTRAP_EMAIL: '{{ADMIN_EMAIL}}'
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 768
+  cpu: 1
+- name: worker
+  image: ghcr.io/goauthentik/server:2026.11.1
+  command:
+  - worker
+  env:
+    AUTHENTIK_SECRET_KEY: '{{SECRET_KEY}}'
+    AUTHENTIK_POSTGRESQL__HOST: db
+    AUTHENTIK_POSTGRESQL__USER: postgres
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: '{{DB_PASSWORD}}'
+    AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+    AUTHENTIK_WEB__BASE_URL: '{{url}}'
+    AUTHENTIK_LISTEN__HTTP: 0.0.0.0:9000
+    AUTHENTIK_LISTEN__HTTPS: 0.0.0.0:9443
+    AUTHENTIK_LISTEN__METRICS: 0.0.0.0:9300
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 768
+  cpu: 0.5
+web:
+  container: server
+  port: 9000
+  domain: required
+notes: 'Connexion : akadmin et le mot de passe affiché.'

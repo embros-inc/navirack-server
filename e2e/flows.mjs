@@ -424,8 +424,9 @@ try {
   await page.click('button:has-text("Ajouter un serveur")'); await page.fill('#srv-name', 'VPS Abidjan 2'); await page.selectOption('#srv-ref', { label: 'vps-abidjan-2 (203.0.113.20)' });
   await page.fill('#srv-mem', '16384'); await page.click('.fixed button:has-text("Créer")');
   await page.waitForSelector('text=--join'); await page.waitForSelector('main >> text=déconnecté'); await shot('servers');
-  await page.goto(B + '/environments/1/services'); await page.click('button:has-text("Ajouter Redis")'); await toast('variable REDIS_URL ajoutée');
-  await page.waitForSelector('section:has-text("Bases et caches") >> text=REDIS_URL'); await shot('services');
+  // Databases and caches come from the environment's Services page (catalogue), a tab of « Base et services ».
+  await page.goto(B + '/environments/1/variables'); await page.click('aside nav a:has-text("Base et services")'); await page.click('nav a[href="/environments/1/services"] >> visible=true');
+  await page.waitForURL('**/environments/1/services'); await page.waitForSelector('h2:has-text("Services de ce site")'); await shot('services');
   await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
   await page.click('.fixed [aria-label=Fermer]');

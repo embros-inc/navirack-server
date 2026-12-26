@@ -20,6 +20,7 @@ import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
 import { registerDbTools } from './routes/db-tools.js';
+import { registerServiceInstances } from './routes/service-instances.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
 import { registerMcp } from './routes/mcp.js';
@@ -257,6 +258,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerServers(app, ctx);
   registerServices(app, ctx);
   registerDbTools(app, ctx);
+  registerServiceInstances(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);
   registerAiDeploy(app, ctx, { resolver: opts.resolver });

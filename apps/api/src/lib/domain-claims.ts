@@ -1,8 +1,8 @@
 /**
  * Who may claim a host name on the shared proxy. Traefik sends a request to the router with the longest rule, so a
  * site whose rule names the panel's host next to a long domain of its own would outrank the panel's router and
- * serve a copy of its sign-in page on the panel's address. The same goes for a host another site already serves.
- * Every place that gives an environment a domain goes through here.
+ * serve a copy of its sign-in page on the panel's address. The same goes for a host another site or a service of
+ * another customer already serves. Every place that gives an environment or a service a domain goes through here.
  */
 import type { Queryable } from '../db/index.js';
 import { HttpError } from './core.js';
@@ -32,10 +32,10 @@ export function reservedHosts(publicUrl: string, env: NodeJS.ProcessEnv = proces
 }
 
 /**
- * Throws unless every domain is free for this environment: not one of the platform's own hosts (422),
- * not served by another environment (409).
+ * Throws unless every domain is free for this environment or service: not one of the platform's own hosts (422),
+ * not served by another environment (409), not the domain of another service still in place (409).
  */
-export async function assertDomainsFree(q: Queryable, publicUrl: string, domains: string[], except: { environmentId?: number | null } = {}) {
+export async function assertDomainsFree(q: Queryable, publicUrl: string, domains: string[], except: { environmentId?: number | null; serviceId?: number | null } = {}) {
   const list = [...new Set(domains.map(normalizeHost))];
   if (!list.length) return;
   const reserved = reservedHosts(publicUrl);
@@ -45,4 +45,8 @@ export async function assertDomainsFree(q: Queryable, publicUrl: string, domains
     `SELECT DISTINCT d AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1 AND lower(d) = ANY($2::text[])`,
     [except.environmentId ?? 0, list])).rows.map((r: any) => r.domain);
   if (sites.length) throw new HttpError(409, t('Already used by another site: {value}', { value: sites.join(', ') }));
+  const services = (await q.query(
+    `SELECT domain FROM service_instances WHERE status <> 'removed' AND id <> $1 AND lower(domain) = ANY($2::text[])`,
+    [except.serviceId ?? 0, list])).rows.map((r: any) => r.domain);
+  if (services.length) throw new HttpError(409, t('This domain is already used by another service'));
 }

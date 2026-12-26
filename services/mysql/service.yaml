@@ -1,0 +1,36 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mysql
+name: MySQL
+category: database
+description: Base de données MySQL officielle (version LTS 8.4).
+website: https://www.mysql.com
+license: GPL-2.0
+variables:
+- key: PASSWORD
+  generate: password
+- key: ROOT_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mysql:8.4.13
+  env:
+    MYSQL_ROOT_PASSWORD: '{{ROOT_PASSWORD}}'
+    MYSQL_DATABASE: app
+    MYSQL_USER: app
+    MYSQL_PASSWORD: '{{PASSWORD}}'
+  volumes:
+  - name: data
+    path: /var/lib/mysql
+  memory_mb: 512
+  cpu: 0.5
+provides:
+  container: db
+  port: 3306
+  variables:
+    DATABASE_URL: mysql://app:{{PASSWORD}}@{{host}}:3306/app
+    DB_HOST: '{{host}}'
+    DB_PORT: '3306'
+    DB_DATABASE: app
+    DB_USERNAME: app
+    DB_PASSWORD: '{{PASSWORD}}'

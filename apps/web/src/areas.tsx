@@ -10,7 +10,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router';
 import {
-  Activity, AppWindow, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag,
+  Activity, AppWindow, BadgeCheck, Ban, BellRing, Blocks, Boxes, Bug, Clock, Cog, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag,
   FolderInput, FolderOpen, Gauge, Globe, Hammer, HardDrive, KeyRound, LayoutGrid, Mail, Palette, Puzzle, Rocket, Route, Scale, ShieldCheck,
   SlidersHorizontal, Sparkles, SquareTerminal, Stamp, TextSearch,
   type LucideIcon,
@@ -69,6 +69,7 @@ export function settingsArea(me: Me, { updatesBehind = 0, licenceShown = false, 
       [t('Platform'), AppWindow, [
         { to: '/settings/email', label: t('E-mail sending'), icon: Mail, keywords: 'smtp relay mail' },
         { to: '/settings/address', label: t('Address of the panel'), icon: AppWindow, keywords: 'domain url https dns' },
+        owner && { to: '/settings/applications', label: t('Applications offered'), icon: Boxes, keywords: 'services catalogue licence' },
         owner && { to: '/settings/compliance', label: t('Compliance'), icon: Scale, keywords: 'legal reports abuse' },
       ]],
       [t('Appearance'), Palette, [
@@ -144,7 +145,7 @@ export function environmentArea(me: Me, e: any): Area {
       ]],
       [t('Database and services'), Database, [
         e.database && { to: `${base}/database`, label: t('Database'), icon: Database, keywords: 'sql export import adminer phpmyadmin password' },
-        { to: `${base}/services`, label: t('Services'), icon: HardDrive, keywords: 'database cache redis' },
+        { to: `${base}/services`, label: t('Services'), icon: HardDrive, keywords: 'database cache redis valkey application docker compose install' },
       ]],
       [t('Backups'), DatabaseBackup, [
         can('backups.read') && { to: `${base}/backups`, label: t('Backups'), icon: DatabaseBackup, keywords: 'restore snapshot' },

@@ -1,0 +1,56 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: mattermost
+name: Mattermost
+category: productivity
+description: 'Messagerie d''équipe : canaux, messages privés, appels, intégrations.'
+details: Discutez par canaux et messages privés, partagez des fichiers, passez des appels, branchez vos outils (GitLab, Jira, alertes). Une alternative libre à Slack, hébergée chez vous.
+tags:
+- chat
+- slack
+- équipe
+- messagerie
+website: https://mattermost.com
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: mattermost
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: mattermost/mattermost-team-edition:12.2.1
+  env:
+    MM_SQLSETTINGS_DRIVERNAME: postgres
+    MM_SQLSETTINGS_DATASOURCE: postgres://postgres:{{DB_PASSWORD}}@db:5432/mattermost?sslmode=disable&connect_timeout=10
+    MM_SERVICESETTINGS_SITEURL: '{{url}}'
+    MM_BLEVESETTINGS_INDEXDIR: /mattermost/bleve-indexes
+    TZ: Africa/Abidjan
+  volumes:
+  - name: data
+    path: /mattermost/data
+  - name: config
+    path: /mattermost/config
+  - name: logs
+    path: /mattermost/logs
+  - name: plugins
+    path: /mattermost/plugins
+  - name: client-plugins
+    path: /mattermost/client/plugins
+  - name: bleve
+    path: /mattermost/bleve-indexes
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 8065
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

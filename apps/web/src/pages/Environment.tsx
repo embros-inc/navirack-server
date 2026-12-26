@@ -17,6 +17,7 @@ import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
+import { EnvironmentServicesTab } from './Services';
 import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
@@ -77,7 +78,7 @@ export function EnvironmentPage() {
       {allowed && <>
         {page === '' && <Overview env={e} />}
         {page === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-        {page === 'services' && <ServicesSection envId={id} canEdit={can('settings')} />}
+        {page === 'services' && <><EnvironmentServicesTab envId={id} canEdit={can('settings')} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
         {page === 'wordpress' && <WordPressTab envId={id} />}
         {page === 'domains' && <DomainsTab envId={id} />}
         {page === 'web-rules' && <WebRulesSection envId={id} />}

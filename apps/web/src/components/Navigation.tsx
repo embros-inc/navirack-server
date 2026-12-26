@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
-  ArrowLeft, Bell, Blocks, Bot, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Globe, HardDrive, KeyRound, LayoutDashboard, LogOut, Cpu,
+  ArrowLeft, Bell, Blocks, Bot, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Globe, HardDrive, KeyRound, LayoutDashboard, LogOut, Cpu,
   Mail, Megaphone, Monitor, Moon, Network, Package, Puzzle, ScrollText, Settings, ShieldCheck, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
@@ -60,6 +60,7 @@ export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks }: Na
 
   g.main.push({ to: '/', label: t('Dashboard'), icon: LayoutDashboard, end: true });
   g.hosting.push({ to: '/sites', label: t('Sites'), icon: Globe });
+  g.hosting.push({ to: '/services', label: t('Services'), icon: Boxes });
   if (owner && hasFeature(me, 'wordpress')) g.hosting.push({ to: '/wordpress', label: 'WordPress', icon: Blocks });
   if (owner && hasFeature(me, 'dns')) g.domains.push({ to: '/dns', label: 'DNS', icon: Network });
   if (owner && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
@@ -109,7 +110,7 @@ export const isActive = (item: NavItem, path: string) => !item.external && (!!ma
 /** The group the current page belongs to (environments count as Hosting). */
 export function activeGroup(groups: NavGroup[], path: string): GroupId | null {
   for (const gr of groups) if (gr.items.some((i) => isActive(i, path))) return gr.id;
-  if (/^\/(environments|sites)(\/|$)/.test(path)) return 'hosting';
+  if (/^\/(environments|sites|services)(\/|$)/.test(path)) return 'hosting';
   if (/^\/(servers)(\/|$)/.test(path)) return 'infrastructure';
   return null;
 }

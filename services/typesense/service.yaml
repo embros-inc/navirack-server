@@ -1,0 +1,34 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: typesense
+name: Typesense
+category: search
+description: Moteur de recherche rapide, alternative libre à Algolia.
+website: https://typesense.org
+license: GPL-3.0
+variables:
+- key: API_KEY
+  generate: password
+containers:
+- name: search
+  image: typesense/typesense:30.1
+  env:
+    TYPESENSE_API_KEY: '{{API_KEY}}'
+    TYPESENSE_DATA_DIR: /data
+    TYPESENSE_ENABLE_CORS: 'true'
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 512
+  cpu: 1
+web:
+  container: search
+  port: 8108
+  domain: optional
+provides:
+  container: search
+  port: 8108
+  variables:
+    TYPESENSE_HOST: '{{host}}'
+    TYPESENSE_PORT: '8108'
+    TYPESENSE_API_KEY: '{{API_KEY}}'

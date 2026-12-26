@@ -1,0 +1,54 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: docmost
+name: Docmost
+category: docs
+description: Wiki et documentation d'équipe, avec édition à plusieurs en temps réel.
+details: Rédigez procédures, notes et documentation dans des espaces partagés, à plusieurs en même temps, avec diagrammes, historique et droits par espace. Une alternative libre à Confluence et Notion.
+tags:
+- wiki
+- documentation
+- notion
+- confluence
+website: https://docmost.com
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: APP_SECRET
+  generate: hex:32
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+    POSTGRES_DB: docmost
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: redis
+  image: valkey/valkey:8.1.13-alpine
+  volumes:
+  - name: redis
+    path: /data
+  memory_mb: 64
+  cpu: 0.25
+- name: app
+  image: docmost/docmost:0.98.2
+  env:
+    APP_URL: '{{url}}'
+    APP_SECRET: '{{APP_SECRET}}'
+    DATABASE_URL: postgresql://postgres:{{DB_PASSWORD}}@db:5432/docmost?schema=public
+    REDIS_URL: redis://redis:6379
+  volumes:
+  - name: storage
+    path: /app/data/storage
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Créez l'espace de travail à la première ouverture.
