@@ -16,6 +16,11 @@ const FIELDS: Field[] = [
   { key: 'dbConnections', label: t('Shared database: connections'), hint: t('Pages that may query it at the same time, all sites together.'), unit: '', min: 10, needs: 'database' },
   { key: 'backupMbps', label: t('Backups: upload rate'), hint: t('Automatic: no limit. Set it if backups slow the connection of a small server.'), unit: 'Mbit/s', min: 1, needs: null },
 ];
+/** Navirack's own services, as the agent names them (agent/capacity_services.go). */
+const SERVICES: Record<string, string> = {
+  panel: t('Panel'), postgres: t('Panel database'), mail: t('Mail server'), mailGateway: t('Outgoing mail of the sites'),
+  webmail: t('Webmail'), sftp: t('SFTP access'), dns: t('DNS server'), builder: t('Site builds'),
+};
 const nf = new Intl.NumberFormat();
 
 /** A light page costs the proxy about 60 KB per connected visitor (measured with 5000 of them): counted 100 KB here. */
@@ -37,11 +42,13 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
   });
   if (!q.data || !form) return <Loading error={q.error} />;
   const d = q.data;
+  const services: { key: string; minMb: number; autoMb: number; valueMb: number }[] = d.services ?? [];
+  const servicesOf = (x: any): Record<string, number> => x.services ?? {};
   const shown = FIELDS.filter((f) => !f.needs || d[f.needs]);
   const text = (f: Field, v: number) => (f.key === 'proxyCpus' || f.key === 'backupMbps' ? v <= 0 : v < 0) ? t('no limit') : `${nf.format(v)} ${f.unit}`.trim();
   const addresses = trusted.split(/[\s,]+/).filter(Boolean);
-  const changed = shown.some((f) => form[f.key] !== d.settings[f.key]) || addresses.join() !== d.settings.trustedAddresses.join();
-  const manual = shown.filter((f) => d.settings[f.key] !== 0).length;
+  const changed = services.some((x) => (servicesOf(form)[x.key] ?? 0) !== (servicesOf(d.settings)[x.key] ?? 0)) || shown.some((f) => form[f.key] !== d.settings[f.key]) || addresses.join() !== d.settings.trustedAddresses.join();
+  const manual = shown.filter((f) => d.settings[f.key] !== 0).length + services.filter((x) => servicesOf(d.settings)[x.key]).length;
   const proxyRestart = d.proxy && (['proxyMemoryMb', 'proxyCpus', 'uploadMinutes'] as Key[]).some((k) => form[k] !== d.settings[k]);
   return (
     <section className="card mb-6 p-4" aria-labelledby="capacity-title">
@@ -87,11 +94,35 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
               <p className="mt-1 text-xs text-stone-500">{t('Load balancer, CDN other than Cloudflare, large office. One address or network per line.')}</p>
             </div>}
           </fieldset>
+          {services.length > 0 && <fieldset disabled={!canEdit} className="border-t border-stone-200 pt-3">
+            <legend className="float-left w-full text-sm font-medium">{t("Memory of Navirack's own services")}</legend>
+            <p className="clear-both text-xs text-stone-500">{t('Ceilings, not reservations: what a service does not use stays available to the sites. Changed without any interruption.')}</p>
+            <div className="mt-3 grid gap-4 sm:grid-cols-2">
+              {services.map((x) => {
+                const v = servicesOf(form)[x.key] ?? 0;
+                const set = (n: number | '') => setForm({ ...form, services: { ...servicesOf(form), [x.key]: n } });
+                return (
+                  <div key={x.key} className="text-sm">
+                    <label className="text-stone-700" htmlFor={`cap-service-${x.key}`}>{SERVICES[x.key] ?? x.key}</label>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <select id={`cap-service-${x.key}`} className="input w-auto" value={v === 0 ? 'auto' : 'manual'} onChange={(e) => set(e.target.value === 'auto' ? 0 : x.valueMb)}>
+                        <option value="auto">{t('Automatic ({value})', { value: `${nf.format(x.autoMb)} ${t('MB')}` })}</option>
+                        <option value="manual">{t('Set by hand')}</option>
+                      </select>
+                      {v !== 0 && <input className="input w-28" type="number" inputMode="numeric" aria-label={SERVICES[x.key] ?? x.key} min={x.minMb} required value={v}
+                        onChange={(e) => set(e.target.value === '' ? '' : Number(e.target.value))} />}
+                      {v !== 0 && <span className="text-xs text-stone-500">{t('MB')}</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </fieldset>}
           {canEdit ? <>
             {proxyRestart && <p className="text-xs text-amber-800">{t('Saving restarts the web entrance: the sites do not answer for about a second.')}</p>}
             <div className="flex flex-wrap gap-2">
               <button type="submit" className="btn-primary" disabled={!changed || save.isPending}>{save.isPending ? t('Saving…') : t('Save')}</button>
-              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : 0]))); }}>{t('Everything automatic')}</button>
+              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : k === 'services' ? {} : 0]))); }}>{t('Everything automatic')}</button>
             </div>
           </> : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
         </form>

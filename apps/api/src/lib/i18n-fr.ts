@@ -1046,6 +1046,7 @@ export const fr: Record<string, string> = {
   "Not found": "Introuvable",
   "Access denied": "Accès refusé",
   "No database manager was added to this site.": "Aucun gestionnaire de base de données n'a été ajouté à ce site.",
+  "Service memory: between {min} MB and the server's memory ({max} MB)": "Mémoire du service : entre {min} Mo et la mémoire du serveur ({max} Mo)",
   "Proxy memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de l'entrée web : entre {min} Mo et la mémoire du serveur ({max} Mo)",
   "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entrée web : entre 0,1 et ceux du serveur ({max})",
   "Database memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de la base de données : entre {min} Mo et la mémoire du serveur ({max} Mo)",
