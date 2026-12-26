@@ -27,9 +27,11 @@ try {
   await page.goto(B + '/environments/1/database');
   const [dump] = await Promise.all([page.waitForEvent('download'), page.click('a:has-text("Exporter (.sql.gz)")')]);
   if (!dump.suggestedFilename().endsWith('.sql.gz')) throw new Error('bad dump name ' + dump.suggestedFilename());
-  nextPrompt = 'production';
-  await page.setInputFiles('input[aria-label="Fichier SQL à importer"]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
-  await toast('Base importée'); ok('base : export .sql.gz, import avec confirmation et sauvegarde préalable');
+  await page.click('a:has-text("Importer") >> visible=true >> nth=-1'); await page.waitForURL('**/environments/1/database/import');
+  await page.setInputFiles('input[type=file]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
+  await page.fill('#dbi-confirm', 'production'); await page.click('button:has-text("Envoyer et importer")');
+  await page.waitForSelector('li:has-text("site.sql"):has-text("Réussi")', { timeout: 30000 }); await page.waitForSelector('button:has-text("avant cet import")'); await shot('database-import');
+  ok('base : export .sql.gz, import envoyé par morceaux, étapes, retour possible');
   step = 'wordpress';
   await page.goto(B + '/environments/1/security'); await page.click('button:has-text("Analyser maintenant")'); await page.waitForTimeout(2500);
   await page.goto(B + '/environments/1/wordpress'); await page.waitForSelector('text=Cœur, extensions et thèmes');

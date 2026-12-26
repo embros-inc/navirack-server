@@ -18,7 +18,7 @@ const routes = ['/', '/sites', '/mail', '/mail/import', '/mail/backups', '/mail/
 const envs = await page.evaluate(async () => { const s = await (await fetch('/api/sites')).json(); const out = []; for (const x of (Array.isArray(s) ? s : [])) { const d = await (await fetch('/api/sites/' + x.id)).json(); for (const e of d.environments ?? []) out.push(e.id); out.push('site:' + x.id); } return out; });
 for (const e of envs) {
   if (String(e).startsWith('site:')) { routes.push('/sites/' + String(e).slice(5)); continue; }
-  for (const t of ['', '/deployments', '/settings', '/domains', '/variables', '/cron', '/mail', '/files', '/access', '/backups', '/security', '/journal', '/build', '/database', '/services', '/web-rules', '/maintenance', '/protection', '/activity', '/manage']) routes.push(`/environments/${e}${t}`);
+  for (const t of ['', '/deployments', '/settings', '/domains', '/variables', '/cron', '/mail', '/files', '/access', '/backups', '/security', '/journal', '/build', '/database', '/database/import', '/services', '/web-rules', '/maintenance', '/protection', '/activity', '/manage']) routes.push(`/environments/${e}${t}`);
 }
 const clients = await page.evaluate(async () => { const r = await fetch('/api/clients'); return r.ok ? (await r.json()).map((c) => c.id) : []; });
 const servers = await page.evaluate(async () => { const r = await fetch('/api/servers'); const l = r.ok ? await r.json() : []; return Array.isArray(l) ? l.map((x) => x.id) : []; });

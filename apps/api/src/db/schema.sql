@@ -1693,7 +1693,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS db_tool_grants_target ON db_tool_grants (tool,
 CREATE TABLE IF NOT EXISTS site_uploads (
   id             TEXT PRIMARY KEY,
   environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
-  purpose        TEXT NOT NULL CHECK (purpose IN ('files','database')),
+  purpose        TEXT NOT NULL,
   filename       TEXT NOT NULL,
   size_bytes     BIGINT NOT NULL,
   received       BIGINT NOT NULL DEFAULT 0,
@@ -1702,3 +1702,6 @@ CREATE TABLE IF NOT EXISTS site_uploads (
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (environment_id, purpose)
 );
+
+-- v70: the database alone, for a site already here (services/db-import.ts). The uses of an upload are checked by the panel.
+ALTER TABLE site_uploads DROP CONSTRAINT IF EXISTS site_uploads_purpose_check;

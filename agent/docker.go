@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,11 @@ func (a *Agent) container(slug string) (string, error) {
 // toolRun starts a short-lived container sharing the site container's volumes and network (so it
 // sees the same files and reaches the same database), as the site user, with resource limits.
 func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.toolRunTo(slug, image, timeout, nil, args...)
+}
+
+// toolRunTo hands the output over as it comes; without to, it is returned.
+func (a *Agent) toolRunTo(slug, image string, timeout time.Duration, to io.Writer, args ...string) ([]byte, error) {
 	cid, err := a.container(slug)
 	if err != nil {
 		return nil, err
@@ -87,7 +93,7 @@ func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...strin
 		"--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "managed-by=navirack-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
-	out, err := a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout})
+	out, err := a.must(Cmd{Name: "docker", Args: append(base, args...), Stdout: to, Timeout: timeout})
 	a.stopTool(name, err)
 	return out, err
 }
@@ -110,6 +116,12 @@ func (a *Agent) stopTool(name string, err error) {
 // wp runs WP-CLI against the environment.
 func (a *Agent) wp(slug string, timeout time.Duration, args ...string) ([]byte, error) {
 	return a.toolRun(slug, a.cfg.WPCLIImage, timeout, append([]string{"wp", "--path=" + a.cfg.WebRoot}, args...)...)
+}
+
+// wpFollowed is wp for a long command: its output is read as it comes.
+func (a *Agent) wpFollowed(slug string, timeout time.Duration, to io.Writer, args ...string) error {
+	_, err := a.toolRunTo(slug, a.cfg.WPCLIImage, timeout, to, append([]string{"wp", "--path=" + a.cfg.WebRoot}, args...)...)
+	return err
 }
 
 type usageResult struct {

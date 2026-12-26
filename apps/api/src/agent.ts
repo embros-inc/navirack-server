@@ -191,6 +191,10 @@ export interface Agent {
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
   /** Extracts and checks the files of an import aside, before the site is saved and replaced; importSite goes on from there. */
   importCheck(envSlug: string, spec: ImportSpec): Promise<void>;
+  /** An export sent from a browser (uploadStart) for the database of a site already here: read to its end before anything
+   *  is touched, then loaded; WordPress follows its table prefix and its address. */
+  checkDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseCheck>;
+  loadDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseLoadReport>;
   /** Drops what importCheck prepared. */
   importForget(envSlug: string): Promise<void>;
   /** Files sent in pieces to the site's server, out of its web root; "upload:<id>" then names them as a source. A piece
@@ -330,6 +334,10 @@ export interface SiteCert { domains: string[]; issuer: string; notAfter: string;
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
+export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; db: SiteDatabase & { host: string } }
+/** prefix: the one the site will use, '' when a person has to choose among `prefixes`. */
+export interface DatabaseCheck { bytes: number; wordpress: boolean; prefixes: string[]; prefix: string }
+export interface DatabaseLoadReport extends DatabaseCheck { tables: number; formerPrefix?: string; oldUrl?: string; replacements: number; sqlFile?: string }
 export interface ImportSpec { source: string; dbSource?: string | null; url: string; /** What the site may take on the disk; absent: no other limit than the disk. */ maxBytes?: number; db: { host: string; name: string; user: string; password: string } | null }
 export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[]; notes?: { code: string; value?: string }[] }
 export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'invalid_user'; user: string; ip: string; method?: string }
@@ -668,6 +676,24 @@ export class FakeAgent implements Agent {
     const [files, base] = [spec.source, spec.dbSource].map((x) => x && this.uploads.get(`${envSlug}/${x.slice(7)}`)?.toString());
     if (!files) throw new Error(t('the file sent is no longer on the server: send it again'));
     if (spec.dbSource && !/CREATE TABLE/.test(base ?? '')) throw new Error(t('the database file is not an SQL export: no table found in it'));
+  }
+  async checkDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseCheck> {
+    const sql = this.uploads.get(`${envSlug}/${load.uploadId}`)?.toString();
+    if (sql === undefined) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (!/CREATE TABLE/.test(sql)) throw new Error(t('the database file is not an SQL export: no table found in it'));
+    const prefixes = [...sql.matchAll(/CREATE TABLE `(\w*)options`/g)].map((m) => m[1]!).filter((p) => sql.includes(`CREATE TABLE \`${p}posts\``)).sort();
+    const own = /\$table_prefix = '(\w+)'/.exec(this.vol(envSlug).get('/wp-config.php')?.data?.toString() ?? '')?.[1];
+    const prefix = own === undefined ? '' : load.prefix || (prefixes.includes(own) ? own : prefixes.length === 1 && load.replace ? prefixes[0]! : '');
+    return { bytes: sql.length, wordpress: own !== undefined, prefixes, prefix };
+  }
+  async loadDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseLoadReport> {
+    const c = await this.checkDatabase(envSlug, load);
+    const sql = this.uploads.get(`${envSlug}/${load.uploadId}`)!;
+    await this.importDatabase(load.db.name, sql, load.db, envSlug);
+    const had = /\$table_prefix = '(\w+)'/.exec(this.vol(envSlug).get('/wp-config.php')?.data?.toString() ?? '')?.[1];
+    const changed = !!c.prefix && had !== c.prefix;
+    if (changed) this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\n$table_prefix = '${c.prefix}';\n`), true);
+    return { ...c, tables: [...sql.toString().matchAll(/CREATE TABLE/g)].length, ...(changed ? { formerPrefix: had } : {}), replacements: 0 };
   }
   async importForget(_envSlug: string) { /* nothing kept */ }
   progress = new Map<string, { phase: string; percent: number | null }>();

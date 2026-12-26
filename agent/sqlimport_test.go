@@ -187,12 +187,24 @@ func TestImportAccountReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask("SET PASSWORD FOR 'imp_1_one'@'%' = PASSWORD('changed')")
-	if err := a.recreateDatabase(one); err != nil {
-		t.Fatal(err)
-	}
 	f, _ := os.Open(dump)
 	defer f.Close()
-	if err := a.importAs(one, one, "pw-"+one, f); err != nil {
+	enters := func() bool {
+		return exec.Command("docker", "exec", "-e", "MYSQL_PWD=pw-"+one, ct, "mariadb", "-u"+one, "-e", "DO 0").Run() == nil
+	}
+	shut := false
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, &watchedReader{r: f, total: 1, read: func(int64, int64) { shut = shut || !enters() }}); err != nil {
+		t.Fatal(err)
+	}
+	if !shut || !enters() {
+		t.Fatal("the site must be kept out of its database while it is loaded, and only then")
+	}
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, strings.NewReader("NOT SQL;\n")); err == nil || !enters() {
+		t.Fatalf("after a failure the site gets its access back: %v", err)
+	}
+	f2, _ := os.Open(dump)
+	defer f2.Close()
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, f2); err != nil {
 		t.Fatal(err)
 	}
 	mine("restore")

@@ -94,13 +94,15 @@ type Args struct {
 	Hashes  []string `json:"hashes"`
 	// Transfer of a site between two Navirack servers (movesource.go, movedest.go).
 	Move moveSpec `json:"move"`
+	// checkDatabase, loadDatabase: an export sent from a browser, for a site already here.
+	Load dbLoad `json:"load"`
 }
 
 const maxFile = 64 << 20
 
 // contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
 var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
-	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true, "loadDatabase": true,
 	"movePull": true, "moveDatabase": true, "moveSettle": true,
 	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
 
@@ -323,6 +325,11 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return a.uploadPiece(x.EnvSlug, x.UploadID, x.Offset, x.Data)
 	case "uploadDrop":
 		return nil, a.uploadDrop(x.EnvSlug, x.UploadID)
+	case "checkDatabase":
+		defer a.progress.end(x.EnvSlug)
+		return a.checkDatabase(x.EnvSlug, x.Load)
+	case "loadDatabase":
+		return a.loadDatabase(x.EnvSlug, x.Load)
 	case "importCheck":
 		defer a.progress.end(x.EnvSlug)
 		return nil, a.importCheck(x.EnvSlug, x.Import)

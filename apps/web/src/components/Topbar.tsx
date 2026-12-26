@@ -92,7 +92,7 @@ const KIND: Record<string, string> = {
   deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: t('Backup'), restore: t('Restore'),
   'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
-  import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
+  import: t('Site import'), 'db-import': t('Database import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
   'move-prepare': t('Import from another Navirack'), 'move-copy': t('Import from another Navirack'),
 };
 const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore') };
@@ -124,6 +124,7 @@ export function activityHref(i: ActivityItem): string {
     case 'scan': case 'security-fix': return `${e}/security`;
     case 'wp-update': case 'app-install': return `${e}/wordpress`;
     case 'import': return `${e}/import`;
+    case 'db-import': return `${e}/database/import`;
     default: return e;
   }
 }
@@ -203,7 +204,7 @@ export function SiteWork({ envId }: { envId: number }) {
   const { pathname } = useLocation();
   // A deploy and an import are followed step by step on their own page, which does not tell why it has not started yet.
   const activity = useActivity().data;
-  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !((i.kind === 'deploy' || i.kind === 'import') && pathname.startsWith(activityHref(i)) && !(i.status === 'queued' && activity?.held)));
+  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(['deploy', 'import', 'db-import'].includes(i.kind) && pathname.startsWith(activityHref(i)) && !(i.status === 'queued' && activity?.held)));
   // The time elapsed moves on even when the answers of the server do not change.
   const [, tick] = useState(0);
   const running = work.some((i) => i.status === 'running');
