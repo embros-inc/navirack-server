@@ -201,6 +201,14 @@ export function SiteWork({ envId }: { envId: number }) {
   const { pathname } = useLocation();
   // A deploy is followed step by step on its own page.
   const work = (useActivity().data?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(i.kind === 'deploy' && pathname === activityHref(i)));
+  // The time elapsed moves on even when the answers of the server do not change.
+  const [, tick] = useState(0);
+  const running = work.some((i) => i.status === 'running');
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => tick((n) => n + 1), 5000);
+    return () => clearInterval(timer);
+  }, [running]);
   if (!work.length) return null;
   return (
     <section aria-label={t('In progress')} className="card mb-4 divide-y divide-stone-100">

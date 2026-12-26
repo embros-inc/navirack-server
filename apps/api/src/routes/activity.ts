@@ -95,7 +95,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     if (!staff) {
       params.push(a.clientId ?? 0);
       scope = `s.client_id = $2`;
-      if (a.clientRole !== 'owner') { params.push(a.id); scope += ` AND EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id = s.id AND sp.user_id = $3)`; }
+      if (a.clientRole !== 'owner') { params.push(a.id); scope += ` AND EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id = s.id AND sp.user_id = $3 AND jsonb_array_length(sp.permissions) > 0)`; }
     }
     const ops = (await db.query(
       `SELECT o.id, o.kind, o.status, o.error, o.created_at, o.started_at, o.finished_at, o.environment_id,
