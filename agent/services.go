@@ -429,8 +429,13 @@ func (a *Agent) svcEnsureVolume(slug, vol string) error {
 // svcConnect joins (or leaves) a site's private network. The network must be the one Navirack created for that site.
 func (a *Agent) svcConnect(slug string, x svcConnection, connect bool) error {
 	net := privateNetwork(x.EnvSlug)
-	if connect && a.labelValue("network", net, labelEnv) != x.EnvSlug {
-		return fmt.Errorf("the site %s has no private network yet: deploy it once first", x.EnvSlug)
+	if connect { // a site not deployed yet gets its network now: its first deployment finds it
+		if err := a.ensureNetwork(net, x.EnvSlug, false); err != nil {
+			return err
+		}
+		if a.labelValue("network", net, labelEnv) != x.EnvSlug {
+			return fmt.Errorf("isolation: network %s was not created by Navirack for this site", net)
+		}
 	}
 	name := svcContainerName(slug, x.Container)
 	if exists, owned, _ := a.svcOwned(name, slug); !exists || !owned {
@@ -539,14 +544,19 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 				}
 			}
 		}
+		var unplugged error
 		for _, x := range s.Connections {
 			if err := a.svcConnect(slug, x, true); err != nil {
-				j.log("Connexion au site %s impossible : %v", x.EnvSlug, err)
+				unplugged = fmt.Errorf("connexion au site %s impossible : %v", x.EnvSlug, err)
+				j.log("%v", unplugged)
 			} else {
 				j.log("Connecté au site %s sous le nom %s.", x.EnvSlug, x.Alias)
 			}
 		}
-		return a.svcWaitRunning(j, slug, s)
+		if err := a.svcWaitRunning(j, slug, s); err != nil {
+			return err
+		}
+		return unplugged // said, or the site would wait for a service it cannot reach
 	}), nil
 }
 
@@ -595,15 +605,15 @@ func (a *Agent) svcWaitRunning(j *job, slug string, s svcSpec) error {
 }
 
 // svcContainers lists the containers of a service (label filters only): name -> container name.
-func (a *Agent) svcContainers(slug string) []string {
+func (a *Agent) svcContainers(slug string) ([]string, error) {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelSvc + "=" + slug,
 		"--format", "{{.Names}}"}, Timeout: 20 * time.Second})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	names := strings.Fields(string(out))
 	sort.Strings(names)
-	return names
+	return names, nil
 }
 
 // engineSvcAction: start, stop, restart, remove (containers only, data kept) or purge (containers, volumes, network).
@@ -616,7 +626,13 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 			return err
 		}
 	}
-	names := a.svcContainers(slug)
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 && (action == "start" || action == "restart") {
+		return errors.New("le service n'a plus de conteneur : redéployez-le")
+	}
 	switch action {
 	case "start":
 		for _, n := range names {
@@ -655,15 +671,18 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 			}
 		}
 		if action == "purge" {
-			if out, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "ls", "-q", "--filter", "label=" + labelSvc + "=" + slug}, Timeout: 30 * time.Second}); err == nil {
+			// Whatever stays is an error: the panel then keeps the service, and its removal can be tried again.
+			mine := []string{"--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelSvc + "=" + slug}
+			for _, kind := range []string{"volume", "network"} {
+				out, err := a.must(Cmd{Name: "docker", Args: append([]string{kind, "ls", "-q"}, mine...), Timeout: 30 * time.Second})
+				if err != nil {
+					return err
+				}
 				for _, v := range strings.Fields(string(out)) {
-					if a.labelOf("volume", v) == "true" {
-						_, _ = a.must(Cmd{Name: "docker", Args: []string{"volume", "rm", v}, Timeout: time.Minute})
+					if _, err := a.must(Cmd{Name: "docker", Args: []string{kind, "rm", v}, Timeout: time.Minute}); err != nil {
+						return err
 					}
 				}
-			}
-			if a.labelValue("network", svcNetwork(slug), labelSvc) == slug {
-				_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", svcNetwork(slug)}, Timeout: time.Minute})
 			}
 			_ = os.RemoveAll(a.engineDir(slug)) // the installation logs
 			return os.RemoveAll(filepath.Join(a.cfg.DataDir, "services", slug))
@@ -685,7 +704,11 @@ func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
 	}
 	out := []svcContainerStatus{}
 	prefix := "naviracksvc-" + slug + "-"
-	for _, n := range a.svcContainers(slug) {
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
 		st, err := a.inspectLabelled(n, labelManaged, labelSvc)
 		if err != nil || !st.Exists || !st.Managed || st.Env != slug {
 			continue
@@ -695,7 +718,7 @@ func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
 	return out, nil
 }
 
-// engineSvcDisk: megabytes held by the volumes of the service.
+// engineSvcDisk: megabytes held by the service: its volumes, its images and what its containers wrote beside them.
 func (a *Agent) engineSvcDisk(slug string) (float64, error) {
 	if err := checkSvcSlug(slug); err != nil {
 		return 0, err
@@ -716,6 +739,16 @@ func (a *Agent) engineSvcDisk(slug string) (float64, error) {
 				b, _ := strconv.ParseFloat(f[0], 64)
 				total += b / 1048576
 			}
+		}
+	}
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range names {
+		if out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-s", "-f", "{{.SizeRootFs}}", n}, Timeout: 2 * time.Minute, Background: true}); err == nil {
+			b, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+			total += b / 1048576
 		}
 	}
 	return round1(total), nil

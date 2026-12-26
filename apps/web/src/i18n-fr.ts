@@ -1873,6 +1873,7 @@ export const fr: Record<string, string> = {
   "Remove {name}": "Supprimer {name}",
   "Domain saved, the service restarts": "Domaine enregistré, le service redémarre",
   "Public access": "Accès public",
+  "With a domain, the other sites of the server can also reach this container, on all its ports. Keep it protected by a password.": "Avec un domaine, les autres sites du serveur peuvent aussi joindre ce conteneur, sur tous ses ports. Gardez-le protégé par un mot de passe.",
   "No domain: the web interface is reachable only from the connected sites.": "Pas de domaine : l'interface web n'est joignable que depuis les sites reliés.",
   "Credentials": "Identifiants",
   "Site connected: {vars}. Redeployment started.": "Site relié : {vars}. Redéploiement lancé.",
