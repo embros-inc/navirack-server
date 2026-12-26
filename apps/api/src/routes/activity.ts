@@ -11,6 +11,7 @@ import { isStaff } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { shownPhase, type ShownProgress } from '../services/op-progress.js';
+import { operationsHeld } from '../services/operations.js';
 import { latestPanelRun } from '../services/panel-runs.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -129,6 +130,8 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const active = items.filter((i) => i.status === 'queued' || i.status === 'running');
     const recent = items.filter((i) => !(i.status === 'queued' || i.status === 'running'))
       .sort((x, y) => new Date(y.finished_at ?? 0).getTime() - new Date(x.finished_at ?? 0).getTime()).slice(0, 8);
-    return { active, recent };
+    // Why a queued operation does not start: an update of the panel holds them until it has restarted.
+    const held = active.some((i) => i.type === 'operation' && i.status === 'queued') && await operationsHeld(ctx);
+    return { active, recent, held };
   });
 }

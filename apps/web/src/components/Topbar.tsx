@@ -126,7 +126,7 @@ export const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` :
 const hhmm = (d: string | null) => (d ? new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
 
 export function useActivity() {
-  return useQuery<{ active: ActivityItem[]; recent: ActivityItem[] }>({
+  return useQuery<{ active: ActivityItem[]; recent: ActivityItem[]; held?: boolean }>({
     queryKey: ['activity'], queryFn: () => get('/activity'), retry: false,
     refetchInterval: (q) => ((q.state.data?.active.length ?? 0) > 0 ? 3000 : 30_000),
   });
@@ -175,7 +175,7 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
           <div className="max-h-[min(30rem,calc(100vh-6rem))] overflow-y-auto">
             <Section title={t('In progress')}>
               {active.length === 0 && <li className="px-4 py-3 text-sm text-stone-500">{t('Nothing under way.')}</li>}
-              {active.map((i) => <Row key={i.key} i={i} onGo={() => setOpen(false)} />)}
+              {active.map((i) => <Row key={i.key} i={i} held={q.data?.held} onGo={() => setOpen(false)} />)}
             </Section>
             {recent.length > 0 && <Section title={t('Finished recently')}>{recent.map((i) => <Row key={i.key} i={i} onGo={() => setOpen(false)} />)}</Section>}
           </div>
@@ -193,8 +193,9 @@ const elapsed = (from: string) => {
 /** On the pages of a site: what is under way on it, where it is at, and the way to follow it. */
 export function SiteWork({ envId }: { envId: number }) {
   const { pathname } = useLocation();
-  // A deploy is followed step by step on its own page.
-  const work = (useActivity().data?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(i.kind === 'deploy' && pathname === activityHref(i)));
+  // A deploy is followed step by step on its own page, which does not tell why it has not started yet.
+  const activity = useActivity().data;
+  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(i.kind === 'deploy' && pathname === activityHref(i) && !(i.status === 'queued' && activity?.held)));
   // The time elapsed moves on even when the answers of the server do not change.
   const [, tick] = useState(0);
   const running = work.some((i) => i.status === 'running');
@@ -211,7 +212,7 @@ export function SiteWork({ envId }: { envId: number }) {
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
             {i.status === 'running' ? <Loader2 aria-hidden className="h-4 w-4 animate-spin text-brand-700 motion-reduce:animate-none" /> : <Clock aria-hidden className="h-4 w-4 text-stone-500" />}
             <span className="font-semibold">{activityLabel(i)}</span>
-            <span className="text-stone-500">{i.status === 'running' && i.started_at ? t('for {time}', { time: elapsed(i.started_at) }) : t('Waiting for its turn')}</span>
+            <span className="text-stone-500">{i.status === 'running' && i.started_at ? t('for {time}', { time: elapsed(i.started_at) }) : activity?.held ? t('Starts as soon as Navirack has restarted') : t('Waiting for its turn')}</span>
             {pathname !== activityHref(i) && <Link to={activityHref(i)} className="ml-auto rounded-sm text-brand-700 hover:underline">{t('Follow the progress')}</Link>}
           </div>
           {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-2" />}
@@ -231,7 +232,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Row({ i, onGo }: { i: ActivityItem; onGo: () => void }) {
+function Row({ i, held, onGo }: { i: ActivityItem; held?: boolean; onGo: () => void }) {
   const where = [i.site_name, i.environment_name].filter(Boolean).join(' · ') || [i.type === 'panel' && i.subject ? releaseName(i.subject) : i.subject, i.client_name].filter(Boolean).join(' · ');
   const state = {
     running: [t('In progress'), 'text-amber-700', Loader2],
@@ -251,6 +252,7 @@ function Row({ i, onGo }: { i: ActivityItem; onGo: () => void }) {
           {where && <span className="block truncate text-xs text-stone-500">{where}</span>}
           <span className="mt-0.5 block text-xs"><span className={`font-semibold ${tone}`}>{label}</span><span className="text-stone-500"> · {when}</span></span>
           {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-1.5" />}
+          {i.status === 'queued' && held && i.type === 'operation' && <span className="mt-0.5 block text-xs text-stone-600">{t('Starts as soon as Navirack has restarted')}</span>}
           {i.status === 'failed' && i.error && <span className="mt-0.5 block line-clamp-2 text-xs text-red-700">{i.error}</span>}
         </span>
         <ChevronRight aria-hidden className="mt-1 h-4 w-4 shrink-0 text-stone-300" />

@@ -89,6 +89,8 @@ const SOURCE_FREE = `NOT EXISTS (SELECT 1 FROM operations r WHERE r.status='runn
  * stopped halfway never holds it for more than an hour.
  */
 const NOT_PAUSED = `NOT EXISTS (SELECT 1 FROM navirack_meta WHERE key='operations-paused' AND updated_at > now() - interval '1 hour')`;
+/** Queued operations are held by an update of the panel (see NOT_PAUSED). */
+export const operationsHeld = async (ctx: Ctx): Promise<boolean> => (await ctx.db.query(`SELECT NOT (${NOT_PAUSED}) AS held`)).rows[0].held;
 /** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
 export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   const { rows } = await ctx.db.query(

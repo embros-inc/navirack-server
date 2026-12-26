@@ -10,16 +10,17 @@ import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, ExternalLink, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
 import { ApiError, get, post, queryClient } from '../api';
-import { ErrorBox, Loading, Modal, PageHeader, Status, useToast, ProgressLine } from '../components/ui';
+import { lastRead, readRun } from '../panel-run';
+import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
 import { reloadAfterUpdate, reloadPanel } from '../fresh';
-import { useActivity } from '../components/Topbar';
+import { activityLabel, useActivity } from '../components/Topbar';
 import { t } from '../i18n';
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 interface Step { key: string; title: string; detail?: string; state: StepState; startedAt?: number; endedAt?: number }
 type Action = 'update' | 'rollback' | 'domain' | 'domain-forget';
-interface Run { id: string; action: Action; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
+export interface Run { id: string; action: Action; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
 interface Commit { commit: string; subject: string; author: string; date: string }
 interface Release { tag: string; version: string; date: string; subject: string }
 interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; rewritten?: boolean; commits: Commit[]; checkedAt: string }
@@ -268,30 +269,27 @@ export function UpdateDialog({ action, d, running, onClose, onStarted }: { actio
 const runName = (a: Action) => (({ update: t('Version update'), rollback: t('Rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') } as const)[a] ?? a);
 
 export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void; bare?: boolean }) {
-  const [run, setRun] = useState<Run | null>(null);
-  const [log, setLog] = useState('');
+  // Opened again on a run under way: at once as it was last read, whether the panel answers or not.
+  const [read, setRead] = useState(() => lastRead(id) ?? null);
+  const run = read?.run ?? null;
+  const log = read?.log ?? '';
   const [lost, setLost] = useState<number | null>(null); // since when the panel does not answer
   const [error, setError] = useState<unknown>(null);
   const [follow, setFollow] = useState(true);
-  const offset = useRef(0);
-  const sawRunning = useRef(false);
+  const sawRunning = useRef(!!read);
   const box = useRef<HTMLPreElement>(null);
   const toast = useToast();
   const running = !run || run.state === 'running';
   const now = useNow(running || lost !== null);
-  // Opened while the panel restarts: what the top bar knew of the run is shown until the panel answers again.
-  const known = useActivity().data?.active.find((i) => i.type === 'panel' && i.target === id)?.progress;
 
   useEffect(() => {
     let stop = false, timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       try {
-        const r = await get<{ run: Run; log: string; offset: number }>(`/server/update/runs/${id}?offset=${offset.current}`);
+        const r = await readRun(id);
         if (stop) return;
         setLost(null); setError(null);
-        if (r.offset < offset.current) setLog(r.log); else if (r.log) setLog((l) => l + r.log);
-        offset.current = r.offset;
-        setRun(r.run);
+        setRead(r);
         if (r.run.state === 'running') sawRunning.current = true;
         if (r.run.state !== 'running') { if (sawRunning.current) { onDone?.(r.run.state === 'succeeded'); if (r.run.state === 'succeeded') setTimeout(reloadAfterUpdate, 4000); } queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); return; }
         timer = setTimeout(tick, 1000);
@@ -307,12 +305,6 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
   useEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [log, follow]);
 
   if (error) return <div className="mb-6"><ErrorBox error={error} /></div>;
-  if (!run && (known || lost !== null)) return (
-    <div data-update-run={id} className="card mb-6 space-y-3 p-5 text-sm">
-      {known && <ProgressLine p={known} className="pr-8" />}
-      {lost !== null && <p role="status" className="flex items-start gap-2 pr-8"><Loader2 aria-hidden className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-brand-700 motion-reduce:animate-none" /><span><b>{t('The panel is restarting.')}</b> {t('The follow-up comes back here by itself. Your sites stay online.')}</span></p>}
-    </div>
-  );
   if (!run) return <div className="card mb-6 p-5"><Loading /></div>;
   const end = run.finishedAt ?? now;
   const total = Math.max(0, end - run.startedAt);
@@ -401,8 +393,23 @@ function StepRow({ s, n, last, now }: { s: Step; n: number; last: boolean; now: 
           <span className="sr-only">{t('Step {n}', { n })}, {label} : </span><span title={s.detail}>{s.title}</span>
         </div>
         <div className="text-xs tabular-nums text-stone-500">{s.state === 'skipped' ? t('not needed this time') : dur !== null ? fmtDur(dur) : ' '}</div>
+        {s.key === 'wait' && s.state === 'running' && <WaitedFor />}
       </div>
     </li>
+  );
+}
+
+/** Under the step that waits for them: the operations the update lets finish, and where they are at. */
+function WaitedFor() {
+  const work = (useActivity().data?.active ?? []).filter((i) => i.type === 'operation' && i.status === 'running');
+  if (!work.length) return null;
+  return (
+    <div className="mt-1.5 text-xs text-stone-600">
+      <ul className="space-y-0.5">
+        {work.map((i) => <li key={i.key} className="tabular-nums">{[activityLabel(i), i.site_name].filter(Boolean).join(' · ')}{i.progress?.step ? ` : ${i.progress.step}` : ''}{i.progress?.percent != null ? ` (${i.progress.percent} %)` : ''}</li>)}
+      </ul>
+      <p className="mt-1 text-stone-500">{t('The update goes on by itself as soon as they are finished.')}</p>
+    </div>
   );
 }
 

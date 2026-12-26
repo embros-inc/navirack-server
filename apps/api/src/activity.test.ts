@@ -52,8 +52,13 @@ describe('activity of the top bar', () => {
     // A collaborator only sees the site shared with them; another customer sees nothing; the team sees all.
     const c = (await collab.call('GET', '/api/activity')).body;
     expect(c.active.map((i: any) => i.site_name)).toEqual(['Boutique']);
-    expect((await other.call('GET', '/api/activity')).body).toEqual({ active: [], recent: [] });
+    expect((await other.call('GET', '/api/activity')).body).toEqual({ active: [], recent: [], held: false });
     expect((await admin.call('GET', '/api/activity')).body.active.length).toBe(2);
+    // An update of the panel holds the queue: it is told, to the customer too.
+    expect(a.held).toBe(false);
+    await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ('operations-paused','update')`);
+    expect((await owner.call('GET', '/api/activity')).body.held).toBe(true);
+    await ctx.db.query(`DELETE FROM navirack_meta WHERE key='operations-paused'`);
     await drain();
     const after = (await owner.call('GET', '/api/activity')).body;
     expect(after.active).toHaveLength(0);
