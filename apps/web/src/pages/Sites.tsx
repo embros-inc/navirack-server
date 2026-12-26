@@ -4,6 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
+import { SiteTrail } from '../components/Crumbs';
 import { t } from '../i18n';
 import { Box, Braces, Coffee, Container, FileCode2, FileText, Globe, Hexagon, Zap } from 'lucide-react';
 
@@ -354,6 +355,7 @@ export function SitePage() {
   const canDelete = isStaff(me) || me.clientRole === 'owner';
   return (
     <>
+      <SiteTrail siteId={q.data.id} />
       <PageHeader title={q.data.name} subtitle={`${q.data.client_name} · ${q.data.runtime_pack} · ${q.data.mode === 'git' ? 'mode Git' : 'mode fichiers'}`} />
       <div className="grid gap-3 md:grid-cols-2">
         {q.data.environments.map((e: any) => (

@@ -1,22 +1,28 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
+import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
 import { hasFeature, useMe } from '../me';
 import { t } from '../i18n';
 import { PERM_LABELS } from './Clients';
 
-/** The AI agents allowed to act on this account, and what they did. */
-export function AiAccessPage() {
+const AI_TABS = [{ key: 'accesses', label: t('Accesses'), to: '/ai-access' }, { key: 'activity', label: t('Activity'), to: '/ai-activity' }];
+
+/** The two pages about AI agents, who has access and what they did: same title and tabs, same conditions. */
+function AiPage({ active, children }: { active: 'accesses' | 'activity'; children: ReactNode }) {
   const me = useMe();
   return (
-    <div className="max-w-3xl space-y-4">
+    <div className="max-w-3xl">
       <PageHeader title={t('AI agents (MCP)')} subtitle={t('Let an assistant work on your sites, within the limits you set.')} />
+      <SectionTabs tabs={AI_TABS} active={active} />
       {me.impersonatorId ? <p className="card p-5 text-sm text-stone-600">{t('Not available while signed in “as” someone else.')}</p>
-        : hasFeature(me, 'ai_agents') ? <><AiAccesses /><AiJournal /></> : <p className="card p-5 text-sm text-stone-600">{t('Your plan does not include AI agents.')}</p>}
+        : hasFeature(me, 'ai_agents') ? children : <p className="card p-5 text-sm text-stone-600">{t('Your plan does not include AI agents.')}</p>}
     </div>
   );
 }
+export const AiAccessPage = () => <AiPage active="accesses"><AiAccesses /></AiPage>;
+export const AiActivityPage = () => <AiPage active="activity"><AiJournal /></AiPage>;
 
 const AI_LEVELS = [
   { level: 0, label: t('N0 · Read only'), hint: t('Read the state, logs and activity. No action.') },

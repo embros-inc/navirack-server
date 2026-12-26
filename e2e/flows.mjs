@@ -24,7 +24,7 @@ try {
   await shot('usage');
   await page.goto(B + '/'); await page.waitForSelector('text=Plus gros consommateurs', { timeout: 20000 }); ok('ressources : jauges par environnement, plus gros consommateurs');
   step = 'database';
-  await page.goto(B + '/environments/1');
+  await page.goto(B + '/environments/1/database');
   const [dump] = await Promise.all([page.waitForEvent('download'), page.click('a:has-text("Exporter (.sql.gz)")')]);
   if (!dump.suggestedFilename().endsWith('.sql.gz')) throw new Error('bad dump name ' + dump.suggestedFilename());
   nextPrompt = 'production';
@@ -47,7 +47,7 @@ try {
   await page.click('[role=tab]:has-text("Accès")'); await page.fill('[aria-label="Filtrer les logs"]', 'wp-login'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => { const t = document.querySelector('[aria-label="Lignes de log"]')?.textContent ?? ''; return t.includes('wp-login') && !t.includes('/contact'); });
   await page.waitForSelector('text=Disponibilité').catch(() => {});
-  await shot('logs'); await page.click('button:has-text("Activité du panneau")'); await page.waitForSelector('ol li');
+  await shot('logs'); await page.goto(B + '/environments/1/activity'); await page.waitForSelector('ol li');
   ok('logs du site : erreurs, accès filtrés, activité du panneau');
   step = 'palette';
   await page.keyboard.press('Control+k'); await page.waitForSelector('[aria-label="Recherche rapide"]');
@@ -67,9 +67,9 @@ try {
   ok('jetons d\'API : création montrée une fois, lecture seule, révocation immédiate');
   step = 'stop/start';
   await page.goto(B + '/environments/1');
-  await page.click('main button:has-text("Arrêter")'); await toast('Arrêt demandé');
+  await page.click('main button:text-is("Arrêt")'); await toast('Arrêt demandé');
   await page.waitForSelector('main >> text=Arrêté', { timeout: 20000 });
-  await page.click('main button:has-text("Démarrer")'); await page.waitForSelector('main h1 >> text=En ligne', { timeout: 20000 }); ok('arrêt puis démarrage');
+  await page.click('main button:text-is("Démarrage")'); await page.waitForSelector('main h1 >> text=En ligne', { timeout: 20000 }); ok('arrêt puis démarrage');
   step = 'rollback';
   await page.goto(B + '/environments/1/deployments');
   await page.click('button:has-text("Revenir à cette version")'); await page.waitForTimeout(500);
@@ -88,7 +88,8 @@ try {
   await page.waitForSelector('text=Restauration à confirmer', { state: 'detached', timeout: 20000 });
   ok('sauvegarde, restauration avec sauvegarde de sécurité, retour à l\'état d\'avant');
   step = 'backup-schedule';
-  await page.click('section:has-text("Planning") button:has-text("4")');
+  await page.click('main button:has-text("Planning")'); await page.click('[role=dialog] label:has-text("Mes propres heures")');
+  await page.click('[role=dialog] button[aria-pressed]:text-is("4")');
   await page.click('button:has-text("Enregistrer le planning")'); await toast('Planning des sauvegardes enregistré');
   await page.waitForSelector('text=4 sauvegarde(s) par jour'); await shot('backup-schedule');
   ok('planning : 4 sauvegardes par jour');
@@ -102,6 +103,7 @@ try {
   await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
   await page.fill('#new-env-name', 'preprod'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
   await page.waitForSelector('a:has-text("preprod")'); await page.click('a:has-text("preprod")');
+  await page.waitForURL(/\/environments\/\d+$/); await page.goto(page.url() + '/manage');
   await page.waitForSelector('text=Supprimer cet environnement', { timeout: 20000 });
   await page.click('button:has-text("Supprimer l\'environnement")');
   await page.fill('#confirm-name', 'prepro'); if (await page.locator('button:has-text("Supprimer définitivement")').isEnabled()) throw new Error('confirm enabled with wrong name');
@@ -130,7 +132,7 @@ try {
   await page.waitForSelector('text=Vous agissez en tant que');
   await page.goto(B + '/sites'); await page.waitForSelector('text=Site vitrine');
   await page.goto(B + '/environments/1/files'); await page.waitForSelector('text=wp-config.php');
-  await page.goto(B + '/environments/1/settings'); await page.waitForSelector('text=Lecture seule'); if (await page.locator('main button:has-text("Déployer")').count()) throw new Error('deploy button shown to collaborator'); await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=Vous n\'avez pas accès'); await shot('collab-denied');
+  await page.goto(B + '/environments/1/settings'); await page.waitForSelector('text=Lecture seule'); if (await page.locator('main button:text-is("Déploiement")').count()) throw new Error('deploy button shown to collaborator'); await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=vos droits ne la comprennent pas'); await shot('collab-denied');
   await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients'); ok('connexion en tant que (droits restreints respectés), retour');
   step = 'reset + remove';
   await page.goto(B + '/clients/1');
@@ -143,7 +145,8 @@ try {
   await page.goto(B + '/profile'); await page.click('button:has-text("Configurer")');
   const secret = (await page.locator('code.font-mono').first().innerText()).trim();
   await page.fill('#totp', totp(secret)); await page.click('button:has-text("Activer")'); await toast('Double authentification activée');
-  await page.click('button:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
+  // Sign out sits in the account menu (bottom of the side menu).
+  await page.click('button:has-text("Menu du compte")'); await page.click('[role=menuitem]:has-text("Déconnexion")'); await page.waitForSelector('#email', { timeout: 20000 });
   await page.fill('#email', 'admin@navirack.local'); await page.fill('#pw', 'admin-password-123'); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('#code'); await page.fill('#code', totp(secret, Date.now() + 30000)); await page.click('button:has-text("Se connecter")');
   await page.waitForSelector('text=Bonjour'); ok('2FA : activation puis connexion avec code');
@@ -162,6 +165,7 @@ try {
   await toast('Domaines enregistrés'); await page.waitForSelector('text=boulangerie-kouadio.ci');
   await page.waitForSelector('text=Aucun enregistrement DNS', { timeout: 20000 }); await shot('domains'); ok('ajout d\'un domaine (normalisé), état DNS, redéploiement');
   step = 'web rules';
+  await page.goto(B + '/environments/1/web-rules');
   await page.selectOption('#canonical', 'apex');
   await page.click('button:has-text("Ajouter une redirection")'); await page.fill('[aria-label="Ancienne adresse"]', '/ancien-catalogue'); await page.fill('[aria-label="Nouvelle adresse"]', '/catalogue');
   await page.fill('#ip-allow', '999.0.0.1'); await page.click('button:has-text("Enregistrer et appliquer")'); await page.waitForSelector('text=Adresse IP ou plage CIDR invalide');
@@ -209,7 +213,7 @@ try {
   step = 'sync';
   await page.goto(B + '/sites/1'); await page.waitForSelector('#new-env-name'); await page.waitForTimeout(500);
   await page.fill('#new-env-name', 'recette'); await page.click('button:has-text("Ajouter")'); await toast('Environnement créé');
-  await page.goto(B + '/environments/1'); await page.click('button:has-text("Copier depuis…")');
+  await page.goto(B + '/environments/1/manage'); await page.click('button:has-text("Copier depuis…")');
   await page.selectOption('#sync-from', { label: 'recette' });
   if (await page.locator('button:has-text("Lancer la copie")').isEnabled()) throw new Error('production copy allowed without confirmation');
   await page.fill('#sync-confirm', 'production'); await shot('sync');
@@ -218,6 +222,7 @@ try {
     const r = await Promise.race([page.waitForSelector('text=Copie lancée', { timeout: 4000 }).then(() => 'ok'), page.waitForSelector('.fixed [role=alert]', { timeout: 4000 }).then(() => 'busy')]).catch(() => 'busy');
     if (r === 'ok') break; await page.waitForTimeout(1500);
   }
+  await page.goto(B + '/environments/1');
   await page.waitForSelector('li:has-text("Copie d\'environnement") >> text=Réussi', { timeout: 30000 });
   ok('copie recette → production avec confirmation, sauvegarde de sécurité');
   step = 'notifications';
@@ -227,9 +232,9 @@ try {
   });
   await page.goto(B + '/clients/2'); await page.click('tr:has-text("Moussa") >> button:has-text("Se connecter en tant que")');
   await page.waitForSelector('text=Vous agissez en tant que');
-  await page.click('aside [aria-label^="Notifications (1 non lue"]'); await page.waitForSelector('text=Tâche planifiée en échec : Export comptable');
+  await page.click('[aria-label^="Notifications (1 non lue"] >> visible=true'); await page.waitForSelector('text=Tâche planifiée en échec : Export comptable');
   await shot('notifications'); await page.click('text=Tout marquer comme lu');
-  await page.waitForSelector('aside [aria-label="Notifications"]');
+  await page.waitForSelector('[aria-label="Notifications"] >> visible=true');
   await page.keyboard.press('Escape'); await page.mouse.click(5, 5);
   await page.click('button:has-text("Revenir à mon compte")'); await page.waitForURL('**/clients');
   ok('alerte visible dans la cloche du propriétaire, marquée comme lue');
@@ -241,9 +246,9 @@ try {
   await page.waitForSelector('text=50/h · 400/j'); await shot('plans'); ok('forfaits : modification contrôlée');
   step = 'plan-features';
   await page.click('[aria-label="Modifier Essentiel"]'); await page.uncheck('.fixed label:has-text("Tâches planifiées") input');
-  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées'); await shot('plan-features');
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('p:has-text("Non incluses"):has-text("Tâches planifiées")'); await shot('plan-features');
   await page.click('[aria-label="Modifier Essentiel"]'); await page.check('.fixed label:has-text("Tâches planifiées") input');
-  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('text=Non incluses : Tâches planifiées', { state: 'detached' });
+  await page.click('.fixed button:has-text("Enregistrer")'); await page.waitForSelector('p:has-text("Non incluses"):has-text("Tâches planifiées")', { state: 'detached' });
   ok('forfaits : fonctionnalités incluses (retrait puis rétablissement)');
   step = 'mailboxes';
   await page.goto(B + '/mail'); await page.waitForSelector('text=Aucun domaine de messagerie');
@@ -271,7 +276,7 @@ try {
   if (await page.locator('[role=status]:has-text("Mise à jour du serveur")').count()) throw new Error('banner not dismissed');
   await page.goto(B + '/announcements'); await page.click('button:has-text("Terminer")'); await toast('Annonce terminée'); await page.waitForSelector('text=terminée');
   step = 'noindex';
-  await page.goto(B + '/environments/1/domains'); await page.waitForSelector('#noindex');
+  await page.goto(B + '/environments/1/web-rules'); await page.waitForSelector('#noindex');
   if (!(await page.locator('#noindex option[value=auto]').innerText()).includes('autorisée en production')) throw new Error('noindex auto label');
   ok('annonces : publication, bandeau masquable, fin ; indexation automatique selon l\'environnement');
   step = 'webhooks';
@@ -281,12 +286,12 @@ try {
   await page.click('button:has-text("Pause")'); await page.waitForSelector('text=en pause');
   ok('intégrations : webhook signé (secret montré une fois), filtre d\'événements, test, pause');
   step = 'intrusions';
-  await page.goto(B + '/security'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=203.0.113.45');
+  await page.goto(B + '/security/blocked'); await page.waitForSelector('text=Intrusions bloquées'); await page.waitForSelector('text=203.0.113.45');
   await shot('intrusions'); await page.click('li:has-text("203.0.113.45") >> button:has-text("Débloquer")'); await toast('Adresse débloquée');
   await page.waitForSelector('li:has-text("203.0.113.45")', { state: 'detached' });
   ok('intrusions bloquées : liste par type d\'attaque, déblocage motivé');
   step = 'backups-admin';
-  await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
+  await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.selectOption('#t-provider', 'r2'); await page.fill('#t-name', 'R2 principal');
   await page.fill('#t-endpoint', 'abc123.r2.cloudflarestorage.com'); await page.fill('#t-bucket', 'sauvegardes');
   await page.fill('#t-ak', 'cle-acces-test'); await page.fill('#t-sk', 'cle-secrete-test');
@@ -294,6 +299,7 @@ try {
   { const [dl] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Télécharger le kit de reprise")')]);
     const kit = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!kit.includes('RESTIC_REPOSITORY=s3:https://abc123.r2.cloudflarestorage.com/sauvegardes/navirack')) throw new Error('kit'); }
   await page.click('.fixed button:has-text("Fermer")'); await page.waitForSelector('text=par défaut');
+  await page.goto(B + '/backups/platform');
   await page.click('button:has-text("Sauvegarder toute la plateforme")'); await toast('Sauvegarde globale lancée');
   await page.waitForSelector('tbody >> text=Réussi', { timeout: 60000 }); await shot('backups-admin');
   await page.click('button:has-text("Restaurer tous les sites")'); await page.fill('#confirm-restore', 'RESTAURER');
@@ -302,11 +308,25 @@ try {
   await page.click('button:has-text("Tout garder")'); await toast('conservé');
   await page.waitForSelector('text=Restauration globale à confirmer', { state: 'detached' });
   ok('sauvegardes : destination R2 testée, kit de reprise, sauvegarde globale, restauration de tous les sites gardée');
+  await page.goto(B + '/backups');
+  await page.click('main button:has-text("Désactiver")'); await shot('backups-switch-off'); await page.click('[role=dialog] button.btn-danger');
+  await page.waitForSelector('h2:has-text("Sauvegardes automatiques désactivées")'); await shot('backups-off');
+  await page.goto(B + '/environments/1/backups'); await page.waitForSelector('text=L\'interrupteur général les a arrêtées'); await shot('env-backups-off');
+  await page.goto(B + '/backups'); await page.click('button:has-text("Réactiver")'); await page.waitForSelector('h2:has-text("Sauvegardes automatiques actives")');
+  ok('interrupteur général : sauvegardes automatiques désactivées puis réactivées');
+  await page.goto(B + '/backups/platform');
+  await page.click('button:has-text("Sauvegarder toute la plateforme")'); await toast('Sauvegarde globale lancée');
+  await page.waitForSelector('tbody >> text=Réussi', { timeout: 60000 }); await shot('backups-admin');
+  await page.click('button:has-text("Restaurer tous les sites")'); await page.fill('#confirm-restore', 'RESTAURER');
+  await page.click('.fixed button:has-text("Restaurer")'); await toast('Restauration de');
+  await page.waitForSelector('text=Restauration globale à confirmer', { timeout: 60000 }); await shot('platform-restore');
+  await page.click('button:has-text("Tout garder")'); await toast('conservé');
+  await page.waitForSelector('text=Restauration globale à confirmer', { state: 'detached' });
   step = 'monitoring';
   await page.goto(B + '/servers'); await page.click('li:has-text("principal") a:has-text("Voir l\'état")');
-  await page.waitForURL(/\/servers\/\d+$/); await page.waitForSelector('text=Historique');
+  await page.waitForURL(/\/servers\/\d+$/); await page.click('nav a[href$="/health"] >> visible=true'); await page.waitForSelector('text=Historique (pas');
   await page.click('button[aria-pressed]:has-text("7 jours")'); await page.waitForSelector('button[aria-pressed="true"]:has-text("7 jours")');
-  await page.goto(B + '/security'); await page.waitForSelector('text=Accès SSH au serveur');
+  await page.goto(B + '/security/ssh'); await page.waitForSelector('text=Accès SSH au serveur');
   await page.waitForSelector('td:has-text("203.0.113.45")', { timeout: 70000 }); await page.waitForSelector('text=Connexions réussies');
   await shot('ssh-access');
   ok('monitoring : historique du serveur, tentatives SSH par adresse, connexions réussies');
@@ -339,8 +359,8 @@ try {
     await page.waitForSelector('text=WordPress en cours d\'installation'); await shot('app-install');
     await page.click('button:has-text("suivre le déploiement")'); await page.waitForURL('**/deployments/**');
     const envUrl = page.url().replace(/\/deployments\/.*/, '');
-    await page.goto(envUrl); await page.waitForSelector('main a:has-text("WordPress")', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
-  ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, onglet WordPress');
+    await page.goto(envUrl); await page.waitForSelector('nav a[href$="/wordpress"][href^="/environments/"] >> visible=true', { timeout: 30000 }); await page.waitForSelector('text=Installation de WordPress'); }
+  ok('installation de WordPress en un clic : identifiant « admin » refusé, mot de passe montré une fois, page WordPress');
   step = 'transfer';
   await page.goto(B + '/sites'); await page.click('a:has-text("Blog Kouadio")'); await page.click('button:has-text("Transférer…")');
   await page.selectOption('#transfer-client', { label: 'Garage Bamba' }); await page.fill('#confirm-name', 'Blog Kouadio'); await shot('transfer');
@@ -353,7 +373,7 @@ try {
   step = 'import';
   await page.goto(B + '/environments/1/import'); await page.waitForSelector('h2:has-text("Importer un site existant")');
   await page.fill('#imp-source', 'https://ancien-hebergeur.ci/dl/cpmove-vitrine.tar.gz?signature=abc'); await page.fill('#imp-confirm', 'production');
-  await page.click('button:has-text("Importer")'); await toast('Import lancé');
+  await page.click('main button:text-is("Importer") >> visible=true'); await toast('Import lancé');
   await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
   // Private hosting providers module (resellers, white label): its flow lives in the module (navirack-pro/e2e), run only when
@@ -369,7 +389,9 @@ try {
     await page.waitForSelector('text=Secret de signature'); const secret = (await page.locator('main code').first().innerText()).trim();
     await new Promise((r) => mod.close(r)); mod = createModule(secret); await new Promise((r) => mod.listen(8099, '127.0.0.1', r));
     await page.click('li:has-text("Garde des envois") >> label:has-text("Activé") >> input'); await toast('Module mis à jour'); await page.waitForSelector('li:has-text("Garde des envois") >> input[type=checkbox]:checked');
-    await page.waitForSelector('nav a:has-text("Garde des envois")'); await shot('modules');
+    await shot('modules'); await page.goto(B + '/'); // the main menu, not the one of the settings
+    if (await page.locator('nav button[aria-expanded=false]:has-text("Modules") >> visible=true').count()) await page.click('nav button:has-text("Modules") >> visible=true');
+    await page.waitForSelector('nav a:has-text("Garde des envois") >> visible=true');
     const r = await page.request.put(B + '/api/environments/1/files/content', { data: { path: '/porte.php', content: '<?php system($_GET["c"]);' } });
     if (r.status() !== 403 || !(await r.text()).includes('porte dérobée')) throw new Error('web shell not refused: ' + r.status());
     await page.goto(B + '/environments/1/files'); await page.waitForSelector('main');
@@ -389,13 +411,13 @@ try {
   await page.waitForSelector('td:has-text("DNS du serveur")'); await shot('dns');
   ok('DNS : compte Cloudflare connecté, zone liée, MX ajouté, site pointé vers le serveur, mode « sous attaque », zone sur le DNS du serveur');
   step = 'servers';
-  await page.goto(B + '/servers'); await page.waitForSelector('text=ce serveur');
+  await page.goto(B + '/servers'); await page.waitForSelector('text=Serveur principal');
   await page.click('button:has-text("Ajouter un serveur")'); await page.fill('#srv-name', 'VPS Abidjan 2'); await page.selectOption('#srv-ref', { label: 'vps-abidjan-2 (203.0.113.20)' });
   await page.fill('#srv-mem', '16384'); await page.click('.fixed button:has-text("Créer")');
-  await page.waitForSelector('text=--join'); await page.waitForSelector('li:has-text("VPS Abidjan 2") >> text=déconnecté'); await shot('servers');
-  await page.goto(B + '/environments/1/variables'); await page.click('button:has-text("Ajouter Redis")'); await toast('variable REDIS_URL ajoutée');
+  await page.waitForSelector('text=--join'); await page.waitForSelector('main >> text=déconnecté'); await shot('servers');
+  await page.goto(B + '/environments/1/services'); await page.click('button:has-text("Ajouter Redis")'); await toast('variable REDIS_URL ajoutée');
   await page.waitForSelector('section:has-text("Bases et caches") >> text=REDIS_URL'); await shot('services');
-  await page.goto(B + '/backups'); await page.click('button:has-text("Ajouter une destination")');
+  await page.goto(B + '/backups/destinations'); await page.click('button:has-text("Ajouter une destination")');
   await page.click('button:has-text("R2 sauvegardes Coolify")'); if ((await page.inputValue('#t-bucket')) !== 'coolify-backups') throw new Error('prefill');
   await page.click('.fixed [aria-label=Fermer]');
   ok('serveurs : ajout avec commande de liaison, état déconnecté ; Redis ajouté à un site ; destination S3 de Coolify reprise');

@@ -3,10 +3,12 @@ import { useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Building2, CornerDownLeft, FileText, Globe, Search, Server } from 'lucide-react';
 import { get } from '../api';
-import { hasFeature, isStaff, useMe } from '../me';
+import { isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { securityArea, type Area } from '../areas';
+import type { NavGroup } from './Navigation';
 
-type Item = { id: string; label: string; hint?: string; to: string; kind: 'page' | 'site' | 'env' | 'client'; keywords: string };
+type Item = { id: string; label: string; hint?: string; to: string; kind: 'page' | 'site' | 'env' | 'client'; keywords: string; own?: string };
 const ICONS = { page: FileText, site: Globe, env: Server, client: Building2 };
 const KIND_LABEL = { page: 'Page', site: 'Site', env: 'Environnement', client: t('Customer') };
 
@@ -17,7 +19,20 @@ export function matches(item: { label: string; keywords: string }, query: string
   return norm(query).split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** Pages found only through the name of their area come last: typing a site's name must show the site, not its twenty pages. */
+export function rankOwnFirst<T extends { label: string; keywords: string; own?: string }>(items: T[], query: string): T[] {
+  const own = (i: T) => i.own === undefined || matches({ label: i.own, keywords: i.keywords }, query);
+  return [...items.filter(own), ...items.filter((i) => !own(i))];
+}
+
+/** Tabs of the platform's Backups page (team). */
+const BACKUP_TABS: [string, string, string][] = [
+  ['settings', 'Settings', 'schedule hours'], ['destinations', 'Destinations', 's3 r2 storage recovery kit'],
+  ['tests', 'Restore tests', 'verify integrity'], ['platform', 'Platform backups', 'whole everything restore'],
+];
+
+/** Pages come from the person's own menus (main one, areas), so the search never offers a page they cannot open. */
+export function CommandPalette({ open, onClose, groups = [], area = null, settings = null }: { open: boolean; onClose: () => void; groups?: NavGroup[]; area?: Area | null; settings?: Area | null }) {
   const me = useMe();
   const nav = useNavigate();
   const [q, setQ] = useState('');
@@ -29,12 +44,20 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => { if (!open) { setQ(''); setSel(0); } }, [open]);
 
   const items = useMemo<Item[]>(() => {
-    const pages: Item[] = [
-      [t('Dashboard'), '/'], ['Sites', '/sites'], ['Messagerie', '/mail'], ['WordPress', '/wordpress'], [t('Security'), '/security'], ['Mon profil', '/profile'], [t('Notifications'), '/profile/notifications'], [t('Appearance'), '/profile/appearance'],
-      ...(hasFeature(me, 'api_tokens') ? [[t('API tokens'), '/api-tokens']] : []), ...(hasFeature(me, 'ai_agents') ? [[t('AI agents (MCP)'), '/ai-access']] : []),
-      ...(isStaff(me) ? [[t('Servers'), '/servers'], ['Sauvegardes', '/backups'], ['Annonces', '/announcements'], [t('Customers'), '/clients'], ['Forfaits', '/plans'], [t('Version catalogue'), '/catalog'], [t('Compliance'), '/compliance'], ['Signalements', '/abuse'], ["Journal d'audit", '/audit']] : []),
-    ].map(([label, to]) => ({ id: `p${to}`, label, to, kind: 'page' as const, keywords: '' }));
-    const out: Item[] = [...pages];
+    const out: Item[] = [];
+    const page = (label: string, to: string, keywords = '', own = label) => { if (!out.some((i) => i.to === to)) out.push({ id: `p${to}`, label, to, kind: 'page', keywords, own }); };
+    const pagesOf = (a: Area, prefix = a.title) => a.groups.flatMap((g) => g.items).forEach((i) => page(`${prefix} › ${i.label}`, i.to, i.keywords, i.label));
+    // Pages of the server or environment you are in come first.
+    if (area && (area.id === 'server' || area.id === 'environment')) pagesOf(area);
+    for (const g of groups) for (const i of g.items) if (!i.external) page(i.label, i.to, i.keywords);
+    page(t('My profile'), '/profile', 'name email password 2fa passkey avatar');
+    page(t('Notifications'), '/profile/notifications', 'email alert mute');
+    page(t('Appearance'), '/profile/appearance', 'theme dark light');
+    if (settings) pagesOf(settings);
+    if (isStaff(me)) {
+      pagesOf(securityArea(me));
+      for (const [tab, label, keywords] of BACKUP_TABS) page(t('Backups › {tab}', { tab: t(label) }), `/backups/${tab}`, keywords);
+    }
     for (const s of sites.data ?? []) {
       out.push({ id: `s${s.id}`, label: s.name, hint: s.client_name, to: `/sites/${s.id}`, kind: 'site', keywords: `${s.client_name ?? ''} ${s.runtime_pack}` });
       for (const e of s.environments ?? []) {
@@ -43,9 +66,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     }
     for (const c of clients.data ?? []) out.push({ id: `c${c.id}`, label: c.name, hint: c.plan_name, to: `/clients/${c.id}`, kind: 'client', keywords: c.slug });
     return out;
-  }, [sites.data, clients.data, me]);
+  }, [sites.data, clients.data, me, groups, area, settings]);
 
-  const results = useMemo(() => (q.trim() ? items.filter((i) => matches(i, q)) : items.filter((i) => i.kind !== 'env')).slice(0, 12), [items, q]);
+  const results = useMemo(() => (q.trim() ? rankOwnFirst(items.filter((i) => matches(i, q)), q) : items.filter((i) => i.kind !== 'env')).slice(0, 12), [items, q]);
   useEffect(() => setSel(0), [q]);
   if (!open) return null;
   const go = (i: Item | undefined) => { if (!i) return; onClose(); nav(i.to); };

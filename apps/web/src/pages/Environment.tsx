@@ -4,18 +4,20 @@ import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
-import { EnvironmentSecurity } from './Security';
+import { EnvironmentProtection, EnvironmentSecurity } from './Security';
+import { canDeleteEnv, environmentArea } from '../areas';
+import { SiteTrail } from '../components/Crumbs';
 import { FileManager } from './Files';
-import { DomainsTab, VariablesTab } from './Domains';
+import { DomainsTab, VariablesTab, WebRulesSection } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
-import { HttpCheckCard, SiteLogs, UptimeCard } from './Observability';
+import { SiteLogs, UptimeCard } from './Observability';
 import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
 import { BackupBrowser } from '../components/BackupBrowser';
-import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, Tabs, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { HourGrid, localHour } from '../components/HourGrid';
@@ -50,23 +52,14 @@ export function EnvironmentPage() {
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
-  const ALL_TABS: [string, string, string][] = [['', "Vue d'ensemble", 'view'], ['deployments', t('Deploys'), 'view'], ['settings', 'Configuration', 'view'], ['domains', 'Domaines', 'view'], ...(e.wordpress && hasFeature(me, 'wordpress') ? [['wordpress', 'WordPress', 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'cron') ? [['cron', t('Tasks'), 'view'] as [string, string, string]] : []), ...(hasFeature(me, 'site_mail') ? [['mail', 'E-mails', 'view'] as [string, string, string]] : []), ['files', 'Fichiers', 'files'], ['backups', 'Sauvegardes', 'backups.read'], ['monitoring', t('Monitoring'), 'view'], ['security', t('Security'), 'view'], ['journal', 'Journal', 'view']];
-  const TABS = ALL_TABS.filter(([, , perm]) => can(perm));
-  // Grouped tabs: Variables lives under Configuration, SFTP/SSH accounts under Fichiers (their URLs still work).
-  const GROUP: Record<string, string> = { variables: 'settings', access: 'files', terminal: 'files', import: 'files' };
-  const canImport = can('files') && can('database') && ['php', 'static'].includes(e.runtime_pack);
-  const active = GROUP[sub[0]] ?? sub[0];
-  const subNav = (items: [string, string, boolean][]) => (
-    <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
-      {items.filter(([, , show]) => show).map(([k, l]) => <Link key={k} to={`${base}/${k}`} className={`-mb-px border-b-2 pb-2 ${sub[0] === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500 hover:text-stone-800'}`}>{l}</Link>)}
-    </div>
-  );
-  const tabCls = (k: string) => `shrink-0 whitespace-nowrap border-b-2 px-1 pb-2.5 text-sm ${active === k ? 'border-brand-600 font-medium text-brand-700' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
+  // One subject per page; the menu of the environment (areas.tsx) lists the ones this person may open.
+  const page = sub[0] ?? '';
+  const allowed = environmentArea(me, e).groups.some((g) => g.items.some((i) => i.to === (page ? `${base}/${page}` : base)));
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
     <>
-      <div className="mb-1 text-xs text-stone-500"><Link to={`/sites/${e.site_id}`} className="hover:underline">{e.site_name}</Link> /</div>
+      <SiteTrail siteId={e.site_id} envId={e.id} status={e.status} />
       <PageHeader
         title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
         subtitle={<span className="flex flex-wrap items-center gap-x-2">{e.pack_name} {e.runtime_branch} · {e.runtime_variant} {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="break-all text-brand-700 hover:underline">{d}</a>)}</span>}
@@ -78,29 +71,33 @@ export function EnvironmentPage() {
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
-      <Tabs>
-        {TABS.map(([k, label]) => <Link key={k} to={k ? `${base}/${k}` : base} className={tabCls(k)}>{label}</Link>)}
-      </Tabs>
       <CanCtx.Provider value={can}>
-      {!TABS.some(([k]) => k === active) && <div className="card p-6 text-sm text-stone-600">Vous n'avez pas accès à cette partie. Demandez au propriétaire du compte d'élargir vos droits.</div>}
-      {sub[0] === '' && <Overview env={e} />}
-      {sub[0] === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-      {(sub[0] === 'settings' || sub[0] === 'variables') && subNav([['settings', t('Runtime settings'), true], ['variables', t('Variables, databases and sleep'), can('settings')]])}
-      {sub[0] === 'settings' && <Settings envId={id} />}
-      {sub[0] === 'domains' && <DomainsTab envId={id} />}
-      {sub[0] === 'variables' && <><VariablesTab envId={id} env={e} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
-      {sub[0] === 'wordpress' && <WordPressTab envId={id} />}
-      {sub[0] === 'cron' && <CronTab envId={id} />}
-      {sub[0] === 'mail' && <MailTab envId={id} />}
-      {(sub[0] === 'files' || sub[0] === 'access' || sub[0] === 'terminal' || sub[0] === 'import') && can('files') && subNav([['files', t('File manager'), true], ['access', 'Comptes SFTP / SSH', true], ['terminal', 'Terminal', can('ssh') && hasFeature(me, 'ssh')], ['import', t('Import a site'), canImport]])}
-      {sub[0] === 'import' && canImport && <ImportTab envId={id} envName={e.name} />}
-      {sub[0] === 'files' && can('files') && <FileManager envId={id} />}
-      {sub[0] === 'access' && can('files') && <Access envId={id} />}
-      {sub[0] === 'terminal' && can('ssh') && hasFeature(me, 'ssh') && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
-      {sub[0] === 'backups' && can('backups.read') && <Backups envId={id} />}
-      {sub[0] === 'monitoring' && <MonitoringTab envId={id} />}
-      {sub[0] === 'security' && <EnvironmentSecurity envId={id} />}
-      {sub[0] === 'journal' && <Journal envId={id} />}
+      {!allowed && <div className="card p-6 text-sm text-stone-600">{t('This page is not available for this environment, or your rights do not include it. The owner of the account can extend them.')}</div>}
+      {allowed && <>
+        {page === '' && <Overview env={e} />}
+        {page === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
+        {page === 'services' && <ServicesSection envId={id} canEdit={can('settings')} />}
+        {page === 'wordpress' && <WordPressTab envId={id} />}
+        {page === 'domains' && <DomainsTab envId={id} />}
+        {page === 'web-rules' && <WebRulesSection envId={id} />}
+        {page === 'settings' && <Settings envId={id} />}
+        {page === 'build' && <BuildPage env={e} />}
+        {page === 'variables' && <VariablesTab envId={id} env={e} />}
+        {page === 'cron' && <CronTab envId={id} />}
+        {page === 'mail' && <MailTab envId={id} />}
+        {page === 'files' && <FileManager envId={id} />}
+        {page === 'database' && <DatabasePage env={e} />}
+        {page === 'access' && <Access envId={id} />}
+        {page === 'terminal' && <Suspense fallback={<Loading />}><TerminalTab envId={id} /></Suspense>}
+        {page === 'import' && <ImportTab envId={id} envName={e.name} />}
+        {page === 'backups' && <Backups envId={id} />}
+        {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
+        {page === 'journal' && <SiteLogs envId={id} />}
+        {page === 'activity' && <Activity envId={id} />}
+        {page === 'security' && <EnvironmentSecurity envId={id} />}
+        {page === 'protection' && <EnvironmentProtection envId={id} />}
+        {page === 'manage' && <ManagePage env={e} />}
+      </>}
       </CanCtx.Provider>
     </>
   );
@@ -139,20 +136,8 @@ function BuildModeCard({ env }: { env: any }) {
   );
 }
 
+/** The state of the environment at a glance; every setting has its own page. */
 function Overview({ env }: { env: any }) {
-  const can = useCan();
-  const toast = useToast();
-  const me = useMe();
-  const nav = useNavigate();
-  const site = useQuery({ queryKey: ['site', env.site_id], queryFn: () => get(`/sites/${env.site_id}`) });
-  const [deleting, setDeleting] = useState(false);
-  const del = useMutation({
-    mutationFn: () => api('DELETE', `/environments/${env.id}`, { confirm: env.name }),
-    onSuccess: () => { toast(t('Environment deleted. A final backup was kept.')); queryClient.invalidateQueries({ queryKey: ['site', env.site_id] }); nav(`/sites/${env.site_id}`); },
-  });
-  const canDelete = (isStaff(me) || me.clientRole === 'owner') && (site.data?.environments.length ?? 1) > 1;
-  const [secret, setSecret] = useState<any>(null);
-  const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   const ops = useQuery({ queryKey: ['env', env.id, 'operations'], queryFn: () => get(`/environments/${env.id}/operations`) });
   const rt = env.runtime;
   return (
@@ -166,9 +151,8 @@ function Overview({ env }: { env: any }) {
           <dt className="text-stone-500">{t('End of support')}</dt><dd>{rt?.eol_at ?? '—'}</dd>
           <dt className="text-stone-500">Mode</dt><dd>{env.mode === 'git' ? `Git — ${env.git_repo ?? ''} (${env.git_branch ?? 'main'})` : 'Fichiers'}</dd>
         </dl>
-        {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis l'onglet Configuration.</p>}
+        {rt?.status === 'legacy' && <p className="mt-3 rounded bg-amber-50 p-2 text-xs text-amber-800">Cette version n'est plus proposée aux nouveaux sites. Prévoyez une migration depuis la page Exécution.</p>}
       </div>
-      {env.mode === 'git' && <BuildModeCard env={env} />}
       <div className="card p-4">
         <h3 className="mb-3 text-sm font-semibold">{t('Last deploy')}</h3>
         {env.lastDeployment ? (
@@ -179,12 +163,38 @@ function Overview({ env }: { env: any }) {
         <h3 className="mb-2 mt-5 text-sm font-semibold">{t('Recent operations')}</h3>
         <ul className="space-y-1 text-sm">
           {(ops.data ?? []).slice(0, 5).map((o: any) => (
-            <li key={o.id} className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install'), import: t('Site import'), 'restore-path': t('Partial restore'), 'restore-revert': t('Restore undone'), 'safety-restore': t('Previous state put back'), 'backup-verify': t('Restore test'), delete: t('Deletion') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></li>
+            <li key={o.id}>
+              <div className="flex items-center justify-between"><span>{({ deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: 'Sauvegarde', restore: 'Restauration', scan: t('Security scan'), 'security-fix': t('Security fix'), sync: 'Copie d\'environnement', 'wp-update': t('WordPress update'), 'app-install': t('WordPress install'), import: t('Site import'), 'restore-path': t('Partial restore'), 'restore-revert': t('Restore undone'), 'safety-restore': t('Previous state put back'), 'backup-verify': t('Restore test'), delete: t('Deletion') } as any)[o.kind] ?? o.kind}</span><Status task value={o.status} /></div>
+              {/* Why it failed, without opening anything: the agent's message (antivirus missing, memory, destination…). */}
+              {o.status === 'failed' && o.error && <p className="mt-0.5 line-clamp-2 break-words text-xs text-red-700" title={o.error}>{o.error}</p>}
+            </li>
           ))}
         </ul>
       </div>
-      {env.database && (
-        <div className="card p-4">
+      <div className="md:col-span-2"><UptimeCard env={env} /></div>
+      <div className="md:col-span-2"><UsageCard env={env} /></div>
+    </div>
+  );
+}
+
+/** How the site is built and what runs around a deploy: source and webhook. */
+function BuildPage({ env }: { env: any }) {
+  return (
+    <div className="max-w-3xl space-y-4">
+      <BuildModeCard env={env} />
+      <WebhookCard envId={env.id} />
+    </div>
+  );
+}
+
+function DatabasePage({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const [secret, setSecret] = useState<any>(null);
+  const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
+  return (
+    <div className="max-w-3xl">
+      <div className="card p-4">
           <h3 className="mb-3 text-sm font-semibold">{t('Database')}</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-sm">
             <dt className="text-stone-500">Moteur</dt><dd>{env.database.engine}</dd>
@@ -200,21 +210,28 @@ function Overview({ env }: { env: any }) {
           )}
           {secret && <div className="mt-3"><SecretOnce label={t('Database password')} value={secret.password} /><p className="mt-1 text-xs text-stone-500">{t('Redeploy so the site uses the new password.')}</p></div>}
         </div>
-      )}
-      {env.mode === 'git' && <WebhookCard envId={env.id} />}
-      <div className="card p-4">
-        <h3 className="mb-3 text-sm font-semibold">{t('Connection')}</h3>
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 [&_dd]:break-words [&_dd]:min-w-0 gap-y-2 text-sm">
-          <dt className="text-stone-500">SFTP</dt><dd className="font-mono text-xs">{env.connection.sftp.host}:{env.connection.sftp.port}</dd>
-          <dt className="text-stone-500">SSH</dt><dd className="font-mono text-xs">{env.connection.ssh.host}:{env.connection.ssh.port}</dd>
-        </dl>
-        <Link to={`/environments/${env.id}/access`} className="mt-3 inline-block text-sm text-brand-700 hover:underline">{t('Manage the accounts →')}</Link>
-      </div>
-      <div className="md:col-span-2"><UptimeCard env={env} /></div>
-      <div className="md:col-span-2"><HttpCheckCard env={env} /></div>
-      <div className="md:col-span-2"><UsageCard env={env} /></div>
-      {can('settings') && (site.data?.environments.length ?? 1) > 1 && <div className="md:col-span-2"><SyncCard env={env} others={site.data.environments.filter((x: any) => x.id !== env.id)} /></div>}
-      {canDelete && <div className="md:col-span-2"><DangerZone title="Supprimer cet environnement" text={t('The application, its files and its database are deleted after a final backup.')} action="Supprimer l'environnement" onClick={() => setDeleting(true)} /></div>}
+    </div>
+  );
+}
+
+/** What acts on the whole environment: replace its content with another one's, or delete it. */
+function ManagePage({ env }: { env: any }) {
+  const toast = useToast();
+  const me = useMe();
+  const nav = useNavigate();
+  const site = useQuery({ queryKey: ['site', env.site_id], queryFn: () => get(`/sites/${env.site_id}`) });
+  const [deleting, setDeleting] = useState(false);
+  const del = useMutation({
+    mutationFn: () => api('DELETE', `/environments/${env.id}`, { confirm: env.name }),
+    onSuccess: () => { toast(t('Environment deleted. A final backup was kept.')); queryClient.invalidateQueries({ queryKey: ['site', env.site_id] }); nav(`/sites/${env.site_id}`); },
+  });
+  if (!site.data) return <Loading error={site.error} />;
+  const others = site.data.environments.filter((x: any) => x.id !== env.id);
+  if (!others.length) return <Empty>{t('This is the only environment of the site: there is nothing to copy from, and it is deleted with the site.')}</Empty>;
+  return (
+    <div className="max-w-3xl space-y-4">
+      <SyncCard env={env} others={others} />
+      {canDeleteEnv(me) && <DangerZone title="Supprimer cet environnement" text={t('The application, its files and its database are deleted after a final backup.')} action="Supprimer l'environnement" onClick={() => setDeleting(true)} />}
       <ConfirmByName open={deleting} onClose={() => setDeleting(false)} title="Supprimer l'environnement" name={env.name} action={t('Delete for good')}
         description={<>L'environnement <b>{env.name}</b> de {env.site_name} sera arrêté puis supprimé. Une sauvegarde finale est faite juste avant.</>}
         pending={del.isPending} error={del.error} onConfirm={() => del.mutate()} />
@@ -801,20 +818,6 @@ const ACTIONS: Record<string, string> = {
   'access.created': t('Access account created'), 'access.updated': t('Access account changed'), 'access.deleted': t('Access account deleted'), 'access.password_reset': t('Access password regenerated'),
   'terminal.opened': 'Terminal ouvert', 'terminal.closed': t('Terminal closed'), 'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': t('Database password regenerated'),
 };
-function Journal({ envId }: { envId: number }) {
-  const [view, setView] = useState<'activity' | 'logs'>('logs');
-  return (
-    <div className="space-y-4">
-      <div className="flex gap-4 border-b border-stone-100 text-sm">
-        {([['logs', t('Site logs')], ['activity', t('Panel activity')]] as const).map(([k, l]) => (
-          <button key={k} className={`-mb-px border-b-2 pb-2 ${view === k ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500'}`} onClick={() => setView(k)}>{l}</button>
-        ))}
-      </div>
-      {view === 'logs' ? <SiteLogs envId={envId} /> : <Activity envId={envId} />}
-    </div>
-  );
-}
-
 function Activity({ envId }: { envId: number }) {
   const q = useQuery({ queryKey: ['env', envId, 'journal'], queryFn: () => get(`/environments/${envId}/journal`) });
   if (!q.data) return <Loading error={q.error} />;

@@ -53,7 +53,7 @@ export function MailTab({ envId }: { envId: number }) {
         <div role="alert" className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
           <div className="flex gap-3"><MailWarning className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
             <div><div className="font-medium text-red-800">Envois bloqués depuis le {fmtDate(account.blocked_at)}</div>
-              <p className="text-sm text-red-700">{account.blocked_reason}. Souvent le signe d'un formulaire détourné ou d'un site compromis : lancez une analyse depuis l'onglet Sécurité.</p></div></div>
+              <p className="text-sm text-red-700">{account.blocked_reason}. Souvent le signe d'un formulaire détourné ou d'un site compromis : lancez une analyse depuis la page Alertes et quarantaine.</p></div></div>
           {isStaff(me) && <button className="btn-ghost" disabled={unblock.isPending} onClick={() => { if (confirm(t('Unblock sending? First check that the site is not compromised.'))) unblock.mutate(); }}>{t('Unblock')}</button>}
         </div>
       )}

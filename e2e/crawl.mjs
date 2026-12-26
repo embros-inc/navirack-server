@@ -14,13 +14,15 @@ await page.goto(B + '/login');
 await page.fill('#email', email); await page.fill('#pw', pw);
 await page.click('button:has-text("Se connecter")');
 await page.waitForTimeout(1500);
-const routes = ['/', '/sites', '/mail', '/wordpress', '/security', '/clients', '/plans', '/servers', '/backups', '/announcements', '/integrations', '/catalog', '/compliance', '/abuse', '/audit', '/profile', '/profile/appearance', '/profile/notifications', '/api-tokens', '/ai-access'];
+const routes = ['/', '/sites', '/mail', '/wordpress', '/security', '/security/sensitive-files', '/security/blocked', '/security/ssh', '/clients', '/plans', '/servers', '/backups', '/backups/settings', '/backups/destinations', '/backups/tests', '/backups/platform', '/announcements', '/integrations', '/catalog', '/settings', '/settings/email', '/settings/address', '/settings/compliance', '/themes', '/updates', '/modules', '/compliance', '/abuse', '/audit', '/profile', '/profile/appearance', '/profile/notifications', '/api-tokens', '/ai-access', '/ai-activity'];
 const envs = await page.evaluate(async () => { const s = await (await fetch('/api/sites')).json(); const out = []; for (const x of (Array.isArray(s) ? s : [])) { const d = await (await fetch('/api/sites/' + x.id)).json(); for (const e of d.environments ?? []) out.push(e.id); out.push('site:' + x.id); } return out; });
 for (const e of envs) {
   if (String(e).startsWith('site:')) { routes.push('/sites/' + String(e).slice(5)); continue; }
-  for (const t of ['', '/deployments', '/settings', '/domains', '/variables', '/cron', '/mail', '/files', '/access', '/backups', '/security', '/journal']) routes.push(`/environments/${e}${t}`);
+  for (const t of ['', '/deployments', '/settings', '/domains', '/variables', '/cron', '/mail', '/files', '/access', '/backups', '/security', '/journal', '/monitoring', '/build', '/database', '/services', '/web-rules', '/protection', '/activity', '/manage']) routes.push(`/environments/${e}${t}`);
 }
 const clients = await page.evaluate(async () => { const r = await fetch('/api/clients'); return r.ok ? (await r.json()).map((c) => c.id) : []; });
+const servers = await page.evaluate(async () => { const r = await fetch('/api/servers'); const l = r.ok ? await r.json() : []; return Array.isArray(l) ? l.map((x) => x.id) : []; });
+for (const s of servers) for (const t of ['', '/health', '/resources', '/email', '/services', '/tasks', '/terminal']) routes.push(`/servers/${s}${t}`);
 for (const c of clients) routes.push('/clients/' + c);
 for (const r of routes) {
   where = r;
