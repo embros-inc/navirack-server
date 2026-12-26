@@ -45,8 +45,9 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
   };
   app.post('/api/agent/poll', async (req) => {
     const s = await serverFromToken(req);
-    const b = z.object({ version: z.string().max(40).optional(), features: z.array(z.string().max(40)).max(50).optional() }).parse(req.body ?? {});
+    const b = z.object({ version: z.string().max(40).optional(), features: z.array(z.string().max(40)).max(50).optional(), boot: z.string().max(64).optional() }).parse(req.body ?? {});
     ctx.hub.setFeatures(s.id, b.features);
+    ctx.hub.setBoot(s.id, s.name, b.boot);
     if (!s.agent_seen_at || Date.now() - new Date(s.agent_seen_at).getTime() > 30_000) {
       await db.query(`UPDATE servers SET agent_seen_at=now(), agent_version=$2, agent_ip=$3 WHERE id=$1`, [s.id, b.version ?? null, req.ip]);
     }

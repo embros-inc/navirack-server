@@ -37,6 +37,16 @@ func (b *progressBook) at(slug, phase string, percent int) {
 	b.m[slug] = p
 }
 
+// step enters a phase and returns the function that tells how far it is.
+func (b *progressBook) step(slug, phase string) func(done, total int64) {
+	b.at(slug, phase, -1)
+	return func(done, total int64) {
+		if total > 0 {
+			b.at(slug, phase, int(done*100/total))
+		}
+	}
+}
+
 func (b *progressBook) get(slug string) siteProgress {
 	b.mu.Lock()
 	defer b.mu.Unlock()

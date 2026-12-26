@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +34,9 @@ type Cmd struct {
 	// dumps need far more memory than the agent's own limit (MemoryMax), where the kernel killed them.
 	// Background commands always get one.
 	OwnScope bool
+	// MaxOutput bounds what the command may answer into memory, for those that run the code of a site: it can print
+	// without end. Past it, the start of stdout is kept with an error, and the end of stderr. 0: everything.
+	MaxOutput int
 }
 
 var lowPrio struct {
@@ -90,6 +94,46 @@ func background(c Cmd) (string, []string) {
 	return name, args
 }
 
+var errTimeLimit = errors.New("time limit exceeded")
+
+// siteOutput is far above what WP-CLI answers.
+const siteOutput = 64 << 20
+
+// capped keeps the start of an output and lets the rest go.
+type capped struct {
+	b    bytes.Buffer // not embedded: its ReadFrom would take everything
+	max  int          // 0: no limit
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - c.b.Len(); c.max > 0 && len(p) > room {
+		c.over = true
+		c.b.Write(p[:room])
+		return len(p), nil
+	}
+	return c.b.Write(p)
+}
+
+// lastOf keeps the end of an output, where the error is.
+type lastOf struct {
+	b   []byte
+	all bool
+}
+
+func (l *lastOf) Write(p []byte) (int, error) {
+	if l.all {
+		l.b = append(l.b, p...)
+		return len(p), nil
+	}
+	const keep = 1 << 20
+	l.b = append(l.b, p[max(0, len(p)-keep):]...)
+	if len(l.b) > 2*keep {
+		l.b = append(l.b[:0], l.b[len(l.b)-keep:]...)
+	}
+	return len(p), nil
+}
+
 type Result struct {
 	Stdout   []byte
 	Stderr   []byte
@@ -128,7 +172,7 @@ func (execRunner) Run(c Cmd) (Result, error) {
 	cmd.Env = append(os.Environ(), c.Env...)
 	cmd.Dir = c.Dir
 	cmd.Stdin = c.Stdin
-	var out, errb bytes.Buffer
+	out, errb := capped{max: c.MaxOutput}, lastOf{all: c.MaxOutput == 0}
 	if c.Stdout != nil {
 		cmd.Stdout = c.Stdout
 	} else {
@@ -140,12 +184,15 @@ func (execRunner) Run(c Cmd) (Result, error) {
 		cmd.Stderr = &errb
 	}
 	err := cmd.Run()
-	res := Result{Stdout: out.Bytes(), Stderr: errb.Bytes()}
+	res := Result{Stdout: out.b.Bytes(), Stderr: errb.b}
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return res, fmt.Errorf("%s: time limit (%s) exceeded", c.Name, c.Timeout)
+		return res, fmt.Errorf("%s: %w (%s)", c.Name, errTimeLimit, c.Timeout)
+	}
+	if out.over {
+		return res, fmt.Errorf("%s: answer over %d MB", c.Name, c.MaxOutput>>20)
 	}
 	if err != nil {
 		if _, ok := err.(*exec.ExitError); ok {

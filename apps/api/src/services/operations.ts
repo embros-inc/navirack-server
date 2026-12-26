@@ -9,6 +9,9 @@ import { audit, decryptSecret, HttpError, maskSecrets } from '../lib/core.js';
 import { beforeHook } from './modules.js';
 import { buildArtifacts } from '../packs.js';
 import { operationRecipients, queueMail } from './mail.js';
+import { dropUpload } from './uploads.js';
+import { agentText } from './agent-text.js';
+import type { ImportReport } from '../agent.js';
 import { t } from '../lib/i18n.js';
 
 export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'backup-verify' | 'backup-integrity' | 'safety-restore' | 'delete';
@@ -621,44 +624,59 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
  * if the import fails, the environment is put back as it was.
  */
 async function runImport(ctx: Ctx, env: any, op: any) {
-  const p = op.payload as { importId: number; source_enc?: string };
+  const p = op.payload as { importId: number; source_enc?: string; dbSource?: string; uploads?: string[] };
   const by = op.requested_by;
   const setImport = (fields: string, vals: unknown[]) => ctx.db.query(`UPDATE site_imports SET ${fields} WHERE id=$1`, [p.importId, ...vals]);
   try {
     if (!p.source_enc) throw new Error(t('source missing (operation already run)'));
     const source = decryptSecret(ctx.cfg.appKey, p.source_enc);
     await setImport(`status='running'`, []);
+    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+    const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
+    const spec = {
+      source, dbSource: p.dbSource, url: `https://${main}`,
+      // The host itself may go over a plan; a customer may not.
+      maxBytes: await requestedByStaff(ctx, by) ? undefined : env.disk_mb * 1048576,
+      db: dbRow ? { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
+    };
+    // A file that will not do is refused here: nothing was changed, there is nothing to put back.
+    await reportPhase(ctx.db, op.id, p.uploads?.length ? 'extract' : 'fetch');
+    await followSite(ctx, op.id, env.slug, ctx.agent.importCheck(env.slug, spec));
     const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change','Avant import de site',$2) RETURNING id`, [env.id, by])).rows[0];
     await runBackup(ctx, env, pre.id, op.id);
     await setImport(`safety_backup_id=$2`, [pre.id]);
-    const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
-    const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
     await markWriting(ctx, op.id, pre.id);
+    let report: ImportReport;
     try {
-      await reportPhase(ctx.db, op.id, 'fetch');
-      const report = await followSite(ctx, op.id, env.slug, ctx.agent.importSite(env.slug, {
-        source, url: `https://${main}`,
-        db: dbRow ? { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
-      }));
+      await reportPhase(ctx.db, op.id, 'files');
+      report = await followSite(ctx, op.id, env.slug, ctx.agent.importSite(env.slug, spec));
       await reportPhase(ctx.db, op.id, 'check');
       if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push(t('The site does not answer correctly yet: check the error log (PHP extensions, PHP version).'));
       await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
-      if (report.kind !== 'files') {
+    } catch (e) {
+      const pending = await putBack(ctx, env, pre.id, dbRow?.name ?? null);
+      throw new Error(t('Import cancelled, previous state restored: {value}', { value: agentText((e as Error).message) }) + pending);
+    }
+    // The site is in place: nothing below undoes it.
+    await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.imported',
+      details: { kind: report.kind, files: report.files, sql: !!report.sqlFile, replacements: report.replacements, safetyBackupId: pre.id } });
+    // The files sent are kept when the import fails: only the wrong one has to be sent again.
+    for (const id of p.uploads ?? []) await dropUpload(ctx, env.slug, { id }).catch((e) => console.error(`${env.slug}: file sent for the import not removed`, e));
+    if (report.tablePrefix) {
+      // A plugin that stops WordPress makes the list impossible: the next scan tries again.
+      try {
         const { refreshInventory, matchFindings } = await import('./security.js');
         await refreshInventory(ctx, env);
         await matchFindings(ctx, [env.id]);
-      }
-      await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.imported',
-        details: { kind: report.kind, files: report.files, sql: !!report.sqlFile, replacements: report.replacements, safetyBackupId: pre.id } });
-    } catch (e) {
-      const pending = await putBack(ctx, env, pre.id, dbRow?.name ?? null);
-      throw new Error(t('Import cancelled, previous state restored: {value}', { value: (e as Error).message }) + pending);
+      } catch (e) { console.warn(`${env.slug}: plugins not listed after the import: ${(e as Error).message}`); }
     }
   } catch (e) {
+    (e as Error).message = agentText((e as Error).message);
     await setImport(`status='failed', error=$2, finished_at=now()`, [String((e as Error).message).slice(0, 1000)]);
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'site.import_failed', details: { error: (e as Error).message } });
     throw e;
   } finally {
+    await ctx.agent.importForget(env.slug).catch(() => { /* the agent clears its working copies when it starts */ });
     await ctx.db.query(`UPDATE operations SET payload = payload - 'source_enc' WHERE id=$1`, [op.id]);
   }
 }
@@ -726,6 +744,11 @@ export async function recoverInterrupted(ctx: Ctx): Promise<number> {
   // The previous container keeps serving during a deployment: the periodic check aligns the status with reality.
   await ctx.db.query(`UPDATE environments SET status = CASE WHEN orchestrator_ref IS NULL THEN 'error' ELSE 'running' END WHERE status='deploying'`);
   for (const op of ops) {
+    if (op.kind === 'import' && op.environment_id) {
+      // The agent goes on with what the former panel asked: it drops its working copies once done.
+      const slug = (await ctx.db.query(`SELECT slug FROM environments WHERE id=$1`, [op.environment_id])).rows[0]?.slug;
+      if (slug) void ctx.agent.importForget(slug).catch(() => { /* cleared when the agent starts */ });
+    }
     if (op.kind === 'restore-revert') await ctx.db.query(`UPDATE restores SET status='to_decide' WHERE id=$1 AND status='reverting'`, [op.payload.restoreId]);
     // The return itself may be what was cut short.
     const safety = op.environment_id && (op.payload?.safetyBackupId ?? (op.kind === 'safety-restore' ? op.payload.backupId : null));
@@ -737,6 +760,11 @@ export async function recoverInterrupted(ctx: Ctx): Promise<number> {
   }
   console.warn(`${ops.length} operation(s) interrupted by the restart closed as failed`);
   return ops.length;
+}
+
+/** Work asked by the team that runs the server, not by one of its customers. */
+async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boolean> {
+  return by != null && ((await ctx.db.query(`SELECT role FROM users WHERE id=$1`, [by])).rows[0]?.role ?? '') !== 'client';
 }
 
 /** Wakes every idle operation lane. */

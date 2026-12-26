@@ -30,6 +30,7 @@ export class AgentHub {
     if (!this.online(serverId)) return Promise.reject(new Error(t('server “{serverName}” unreachable: its agent has not connected for more than {value} s', { serverName, value: Math.round(this.offlineAfterMs / 1000) })));
     // Files given by people run with the site's own account: an agent that cannot do it yet does not get them.
     if ((method === 'importDatabase' || method === 'importSite') && !this.features.get(serverId)?.has('site-account')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
+    if ((method === 'importCheck' || method === 'uploadStart') && !this.features.get(serverId)?.has('site-import')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
     return new Promise((resolve, reject) => {
       const p: Pending = { id: randomUUID(), method, args, resolve, reject, timer: setTimeout(() => {
         this.drop(serverId, p.id);
@@ -68,6 +69,21 @@ export class AgentHub {
 
   /** What the server's agent said it can do, at its last poll (absent: an agent from before features). */
   setFeatures(serverId: number, features: string[] | undefined) { this.features.set(serverId, new Set(features ?? [])); }
+
+  private boots = new Map<number, string>();
+  /** Which run of the agent is polling. A new one knows nothing of the calls the former was at: they fail now, not at the
+   *  end of their time (hours, for an import). */
+  setBoot(serverId: number, serverName: string, boot: string | undefined) {
+    if (!boot) return;
+    const former = this.boots.get(serverId);
+    this.boots.set(serverId, boot);
+    if (!former || former === boot) return;
+    for (const [id, p] of this.inflight) {
+      if (p.serverId !== serverId) continue;
+      this.inflight.delete(id); clearTimeout(p.timer);
+      p.reject(new Error(t('server “{serverName}”: its agent restarted during the operation', { serverName })));
+    }
+  }
 
   /**
    * Opens the bytes of a streamable call (file download, database export): the agent posts them to

@@ -139,6 +139,9 @@ func (j *joiner) post(path string, body interface{}, out interface{}) error {
 	return nil
 }
 
+// bootID tells this run of the agent from the one before: the panel then knows which calls were lost with it.
+var bootID = randomID()
+
 var errUnauthorized = errors.New("panel refused the server token (revoked or rotated?)")
 
 func (j *joiner) run1(c joinCall) {
@@ -183,7 +186,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		Signed string     `json:"signed"`
 		Sig    string     `json:"sig"`
 	}
-	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "site-account"}}, &resp); err != nil {
+	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "site-account", "site-import"}, "boot": bootID}, &resp); err != nil {
 		return 0, err
 	}
 	if j.key != nil {

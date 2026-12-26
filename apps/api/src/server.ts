@@ -28,6 +28,7 @@ import { registerMcp } from './routes/mcp.js';
 import { AgentHub } from './services/agent-hub.js';
 import { routeAgent } from './agent-router.js';
 import { guardOrchestrator } from './orchestrator-guard.js';
+import { registerUploads } from './routes/uploads.js';
 import { registerImports } from './routes/imports.js';
 import { registerModules } from './routes/modules.js';
 import { registerDns } from './routes/dns.js';
@@ -256,6 +257,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerTerminal(app, ctx);
   registerServerTerminal(app, ctx);
   registerImports(app, ctx);
+  registerUploads(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
   registerCerts(app, ctx);

@@ -18,7 +18,7 @@ export const OP_PHASES: Record<string, Record<string, string>> = {
   restore: RESTORE,
   'restore-revert': RESTORE,
   'restore-path': { ...SAFETY, files: t('Putting the files back') },
-  import: { ...SAFETY, fetch: t('Fetching the archive'), extract: t('Unpacking the archive'), files: t('Installing the files'), database: t('Importing the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
+  import: { fetch: t('Fetching the archive'), extract: t('Checking the files'), ...SAFETY, files: t('Installing the files'), database: t('Importing the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
   sync: { ...SAFETY, copy: t('Copying the files and the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
   'wp-update': { ...SAFETY, update: t('Installing the updates'), check: t('Checking the site') },
   'app-install': { ...SAFETY, install: t('Installing the application'), check: t('Checking the site') },
