@@ -1,42 +1,53 @@
 /**
  * Uptime monitoring: every running environment with a public domain is requested at its own interval (Monitoring tab;
- * by default the server's, 5 minutes). Down after N consecutive failures (2 by default: avoids alerts on a single
- * network hiccup), up again on the first success. Called every minute; an environment not yet due is skipped.
+ * by default the server's, 5 minutes; 0: never). Down after N consecutive failures (2 by default: avoids alerts on a
+ * single network hiccup), up again on the first success. A failure is looked at again a minute later and a site that is
+ * down every 5 minutes at most, so that a long interval delays neither the alert nor the return. Called every minute.
  */
 import type { Ctx } from '../app-context.js';
 import { audit } from '../lib/core.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
+import { egressFetch, type EgressTimings } from '../lib/egress.js';
 
-export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: number; ms: number }>;
+const PARALLEL = 5;
+export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: number; ms: number; timings?: EgressTimings }>;
 
 export const defaultProbe: HttpProbe = async (url, timeoutMs) => {
   const t = Date.now();
-  const r = await fetch(url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Navirack-uptime/1.0' } });
+  let timings: EgressTimings | undefined;
+  const r = await egressFetch(url, { method: 'GET', timeoutMs, headers: { 'user-agent': 'Navirack-uptime/1.0' }, scope: 'team', onTimings: (x) => { timings = x; } });
+  const ms = Date.now() - t; // the first byte: the size of the page does not count
   await r.body?.cancel();
-  return { status: r.status, ms: Date.now() - t };
+  return { status: r.status, ms, timings };
 };
 
 export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now = new Date(), defaultIntervalMin = 5) {
+  // No longer watched: neither up nor down, and out of the list of sites that do not answer.
+  await ctx.db.query(`UPDATE environments SET uptime_state='unknown' WHERE uptime_state<>'unknown' AND COALESCE(uptime_interval_min, $1::int) = 0`, [defaultIntervalMin]);
   // Due when the last check is older than the interval (20 s of slack absorbs the scheduler's jitter).
   const envs = (await ctx.db.query(
     `SELECT e.id, e.name, e.domains, e.uptime_state, e.uptime_fail_threshold, s.client_id, s.name AS site_name FROM environments e JOIN sites s ON s.id=e.site_id
       JOIN clients c ON c.id=s.client_id WHERE e.status='running' AND c.status='active'
-       AND (e.uptime_last_check IS NULL OR e.uptime_last_check <= $1::timestamptz - make_interval(secs => COALESCE(e.uptime_interval_min, $2::int) * 60 - 20))`,
+       AND COALESCE(e.uptime_interval_min, $2::int) > 0
+       AND (e.uptime_last_check IS NULL OR e.uptime_last_check <= $1::timestamptz - make_interval(secs => 60 * CASE
+             WHEN e.uptime_state='down' THEN LEAST(COALESCE(e.uptime_interval_min, $2::int), 5)
+             WHEN (SELECT NOT u.ok FROM uptime_checks u WHERE u.environment_id=e.id ORDER BY u.at DESC LIMIT 1) THEN 1
+             ELSE COALESCE(e.uptime_interval_min, $2::int) END - 20))`,
     [now.toISOString(), defaultIntervalMin])).rows;
   let checked = 0;
-  for (const e of envs) {
+  const check = async (e: any) => {
     const domain = (e.domains as string[]).find((d) => !d.endsWith('.localhost'));
-    if (!domain) continue;
+    if (!domain) return;
     checked++;
-    let ok = false, status: number | null = null, ms: number | null = null, error: string | null = null;
+    let ok = false, status: number | null = null, ms: number | null = null, error: string | null = null, p: EgressTimings | undefined;
     try {
-      ({ status, ms } = await probe(`https://${domain}/`, 10_000));
+      ({ status, ms, timings: p } = await probe(`https://${domain}/`, 10_000));
       ok = status < 500; // 401/403 (protected site) or 3xx count as up: the server answers
       if (!ok) error = `HTTP ${status}`;
     } catch (err) { error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200); }
-    await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-      [e.id, now.toISOString(), ok, status, ms, error]);
+    await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error, dns_ms, connect_ms, tls_ms, wait_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+      [e.id, now.toISOString(), ok, status, ms, error, ...(p ? [p.dns, p.connect, p.tls, p.wait].map(Math.round) : [null, null, null, null])]);
     await ctx.db.query(`UPDATE environments SET uptime_last_check=$2 WHERE id=$1`, [e.id, now.toISOString()]);
     let next = e.uptime_state;
     if (ok) next = 'up';
@@ -55,7 +66,10 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
         await audit(ctx.db, { clientId: e.client_id, environmentId: e.id, action: `uptime.${next}`, details: { domain, error } });
       }
     }
-  }
+  };
+  // A few at once: ten sites that do not answer (10 s each) must not hold back all the others.
+  const queue = [...envs];
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => { for (let e = queue.shift(); e; e = queue.shift()) await check(e); }));
   await ctx.db.query(`DELETE FROM uptime_checks WHERE at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
   return checked;
 }

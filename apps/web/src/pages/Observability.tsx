@@ -6,6 +6,7 @@ import { get } from '../api';
 import { useCan } from '../can';
 import { Empty, fmtDate, Loading } from '../components/ui';
 import { t } from '../i18n';
+import { every } from './Monitoring';
 
 const KINDS: [string, string][] = [['error', 'Erreurs'], ['access', t('Access')], ['app', 'Application']];
 
@@ -37,25 +38,46 @@ export function SiteLogs({ envId }: { envId: number }) {
   );
 }
 
+/** Where the response time goes, so that a slow page is not taken for a slow network. */
+function ResponseSteps({ steps }: { steps: { dns: number; connect: number; tls: number; wait: number } }) {
+  const parts = [
+    { ms: steps.dns, label: t('Domain name'), color: 'bg-sky-400' }, { ms: steps.connect, label: t('Connection'), color: 'bg-violet-400' },
+    { ms: steps.tls, label: t('Encryption'), color: 'bg-amber-400' }, { ms: steps.wait, label: t('Page built by the site'), color: 'bg-emerald-500' },
+  ];
+  const total = Math.max(1, parts.reduce((n, p) => n + p.ms, 0));
+  return (
+    <div className="mb-3">
+      <div className="flex h-2 overflow-hidden rounded-full bg-stone-100" aria-hidden="true">{parts.map((p) => <div key={p.label} className={p.color} style={{ width: `${(p.ms / total) * 100}%` }} />)}</div>
+      <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-600">{parts.map((p) => (
+        <li key={p.label} className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${p.color}`} aria-hidden="true" />{p.label} <b className="font-medium tabular-nums">{p.ms} ms</b></li>
+      ))}</ul>
+      {steps.wait > 300 && steps.wait > total / 2 && <p className="mt-1.5 text-xs text-stone-500">{t('Most of this time is the site building its page. A page cache makes it much shorter.')}</p>}
+      {steps.wait <= total / 2 && total > 300 && <p className="mt-1.5 text-xs text-stone-500">{t('Most of this time is the network: a check opens a new connection each time, a visitor only on the first page.')}</p>}
+    </div>
+  );
+}
+
 export function UptimeCard({ env }: { env: any }) {
   const q = useQuery({ queryKey: ['env', env.id, 'uptime'], queryFn: () => get(`/environments/${env.id}/uptime`), refetchInterval: 60_000 });
   if (!q.data) return null;
   const u = q.data;
-  const badge = { up: ['En ligne', 'bg-emerald-50 text-emerald-700'], down: ['Injoignable', 'bg-red-50 text-red-700'], unknown: [t('Not checked yet'), 'bg-stone-100 text-stone-500'] }[u.state as 'up' | 'down' | 'unknown'];
+  const off = u.interval_min === 0;
+  const badge = off ? [t('Monitoring off'), 'bg-stone-100 text-stone-500'] : { up: ['En ligne', 'bg-emerald-50 text-emerald-700'], down: ['Injoignable', 'bg-red-50 text-red-700'], unknown: [t('Not checked yet'), 'bg-stone-100 text-stone-500'] }[u.state as 'up' | 'down' | 'unknown'];
   return (
     <section className="card p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">{t('Availability')}</h3>
-        <span className="flex items-center gap-3"><Link to={`/environments/${env.id}/monitoring`} className="text-xs text-brand-700 hover:underline">{t('Every {n} min · settings and alerts', { n: u.interval_min ?? 5 })}</Link>
+        <span className="flex items-center gap-3"><Link to={`/environments/${env.id}/monitoring`} className="text-xs text-brand-700 hover:underline">{t('Checked {every} · settings and alerts', { every: every(u.interval_min) })}</Link>
           <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge[1]}`}>{badge[0]}</span></span>
       </div>
-      {u.history.length === 0 ? <p className="text-sm text-stone-500">{t('The site is checked every {n} min as soon as it has a public domain.', { n: u.interval_min ?? 5 })}</p> : (
+      {u.history.length === 0 ? <p className="text-sm text-stone-500">{off ? t('This site is not watched.') : t('The site is checked {every}, as soon as it has a public domain.', { every: every(u.interval_min) })}</p> : (
         <>
           <div className="mb-3 grid grid-cols-3 gap-3 text-center">
             <div><div className="text-xl font-semibold tabular-nums">{u.uptime24h ?? '—'} %</div><div className="text-xs text-stone-500">24 heures</div></div>
             <div><div className="text-xl font-semibold tabular-nums">{u.uptime7d ?? '—'} %</div><div className="text-xs text-stone-500">7 jours</div></div>
             <div><div className="text-xl font-semibold tabular-nums">{u.avg_ms ?? '—'} ms</div><div className="text-xs text-stone-500">{t('response time')}</div></div>
           </div>
+          {u.steps && <ResponseSteps steps={u.steps} />}
           <div className="flex h-6 items-end gap-px" role="img" aria-label={t('Checks over the last 24 hours')}>
             {u.history.slice(-96).map((h: any, i: number) => <div key={i} title={`${fmtDate(h.at)} — ${h.ok ? `${h.ms} ms` : h.error}`} className={`h-full flex-1 rounded-sm ${h.ok ? 'bg-emerald-400' : 'bg-red-500'}`} />)}
           </div>
