@@ -241,6 +241,7 @@ func svcRunArgs(c EngineConfig, slug string, k svcContainer, envFile, labelFile 
 		"--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--network", svcNetwork(slug), "--network-alias", k.Name}
+	args = append(args, dnsArgs(c.DNS)...)
 	for _, v := range k.Volumes {
 		args = append(args, "--mount", "type=volume,src="+svcVolumeName(slug, v.Name)+",dst="+v.Path)
 	}
