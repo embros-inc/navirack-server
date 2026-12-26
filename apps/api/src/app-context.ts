@@ -1,8 +1,9 @@
 import type { MailServer } from './mailserver.js';
 import type { Db, Queryable } from './db/index.js';
 import type { Config, EventBus } from './lib/core.js';
-import { forbidden, notFound } from './lib/core.js';
+import { forbidden, HttpError, notFound } from './lib/core.js';
 import { t } from './lib/i18n.js';
+import { awayMessage, isAway } from './lib/moved.js';
 import type { Pack, PlanLimits } from './packs.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { Mailer } from './services/mail.js';
@@ -125,6 +126,7 @@ export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permis
   const env = rows[0];
   if (!env) throw notFound('Environnement');
   await assertSitePermission(q, a, env.site_id, env.client_id, perm);
+  if (isAway(env.moved) && !['view', 'logs', 'backups.read'].includes(perm)) throw new HttpError(409, awayMessage(env.moved));
   if (a.token?.ai?.nonProduction && env.name === 'production') throw forbidden(t('This AI access is limited to non-production environments'));
   return env;
 }

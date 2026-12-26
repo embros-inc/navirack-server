@@ -220,6 +220,7 @@ export class HostAgent implements Agent {
   moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) {
     return this.call<MoveDump>('moveDump', { envSlug, dbName: o.dbName ?? '', kind: o.kind, action: o.action, move: { dump: o.dump } }, 60_000);
   }
+  moveCerts(envSlug: string, domains: string[], taken: string[]) { return this.call<SiteCertInput[]>('moveCerts', { envSlug, domains, taken }, 60_000); }
   async moveVolume(envSlug: string) { await this.call('moveVolume', { envSlug }, 60_000); }
   movePull(envSlug: string, from: MoveFrom) { return this.call<MovePull>('movePull', { envSlug, move: from }); }
   moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }) {

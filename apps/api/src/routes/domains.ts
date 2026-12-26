@@ -35,7 +35,7 @@ export function normalizeDomain(input: string): string {
   return input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
 }
 
-export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]> };
+export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]>; resolve6?(h: string): Promise<string[]> };
 /** stray: addresses found that serve nothing of this environment (part of the visitors would land elsewhere). */
 export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[]; stray?: string[] }
 
@@ -52,7 +52,7 @@ export function publicResolver(servers = ['1.1.1.1', '8.8.8.8', '9.9.9.9']): Res
   const pub = new DnsResolver({ timeout: 1500, tries: 1 });
   pub.setServers(servers);
   const ask = <T>(q: (r: Resolver) => Promise<T>) => q(pub).catch((e) => { if (noRecord(e)) throw e; return q(dnsp); });
-  return { resolve4: (h) => ask((r) => r.resolve4(h)), resolveCname: (h) => ask((r) => r.resolveCname(h)) };
+  return { resolve4: (h) => ask((r) => r.resolve4(h)), resolveCname: (h) => ask((r) => r.resolveCname(h)), resolve6: (h) => ask((r) => r.resolve6!(h)) };
 }
 const defaultResolver = publicResolver();
 

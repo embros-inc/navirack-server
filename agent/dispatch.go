@@ -56,6 +56,7 @@ type Args struct {
 	Tool        string                       `json:"tool"`
 	MemoryMb    int                          `json:"memoryMb"`
 	Domains     []string                     `json:"domains"`
+	Taken       []string                     `json:"taken"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
 	Instance    string                       `json:"instance"`
@@ -165,6 +166,8 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return nil, a.createDatabase(x.Name, x.User, x.Password)
 	case "moveDump":
 		return a.moveDumpCall(x.EnvSlug, x.DBName, x.Kind, x.Action, x.Move.Dump)
+	case "moveCerts":
+		return a.moveCerts(x.EnvSlug, x.Domains, x.Taken)
 	case "moveVolume":
 		if err := checkSlug(x.EnvSlug); err != nil {
 			return nil, err

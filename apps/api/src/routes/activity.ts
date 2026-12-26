@@ -101,7 +101,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const ops = (await db.query(
       `SELECT o.id, o.kind, o.status, o.error, o.created_at, o.started_at, o.finished_at, o.environment_id,
               (o.payload->>'deploymentId')::int AS deployment_id, o.payload->'progress' AS progress,
-              ${a.role === 'superadmin' ? `(SELECT i.move_id FROM move_items i WHERE o.kind IN ('move-prepare','move-copy') AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_id,
+              ${a.role === 'superadmin' ? `(SELECT i.move_id FROM move_items i WHERE o.kind IN ('move-prepare','move-copy','move-switch') AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_id,
               ${staff ? `(SELECT i.label FROM move_items i WHERE o.kind='move-prepare' AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_label,
               e.name AS environment_name, s.id AS site_id, s.name AS site_name, s.client_id, c.name AS client_name
          FROM operations o

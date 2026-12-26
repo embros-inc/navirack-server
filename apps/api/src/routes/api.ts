@@ -1019,7 +1019,7 @@ export function setCookie(reply: FastifyReply, token: string, hours: number) {
 
 function publicEnv(e: any) {
   // The push webhook secret is shown only to who may deploy (GET /api/environments/:id/webhook).
-  const { env_vars, webhook_secret: _secret, ...rest } = e;
+  const { env_vars, webhook_secret: _secret, moved: _moved, ...rest } = e;
   return { ...rest, env_vars: Object.fromEntries(Object.keys(env_vars ?? {}).map((k) => [k, '••••'])) };
 }
 

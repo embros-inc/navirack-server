@@ -138,12 +138,14 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 		case certList:
 			fmt.Fprintf(b, "%s%s:\n", indent, kq)
 			v.render(b, indent+"  ")
-		case []string, []map[string]string: // JSON flow sequences are valid YAML
+		case []string, []map[string]string, map[string]string: // JSON flow collections are valid YAML
 			q := quote(v)
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
-		default:
+		case string, int, bool:
 			q := quote(fmt.Sprint(v))
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
+		default: // one wrong value makes the proxy drop every route file
+			panic(fmt.Sprintf("routes: %s: unexpected %T", k, v))
 		}
 	}
 }
@@ -252,7 +254,20 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 			add(fmt.Sprintf("wildcard%d", i+1), ruleFor([]string{w}), c.EntryHTTPS, yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}})
 		}
 	}
-	if m := r.Middlewares.Maintenance; m != nil {
+	relayFromRoutes(root, slug, r.Middlewares.RelayFrom)
+	if r.Middlewares.Relay != nil {
+		relayRoutes(root, c, slug, r, func(d string) yamlNode {
+			switch {
+			case strings.HasPrefix(d, "*."):
+				return yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": d}}}
+			case covered[d]:
+				return yamlNode{"options": "default"}
+			case strings.HasSuffix(d, ".localhost"):
+				return nil
+			}
+			return yamlNode{"certResolver": c.CertResolver}
+		})
+	} else if m := r.Middlewares.Maintenance; m != nil {
 		page := svc + "-maintenance"
 		root.set([]string{"http", "services", page, "loadBalancer", "servers"}, []map[string]string{{"url": "http://" + maintenanceContainer + ":" + maintenancePort}})
 		root.set([]string{"http", "middlewares", page + "-path", "replacePath", "path"}, "/m/"+slug)

@@ -14,6 +14,8 @@ import { dropUpload } from './uploads.js';
 import { agentText } from './agent-text.js';
 import type { ImportReport } from '../agent.js';
 import { t } from '../lib/i18n.js';
+import { awayMessage, isAway } from '../lib/moved.js';
+import { CLAIM_LOCK } from './claim-lock.js';
 import type { RestoreScope } from '../agent.js';
 import { databaseHostOf } from '../lib/database-address.js';
 import { volumePathOf } from '../lib/storage.js';
@@ -22,7 +24,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -68,9 +70,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-/** Advisory lock key serialising the claim of operations across lanes and panel processes. */
-const CLAIM_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy', 'move-switch']);
 
 
 /** The server that builds an environment, with its limits. */
@@ -117,11 +117,13 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
-                       AND NOT (x.kind IN ('move-prepare','move-copy') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
+                       AND NOT (x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
                      ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}
-      ORDER BY o.id LIMIT 20`, [lane ?? null, [...HEAVY], [...BUILD]]);
+      ORDER BY o.kind='move-switch' DESC, -- a site closed for its switch goes first
+        (o.kind='move-switch' AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.state ? 'closed')) DESC, o.id LIMIT 20
+     `, [lane ?? null, [...HEAVY], [...BUILD]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
   for (const op of rows) {
@@ -181,6 +183,9 @@ export async function setEnvStatus(ctx: Ctx, env: any, status: string) {
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id, data: { status } });
 }
 
+/** Refused on a site given to another server: it would run in two places. */
+const WRITES = new Set(['deploy', 'start', 'restart', 'restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'wp-update', 'app-install', 'security-fix', 'safety-restore', 'backup']);
+
 async function runOperation(ctx: Ctx, op: any) {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
@@ -197,6 +202,11 @@ async function runOperation(ctx: Ctx, op: any) {
     throw new Error(t('unknown platform operation: {kind}', { kind: op.kind }));
   }
   const env = await envRow(ctx, op.environment_id);
+  if (isAway(env?.moved) && WRITES.has(op.kind)) {
+    if (op.kind === 'deploy') await ctx.db.query(`UPDATE deployments SET status='failed', finished_at=now() WHERE id=$1 AND status IN ('queued','running')`, [op.payload.deploymentId]);
+    if (op.kind === 'backup') await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now() WHERE id=$1`, [op.payload.backupId]);
+    throw new Error(awayMessage(env.moved));
+  }
   switch (op.kind as OpKind) {
     case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
     case 'start':
@@ -217,6 +227,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'wp-update': return runWpUpdate(ctx, env, op.id, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'import': return runImport(ctx, env, op);
+    case 'move-switch': return (await import('./server-switch.js')).runMoveSwitch(ctx, env, op);
     case 'move-copy': return (await import('./server-move.js')).runMoveCopy(ctx, env, op);
     case 'db-import': return (await import('./db-import.js')).runDatabaseImport(ctx, env, op);
     case 'restore-path': return runRestorePath(ctx, env, op.id, op.payload as { backupId: number; path: string; paths?: string[] }, op.requested_by);

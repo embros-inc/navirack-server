@@ -159,6 +159,9 @@ export async function recordFailure(db: Queryable, source: Exclude<BanSource, 'm
   const n = (await db.query(`SELECT COALESCE(sum(count),0)::int AS n FROM ip_failures WHERE ip=$1 AND source=$2 AND at > now() - make_interval(mins => $3::int)`, [ip, source, r.windowMin])).rows[0].n;
   if (n < r.failures) return null;
   if (await protectedAddress(db, ip)) return null;
+  // Sign-ins on the sites: every visitor of a site just moved here comes from the old server until its DNS is changed.
+  // The panel and the file accounts are not reached through it: they stay guarded.
+  if (source === 'wordpress' && (await db.query(`SELECT 1 FROM environments WHERE moved->'from' ? $1 LIMIT 1`, [ip])).rows.length) return null;
   // A team member signed in from this address in the last 24 hours (the office, a shared connection): no automatic
   // ban, so the team cannot be locked out by someone else's mistakes. A customer's sign-in does not count: on a
   // public panel anyone can have an account.

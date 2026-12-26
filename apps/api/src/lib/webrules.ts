@@ -80,7 +80,9 @@ export const sensitiveBlocked = (r: WebRules, serverDefault = true) => r.sensiti
 
 /** Maintenance page handed to the engine (agent/maintenance.go). */
 export type MaintenanceSpec = { title: string; message: string; allow: string[]; lang: string };
-export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: MaintenanceSpec };
+export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: MaintenanceSpec;
+  /** The site moved to another Navirack server: its visitors are handed to it; or came from one, which hands its visitors here (agent/relay.go). */
+  relay?: { to: string; certs: string[]; token: string }; relayFrom?: { from: string[]; token: string; allowed: boolean } };
 
 /** Maintenance is on, and its end time (if any) is not past. */
 export const maintenanceActive = (r: WebRules, now = new Date()) => r.maintenance.enabled && (!r.maintenance.until || new Date(r.maintenance.until) > now);

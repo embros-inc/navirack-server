@@ -1014,8 +1014,7 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- v31: a certificate pasted by the user (with its key) for a site's domains, beside the automatic ones.
-ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
-ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual'));
+-- (constraint: v68)
 
 -- v32: AI accesses (secure AI control): a personal token made for an agent, narrowed to a
 -- risk level, permissions, clients, sites, production or not, addresses and a daily budget (lib/ai-policy.ts).
@@ -1705,3 +1704,12 @@ CREATE TABLE IF NOT EXISTS site_uploads (
 
 -- v70: the database alone, for a site already here (services/db-import.ts). The uses of an upload are checked by the panel.
 ALTER TABLE site_uploads DROP CONSTRAINT IF EXISTS site_uploads_purpose_check;
+
+-- v71: the switch of a moved site (services/server-switch.ts)
+-- Where a site is at between two servers: closing or relay on the old one (nothing runs there any more), here on the new one.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS moved JSONB;
+ALTER TABLE move_items ADD COLUMN IF NOT EXISTS switched_at TIMESTAMPTZ;
+ALTER TABLE move_items DROP CONSTRAINT IF EXISTS move_items_status_check;
+ALTER TABLE move_items ADD CONSTRAINT move_items_status_check CHECK (status IN ('queued','running','waiting','copied','failed','cancelled','switching','switched'));
+ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
+ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual','moved'));

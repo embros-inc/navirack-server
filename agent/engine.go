@@ -176,6 +176,9 @@ type middlewares struct {
 	BlockSensitive bool `json:"blockSensitive"`
 	// Maintenance: visitors get the site's maintenance page (503), except the allowed addresses (maintenance.go).
 	Maintenance *maintenanceSpec `json:"maintenance,omitempty"`
+	// Relay: the site moved, its visitors are handed to the new server. RelayFrom: the old server hands its visitors here (relay.go).
+	Relay     *relaySpec     `json:"relay,omitempty"`
+	RelayFrom *relayFromSpec `json:"relayFrom,omitempty"`
 }
 
 // runSpec is what the engine needs to (re)create the site container; stored next to the env file so
@@ -349,6 +352,12 @@ func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 		return out, err
 	}
 	out.Maintenance = mt
+	if out.Relay, err = checkRelay(m.Relay); err != nil {
+		return out, err
+	}
+	if out.RelayFrom, err = checkRelayFrom(m.RelayFrom); err != nil {
+		return out, err
+	}
 	prefix := "traefik.http.middlewares.navirack-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
