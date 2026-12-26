@@ -8,7 +8,8 @@ import { workOnce } from './services/operations.js';
 import { checkMailDns, mergeSpf } from './routes/mail.js';
 import { SMTPServer } from 'smtp-server';
 import { createTransport } from 'nodemailer';
-import { headerSenderMismatch, startMailGateway } from './mail-gateway.js';
+import { checkedMessage } from './lib/mail-message.js';
+import { startMailGateway } from './mail-gateway.js';
 import { forgetRelayCache, parseSmtpUrl } from './services/mail-relay.js';
 import { sendmailPath } from './packs.js';
 
@@ -35,6 +36,7 @@ let prod: any, staging: any, smtp: { user: string; password: string };
 
 beforeAll(async () => {
   process.env.MAIL_SPF_INCLUDE = 'include:spf.relais.test'; process.env.MAIL_DKIM_SELECTOR = 'navirack';
+  process.env.MAIL_DIRECT = 'off'; // the relay only; the server sending by itself: mail-direct.test.ts
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret' }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer, pollMs: 0, txtResolver }));
   ctx.cfg.smtpUrl = 'smtp://relais.test:587'; // a relay, so that the policy accepts (no relay: deferred, tested below)
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
@@ -50,7 +52,7 @@ beforeAll(async () => {
   const r = await owner.call('POST', `/api/environments/${prod.id}/mail/reset-password`);
   smtp = { user: r.body.username, password: r.body.password };
 });
-afterAll(async () => { await app.close(); await ctx.db.close(); delete process.env.MAIL_SPF_INCLUDE; delete process.env.MAIL_DKIM_SELECTOR; });
+afterAll(async () => { await app.close(); await ctx.db.close(); delete process.env.MAIL_SPF_INCLUDE; delete process.env.MAIL_DKIM_SELECTOR; delete process.env.MAIL_DIRECT; });
 
 describe('sending the sites\' e-mail', () => {
   it("each environment gets its SMTP credentials as system variables; outside production, mail is captured", async () => {
@@ -87,6 +89,7 @@ describe('sending the sites\' e-mail', () => {
     expect(parent.body.action).toBe('reject');
     await ctx.db.query(`DELETE FROM mail_log WHERE sender='ceo@exemple.ci'`);
     const msg = (from: string) => Buffer.from(`From: ${from}\r\nTo: x@y.test\r\nSubject: t\r\n\r\nFrom: body@ignored.test\r\n`);
+    const headerSenderMismatch = (raw: Buffer, from: string) => { try { expect(checkedMessage(raw, from)).toBe(raw); return null; } catch (e) { return /\((\w+)\)$/.exec((e as Error).message)?.[1]; } };
     expect(headerSenderMismatch(msg('"Boutique" <commandes@boutique.exemple.ci>'), 'commandes@boutique.exemple.ci')).toBeNull();
     expect(headerSenderMismatch(msg('"a@boutique.exemple.ci" <service@banque.test>'), 'commandes@boutique.exemple.ci')).toBe('From');
     expect(headerSenderMismatch(msg('commandes@boutique.exemple.ci,\r\n other@banque.test'), 'commandes@boutique.exemple.ci')).toBe('From');

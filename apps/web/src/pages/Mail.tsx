@@ -6,6 +6,7 @@ import { useCan } from '../can';
 import { Empty, ErrorBox, fmtDate, Loading, SecretOnce, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { SendingRecords } from '../components/SendingRecords';
 
 const MODES: [string, string, string][] = [
   ['deliver', t('Deliver'), t('E-mails go out normally.')],
@@ -28,6 +29,19 @@ export function Gauge({ label, used, max }: { label: string; used: number; max: 
   );
 }
 
+/** What became of a message the server delivered itself. */
+function Delivery({ d }: { d: { sent: number; queued: number; failed: number; error: string | null; hint: string | null } }) {
+  const [label, tone] = d.failed ? [t('Refused by the recipient'), 'text-red-700'] : d.queued ? [t('On its way'), 'text-amber-700'] : [t('Accepted by the recipient'), 'text-emerald-700'];
+  const many = d.sent + d.queued + d.failed > 1;
+  return (
+    <>
+      <span className={tone}>{label}</span>
+      {many && <span className="text-stone-500"> {t('({sent} accepted, {queued} waiting, {failed} refused)', { sent: d.sent, queued: d.queued, failed: d.failed })}</span>}
+      {d.error && <span className="block max-w-md break-words text-stone-500">{d.hint ?? d.error}</span>}
+    </>
+  );
+}
+
 export function MailTab({ envId }: { envId: number }) {
   const can = useCan();
   const me = useMe();
@@ -43,10 +57,12 @@ export function MailTab({ envId }: { envId: number }) {
     onError: (_e, _m, c) => { if (c?.prev) queryClient.setQueryData(key, c.prev); },
     onSuccess: () => { toast(t('Sending mode saved')); inv(); },
   });
+  const clear = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/clear-queue`), onSuccess: () => { toast(t('Waiting e-mails removed')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const reset = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/reset-password`), onSuccess: (r: any) => { setSecret(r); inv(); } });
   const unblock = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/unblock`), onSuccess: () => { toast(t('Sending unblocked')); inv(); } });
+  const publish = useMutation({ mutationFn: () => post(`/environments/${envId}/mail/publish-dns`), onSuccess: () => { toast(t('Records published')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   if (!q.data) return <Loading error={q.error} />;
-  const { account, gateway, usage, limits, log, dns } = q.data;
+  const { account, gateway, usage, limits, log, dns, direct, sending } = q.data;
   return (
     <div className="space-y-6">
       {account.status === 'blocked' && (
@@ -92,7 +108,14 @@ export function MailTab({ envId }: { envId: number }) {
 
       <section className="card p-4">
         <h3 className="mb-1 text-sm font-semibold">{t('Domain authentication')}</h3>
-        {!dns ? <p className="text-sm text-stone-600">{t('Add a domain (Domains tab) to send with your own address.')}</p> : (
+        {direct && sending ? (sending.dns ? (
+          <>
+            <p className="mb-3 text-sm text-stone-600">{sending.dns.ready ? t('Everything is in place for {domain}.', { domain: sending.domain }) : t('Your site sends from {domain}. Without these records, its messages may be refused or land in spam.', { domain: sending.domain })}</p>
+            {sending.can_publish && can('settings') && <button className="btn-primary mb-4" disabled={publish.isPending} onClick={() => publish.mutate()}>{publish.isPending ? t('Publishing…') : t('Add them for me')}</button>}
+            <SendingRecords dns={sending.dns} managed={sending.can_publish && can('settings')} />
+          </>
+        ) : <p className="text-sm text-stone-600">{t('The DNS of {domain} does not answer for now. Try again in a few minutes.', { domain: sending.domain })}</p>)
+        : !dns ? <p className="text-sm text-stone-600">{t('Add a domain (Domains tab) to send with your own address.')}</p> : (
           <>
             <p className="mb-3 text-sm text-stone-600">{t('Without these records, messages from')}{' '}<b>{dns.domain}</b> risquent d'arriver en spam.</p>
             <ul className="space-y-2 text-sm">
@@ -109,6 +132,9 @@ export function MailTab({ envId }: { envId: number }) {
 
       <section>
         <h3 className="mb-2 text-sm font-semibold">Derniers envois <span className="font-normal text-stone-500">{t('(kept 30 days, without the content)')}</span></h3>
+        {direct && can('settings') && log.some((m: any) => m.delivery?.queued > 0) && (
+          <button className="btn-ghost mb-3" disabled={clear.isPending} onClick={() => { if (confirm(t('Remove the e-mails this site has waiting? They will not be sent.'))) clear.mutate(); }}>{t('Remove the e-mails that are waiting')}</button>
+        )}
         {log.length === 0 ? <Empty>Aucun envoi pour l'instant.</Empty> : (
           <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Sender')}</th><th className="th">Destinataires</th><th className="th">{t('Result')}</th></tr></thead>
@@ -117,7 +143,7 @@ export function MailTab({ envId }: { envId: number }) {
                 <td className="td whitespace-nowrap text-xs text-stone-500">{fmtDate(m.created_at)}</td>
                 <td className="td text-xs">{m.sender}</td>
                 <td className="td text-xs">{m.first_rcpt}{m.recipients > 1 && <span className="text-stone-500"> +{m.recipients - 1}</span>}</td>
-                <td className="td text-xs"><span className={ACTION[m.action][1]}>{ACTION[m.action][0]}</span>{m.reason && <span className="block text-stone-500">{m.reason}</span>}</td>
+                <td className="td text-xs">{m.delivery ? <Delivery d={m.delivery} /> : <span className={ACTION[m.action][1]}>{ACTION[m.action][0]}</span>}{m.reason && <span className="block text-stone-500">{m.reason}</span>}</td>
               </tr>
             ))}</tbody>
           </table></div>

@@ -95,13 +95,17 @@ describe('first connection to a new panel', () => {
 });
 
 describe('what the owner still has to do', () => {
-  it('asks for the SMTP relay until there is one; owner only', async () => {
+  it('asks for a way to send e-mail until there is one; owner only', async () => {
     await ctx.db.query(`UPDATE users SET totp_confirmed=TRUE WHERE id=$1`, [id]);
     const { createSession, SESSION_COOKIE } = await import('./services/auth.js');
     const s = await createSession(ctx.db, id, null, 12);
     const get = async () => app.inject({ method: 'GET', url: '/api/server/todo', headers: { cookie: `${SESSION_COOKIE}=${s}` } });
     ctx.cfg.requireStaff2fa = false; ctx.cfg.smtpUrl = undefined; forgetRelayCache();
+    // By default the server sends by itself: only an address to send from is missing here (no domain name).
+    expect(JSON.parse((await get()).body)).toEqual({ items: ['mail_sender'] });
+    process.env.MAIL_DIRECT = 'off'; forgetRelayCache();
     expect(JSON.parse((await get()).body)).toEqual({ items: ['smtp'] });
+    delete process.env.MAIL_DIRECT;
     ctx.cfg.smtpUrl = 'smtp://u:p@smtp.exemple.ci:587'; forgetRelayCache();
     expect(JSON.parse((await get()).body)).toEqual({ items: [] });
     expect((await app.inject({ method: 'GET', url: '/api/server/todo' })).statusCode).toBe(401);
