@@ -31,3 +31,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0025](0025-mail-sent-by-the-server-itself.md) | Mail sent by the server itself, without an SMTP provider | Accepted (schema 73) |
 | [0026](0026-moving-mailboxes.md) | Moving mailboxes between two servers | Accepted (schema 74) |
 | [0027](0027-moving-catalogue-applications.md) | Moving catalogue applications, with the sites that use them | Accepted (schema 75) |
+| [0028](0028-moving-customers-and-resellers.md) | Moving customers, resellers and the platform's brand | Accepted (schema 76) |

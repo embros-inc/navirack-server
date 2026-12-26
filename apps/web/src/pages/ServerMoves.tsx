@@ -6,11 +6,12 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
-import { AppWindow, ArrowLeft, CircleAlert, ExternalLink, Globe, Info, Lock, Mail } from 'lucide-react';
+import { AppWindow, ArrowLeft, CircleAlert, ExternalLink, Globe, Info, Lock, Mail, Users } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, ProgressLine, Status, useToast, type WorkProgress } from '../components/ui';
 import { SectionTabs } from '../components/SectionTabs';
 import { appBusy, MoveAppsPart, tiedTo, type AppItem, type MoveApps } from './ServerMoveApps';
+import { MoveCustomersPart, type MoveClient, type MoveCustomers } from './ServerMoveCustomers';
 import { DnsLines, type DnsLine } from './ServerMoveDns';
 import { mailBusy, MoveMailPart, type MoveMail } from './ServerMoveMail';
 import { t } from '../i18n';
@@ -166,11 +167,11 @@ interface MoveItem {
 }
 interface Move {
   id: number; name: string; version: string; inventory_at: string; closed_at: string | null; others: { mailboxes: number; services: number; team: number };
-  clients: { id: number; name: string; private: boolean }[]; sites: MoveSite[]; items: MoveItem[]; mail: MoveMail; applications: MoveApps;
+  clients: MoveClient[]; sites: MoveSite[]; items: MoveItem[]; mail: MoveMail; applications: MoveApps; customers: MoveCustomers;
 }
 const underWay = (i?: MoveItem) => !!i && ['queued', 'running', 'waiting', 'switching'].includes(i.status);
 
-const PARTS = ['sites', 'apps', 'mail'] as const;
+const PARTS = ['sites', 'apps', 'mail', 'customers'] as const;
 
 export function TransferInSettings() {
   const [params, setParams] = useSearchParams();
@@ -292,7 +293,7 @@ function MovePage({ id, part, onBack }: { id: number; part: (typeof PARTS)[numbe
   const refresh = useMutation({ mutationFn: () => post(`/server-moves/${id}/refresh`), onSuccess: () => { again(); toast(t('List up to date')); } });
   const cancel = useMutation({ mutationFn: (i: MoveItem) => post(`/server-moves/${id}/items/${i.id}/cancel`), onSuccess: again });
   const close = useMutation({ mutationFn: () => post(`/server-moves/${id}/close`), onSuccess: () => { setClosing(false); again(); queryClient.invalidateQueries({ queryKey: ['server-moves'] }); } });
-  const tabs = useMemo(() => [{ key: 'sites', label: t('Sites'), to: `?move=${id}`, icon: Globe }, { key: 'apps', label: t('Applications'), to: `?move=${id}&part=apps`, icon: AppWindow }, { key: 'mail', label: t('E-mail'), to: `?move=${id}&part=mail`, icon: Mail }], [id]);
+  const tabs = useMemo(() => [{ key: 'sites', label: t('Sites'), to: `?move=${id}`, icon: Globe }, { key: 'apps', label: t('Applications'), to: `?move=${id}&part=apps`, icon: AppWindow }, { key: 'mail', label: t('E-mail'), to: `?move=${id}&part=mail`, icon: Mail }, { key: 'customers', label: t('Customers'), to: `?move=${id}&part=customers`, icon: Users }], [id]);
   if (!q.data) return <Loading error={q.error} />;
   const m = q.data;
   const closed = !!m.closed_at;
@@ -330,7 +331,7 @@ function MovePage({ id, part, onBack }: { id: number; part: (typeof PARTS)[numbe
     hidden.length > 0 && t('Private customers, which only they can open: {names}. They must first turn private mode off on the old server.', { names: hidden.map((c) => c.name).join(', ') }),
     m.others.mailboxes > 0 && (m.mail.known ? t('{n} mailbox(es) of private customers', { n: m.others.mailboxes }) : t('{n} mailbox(es)', { n: m.others.mailboxes })),
     m.others.services > 0 && (m.applications.known ? t('{n} application(s) of private customers', { n: m.others.services }) : t('{n} application(s) or database(s) of the catalogue', { n: m.others.services })),
-    empty > 0 && t('{n} customer(s) without a site, an application or a mailbox', { n: empty }),
+    empty > 0 && !m.customers.known && t('{n} customer(s) without a site, an application or a mailbox', { n: empty }),
     m.others.team > 0 && t('{n} account(s) of your team', { n: m.others.team }),
   ].filter(Boolean);
 
@@ -346,7 +347,7 @@ function MovePage({ id, part, onBack }: { id: number; part: (typeof PARTS)[numbe
           {!closed && <button className="btn-ghost" disabled={refresh.isPending} onClick={() => refresh.mutate()}>{refresh.isPending ? t('Reading the old server…') : t('Read the list again')}</button>}
         </div>
         {closed ? <p className="mt-3 text-sm text-stone-600">{t('This import is closed: the two servers are no longer linked. What was copied stays here.')}</p>
-          : <p className="mt-3 max-w-prose text-sm text-stone-600">{part !== 'sites' ? t('Sites, applications and mailboxes are brought separately. Start with the sites.') : t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.')}</p>}
+          : <p className="mt-3 max-w-prose text-sm text-stone-600">{part !== 'sites' ? t('Sites, applications, mailboxes and customers are brought separately. Start with the sites.') : t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.')}</p>}
         <ErrorBox error={refresh.error} />
         {part === 'sites' && blocked > 0 && <p className="mt-3 flex items-start gap-2 text-sm text-amber-800"><CircleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('{n} site(s) cannot be taken as they are: the reason is written under each one.', { n: blocked })}</p>}
         {left.length > 0 && (
@@ -360,6 +361,7 @@ function MovePage({ id, part, onBack }: { id: number; part: (typeof PARTS)[numbe
       <SectionTabs tabs={tabs} active={part} label={t('What to bring')} />
       {part === 'apps' && <MoveAppsPart moveId={id} data={m.applications} clients={groups} siteName={siteName} closed={closed} onChange={again} onSwitch={(a) => openSwitch(together([], [a.id]))} onBack={(a) => openBack({ id: a.item!.id, label: a.name }, true, [], [a.id])} />}
       {part === 'mail' && <MoveMailPart moveId={id} mail={m.mail} clients={groups} closed={closed} onChange={again} />}
+      {part === 'customers' && <MoveCustomersPart moveId={id} data={m.customers} clients={m.clients} closed={closed} onChange={again} />}
 
       {part === 'sites' && (!m.sites.length ? <Empty>{t('This server has no site to take.')}</Empty> : (
         <section className="card" aria-labelledby="move-sites">
