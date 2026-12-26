@@ -876,6 +876,29 @@ restore_programs_mail() {
   if [ -n "$keep" ]; then cp "$keep" "$NAVIRACK_HOME/stack.mail.yml"; rm -f "$keep"; warn "Messagerie : gardée dans sa version actuelle, où se trouvent les messages."; fi
 }
 
+# A site put in maintenance since the update: the version it goes back to has no maintenance mode, and could never open
+# the site again. Its page is taken off the proxy's routes (written by agent/routes.go). Sites relayed to another server
+# keep their routes: they are what still answers for them.
+end_maintenance() {
+  for f in "${NAVIRACK_PROXY_DYNAMIC:-$NAVIRACK_DATA/proxy/dynamic}"/*.yml; do
+    grep -qs '^      "\{0,1\}service"\{0,1\}: .*-maintenance"\{0,1\}$' "$f" || continue
+    awk '
+      function flush() { if (block != "" && !drop) printf "%s", block; block = ""; drop = 0 }
+      /^( |  |   |    )?[^ ]/ { flush() }
+      /^    [^ ]/ { block = $0 "\n"; next }
+      block != "" { block = block $0 "\n"; if ($0 ~ /^      "?service"?: .*-maintenance"?$/) drop = 1; next }
+      { print }
+      END { flush() }' "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && warn "Maintenance levée : $(basename "$f" .yml) (cette version ne la connaît pas)."
+    rm -f "$f.tmp"
+  done
+}
+
+# The server's own firewall came with this version too. It stays in force, never opened behind the owner's back.
+tell_firewall() {
+  command -v nft >/dev/null 2>&1 && nft list table inet navirack >/dev/null 2>&1 || return 0
+  warn "Le pare-feu du serveur, réglé depuis la mise à jour, reste en place : cette version n'a pas de page pour le changer. Pour le retirer : systemctl disable --now navirack-firewall ; nft delete table inet navirack"
+}
+
 # Bans and limits per address are rules of the server's own firewall: an older agent does not know them and could never
 # lift them. The current agent puts them back within a minute.
 forget_network_rules() {
@@ -967,11 +990,18 @@ sync_sources() {
   g reset -q --hard FETCH_HEAD || die "réalignement des sources impossible : rien n'a changé (position précédente : $keep)."
 }
 
+# Still running a few seconds after its start, without having restarted: a setting it refuses stops it at once.
+proxy_stays_up() {
+  sleep "${NAVIRACK_PROXY_SETTLE:-4}"
+  [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$(proxy_ctr)" 2>/dev/null)" = "true 0" ]
+}
+
 # The proxy's access log in JSON with the CF-Connecting-IP header (install.sh writes it so since 2.0): behind
 # Cloudflare the agent then bans the visitor, not Cloudflare. Servers installed earlier move once (one proxy restart).
 upgrade_proxy_log() {
   f="$NAVIRACK_DATA/proxy/traefik.yml"
   { [ -f "$f" ] && grep -qx 'accessLog: {}' "$f"; } || return 0
+  cp "$f" "$f.before" || return 0
   PROXY_ACCESS_LOG='accessLog:
   format: json
   fields:
@@ -981,8 +1011,14 @@ upgrade_proxy_log() {
         User-Agent: keep
         Cf-Connecting-Ip: keep' awk '$0 == "accessLog: {}" { print ENVIRON["PROXY_ACCESS_LOG"]; next } { print }' "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && rm -f "$f.tmp" || { rm -f "$f.tmp"; return 0; }
   if [ -f "$NAVIRACK_DATA/proxy/run.sh" ] && [ "${NAVIRACK_PROXY:-}" != coolify ]; then
-    sh "$NAVIRACK_DATA/proxy/run.sh" >/dev/null 2>&1 || warn "le proxy ne redémarre pas : navirack proxy start"
+    # The sites stop with it: when it does not come back with this change, it starts again as it was.
+    if ! { sh "$NAVIRACK_DATA/proxy/run.sh" >/dev/null 2>&1 && proxy_stays_up; }; then
+      warn "le proxy ne redémarre pas avec son nouveau journal : son réglage d'avant est remis."
+      cat "$f.before" > "$f"
+      sh "$NAVIRACK_DATA/proxy/run.sh" >/dev/null 2>&1 || warn "le proxy ne redémarre pas : navirack proxy start"
+    fi
   fi
+  rm -f "$f.before"
 }
 
 # The panel's and the webmail's routers on Navirack's proxy rank above every site router (Traefik picks the longest
@@ -1050,6 +1086,12 @@ cmd_update() {
   stage backup "Sauvegarde de la base avant mise à jour"
   pre_update_backup "$prev"
   save_programs
+  # A mail server whose new image cannot be fetched would hold back the whole start, panel included.
+  if [ "${NAVIRACK_MAIL:-0}" = 1 ] && [ -n "${NAVIRACK_SOURCE_DIR:-}" ]; then
+    mail_image=${STALWART_IMAGE:-$(sed -n 's/^ *image: \${STALWART_IMAGE:-\([^}]*\)}.*/\1/p' "$NAVIRACK_SOURCE_DIR/deploy/stack.mail.yml")}
+    [ -z "$mail_image" ] || docker image inspect "$mail_image" >/dev/null 2>&1 || long_run "Téléchargement de la messagerie" docker pull -q "$mail_image" \
+      || die "image de la messagerie introuvable ($mail_image) : rien n'a changé, $prev reste en place."
+  fi
   stage install "Installation des fichiers de la nouvelle version"
   # Before anything is replaced: when the messages cannot be copied, the server stays as it was, mail included.
   ( trap - EXIT; mail_dirs ) || die "messages de la messagerie non copiés : rien n'a changé, $prev reste en place."
@@ -1165,6 +1207,8 @@ cmd_rollback() {
   set_env NAVIRACK_PREVIOUS_VERSION ""
   stage agent "Mise à jour de l'agent serveur"
   refresh_agent
+  # Until then the agent of the version left could put its rules back.
+  if ! gunzip -c "$b" | grep 'CREATE TABLE public.ip_bans' >/dev/null; then forget_network_rules; end_maintenance; tell_firewall; fi
   resume_ops
   ok "Retour à $prev terminé. Données d'avant le retour : $current"
   progress_done true "Retour à $prev terminé. Données d'avant le retour : $current"
