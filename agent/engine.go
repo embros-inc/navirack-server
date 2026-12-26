@@ -571,6 +571,10 @@ func capArgs(rootUser bool) []string {
 // 500 ms the average limit is the same, but a page view runs at full speed.
 const cpuPeriodUs = 500_000
 
+// sitePids: processes and threads a site may have, against fork bombs; it follows its memory so that a large plan can
+// really run the PHP processes it pays for.
+func sitePids(memMb int) int { return max(512, memMb/4) }
+
 func limitArgs(cpu float64, memMb, pids int) []string {
 	m := strconv.Itoa(memMb) + "m"
 	quota := strconv.FormatInt(int64(math.Round(cpu*cpuPeriodUs)), 10)
@@ -585,7 +589,7 @@ func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFil
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
-	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image)
 }
@@ -643,7 +647,7 @@ func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []s
 		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
 		"--network", privateNetwork(slug), "--network-alias", name}
-	args = append(args, limitArgs(0.5, memMb, 256)...)
+	args = append(args, limitArgs(max(0.5, float64(memMb)/1024), memMb, 256)...)
 	args = append(args, capArgs(true)...)
 	if kind == "redis" {
 		return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/data", c.RedisImage, "sh", "-c", redisScript)

@@ -6,6 +6,7 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import type { Agent, AppInstallSpec, DatabaseAccount, SiteDatabase, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
+import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
@@ -157,6 +158,8 @@ export class HostAgent implements Agent {
   engineCert(envSlug: string, certs: SiteCertInput[]) { return this.call<SiteCert[]>('engineCert', { envSlug, certs }, 60_000); }
   engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
+  capacityStatus() { return this.call<CapacityStatus>('capacityStatus', {}, 60_000); }
+  capacityApply(settings: CapacitySettings) { return this.call<CapacityStatus>('capacityApply', { capacity: settings }, 5 * 60_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }
