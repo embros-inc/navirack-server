@@ -436,9 +436,13 @@ SQL
 
 cmd_restore() {
   f=${1:-}; [ -f "$f" ] || die "fichier de sauvegarde introuvable : $f"
+  gzip -t "$f" 2>/dev/null || die "fichier de sauvegarde illisible : $f"
+  lost=$(unknown_services "$f")
+  [ -z "$lost" ] || warn "Ces services, absents de cette sauvegarde, seront ARRÊTÉS, car le panneau ne les connaîtra plus : $(echo $lost). Leurs données restent dans leurs volumes Docker (naviracksvc_*)."
   confirm "Remplacer TOUTES les données du panneau par $f ?" || { say "Annulé."; exit 1; }
   dc stop "$PANEL_SVC"
   restore_db "$f" stale || { dc start "$PANEL_SVC"; die "restauration impossible : les données n'ont pas changé."; }
+  stop_services "$lost"
   dc start "$PANEL_SVC"
   wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : navirack logs"
 }
@@ -991,6 +995,7 @@ cmd_rollback() {
   [ -n "$prev" ] || die "aucune mise à jour à annuler."
   [ -f "$b" ] || die "sauvegarde d'avant mise à jour introuvable ($b) : utilisez navirack restore <fichier>."
   [ "$prev" != "$NAVIRACK_VERSION" ] || die "déjà en version $prev."
+  gzip -t "$b" 2>/dev/null || die "sauvegarde d'avant mise à jour illisible ($b) : rien n'a été changé."
   # A version older than the rename does not know the sites and the proxy once the agent has moved them.
   if [ "${NAVIRACK_PREVIOUS_LAYOUT:-}" = legacy ] && { [ -f "$NAVIRACK_DATA/engine/rename-status.json" ] || [ -n "$(docker ps -aq --filter label=navirack.managed=true --filter label=navirack.role=site 2>/dev/null)" ]; }; then
     die "retour impossible à $prev : les sites et le proxy de ce serveur portent désormais les noms Navirack, que cette version ne connaît pas (navirack restore <export> pour revenir aux données du panneau)."
