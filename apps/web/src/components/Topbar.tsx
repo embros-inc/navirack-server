@@ -12,6 +12,7 @@ import { get } from '../api';
 import { NotificationBell } from './Notifications';
 import { activeGroup, AreaButton, areaItem, AreaTabs, isActive, type NavGroup } from './Navigation';
 import type { Area } from '../areas';
+import { ProgressLine, type WorkProgress } from './ui';
 import { t } from '../i18n';
 
 const SlotCtx = createContext<HTMLElement | null>(null);
@@ -83,7 +84,7 @@ export interface ActivityItem {
   key: string; type: 'operation' | 'mail' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
   environment_id: number | null; environment_name: string | null; site_id: number | null; site_name: string | null; client_name: string | null;
   deployment_id: number | null;
-  subject: string | null; target: string | null; progress: { done: number; total: number; step: string } | null;
+  subject: string | null; target: string | null; progress: WorkProgress | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 }
 
@@ -150,7 +151,10 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
   const n = active.length;
   const panel = active.find((i) => i.type === 'panel');
   // The update of the panel is said by its name: it concerns the whole server, and the panel restarts at its end.
-  const label = panel ? (n > 1 ? t('{name} and {n} other(s)', { name: activityLabel(panel), n: n - 1 }) : activityLabel(panel)) : n ? t('{n} in progress', { n }) : '';
+  // Work that is alone is said by its name too, with where it is at.
+  const named = panel ?? (n === 1 ? active[0] : undefined);
+  const at = !named?.progress ? '' : named.progress.total ? `${Math.min(named.progress.done! + 1, named.progress.total)}/${named.progress.total}` : named.progress.percent !== null ? `${named.progress.percent} %` : '';
+  const label = named ? (n > 1 ? t('{name} and {n} other(s)', { name: activityLabel(named), n: n - 1 }) : activityLabel(named)) : n ? t('{n} in progress', { n }) : '';
   const failedRecently = recent.some((r) => r.status === 'failed');
   const btn = compact
     ? `relative rounded-md p-1.5 text-shell-muted hover:bg-white/10 hover:text-shell-ink`
@@ -158,10 +162,10 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
   return (
     <div ref={box} className="relative">
       <button type="button" className={`${btn} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500`} aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
-        onClick={() => setOpen((o) => !o)} aria-label={panel ? t('{name}, in progress', { name: label }) : label || t('Recent activity')}>
+        onClick={() => setOpen((o) => !o)} aria-label={named ? t('{name}, in progress', { name: label }) : label || t('Recent activity')}>
         {n ? <Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <History aria-hidden className={compact ? 'h-5 w-5' : 'h-4 w-4'} />}
         {!compact && <span>{label || t('Activity')}</span>}
-        {!compact && panel?.progress && <span className="tabular-nums">{Math.min(panel.progress.done + 1, panel.progress.total)}/{panel.progress.total}</span>}
+        {!compact && at && <span className="tabular-nums">{at}</span>}
         {compact && n > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-brand-ink">{n}</span>}
         {!n && failedRecently && <span aria-hidden className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-red-600" />}
       </button>
@@ -178,6 +182,35 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
         </div>
       )}
     </div>
+  );
+}
+
+const elapsed = (from: string) => {
+  const s = Math.max(0, Math.round((Date.now() - new Date(from).getTime()) / 1000));
+  return s < 60 ? t('{n} s', { n: s }) : s < 3600 ? t('{n} min', { n: Math.floor(s / 60) }) : t('{h} h {m} min', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
+};
+
+/** On the pages of a site: what is under way on it, where it is at, and the way to follow it. */
+export function SiteWork({ envId }: { envId: number }) {
+  const { pathname } = useLocation();
+  // A deploy is followed step by step on its own page.
+  const work = (useActivity().data?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(i.kind === 'deploy' && pathname === activityHref(i)));
+  if (!work.length) return null;
+  return (
+    <section aria-label={t('In progress')} className="card mb-4 divide-y divide-stone-100">
+      {work.map((i) => (
+        <div key={i.key} className="p-4">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            {i.status === 'running' ? <Loader2 aria-hidden className="h-4 w-4 animate-spin text-brand-700 motion-reduce:animate-none" /> : <Clock aria-hidden className="h-4 w-4 text-stone-500" />}
+            <span className="font-semibold">{activityLabel(i)}</span>
+            <span className="text-stone-500">{i.status === 'running' && i.started_at ? t('for {time}', { time: elapsed(i.started_at) }) : t('Waiting for its turn')}</span>
+            {pathname !== activityHref(i) && <Link to={activityHref(i)} className="ml-auto rounded-sm text-brand-700 hover:underline">{t('Follow the progress')}</Link>}
+          </div>
+          {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-2" />}
+        </div>
+      ))}
+      <p className="px-4 py-2 text-xs text-stone-500">{t('You can leave this page: the work goes on, and the top bar leads back here.')}</p>
+    </section>
   );
 }
 
@@ -209,12 +242,7 @@ function Row({ i, onGo }: { i: ActivityItem; onGo: () => void }) {
           <span className="block text-sm font-medium leading-snug">{activityLabel(i)}</span>
           {where && <span className="block truncate text-xs text-stone-500">{where}</span>}
           <span className="mt-0.5 block text-xs"><span className={`font-semibold ${tone}`}>{label}</span><span className="text-stone-500"> · {when}</span></span>
-          {i.status === 'running' && i.progress && (
-            <span className="mt-1.5 block">
-              <span className="block text-xs text-stone-600">{t('Step {n} of {total}', { n: Math.min(i.progress.done + 1, i.progress.total), total: i.progress.total })}{i.progress.step && ` : ${i.progress.step}`}</span>
-              <span aria-hidden className="mt-1 block h-1 overflow-hidden rounded-full bg-stone-100"><span className="block h-full rounded-full bg-brand-600 transition-[width] duration-500 ease-out-quick" style={{ width: `${Math.max(4, Math.round((i.progress.done / i.progress.total) * 100))}%` }} /></span>
-            </span>
-          )}
+          {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-1.5" />}
           {i.status === 'failed' && i.error && <span className="mt-0.5 block line-clamp-2 text-xs text-red-700">{i.error}</span>}
         </span>
         <ChevronRight aria-hidden className="mt-1 h-4 w-4 shrink-0 text-stone-300" />

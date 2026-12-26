@@ -131,6 +131,7 @@ export class HostAgent implements Agent {
   wpAdmins(envSlug: string) { return this.call<{ login: string; email: string }[]>('wpAdmins', { envSlug }); }
   wpSetPassword(envSlug: string, login: string, password: string) { return this.call<void>('wpSetPassword', { envSlug, login, password }); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
+  siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
   importSite(envSlug: string, spec: ImportSpec) {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
   }

@@ -1,3 +1,4 @@
+import { followSite, reportPhase } from './op-progress.js';
 import { envMiddlewares } from './routes-live.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
@@ -170,7 +171,7 @@ async function runOperation(ctx: Ctx, op: any) {
       await audit(ctx.db, { actorId: op.requested_by, clientId: env.client_id, environmentId: env.id, action: `environment.${op.kind}` });
       return;
     }
-    case 'backup': return runBackup(ctx, env, op.payload.backupId);
+    case 'backup': return runBackup(ctx, env, op.payload.backupId, op.id, false);
     case 'restore': return runRestore(ctx, env, op.id, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null, op.payload.rebuild === true);
     case 'backup-verify': return (await import('./backup-verify.js')).runBackupVerify(ctx, env, op.payload, op.requested_by);
     case 'restore-revert': return runRestoreRevert(ctx, env, op.id, op.payload.restoreId, op.requested_by);
@@ -342,7 +343,9 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
 }
 
 // ---------- backups ----------
-export async function runBackup(ctx: Ctx, env: any, backupId: number) {
+/** opId: the operation to report the progress on; safety: the backup is its first step, not the whole of it. */
+export async function runBackup(ctx: Ctx, env: any, backupId: number, opId?: number, safety = true) {
+  if (opId) await reportPhase(ctx.db, opId, safety ? 'safety' : 'dump');
   await ctx.db.query(`UPDATE backups SET status='running' WHERE id=$1`, [backupId]);
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'running' } });
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
@@ -352,7 +355,7 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number) {
     const { targetSpec } = await import('./backups.js');
     const target = await targetSpec(ctx, targetId);
     await ctx.db.query(`UPDATE backups SET target_id=$2 WHERE id=$1`, [backupId, target?.id ?? null]);
-    const r = await ctx.agent.backup(env.slug, db?.name ?? null, target);
+    const r = await followSite(ctx, opId, env.slug, ctx.agent.backup(env.slug, db?.name ?? null, target), (p) => (safety ? 'safety' : p));
     await ctx.db.query(
       `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, added_bytes=$5, finished_at=now(),
               retain_until = COALESCE(retain_until, now() + ($4 || ' days')::interval) WHERE id=$1`,
@@ -426,12 +429,12 @@ async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by
   // Safety net: snapshot the current state first. It is what "revert" brings back.
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
     [env.id, t('Before restoring backup #{backupId}', { backupId }), by, b.target_id])).rows[0];
-  await runBackup(ctx, env, pre.id);
+  await runBackup(ctx, env, pre.id, opId);
   const { DECIDE_DAYS, storedOn } = await import('./backups.js');
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await markWriting(ctx, opId, pre.id);
-  try { await ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await storedOn(ctx, b.target_id)); } catch (e) {
+  try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await storedOn(ctx, b.target_id))); } catch (e) {
     const pending = await putBack(ctx, env, pre.id, db?.name ?? null);
     throw new Error(t('Restore cancelled, previous state restored: {value}', { value: (e as Error).message }) + pending);
   }
@@ -447,10 +450,11 @@ async function runRestorePath(ctx: Ctx, env: any, opId: number, p: { backupId: n
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
     [env.id, t('Before restoring {value}', { value: p.path.slice(0, 150) }), by, b.target_id])).rows[0];
-  await runBackup(ctx, env, pre.id);
+  await runBackup(ctx, env, pre.id, opId);
   const { storedOn } = await import('./backups.js');
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await markWriting(ctx, opId, pre.id);
+  await reportPhase(ctx.db, opId, 'files');
   try { await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await storedOn(ctx, b.target_id)); } catch (e) {
     await putBack(ctx, env, pre.id, db?.name ?? null);
     throw e;
@@ -465,11 +469,11 @@ async function runRestoreRevert(ctx: Ctx, env: any, opId: number, restoreId: num
   try {
     const keep = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
       [env.id, t('Restored state discarded (restore #{restoreId})', { restoreId }), by, r.target_id])).rows[0];
-    await runBackup(ctx, env, keep.id);
+    await runBackup(ctx, env, keep.id, opId);
     const { storedOn } = await import('./backups.js');
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     await markWriting(ctx, opId, keep.id);
-    try { await ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await storedOn(ctx, r.target_id)); } catch (e) {
+    try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await storedOn(ctx, r.target_id))); } catch (e) {
       await putBack(ctx, env, keep.id, db?.name ?? null);
       throw e;
     }
@@ -535,14 +539,15 @@ async function runWpUpdate(ctx: Ctx, env: any, opId: number, p: { items?: { type
   if (!todo.length) return;
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
     [env.id, t('Before WordPress update ({length} item(s))', { length: todo.length }), by])).rows[0];
-  await runBackup(ctx, env, pre.id);
+  await runBackup(ctx, env, pre.id, opId);
   const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name ?? null;
   // A site that is already down may well need the update: only a site that worked is put back.
   const worked = await ctx.agent.healthCheck(env.slug);
   const failed: { item: string; error: string }[] = [];
   await markWriting(ctx, opId, pre.id);
   try {
-    for (const u of todo) {
+    for (const [i, u] of todo.entries()) {
+      await reportPhase(ctx.db, opId, 'update', todo.length > 1 ? (i / todo.length) * 100 : null);
       try { await ctx.agent.wpUpdate(env.slug, u.type as any, u.slug, u.latest); } catch (e) {
         // One component that cannot be updated (expired licence, unreachable vendor) and is still there, at its former
         // version, must not undo the others.
@@ -551,6 +556,7 @@ async function runWpUpdate(ctx: Ctx, env: any, opId: number, p: { items?: { type
         failed.push({ item: `${u.type}:${u.slug}`, error: (e as Error).message });
       }
     }
+    await reportPhase(ctx.db, opId, 'check');
     if (worked && !(await ctx.agent.healthCheck(env.slug))) throw new Error(t('the site no longer answers after the update'));
   } catch (e) {
     const pending = await putBack(ctx, env, pre.id, dbName);
@@ -584,18 +590,20 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
       // Existing environment: keep what is there (the WordPress download writes index.php at the web root).
       const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
         [env.id, t('Before WordPress install'), by])).rows[0];
-      await runBackup(ctx, env, pre.id);
+      await runBackup(ctx, env, pre.id, op.id);
       safety = pre.id;
     }
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     if (!dbRow) throw new Error(t('no database for this environment'));
     const host = (env.domains as string[])[0];
     if (safety) await markWriting(ctx, op.id, safety);
+    await reportPhase(ctx.db, op.id, 'install');
     const { version } = await ctx.agent.installApp(env.slug, {
       app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email, tablePrefix: p.table_prefix ?? 'wp_',
       adminPassword: decryptSecret(ctx.cfg.appKey, p.password_enc),
       db: { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
     }).catch(async (e) => { if (safety) await putBack(ctx, env, safety, dbRow.name); throw e; });
+    await reportPhase(ctx.db, op.id, 'check');
     const { refreshInventory, matchFindings } = await import('./security.js');
     await refreshInventory(ctx, env);
     await matchFindings(ctx, [env.id]);
@@ -618,16 +626,18 @@ async function runImport(ctx: Ctx, env: any, op: any) {
     const source = decryptSecret(ctx.cfg.appKey, p.source_enc);
     await setImport(`status='running'`, []);
     const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change','Avant import de site',$2) RETURNING id`, [env.id, by])).rows[0];
-    await runBackup(ctx, env, pre.id);
+    await runBackup(ctx, env, pre.id, op.id);
     await setImport(`safety_backup_id=$2`, [pre.id]);
     const dbRow = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
     await markWriting(ctx, op.id, pre.id);
     try {
-      const report = await ctx.agent.importSite(env.slug, {
+      await reportPhase(ctx.db, op.id, 'fetch');
+      const report = await followSite(ctx, op.id, env.slug, ctx.agent.importSite(env.slug, {
         source, url: `https://${main}`,
         db: dbRow ? { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
-      });
+      }));
+      await reportPhase(ctx.db, op.id, 'check');
       if (!(await ctx.agent.healthCheck(env.slug))) report.warnings.push(t('The site does not answer correctly yet: check the error log (PHP extensions, PHP version).'));
       await setImport(`status='succeeded', report=$2, finished_at=now()`, [JSON.stringify(report)]);
       if (report.kind !== 'files') {
@@ -659,7 +669,7 @@ async function runSync(ctx: Ctx, target: any, opId: number, p: { fromId: number;
   if (!source || source.site_id !== target.site_id) throw new Error('source invalide');
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by) VALUES ($1,'pre-change',$2,$3) RETURNING id`,
     [target.id, t('Before copying from “{name}”', { name: source.name }), by])).rows[0];
-  await runBackup(ctx, target, pre.id);
+  await runBackup(ctx, target, pre.id, opId);
   const dbOf = async (id: number) => (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [id])).rows[0] ?? null;
   const [srcRow, dstRow] = [await dbOf(source.id), await dbOf(target.id)];
   const [srcDb, dstDb]: (string | null)[] = [srcRow?.name ?? null, dstRow?.name ?? null];
@@ -668,13 +678,16 @@ async function runSync(ctx: Ctx, target: any, opId: number, p: { fromId: number;
   const database = p.database && !!srcDb && !!dstDb;
   await markWriting(ctx, opId, pre.id);
   try {
+    await reportPhase(ctx.db, opId, 'copy');
     await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
       dstRow && from && to ? { dbHost: SITE_DB_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
     let replaced = 0;
     if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
       // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
+      await reportPhase(ctx.db, opId, 'addresses');
       replaced = await ctx.agent.wpSearchReplace(target.slug, `https://${from}`, `https://${to}`);
     }
+    await reportPhase(ctx.db, opId, 'check');
     // A source that is down itself is often copied to be repaired.
     if (!(await ctx.agent.healthCheck(target.slug)) && await ctx.agent.healthCheck(source.slug)) throw new Error(t('the site no longer answers after the copy'));
     await audit(ctx.db, { actorId: by, clientId: target.client_id, environmentId: target.id, action: 'environment.synced',

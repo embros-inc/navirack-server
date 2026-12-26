@@ -1705,4 +1705,10 @@ export const fr: Record<string, string> = {
   "{name} and {n} other(s)": "{name} et {n} autre(s)",
   "{name}, in progress": "{name}, en cours",
   "{n} in progress": "{n} en cours",
+  "for {time}": "depuis {time}",
+  "{n} min": "{n} min",
+  "{n} s": "{n} s",
+  "{h} h {m} min": "{h} h {m} min",
+  "You can leave this page: the work goes on, and the top bar leads back here.": "Vous pouvez quitter cette page : le travail continue, et la barre du haut ramène ici.",
+  "Waiting for its turn": "En attente de son tour",
 };

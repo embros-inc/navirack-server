@@ -79,7 +79,7 @@ describe('activity of the top bar', () => {
     agent.updateStepMs = 700;
     const run = (await admin.call('POST', '/api/server/update', { action: 'update' })).body;
     const [item] = (await admin.call('GET', '/api/activity')).body.active;
-    expect(item).toMatchObject({ type: 'panel', kind: 'update', status: 'running', target: run.id, subject: run.to, progress: { done: 0, total: 8, step: 'Récupération des sources' } });
+    expect(item).toMatchObject({ type: 'panel', kind: 'update', status: 'running', target: run.id, subject: run.to, progress: { done: 0, total: 8, step: 'Récupération des sources', percent: null } });
     expect((await owner.call('GET', '/api/activity')).body.active).toHaveLength(0);
     // The update restarts the panel: a new process knows nothing of the run, and reads it from the host.
     const restarted = { ...ctx };
@@ -96,4 +96,37 @@ describe('activity of the top bar', () => {
     expect(end.active).toHaveLength(0);
     expect(end.recent.find((i: any) => i.type === 'panel')).toMatchObject({ status: 'succeeded', target: run.id });
   }, 15_000);
+
+  it('says which step a restore and an import have reached, with the percentage the server gives', async () => {
+    const now = async (kind: string) => (await owner.call('GET', '/api/activity')).body.active.find((i: any) => i.kind === kind && i.environment_id === env.id);
+    const seen = async (kind: string, step: string) => {
+      for (let i = 0; i < 100; i++) { const x = await now(kind); if (x?.progress?.step === step) return x.progress; await new Promise((r) => setTimeout(r, 100)); }
+      throw new Error(`${step} never shown`);
+    };
+    await owner.call('POST', `/api/environments/${env.id}/backups`, {});
+    await drain();
+    const b = (await owner.call('GET', `/api/environments/${env.id}/backups`)).body[0];
+    // The agent is held in the middle of its call, and tells where it is at.
+    let go: () => void = () => undefined;
+    const real = agent.restore.bind(agent);
+    agent.restore = async (...x: Parameters<typeof real>) => { agent.progress.set(x[0], { phase: 'files', percent: 40 }); await new Promise<void>((r) => { go = r; }); agent.progress.delete(x[0]); return real(...x); };
+    expect((await owner.call('POST', `/api/backups/${b.id}/restore`, { confirm: env.name })).status).toBeLessThan(300);
+    const work = drain();
+    try { expect(await seen('restore', 'Remise en place des fichiers')).toEqual({ step: 'Remise en place des fichiers', percent: 40, done: 2, total: 4 }); }
+    finally { agent.restore = real; go(); await work; }
+    expect(await now('restore')).toBeUndefined();
+
+    // An agent from before this feature: the step known by the panel is shown, without a percentage.
+    const importSite = agent.importSite.bind(agent), siteProgress = agent.siteProgress;
+    let asked = 0;
+    agent.siteProgress = async () => { asked++; throw new Error('méthode inconnue : siteProgress'); };
+    agent.importSite = async (...x: Parameters<typeof importSite>) => { await new Promise<void>((r) => { go = r; }); return importSite(...x); };
+    expect((await owner.call('POST', `/api/environments/${env.id}/import`, { source: '/import/site.zip', confirm: env.name })).status).toBeLessThan(300);
+    const second = drain();
+    try {
+      expect(await seen('import', 'Récupération de l\'archive')).toEqual({ step: 'Récupération de l\'archive', percent: null, done: 1, total: 7 });
+      await new Promise((r) => setTimeout(r, 4500));
+      expect(asked).toBe(1);
+    } finally { agent.importSite = importSite; agent.siteProgress = siteProgress; go(); await second; }
+  }, 30_000);
 });

@@ -1022,7 +1022,24 @@ var fr = {
   "This panel is already set up: sign in.": "Ce panneau est d\xE9j\xE0 configur\xE9 : connectez-vous.",
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affich\xE9 \xE0 la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est d\xE9j\xE0 utilis\xE9e par un autre compte",
-  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9"
+  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9",
+  "Safety backup of the current state": "Sauvegarde de s\xE9curit\xE9 de l'\xE9tat actuel",
+  "Reading the backup": "Lecture de la sauvegarde",
+  "Putting the files back": "Remise en place des fichiers",
+  "Putting the database back": "Remise en place de la base de donn\xE9es",
+  "Copy of the database": "Copie de la base de donn\xE9es",
+  "Saving the files and the database": "Enregistrement des fichiers et de la base",
+  "Fetching the archive": "R\xE9cup\xE9ration de l'archive",
+  "Unpacking the archive": "D\xE9compression de l'archive",
+  "Installing the files": "Installation des fichiers",
+  "Importing the database": "Import de la base de donn\xE9es",
+  "Replacing the addresses": "Remplacement des adresses",
+  "Checking the site": "V\xE9rification du site",
+  "Copying the files and the database": "Copie des fichiers et de la base",
+  "Installing the updates": "Installation des mises \xE0 jour",
+  "Installing the application": "Installation de l'application",
+  "{n} message(s)": "{n} message(s)",
+  "Reading the mailbox": "Lecture de la bo\xEEte mail"
 };
 
 // apps/api/src/lib/i18n.ts
