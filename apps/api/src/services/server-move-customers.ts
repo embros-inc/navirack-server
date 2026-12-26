@@ -11,9 +11,9 @@ import type { Actor, Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
-import { LINKS_KEY, type PanelLinks, readPanelLinks, writePanelLinks } from '../lib/panel-links.js';
+import { LINKS_KEY, readPanelLinks, writePanelLinks } from '../lib/panel-links.js';
 import { ask, linkOf, Unreachable } from './server-move.js';
-import { CUSTOMER_BATCH, customerShape, type MovedPlan, platformShape, type ResellerDoc } from './server-move-checks.js';
+import { type BrandDoc, CUSTOMER_BATCH, customerShape, type MovedPlan, platformShape, type ResellerDoc } from './server-move-checks.js';
 
 const customerDoc = z.object(customerShape);
 export type CustomerDoc = z.infer<typeof customerDoc>;
@@ -108,6 +108,12 @@ export function linksOf(q: Queryable, source: string) {
   };
 }
 interface From { source: string; server: string }
+/** What there is to say about a customer, and what was said before that no longer holds. */
+interface Said { notes: string[]; settled: string[] }
+const said = (): Said => ({ notes: [], settled: [] });
+const refusedNote = (list: string[]) => t('Left out, this version does not accept them as they are: {names}', { names: list.join(', ') });
+const catalogNote = () => t('The applications it hides from its customers need the hosting providers module: install it here, then bring this customer again');
+const keptNote = (reseller: string, name: string) => t('Its reseller “{reseller}” could not be taken (private, or closed): “{name}” was added as a customer of yours', { reseller, name });
 
 export async function assertTeamMay(q: Queryable, clientId: number) {
   if ((await q.query(`SELECT 1 FROM clients WHERE id=$1 AND private`, [clientId])).rows.length) throw new Error(t('This customer is private on this server: only they can bring sites here'));
@@ -130,8 +136,9 @@ async function putPlan(q: Queryable, item: From, p: MovedPlan): Promise<number> 
 }
 
 /** A brand (clientId null: the platform's), unless one is already set here. */
-async function putBrand(q: Queryable, clientId: number | null, b: NonNullable<ResellerDoc['brand']>, links: PanelLinks | null, notes: string[]): Promise<boolean> {
+async function putBrand(q: Queryable, clientId: number | null, b: BrandDoc, links: BrandDoc['links'], notes: string[]): Promise<boolean> {
   if ((await q.query(`SELECT 1 FROM brandings WHERE client_id IS NOT DISTINCT FROM $1`, [clientId])).rows.length) return false;
+  if (b.refused.length) notes.push(refusedNote(b.refused));
   const taken = new Set((await q.query(`SELECT unnest(hostnames) AS h FROM brandings`)).rows.map((r) => r.h as string));
   const hosts = b.hostnames.filter((h) => !taken.has(h));
   const refused = b.hostnames.filter((h) => taken.has(h));
@@ -143,68 +150,111 @@ async function putBrand(q: Queryable, clientId: number | null, b: NonNullable<Re
 }
 
 /** What makes a customer a reseller: given once, so that what the team changes here afterwards stands. */
-async function putReseller(q: Queryable, item: From, remote: number, clientId: number, r: ResellerDoc, notes: string[]) {
+async function putReseller(q: Queryable, item: From, remote: number, clientId: number, r: ResellerDoc, out: Said) {
   const { known, remember } = linksOf(q, item.source);
   if (await known('reseller', remote, 'clients') !== clientId) {
     await remember('reseller', remote, clientId);
-    const done = (await q.query(`UPDATE clients SET is_reseller=TRUE, reseller_max_clients=$2, reseller_max_sites=$3 WHERE id=$1 AND parent_id IS NULL RETURNING id`, [clientId, r.max_clients, r.max_sites])).rows.length;
-    if (!done) { notes.push(t('It belongs to a reseller on this server: it cannot be one itself')); return; }
-    for (const p of r.plans) await q.query(`INSERT INTO reseller_plans (reseller_id, plan_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [clientId, await putPlan(q, item, p)]);
+    const here = (await q.query(`SELECT is_reseller, parent_id FROM clients WHERE id=$1`, [clientId])).rows[0];
+    if (here.parent_id) { out.notes.push(t('It belongs to a reseller on this server: it cannot be one itself')); return; }
+    // Made a reseller here by the team: its limits and its offer are theirs.
+    if (here.is_reseller) out.notes.push(t('It is already a reseller on this server: its limits and its offer here were kept'));
+    else {
+      await q.query(`UPDATE clients SET is_reseller=TRUE, reseller_max_clients=$2, reseller_max_sites=$3 WHERE id=$1`, [clientId, r.max_clients, r.max_sites]);
+      for (const p of r.plans) await q.query(`INSERT INTO reseller_plans (reseller_id, plan_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [clientId, await putPlan(q, item, p)]);
+    }
     // A reseller has no team in the panel: its buttons are for its customers.
-    if (r.brand) await putBrand(q, clientId, r.brand, r.brand.links && { help: r.brand.links.help, buttons: r.brand.links.buttons.map((b) => ({ ...b, audience: 'customers' as const })) }, notes);
-    if (r.preview_domain) notes.push(t('Its domain for the trial addresses of new sites is not taken, it leads to the old server: set {domain} again once its DNS leads here', { domain: r.preview_domain }));
+    if (r.brand) await putBrand(q, clientId, r.brand, r.brand.links && { help: r.brand.links.help, buttons: r.brand.links.buttons.map((b) => ({ ...b, audience: 'customers' as const })) }, out.notes);
+    if (r.refused.length) out.notes.push(refusedNote(r.refused));
+    if (r.preview_domain) out.notes.push(t('Its domain for the trial addresses of new sites is not taken, it leads to the old server: set {domain} again once its DNS leads here', { domain: r.preview_domain }));
   }
   if (r.catalog_hidden.length && await known('reseller-catalog', remote, 'clients') !== clientId) {
     if (await hasResellerSettings(q)) {
       await q.query(`INSERT INTO reseller_settings (reseller_id, catalog_hidden) VALUES ($1,$2) ON CONFLICT (reseller_id) DO NOTHING`, [clientId, r.catalog_hidden]);
       await remember('reseller-catalog', remote, clientId);
-    } else notes.push(t('The applications it hides from its customers need the hosting providers module: install it here, then bring this customer again'));
+      out.settled.push(catalogNote());
+    } else out.notes.push(catalogNote());
   }
 }
 
-async function putClient(q: Queryable, item: From, d: OneCustomer, parentId: number | null, notes: string[]): Promise<{ id: number; made: boolean }> {
+/** The reseller a customer goes under here, and whether it had one there. */
+interface Under { id: number | null; suspended: boolean; had: boolean }
+
+/** The number the billing system knows a customer by, when it is free among those of the platform (null) or of one reseller. */
+async function freeRef(q: Queryable, ref: string | null, parentId: number | null, notes: string[]): Promise<string | null> {
+  if (ref === null || !(await q.query(`SELECT 1 FROM clients WHERE COALESCE(parent_id,0)=$1 AND external_ref=$2`, [parentId ?? 0, ref])).rows.length) return ref;
+  notes.push(t('Its number in the billing system ({ref}) is already used by another customer here: it was left out', { ref }));
+  return null;
+}
+
+async function putClient(q: Queryable, item: From, d: OneCustomer, under: Under, out: Said): Promise<{ id: number; made: boolean }> {
   const { known, remember, free } = linksOf(q, item.source);
   const planId = await putPlan(q, item, d.plan);
   let id = await known('client', d.client.id, 'clients');
   const made = !id;
   if (!id) {
     const s = await free(`SELECT 1 FROM clients WHERE slug=$1`, d.client.slug, (n) => `${d.client.slug.slice(0, 70)}-${n}`);
-    if (s !== d.client.slug) notes.push(t('A customer with the same short name was already here: “{name}” was added beside it', { name: d.client.name }));
-    // The number the billing system knows it by is unique among the customers of the platform, or of one reseller.
-    const ref = d.client.external_ref;
-    const twice = ref !== null && (await q.query(`SELECT 1 FROM clients WHERE COALESCE(parent_id,0)=$1 AND external_ref=$2`, [parentId ?? 0, ref])).rows.length > 0;
-    if (twice) notes.push(t('Its number in the billing system ({ref}) is already used by another customer here: it was left out', { ref }));
-    const suspended = d.client.status === 'suspended';
+    if (s !== d.client.slug) out.notes.push(t('A customer with the same short name was already here: “{name}” was added beside it', { name: d.client.name }));
+    // A number given by a reseller's own billing system means another customer to the platform's: it never changes hands.
+    const astray = d.client.external_ref !== null && under.had && under.id === null;
+    if (astray) out.notes.push(t('Its number in the billing system of its reseller ({ref}) was left out: here it could be mistaken for a number of yours', { ref: d.client.external_ref! }));
+    const ref = astray ? null : await freeRef(q, d.client.external_ref, under.id, out.notes);
+    const viaParent = under.id !== null && (d.client.status === 'suspended' ? d.client.suspended_via_parent : under.suspended);
+    if (under.suspended && d.client.status === 'active') out.notes.push(t('Its reseller is suspended on this server: it was added suspended too'));
     id = (await q.query(`INSERT INTO clients (name, slug, plan_id, status, disabled_features, mail_backup_hours, mail_backup_off, parent_id, external_ref, suspended_via_parent) VALUES ($1,$2,$3,$4,COALESCE($5::text[],'{}'),$6,$7,$8,$9,$10) RETURNING id`,
-      [d.client.name, s, planId, d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off, parentId, twice ? null : ref, suspended && parentId !== null && d.client.suspended_via_parent])).rows[0].id;
+      [d.client.name, s, planId, under.suspended ? 'suspended' : d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off, under.id, ref, viaParent])).rows[0].id;
     await remember('client', d.client.id, id!);
+    if (under.id !== null) await remember('under', d.client.id, id!);
   }
-  if (d.reseller && parentId === null) await putReseller(q, item, d.client.id, id!, d.reseller, notes);
+  if (d.reseller && under.id === null) await putReseller(q, item, d.client.id, id!, d.reseller, out);
   return { id: id!, made };
+}
+
+/** The reseller of a customer, brought first with its people. One that is private or closed here is left as it is. */
+async function putParent(q: Queryable, item: From, d: OneCustomer, name: string, out: Said, about: Said): Promise<Under> {
+  const none: Under = { id: null, suspended: false, had: true };
+  const here = await linksOf(q, item.source).known('client', d.client.id, 'clients');
+  const now = here && (await q.query(`SELECT private, status FROM clients WHERE id=$1`, [here])).rows[0];
+  if (now && (now.private || now.status === 'terminated')) { out.notes.push(keptNote(d.client.name, name)); return none; }
+  const parent = await putClient(q, item, { ...d, reseller: d.reseller ?? NO_RESELLER }, { id: null, suspended: false, had: false }, about);
+  if (parent.made) await putPeople(q, item, d, parent.id, null, about.notes);
+  const row = (await q.query(`SELECT is_reseller, status FROM clients WHERE id=$1`, [parent.id])).rows[0];
+  if (row.is_reseller) return { id: parent.id, suspended: row.status === 'suspended', had: true };
+  out.notes.push(t('“{reseller}” is no longer a reseller here: “{name}” was added as a customer of yours', { reseller: d.client.name, name }));
+  return none;
 }
 
 /**
  * The customer of a description with their plan, created here unless an earlier import did, under their reseller if they
- * have one (brought first, with its people). Call it under the lock 'server-move'.
+ * have one (brought first, with its people). Call it under the lock 'server-move'. `resellers` receives what there is to
+ * say about the reseller, by its number on the old server; without it, that is said with the customer.
  */
-export async function putCustomer(q: Queryable, item: From, d: Pick<CustomerDoc, 'plan' | 'client' | 'reseller' | 'parent' | 'parent_kept'>, notes: string[]): Promise<number> {
-  const { known } = linksOf(q, item.source);
-  let parentId: number | null = null;
+export async function putCustomer(q: Queryable, item: From, d: Pick<CustomerDoc, 'plan' | 'client' | 'reseller' | 'parent' | 'parent_kept'>, notes: string[], settled: string[] = [], resellers?: Map<number, Said>): Promise<number> {
+  const { known, remember } = linksOf(q, item.source);
+  const out: Said = { notes, settled }, about = said(), name = d.client.name;
+  const before = await known('client', d.client.id, 'clients');
+  if (before) await assertTeamMay(q, before);
+  let under: Under = { id: null, suspended: false, had: !!d.parent_kept };
   // One level only, whatever the old server says: a reseller has no reseller.
-  if (d.parent && !d.reseller && !await known('client', d.client.id, 'clients')) {
-    const about: string[] = [];
-    const parent = await putClient(q, item, { ...d.parent, reseller: d.parent.reseller ?? NO_RESELLER }, null, about);
-    if (parent.made) await putPeople(q, item, d.parent, parent.id, null, about);
-    const here = (await q.query(`SELECT is_reseller, status FROM clients WHERE id=$1`, [parent.id])).rows[0];
-    if (here.is_reseller) parentId = parent.id;
-    else about.push(t('It is no longer a reseller here: “{name}” was added as a customer of yours', { name: d.client.name }));
-    notes.push(...about.map((n) => `${d.parent!.client.name} : ${n}`));
-  } else if (d.parent_kept && !await known('client', d.client.id, 'clients')) notes.push(t('Its reseller “{reseller}” could not be taken (private, or closed): “{name}” was added as a customer of yours', { reseller: d.parent_kept, name: d.client.name }));
-  const { id } = await putClient(q, item, { ...d, users: [] }, parentId, notes);
-  await assertTeamMay(q, id);
+  if (d.parent && !d.reseller) {
+    if (!before) under = await putParent(q, item, d.parent, name, out, about);
+    else if (await known('under', d.client.id, 'clients') !== before) {
+      // Here already, but never under its reseller (private at the time, or not given by an older version): it joins it now.
+      const c = (await q.query(`SELECT parent_id, is_reseller, external_ref FROM clients WHERE id=$1`, [before])).rows[0];
+      const p = c.parent_id || c.is_reseller || c.external_ref ? null : await putParent(q, item, d.parent, name, said(), about);
+      if (p?.id && !p.suspended) {
+        await q.query(`UPDATE clients SET parent_id=$2, external_ref=$3 WHERE id=$1`, [before, p.id, await freeRef(q, d.client.external_ref, p.id, notes)]);
+        await remember('under', d.client.id, before);
+        settled.push(keptNote(d.parent.client.name, name));
+        notes.push(t('It now belongs to its reseller “{reseller}” here too', { reseller: d.parent.client.name }));
+      } else if (!c.parent_id) notes.push(t('It is a customer of yours here, not of its reseller “{reseller}”', { reseller: d.parent.client.name }));
+    }
+    if (resellers) resellers.set(d.parent.client.id, about);
+    else notes.push(...about.notes.map((n) => `${d.parent!.client.name} : ${n}`));
+  } else if (d.parent_kept && !before) notes.push(keptNote(d.parent_kept, name));
+  const { id } = await putClient(q, item, { ...d, users: [] }, before ? { id: null, suspended: false, had: under.had } : under, out);
   return id;
 }
-const NO_RESELLER: ResellerDoc = { max_clients: null, max_sites: null, plans: [], brand: null, catalog_hidden: [], preview_domain: null };
+const NO_RESELLER: ResellerDoc = { max_clients: null, max_sites: null, plans: [], brand: null, catalog_hidden: [], preview_domain: null, refused: [] };
 
 /** The customer's people, with their passwords. An address that already has an account here is left alone. */
 export async function putPeople(q: Queryable, item: From, d: Pick<CustomerDoc, 'users'>, clientId: number, siteId: number | null, notes: string[]) {
@@ -255,31 +305,36 @@ export async function bringCustomers(ctx: Ctx, a: Actor, moveId: number, b: { cl
     .safeParse(await ask(link, 'customers', { clients: b.clients, platform: b.platform }).catch((e) => { throw e instanceof Unreachable ? new HttpError(502, e.message) : e; }));
   if (!answer.success) throw new HttpError(422, t('The old server described its customers in a way this version does not understand ({where})', { where: answer.error.issues[0].path.join('.') }));
   const out: NonNullable<Brought['clients']> = {};
+  // What was said before stays (an address to change, a domain to set again), but for what is settled since.
+  const say = (id: number, x: Said) => { const was = (out[id] ?? (m.brought as Brought).clients?.[id])?.notes ?? []; out[id] = { notes: [...new Set([...was.filter((n) => !x.settled.includes(n)), ...x.notes])] }; };
+  const fail = (id: number, error: string) => { out[id] = { notes: (out[id] ?? (m.brought as Brought).clients?.[id])?.notes ?? [], error }; };
   const wanted = new Set(b.clients);
   const locked = <T>(fn: (q: Queryable) => Promise<T>) => ctx.db.tx(async (q) => { await q.query(`SELECT pg_advisory_xact_lock(hashtext('server-move'))`); return fn(q); });
   for (const raw of answer.data.customers) {
     const id = z.object({ client: z.object({ id: z.number().int() }) }).safeParse(raw).data?.client.id;
     if (id === undefined || !wanted.has(id)) continue; // only what was asked for
-    const notes: string[] = [];
+    const x = said(), resellers = new Map<number, Said>();
     try {
       const d = customerDoc.safeParse(raw);
       if (!d.success) throw new Error(t('The old server described this customer in a way this version does not understand ({where})', { where: d.error.issues[0].path.join('.') }));
       await locked(async (q) => {
-        const clientId = await putCustomer(q, from, d.data, notes);
-        await putPeople(q, from, d.data, clientId, null, notes);
+        const clientId = await putCustomer(q, from, d.data, x.notes, x.settled, resellers);
+        await putPeople(q, from, d.data, clientId, null, x.notes);
         await audit(q, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: 'move.customer_brought', details: { move: moveId, name: d.data.client.name } });
       });
-      out[id] = { notes };
-    } catch (e) { out[id] = { notes: [], error: (e as Error).message }; }
+      say(id, x);
+      for (const [r, about] of resellers) if (about.notes.length || about.settled.length) say(r, about);
+    } catch (e) { fail(id, (e as Error).message); }
   }
-  for (const id of wanted) out[id] ??= { notes: [], error: t('This customer is no longer on the old server, or has become private') };
+  for (const id of wanted) if (!out[id]) fail(id, t('This customer is no longer on the old server, or has become private'));
   let platform: Brought['platform'];
   if (answer.data.platform) {
     const p = answer.data.platform, notes: string[] = [];
     await locked(async (q) => {
       for (const plan of p.plans) await putPlan(q, from, plan);
       if (p.brand && !await putBrand(q, null, p.brand, null, notes)) notes.push(t('This server already has its own brand: it was kept'));
-      const links = p.links && (p.links.help.length || p.links.buttons.length) ? p.links : null;
+      if (p.links?.refused.length) notes.push(refusedNote(p.links.refused));
+      const links = p.links && (p.links.links.help.length || p.links.links.buttons.length) ? p.links.links : null;
       if (links) {
         if ((await q.query(`SELECT 1 FROM navirack_meta WHERE key=$1`, [LINKS_KEY])).rows.length) notes.push(t('This server already has its own links and buttons: they were kept'));
         else await writePanelLinks(q, links);
@@ -290,5 +345,5 @@ export async function bringCustomers(ctx: Ctx, a: Actor, moveId: number, b: { cl
   }
   await ctx.db.query(`UPDATE moves SET brought = brought || jsonb_build_object('clients', COALESCE(brought->'clients','{}'::jsonb) || $2::jsonb) || $3::jsonb WHERE id=$1`, [moveId, JSON.stringify(out), JSON.stringify(platform ? { platform } : {})]);
   const failed = Object.entries(out).filter(([, v]) => v.error).map(([id]) => names.get(Number(id)) ?? id);
-  return { brought: Object.keys(out).length - failed.length, failed };
+  return { brought: [...wanted].filter((id) => !out[id].error).length, failed };
 }

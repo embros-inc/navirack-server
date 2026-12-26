@@ -4,9 +4,10 @@
  */
 import { z } from 'zod';
 import { FORGE_PROVIDERS, isRepoFullName, normalizeForgeUrl } from '../lib/forges.js';
+import { t } from '../lib/i18n.js';
 import { isImageRef, normalizeRegistryHost } from '../lib/image-ref.js';
 import { templateSchema } from '../lib/service-catalog.js';
-import { panelLinksSchema } from '../lib/panel-links.js';
+import { buttonSchema, linkSchema, type PanelLinks } from '../lib/panel-links.js';
 import { webRulesSchema } from '../lib/webrules.js';
 import { accountBody } from '../routes/access.js';
 import { deployCommandSchema, dockerfilePathSchema, gitRepoSchema, inlineDockerfileSchema } from '../routes/api.js';
@@ -29,12 +30,49 @@ const count = z.number().int().nonnegative().max(1e9).nullable();
 const planShape = z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) });
 export type MovedPlan = z.infer<typeof planShape>;
 const hostname = z.string().max(253).regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/);
-/** Same rules as the page of the hosting providers module; a piece that breaks them is left out, the rest comes. */
-const brandShape = z.object({
-  product_name: z.string().trim().min(1).max(40), logo: z.string().max(140_000).regex(/^data:image\/(png|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/).nullable().catch(null), primary_color: z.string().regex(/^#[0-9a-f]{6}$/i).nullable().catch(null),
-  support_email: z.string().email().max(300).nullable().catch(null), support_url: z.string().url().max(500).startsWith('https://').nullable().catch(null), hostnames: z.array(hostname).max(5).catch([]), links: panelLinksSchema.nullable().catch(null),
+/** Reads an object piece by piece: one this version refuses is left out and named in `refused`, the rest comes. */
+function pieces(raw: Record<string, unknown>) {
+  const refused: string[] = [];
+  return {
+    refused,
+    one: <T>(value: unknown, schema: z.ZodType<T>, label: string): T | null => {
+      if (value === null || value === undefined) return null;
+      const r = schema.safeParse(value);
+      if (!r.success) refused.push(label);
+      return r.success ? r.data : null;
+    },
+    some: <T>(key: string, schema: z.ZodType<T>, max: number, label: string): T[] => {
+      const list = Array.isArray(raw[key]) ? raw[key] as unknown[] : [];
+      const good = list.slice(0, max).flatMap((x) => { const r = schema.safeParse(x); return r.success ? [r.data] : []; });
+      if (good.length < list.length) refused.push(label);
+      return good;
+    },
+  };
+}
+const any = z.record(z.string(), z.unknown());
+/** Help links and buttons; a button of a newer version (another icon, another place) does not cost the others. */
+const linksShape = any.transform((raw) => {
+  const p = pieces(raw), help = p.some('help', linkSchema, 8, t('help links')), seen = new Set<string>();
+  const buttons = p.some('buttons', buttonSchema, 20, t('buttons')).filter((b) => !seen.has(b.id) && seen.add(b.id));
+  return { links: { help, buttons } as PanelLinks, refused: p.refused };
 });
-const resellerShape = z.object({ max_clients: count, max_sites: count, plans: z.array(planShape).max(200), brand: brandShape.nullable().catch(null), catalog_hidden: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/)).max(500).catch([]), preview_domain: hostname.nullable().catch(null) });
+/** Same rules as the page of the hosting providers module. */
+const brandShape = any.transform((raw) => {
+  const p = pieces(raw), links = raw.links ? linksShape.safeParse(raw.links).data : null;
+  const name = p.one(raw.product_name, z.string().trim().min(1).max(40), t('name'));
+  return {
+    product_name: name ?? 'Navirack', logo: p.one(raw.logo, z.string().max(140_000).regex(/^data:image\/(png|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/), t('logo')),
+    primary_color: p.one(raw.primary_color, z.string().regex(/^#[0-9a-f]{6}$/i), t('colour')), support_email: p.one(raw.support_email, z.string().email().max(300), t('support e-mail')),
+    support_url: p.one(raw.support_url, z.string().url().max(500).startsWith('https://'), t('support page')), hostnames: p.some('hostnames', hostname, 5, t('panel addresses')),
+    links: links?.links ?? null, refused: [...p.refused, ...links?.refused ?? []],
+  };
+});
+export type BrandDoc = z.infer<typeof brandShape>;
+const resellerShape = z.looseObject({ max_clients: count, max_sites: count, plans: z.array(planShape).max(200), brand: brandShape.nullable() }).transform((r) => {
+  const p = pieces(r);
+  return { max_clients: r.max_clients, max_sites: r.max_sites, plans: r.plans, brand: r.brand, catalog_hidden: p.some('catalog_hidden', z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/), 500, t('hidden applications')),
+    preview_domain: p.one(r.preview_domain, hostname, t('domain of the trial addresses')), refused: p.refused };
+});
 export type ResellerDoc = z.infer<typeof resellerShape>;
 const oneCustomer = {
   plan: planShape,
@@ -52,7 +90,7 @@ export const customerShape = { ...oneCustomer, parent: z.object(oneCustomer).nul
 export const CUSTOMER_BATCH = 50;
 export const customersRequest = { clients: z.array(z.number().int().positive()).max(CUSTOMER_BATCH).optional(), platform: z.boolean().optional() };
 export const customersInventoryShape = z.object({ list: z.array(z.object({ id: z.number().int(), plan: text, people: z.number().int(), brand: text.nullable() })), platform: z.object({ brand: text.nullable(), links: z.number().int(), plans: z.number().int() }), module: z.boolean(), billed: z.number().int(), cloud: z.boolean() });
-export const platformShape = z.object({ brand: brandShape.nullable().catch(null), links: panelLinksSchema.nullable().catch(null), plans: z.array(planShape).max(1000) });
+export const platformShape = z.object({ brand: brandShape.nullable(), links: linksShape.nullable(), plans: z.array(planShape).max(1000) });
 
 // ---- the switch (server-switch.ts, server-move-apps.ts)
 const pem = z.string().max(64_000).regex(/^-----BEGIN [A-Z ]+-----[\s\S]+-----END [A-Z ]+-----\s*$/);

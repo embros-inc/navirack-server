@@ -53,6 +53,7 @@ beforeAll(async () => {
   await db.query(`UPDATE clients SET parent_id=$1 WHERE id = ANY($2::int[])`, [ids.agency, [ids.kid, ids.kid2]]);
   await db.query(`UPDATE clients SET parent_id=$1 WHERE id=$2`, [ids.hidden, ids.late]);
   await db.query(`UPDATE clients SET external_ref='svc-7' WHERE id=$1`, [ids.kid]);
+  await db.query(`UPDATE clients SET external_ref='12' WHERE id=$1`, [ids.late]);
   await db.query(`UPDATE clients SET external_ref='svc-9' WHERE id=$1`, [ids.alone]);
   await db.query(`UPDATE clients SET status='suspended', suspended_via_parent=TRUE WHERE id=$1`, [ids.kid2]);
   await db.query(`INSERT INTO plans (name, max_sites, cpu_limit, memory_mb, disk_mb) VALUES ('Baobab Pro', 7, 2, 1024, 20000)`);
@@ -73,7 +74,7 @@ afterAll(async () => { for (const p of [old, fresh]) { await p.app.close(); awai
 describe('customers and resellers from another Navirack', () => {
   it('lists every customer, and what has to be connected again', async () => {
     const c = await tab();
-    expect(c).toMatchObject({ known: true, billed: 2, module: { there: false, here: false }, cloud: false, platform: { brand: 'Hébergeur Lagune', brought: null } });
+    expect(c).toMatchObject({ known: true, billed: 3, module: { there: false, here: false }, cloud: false, platform: { brand: 'Hébergeur Lagune', brought: null } });
     expect(c.list.find((x: any) => x.id === ids.agency)).toMatchObject({ brand: 'Baobab Host', people: 1, here: null });
     expect(c.list.find((x: any) => x.id === ids.hidden)).toMatchObject({ plan: null, people: null, brand: null });
     expect(JSON.stringify(c)).not.toMatch(/password|@old\.test/);
@@ -90,8 +91,8 @@ describe('customers and resellers from another Navirack', () => {
     expect(brand.links.buttons[0].audience).toBe('customers');
     // Both sign in with the password they had.
     for (const k of ['agency', 'kid']) expect((await (await fresh.session(`${k}@old.test`, pass[k]))('GET', '/api/me')).status).toBe(200);
-    const notes = (await tab()).list.find((x: any) => x.id === ids.kid).notes.join('\n');
-    expect(notes).toMatch(/Agence Baobab : .*panel\.baobab\.ci/);
+    const notes = (await tab()).list.find((x: any) => x.id === ids.agency).notes.join('\n');
+    expect(notes).toContain('panel.baobab.ci');
     expect(notes).toContain('essai.baobab.ci');
   });
 
@@ -99,9 +100,14 @@ describe('customers and resellers from another Navirack', () => {
     const agency = await client('Agence Baobab');
     await fresh.ctx.db.query(`UPDATE clients SET reseller_max_clients=5 WHERE id=$1`, [agency.id]);
     await fresh.ctx.db.query(`CREATE TABLE reseller_settings (reseller_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE, catalog_hidden TEXT[] NOT NULL DEFAULT '{}', preview_domain TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    const notes = async () => (await tab()).list.find((x: any) => x.id === ids.agency).notes as string[];
+    expect((await notes()).filter((n) => /module/.test(n))).toHaveLength(1);
     expect((await bring(['agency', 'kid2'])).body).toEqual({ brought: 2, failed: [] });
     expect(await client('Agence Baobab')).toMatchObject({ id: agency.id, reseller_max_clients: 5 });
     expect(await fresh.one(`SELECT catalog_hidden, preview_domain FROM reseller_settings WHERE reseller_id=$1`, [agency.id])).toEqual({ catalog_hidden: ['gitea'], preview_domain: null });
+    // What is still to do stays said, what is settled goes.
+    expect((await notes()).join()).toMatch(/panel\.baobab\.ci.*essai\.baobab\.ci/s);
+    expect((await notes()).filter((n) => /module/.test(n))).toEqual([]);
     expect(await client('Garage Deux')).toMatchObject({ parent_id: agency.id, status: 'suspended', suspended_via_parent: true });
     expect((await fresh.one(`SELECT count(*)::int AS n FROM clients WHERE name IN ('Agence Baobab','Salon Kid','Garage Deux')`)).n).toBe(3);
   });
@@ -112,6 +118,56 @@ describe('customers and resellers from another Navirack', () => {
     expect(await client('Revendeur Discret')).toBeUndefined();
     expect(await client('Sous Client Tardif')).toMatchObject({ parent_id: null });
     expect((await tab()).list.find((x: any) => x.id === ids.late).notes.join()).toContain('Revendeur Discret');
+  });
+
+  it('never mixes the billing numbers of a reseller with those of the platform, and joins the two later', async () => {
+    // "late" came as a direct customer, its reseller being private: its number stayed out.
+    expect(await client('Sous Client Tardif')).toMatchObject({ external_ref: null });
+    expect((await tab()).list.find((x: any) => x.id === ids.late).notes.join()).toContain('(12)');
+    await old.ctx.db.query(`UPDATE clients SET private=FALSE WHERE id=$1`, [ids.hidden]);
+    expect((await bring(['late'])).body).toEqual({ brought: 1, failed: [] });
+    const reseller = await client('Revendeur Discret');
+    expect(await client('Sous Client Tardif')).toMatchObject({ parent_id: reseller.id, external_ref: '12' });
+    expect((await tab()).list.find((x: any) => x.id === ids.late).notes.join()).not.toContain('privé');
+    // Detached here by the team: it is not put back.
+    await fresh.ctx.db.query(`UPDATE clients SET parent_id=NULL, external_ref=NULL WHERE name='Sous Client Tardif'`);
+    await bring(['late']);
+    expect(await client('Sous Client Tardif')).toMatchObject({ parent_id: null });
+  });
+
+  it('respects what its reseller has become on this server', async () => {
+    const reseller = await client('Revendeur Discret');
+    const under = async (k: string, set: string) => {
+      await fresh.ctx.db.query(`UPDATE clients SET private=FALSE, status='active' WHERE id=$1`, [reseller.id]);
+      await fresh.ctx.db.query(`UPDATE clients SET ${set} WHERE id=$1`, [reseller.id]);
+      await make(k, `Sous ${k}`);
+      await old.ctx.db.query(`UPDATE clients SET parent_id=$1 WHERE id=$2`, [ids.hidden, ids[k]]);
+      await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+      expect((await bring([k])).body.brought).toBe(1);
+      return client(`Sous ${k}`);
+    };
+    expect(await under('prive', 'private=TRUE')).toMatchObject({ parent_id: null, status: 'active' });
+    expect(await under('ferme', `status='terminated'`)).toMatchObject({ parent_id: null });
+    expect(await under('suspendu', `status='suspended'`)).toMatchObject({ parent_id: reseller.id, status: 'suspended', suspended_via_parent: true });
+    expect(await under('normal', `status='active'`)).toMatchObject({ parent_id: reseller.id, status: 'active' });
+  });
+
+  it('keeps the limits of a customer the team made a reseller here, and names the pieces refused', async () => {
+    await make('own', 'Devenu Revendeur');
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+    await bring(['own']);
+    await fresh.ctx.db.query(`UPDATE clients SET is_reseller=TRUE, reseller_max_clients=3, reseller_max_sites=4 WHERE name='Devenu Revendeur'`);
+    await old.ctx.db.query(`UPDATE clients SET is_reseller=TRUE, reseller_max_clients=20, reseller_max_sites=50 WHERE id=$1`, [ids.own]);
+    await old.ctx.db.query(`INSERT INTO brandings (client_id, product_name, primary_color, hostnames, links) VALUES ($1,'Marque','rouge','{"ok.marque.ci","pas valide"}',$2)`,
+      [ids.own, JSON.stringify({ help: [], buttons: [{ id: 'a', label: 'A', url: 'https://a.ci', place: 'menu' }, { id: 'b', label: 'B', url: 'https://b.ci', place: 'nouvel-endroit' }] })]);
+    await bring(['own']);
+    const c = await client('Devenu Revendeur');
+    expect(c).toMatchObject({ reseller_max_clients: 3, reseller_max_sites: 4 });
+    const b = await fresh.one(`SELECT * FROM brandings WHERE client_id=$1`, [c.id]);
+    expect(b).toMatchObject({ product_name: 'Marque', primary_color: null, hostnames: ['ok.marque.ci'] });
+    expect(b.links.buttons.map((x: any) => x.id)).toEqual(['a']);
+    const notes = (await tab()).list.find((x: any) => x.id === ids.own).notes.join();
+    for (const w of ['couleur', 'boutons', 'adresses du panneau']) expect(notes).toContain(w);
   });
 
   it('leaves out a billing number already used here', async () => {
@@ -140,7 +196,7 @@ describe('customers and resellers from another Navirack', () => {
     const m = await fresh.one(`SELECT source, name FROM moves WHERE id=$1`, [moveId]);
     const one = (id: number, name: string) => ({ plan: { id: 9000, name: 'Forgé', max_sites: 1, cpu_limit: 1, memory_mb: 256, disk_mb: 1000, php_memory_max: '128M' }, users: [],
       client: { id, name, slug: `forged-${id}`, status: 'active' as const, disabled_features: [], mail_backup_hours: null, mail_backup_off: false, external_ref: null, suspended_via_parent: false },
-      reseller: { max_clients: null, max_sites: null, plans: [], brand: null, catalog_hidden: [], preview_domain: null } });
+      reseller: { max_clients: null, max_sites: null, plans: [], brand: null, catalog_hidden: [], preview_domain: null, refused: [] } });
     await fresh.ctx.db.tx((q) => putCustomer(q, { source: m.source, server: m.name }, { ...one(9001, 'Forgé bas'), parent: one(9002, 'Forgé haut'), parent_kept: null }, []));
     expect(await client('Forgé bas')).toMatchObject({ parent_id: null, is_reseller: true });
     expect(await client('Forgé haut')).toBeUndefined();

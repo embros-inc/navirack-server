@@ -1787,14 +1787,30 @@ var fr = {
   "Its domain for the trial addresses of new sites is not taken, it leads to the old server: set {domain} again once its DNS leads here": "Son domaine pour les adresses d'essai des nouveaux sites n'est pas repris, il m\xE8ne \xE0 l'ancien serveur : remettez {domain} une fois son DNS dirig\xE9 ici",
   "The applications it hides from its customers need the hosting providers module: install it here, then bring this customer again": "Les applications qu'il cache \xE0 ses clients demandent le module H\xE9bergeurs : installez-le ici, puis reprenez ce client",
   "Its number in the billing system ({ref}) is already used by another customer here: it was left out": "Son num\xE9ro dans le logiciel de facturation ({ref}) sert d\xE9j\xE0 \xE0 un autre client ici : il a \xE9t\xE9 laiss\xE9 de c\xF4t\xE9",
-  "It is no longer a reseller here: \u201C{name}\u201D was added as a customer of yours": "Il n'est plus revendeur ici : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 comme client direct",
   "Its reseller \u201C{reseller}\u201D could not be taken (private, or closed): \u201C{name}\u201D was added as a customer of yours": "Son revendeur \xAB {reseller} \xBB n'a pas pu \xEAtre repris (priv\xE9 ou ferm\xE9) : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 comme client direct",
   "The old server does not know how to give its customers: update it, then read the list again": "L'ancien serveur ne sait pas encore donner ses clients : mettez-le \xE0 jour, puis relisez la liste",
   "The old server described its customers in a way this version does not understand ({where})": "L'ancien serveur a d\xE9crit ses clients d'une fa\xE7on que cette version ne comprend pas ({where})",
   "The old server described this customer in a way this version does not understand ({where})": "L'ancien serveur a d\xE9crit ce client d'une fa\xE7on que cette version ne comprend pas ({where})",
   "This customer is no longer on the old server, or has become private": "Ce client n'est plus sur l'ancien serveur, ou il est devenu priv\xE9",
   "This server already has its own brand: it was kept": "Ce serveur a d\xE9j\xE0 sa propre marque : elle a \xE9t\xE9 gard\xE9e",
-  "This server already has its own links and buttons: they were kept": "Ce serveur a d\xE9j\xE0 ses propres liens et boutons : ils ont \xE9t\xE9 gard\xE9s"
+  "This server already has its own links and buttons: they were kept": "Ce serveur a d\xE9j\xE0 ses propres liens et boutons : ils ont \xE9t\xE9 gard\xE9s",
+  "help links": "liens d'aide",
+  "buttons": "boutons",
+  "name": "nom",
+  "logo": "logo",
+  "colour": "couleur",
+  "support e-mail": "e-mail d'assistance",
+  "support page": "page d'assistance",
+  "panel addresses": "adresses du panneau",
+  "hidden applications": "applications cach\xE9es",
+  "domain of the trial addresses": "domaine des adresses d'essai",
+  "Left out, this version does not accept them as they are: {names}": "Laiss\xE9s de c\xF4t\xE9, cette version ne les accepte pas tels quels : {names}",
+  "It is already a reseller on this server: its limits and its offer here were kept": "Il est d\xE9j\xE0 revendeur sur ce serveur : ses limites et son offre d'ici ont \xE9t\xE9 gard\xE9es",
+  "Its number in the billing system of its reseller ({ref}) was left out: here it could be mistaken for a number of yours": "Son num\xE9ro dans le logiciel de facturation de son revendeur ({ref}) a \xE9t\xE9 laiss\xE9 de c\xF4t\xE9 : ici, il pourrait \xEAtre confondu avec un des v\xF4tres",
+  "Its reseller is suspended on this server: it was added suspended too": "Son revendeur est suspendu sur ce serveur : il a \xE9t\xE9 ajout\xE9 suspendu lui aussi",
+  "\u201C{reseller}\u201D is no longer a reseller here: \u201C{name}\u201D was added as a customer of yours": "\xAB {reseller} \xBB n'est plus revendeur ici : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 comme client direct",
+  "It now belongs to its reseller \u201C{reseller}\u201D here too": "Il d\xE9pend maintenant de son revendeur \xAB {reseller} \xBB ici aussi",
+  "It is a customer of yours here, not of its reseller \u201C{reseller}\u201D": "C'est un client direct ici, il ne d\xE9pend pas de son revendeur \xAB {reseller} \xBB"
 };
 
 // apps/api/src/lib/i18n.ts
