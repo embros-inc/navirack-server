@@ -187,6 +187,8 @@ type runSpec struct {
 	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
 	// keeps those routes instead of the ones it was sent.
 	RoutesAt int64 `json:"routesAt,omitempty"`
+	// pinnedTo: address the routes send visitors to during a switch, instead of the site's Docker service. Never stored.
+	pinnedTo string
 }
 
 var (
@@ -1251,12 +1253,44 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
 		return err
 	}
-	if err := a.takePlace(slug); err != nil {
+	if err := a.switchTo(slug, r); err != nil {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
 	a.pruneImages(slug, r.Image)
 	return nil
+}
+
+// switchTo retires the site's current container for its "-next" one, without a request sent to the container that stops.
+func (a *Agent) switchTo(slug string, r runSpec) error {
+	e, c := a.engine(), a.ecfg()
+	if st, _ := a.inspectContainer(containerName(slug)); !st.Exists || !c.fileRoutes() || len(r.Domains) == 0 {
+		return a.takePlace(slug)
+	}
+	ip, err := a.addressOn(containerName(slug)+"-next", c.EdgeNetwork)
+	if err != nil || ip == "" {
+		return a.takePlace(slug)
+	}
+	pinned := r
+	pinned.pinnedTo = "http://" + ip + ":" + strconv.Itoa(r.Port)
+	if err := a.writeRoutes(slug, pinned); err != nil {
+		return err
+	}
+	e.sleep(routesSettle)
+	err = a.takePlace(slug)
+	if err == nil {
+		e.sleep(routesSettle)
+	}
+	if werr := a.writeRoutes(slug, r); err == nil {
+		err = werr
+	}
+	return err
+}
+
+// addressOn: address of a container on a network, empty when it has none.
+func (a *Agent) addressOn(name, network string) (string, error) {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
+	return strings.TrimSpace(string(out)), err
 }
 
 // takePlace replaces the site's current container, if any, with its "-next" one.
@@ -1298,8 +1332,7 @@ func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
 			return fmt.Errorf("le conteneur s'est arrêté au démarrage (état %s)", st.Status)
 		}
 		if st.Status == "running" {
-			out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
-			ip := strings.TrimSpace(string(out))
+			ip, err := a.addressOn(name, network)
 			if err == nil && ip != "" {
 				code, perr := e.probe("http://"+ip+":"+strconv.Itoa(r.Port)+r.HealthPath, host)
 				if perr == nil && code > 0 && code < 500 {
