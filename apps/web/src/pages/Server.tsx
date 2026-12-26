@@ -13,6 +13,7 @@ import { t } from '../i18n';
 import { ResourcesSection } from './Resources';
 import { ServerMailRelay } from './MailRelay';
 import { ServerTerminal } from './ServerTerminal';
+import { DbToolsSection } from './DbTools';
 
 const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks') };
 
@@ -51,6 +52,7 @@ export function ServerPage() {
       </>}
       {page === 'health' && <History />}
       {page === 'resources' && <ResourcesSection />}
+      {page === 'database-managers' && <DbToolsSection />}
       {page === 'email' && <ServerMailRelay serverId={s.id} isLocal={s.is_local} />}
       {page === 'services' && <LinkedServices />}
       {page === 'tasks' && <AutomaticTasks />}

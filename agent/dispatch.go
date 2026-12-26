@@ -53,6 +53,8 @@ type Args struct {
 	Certs       []certInput                  `json:"certs"`
 	Subset      int                          `json:"subset"`
 	Create      bool                         `json:"create"`
+	Tool        string                       `json:"tool"`
+	Key         string                       `json:"key"`
 }
 
 const maxFile = 64 << 20
@@ -238,6 +240,14 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.engineDbRemove(x.EnvSlug, x.Kind)
 	case "engineInfo":
 		return a.engineInfo()
+	case "dbToolStart":
+		return a.dbToolStart(x.Tool, x.Key)
+	case "dbToolStop":
+		return nil, a.dbToolStop(x.Tool)
+	case "dbToolPull":
+		return nil, a.dbToolPull(x.Tool)
+	case "dbToolRemove":
+		return nil, a.dbToolRemove(x.Tool)
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

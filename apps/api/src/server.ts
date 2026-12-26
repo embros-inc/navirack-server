@@ -19,6 +19,7 @@ import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
 import { registerServers } from './routes/servers.js';
+import { registerDbTools } from './routes/db-tools.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
 import { registerMcp } from './routes/mcp.js';
@@ -85,6 +86,7 @@ import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
 import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
+import { loggedUrl } from './lib/logged-url.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -171,8 +173,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Who the client is: trusted proxies, never the Docker gateway, Cloudflare's CF-Connecting-IP (lib/client-ip.ts).
   const clientIp = clientIpPolicy(cfg.trustProxy, cfg.trustProxyExplicit ?? [], cfg.dockerGateways ?? (process.env.VITEST ? [] : dockerGateways()));
   const app = Fastify({
-    // Never log the hook secret carried in /hooks/k/<secret>/… paths.
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
+    // Never log the secrets carried in the addresses: /hooks/k/<secret>/…, /dbtools/<session>/…
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: loggedUrl(String(r.url)), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
   // Every route, as registered: the isolation matrix test walks this list so a new route cannot skip it.
   const routes: { method: string; url: string }[] = [];
   app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) if (m !== 'HEAD') routes.push({ method: m, url: r.url }); });
@@ -185,10 +187,12 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Entry file of the web interface in place: an open page compares it with its own to know it has been updated.
   const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
   const servedUi = uiEntry(web);
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (req, reply, payload) => {
     const ui = servedUi();
     if (ui) reply.header('x-navirack-ui', ui);
     reply.header('x-content-type-options', 'nosniff');
+    // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
+    if (req.routeOptions.url?.startsWith('/dbtools/') && req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');
     reply.header('x-frame-options', 'SAMEORIGIN');
     reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
@@ -253,6 +257,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCerts(app, ctx);
   registerServers(app, ctx);
   registerServices(app, ctx);
+  registerDbTools(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);
   registerAiDeploy(app, ctx, { resolver: opts.resolver });

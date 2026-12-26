@@ -100,6 +100,7 @@ export function serverArea(me: Me, s: any): Area {
       ]],
       [t('Configuration'), SlidersHorizontal, [
         s.is_local && { to: `${base}/resources`, label: t('Background work'), icon: Cpu, keywords: 'resources queue limits frequency' },
+        s.is_local && { to: `${base}/database-managers`, label: t('Database tools'), icon: Database, keywords: 'adminer phpmyadmin' },
         { to: `${base}/email`, label: t('E-mail sending'), icon: Mail, keywords: 'smtp relay' },
       ]],
       [t('Services and tasks'), Cog, [
@@ -142,7 +143,7 @@ export function environmentArea(me: Me, e: any): Area {
         canImport(e) && { to: `${base}/import`, label: t('Import a site'), icon: FolderInput, keywords: 'migrate archive' },
       ]],
       [t('Database and services'), Database, [
-        e.database && { to: `${base}/database`, label: t('Database'), icon: Database, keywords: 'sql export import password' },
+        e.database && { to: `${base}/database`, label: t('Database'), icon: Database, keywords: 'sql export import adminer phpmyadmin password' },
         { to: `${base}/services`, label: t('Services'), icon: HardDrive, keywords: 'database cache redis' },
       ]],
       [t('Backups'), DatabaseBackup, [
