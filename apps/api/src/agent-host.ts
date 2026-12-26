@@ -158,6 +158,11 @@ export class HostAgent implements Agent {
   engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
+  // The first start may download the image.
+  dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
+  dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
+  dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
+  dbToolRemove(tool: string) { return this.call<void>('dbToolRemove', { tool }, 180_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }
   panelUpdateStart(action: PanelRunAction, by: string, domain = '') { return this.call<PanelUpdateRun>('panelUpdateStart', { action, by, domain }, 60_000); }
