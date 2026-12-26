@@ -1,0 +1,70 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRoutesLeaveTheContainerBeforeItStops(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	a.cfg.Engine.RoutesDir = t.TempDir()
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"navirack-boutique": siteCt("old", "running"), "navirack-boutique-next": siteCt("new", "running"),
+	}}
+	file := filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")
+	waited, atStop := time.Duration(0), ""
+	a.engine().sleep = func(w time.Duration) { waited += w }
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "stop" {
+			b, _ := os.ReadFile(file)
+			atStop = string(b)
+			if waited < routesSettle {
+				t.Errorf("stopped %v after the routes moved", waited)
+			}
+		}
+		if c.Args[0] == "inspect" && strings.Contains(strings.Join(c.Args, " "), ".IPAddress") {
+			return Result{Stdout: []byte("172.19.0.9\n")}, true
+		}
+		return d.handle(c)
+	}
+	r := runSpec{Image: "new", Port: 8080, Domains: []string{"boutique.ci"}}
+	r.Middlewares.BlockSensitive = true
+	if err := a.switchTo("boutique", r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(atStop, "http://172.19.0.9:8080") || strings.Contains(atStop, "navirack-boutique@docker") {
+		t.Fatalf("routes when the former container stops:\n%s", atStop)
+	}
+	b, _ := os.ReadFile(file)
+	if strings.Contains(string(b), switchSuffix) || !strings.Contains(string(b), "navirack-boutique@docker") {
+		t.Fatalf("routes after the switch:\n%s", b)
+	}
+	if waited < 2*routesSettle {
+		t.Fatalf("back to the Docker service after %v", waited)
+	}
+	if d.containers["navirack-boutique"]["image"] != "new" || d.containers["navirack-boutique-next"] != nil {
+		t.Fatalf("containers: %v", d.containers)
+	}
+}
+
+func TestRoutesOfASwitchCutShortFollowDockerAgain(t *testing.T) {
+	a, _, _ := newTestAgent(t)
+	a.cfg.Engine.RoutesDir = t.TempDir()
+	r := runSpec{Image: "new", Port: 8080, Domains: []string{"boutique.ci"}}
+	os.MkdirAll(a.engineDir("boutique"), 0o700)
+	spec, _ := json.Marshal(r)
+	os.WriteFile(filepath.Join(a.engineDir("boutique"), "spec.json"), spec, 0o600)
+	r.pinnedTo = "http://172.19.0.9:8080"
+	if err := a.writeRoutes("boutique", r); err != nil {
+		t.Fatal(err)
+	}
+	a.unpinRoutes()
+	b, _ := os.ReadFile(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml"))
+	if strings.Contains(string(b), "172.19.0.9") || !strings.Contains(string(b), "navirack-boutique@docker") {
+		t.Fatalf("%s", b)
+	}
+}

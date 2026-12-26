@@ -147,7 +147,36 @@ func (a *Agent) finishSwaps() []string {
 		a.closeJob(slug, r.Image)
 		done = append(done, "deployment of "+slug+" cut short during the switch: finished, the new version is online")
 	}
+	a.unpinRoutes()
 	return done
+}
+
+// unpinRoutes gives back to the Docker service the routes a stop left on one container's address: that address changes
+// when the container starts again.
+func (a *Agent) unpinRoutes() {
+	c := a.ecfg()
+	if !c.fileRoutes() {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(c.RoutesDir, "site-*.yml"))
+	for _, f := range files {
+		slug := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "site-"), ".yml")
+		b, err := os.ReadFile(f)
+		if err != nil || !strings.Contains(string(b), `"service": "navirack-`+slug+switchSuffix+`"`) {
+			continue
+		}
+		var r runSpec
+		raw, err := os.ReadFile(filepath.Join(a.engineDir(slug), "spec.json"))
+		if err == nil {
+			err = json.Unmarshal(raw, &r)
+		}
+		if err == nil {
+			err = a.writeRoutes(slug, r)
+		}
+		if err != nil {
+			log.Printf("routes of %s still on one address: %v", slug, err)
+		}
+	}
 }
 
 // closeJob records as succeeded the deployment of this image that the stop left "running".
