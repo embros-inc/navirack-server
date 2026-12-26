@@ -6,7 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, AiScope, Ctx, Permission } from '../app-context.js';
 import { ensureMailAccount } from './mail.js';
-import { assertNotPrivateForStaff, assertSitePermission, effectivePermissions, envFor, hiddenFromStaff, isStaff, notPrivateSql, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint } from '../app-context.js';
+import { assertNotPrivateForStaff, assertSitePermission, effectivePermissions, envFor, hiddenFromStaff, isStaff, notPrivateSql, PERMISSIONS, planOf, requireStaff, requireSuperadmin, sftpEndpoint, visibleSitesSql } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound, randomPassword, slugify } from '../lib/core.js';
 import { actorFromApiToken, actorFromToken, assertStrongPassword, createSession, destroySession, renewSession, hashPassword, login, LEGACY_SESSION_COOKIE, SESSION_COOKIE, sessionCookie } from '../services/auth.js';
 import { AI_PLAN_HEADER, AI_PLAN_ROUTES, AI_PLAN_SECRET, MCP_INTERNAL_HEADER, MCP_INTERNAL_SECRET, suspendToken } from '../services/token-guard.js';
@@ -493,8 +493,8 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ dashboard
   app.get('/api/dashboard', async (req) => {
     const a = me(req);
-    const scope = isStaff(a) ? `WHERE ${notPrivateSql('s.client_id')}` : 'WHERE s.client_id = $1';
-    const params = isStaff(a) ? [] : [a.clientId];
+    const params: unknown[] = [];
+    const scope = `WHERE ${visibleSitesSql(a, params)}`;
     const envs = (await db.query(`SELECT e.status, count(*)::int AS n FROM environments e JOIN sites s ON s.id=e.site_id ${scope} GROUP BY e.status`, params)).rows;
     const deps = (await db.query(
       `SELECT d.id, d.number, d.status, d.trigger, d.created_at, e.id AS environment_id, e.slug AS environment, s.name AS site

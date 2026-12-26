@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff, requireStaff, visibleSitesSql } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, isStaff, reachedServiceSql, requireStaff, visibleSitesSql } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { checkContract, parseDefinition } from '../lib/software.js';
@@ -37,8 +37,13 @@ export function registerSoftware(app: FastifyInstance, ctx: Ctx) {
   const visible = async (a: Actor, rows: InventoryRow[]) => {
     const params: unknown[] = [];
     const seen = new Set((await db.query(`SELECT s.id FROM sites s WHERE ${visibleSitesSql(a, params)}`, params)).rows.map((r: any) => r.id as number));
+    const hidden = new Set(isStaff(a) ? (await db.query(`SELECT id FROM clients WHERE private`)).rows.map((r: any) => r.id as number) : []);
+    const reached = isStaff(a) || a.clientRole === 'owner' ? null
+      : new Set((await db.query(`SELECT i.id FROM service_instances i WHERE ${reachedServiceSql('$1')}`, [a.id])).rows.map((r: any) => `service:${r.id}`));
     const out: (InventoryRow & { users: number; hidden_users: number })[] = [];
     for (const r of rows) {
+      if (r.client_id != null && hidden.has(r.client_id)) continue;
+      if (reached && r.source === 'service' && !reached.has(r.key)) continue;
       const users = r.used_by.filter((u) => seen.has(u.site_id));
       const owned = r.client_id == null || isStaff(a) ? true : r.client_id === a.clientId;
       // A client sees server-wide software and what belongs to them; a runtime only when one of their applications uses it.
@@ -80,6 +85,7 @@ export function registerSoftware(app: FastifyInstance, ctx: Ctx) {
     } else if (d.scope === 'client') {
       if (!b.client_id) throw new HttpError(422, t('A client is required for software of one client'));
       if (!(await db.query(`SELECT 1 FROM clients WHERE id=$1`, [b.client_id])).rows.length) throw notFound(t('Client'));
+      await assertNotPrivateForStaff(db, a, b.client_id);
       clientId = b.client_id;
     }
     try {
@@ -99,6 +105,7 @@ export function registerSoftware(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); requireStaff(a);
     const row = (await db.query(`SELECT * FROM software_installations WHERE id=$1`, [id.parse((req.params as any).id)])).rows[0];
     if (!row) throw notFound(t('Software'));
+    await assertNotPrivateForStaff(db, a, row.client_id);
     // Declared rows run nothing yet, so nothing uses them; once installing exists, a used version is never removed.
     await db.query(`DELETE FROM software_installations WHERE id=$1`, [row.id]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: row.client_id, environmentId: row.environment_id, action: 'software.removed', details: { name: row.name, version: row.version } });

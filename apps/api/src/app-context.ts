@@ -108,9 +108,20 @@ export async function isPrivateClient(q: Queryable, clientId: number | null | un
   return !!(await q.query(`SELECT private FROM clients WHERE id=$1`, [clientId])).rows[0]?.private;
 }
 
-/** Whether the actor is staff looking at a private customer's resources (they must then get a 404, as for a stranger). */
+/**
+ * SQL condition: the service (alias `i`) is one a collaborator reaches, through a site they have a right on. `user` is the
+ * SQL parameter holding their id. Same rule wherever services are named: list, search, activity, software.
+ */
+export const reachedServiceSql = (user: string) => `EXISTS (SELECT 1 FROM site_permissions rs_ WHERE rs_.user_id=${user} AND jsonb_array_length(rs_.permissions) > 0
+  AND (rs_.site_id = (SELECT re_.site_id FROM environments re_ WHERE re_.id=i.environment_id)
+    OR EXISTS (SELECT 1 FROM service_connections rc_ JOIN environments re_ ON re_.id=rc_.environment_id WHERE rc_.instance_id=i.id AND re_.site_id=rs_.site_id)))`;
+
+/** Whether the actor is staff looking at a private customer's resources (they must then get a 404, as for a stranger). An
+ *  AI access of the team limited to some customers is a stranger to the others too. */
 export async function hiddenFromStaff(q: Queryable, a: Actor, clientId: number | null | undefined): Promise<boolean> {
-  return isStaff(a) && a.clientId !== clientId && await isPrivateClient(q, clientId);
+  if (!isStaff(a) || a.clientId === clientId) return false;
+  const only = a.token?.ai?.clientIds;
+  return !!(clientId && only?.length && !only.includes(clientId)) || await isPrivateClient(q, clientId);
 }
 
 /** Throws 404 when staff reach for a private customer's resources. */
