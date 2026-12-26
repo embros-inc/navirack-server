@@ -23,7 +23,7 @@ RUN a2enmod rewrite headers remoteip \
     && chown -R www-data:www-data /var/run/apache2 /var/log/apache2 /var/lock/apache2
 {{tools_all}}
 COPY navirack/ /usr/local/navirack/
-{{page_cache}}
+{{prepend}}
 # Git mode: the site's code is part of the image (files mode: the context only holds Navirack's own files).
 COPY --chown=www-data:www-data . /var/www/html
 RUN rm -rf /var/www/html/navirack /var/www/html/Dockerfile.navirack
