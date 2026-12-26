@@ -34,6 +34,7 @@ import { serverLoads } from './servers.js';
 import { rpFor } from '../services/passkeys.js';
 import { checkApproval } from './ai-approvals.js';
 import { t } from '../lib/i18n.js';
+import { assertNotMoving } from '../services/server-move.js';
 import { cloudLinkState, cloudReadOnlyRefuses } from '../services/cloud-link.js';
 import { newDatabaseHost } from '../lib/database-address.js';
 import { applyAccess, grantNewSite, MEMBER_PRESETS, presetPermissions, readAccess } from '../lib/members.js';
@@ -921,6 +922,9 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const env = await envFor(db, a, parse(id, (req.params as any).id), 'database');
     const d = (await db.query(`SELECT * FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     if (!d) throw notFound(t('Database'));
+    // An import, a restore or a copy works with the password it started with: it would put that one back.
+    if ((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND status IN ('queued','running')`, [env.id])).rows.length) throw new HttpError(409, t('An operation is running on this environment: try again in a moment'));
+    await assertNotMoving(db, env.id);
     const pw = randomPassword(24);
     await ctx.agent.createDatabase(d.name, d.username, pw);
     await db.query(`UPDATE databases SET password_enc=$2 WHERE id=$1`, [d.id, encryptSecret(ctx.cfg.appKey, pw)]);

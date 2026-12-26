@@ -27,7 +27,7 @@ import { checkDomain, DOMAIN, normalizeDomain, publicResolver, type Resolver } f
 import { CLAIM_LOCK } from './claim-lock.js';
 import { reportPhase } from './op-progress.js';
 import { applyRoutes } from './routes-live.js';
-import { alreadyLive, ask, copyTurn, inService, inWords, itemRow, linkOf, ownDomains, queueItem, Unreachable } from './server-move.js';
+import { alreadyLive, ask, copyTurn, inService, inWords, itemRow, linkOf, ownDomains, queueItem, suspended, Unreachable } from './server-move.js';
 
 /** A site closed for its last copy, of which the new server says nothing more, opens again by itself. */
 const ABANDONED_HOURS = 6;
@@ -139,7 +139,7 @@ export async function answerSwitch(ctx: Ctx, code: any, env: any, b: { op: strin
 export async function reopenSite(ctx: Ctx, env: any, by: Actor | null = null) {
   const moved: Moved = { ...env.moved, reopening: true };
   if (!env.moved.reopening && !await swap(ctx.db, env.id, env.moved, moved)) throw new HttpError(503, t('Another task is under way on this site'));
-  if (env.orchestrator_ref && moved.was !== 'stopped') {
+  if (env.orchestrator_ref && moved.was !== 'stopped' && !await suspended(ctx.db, env.client_id)) {
     await ctx.orch.start(env.orchestrator_ref);
     await ctx.db.query(`UPDATE environments SET status='running' WHERE id=$1`, [env.id]);
   }
@@ -350,7 +350,7 @@ async function switchTurn(ctx: Ctx, env: any, item: any, state: State, put: (s: 
     state.opened = true;
   }
   env = await envWithClient(db, env.id);
-  await publish(ctx, env, !!item.held.stopped);
+  await publish(ctx, env, !!item.held.stopped || await suspended(db, env.client_id));
 
   const domains = wantedDomains(item.held);
   await reportPhase(db, op.id, 'relay');

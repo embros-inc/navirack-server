@@ -25,6 +25,7 @@ export async function queueRebuild(db: Queryable) {
     await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE status='queued'`);
     await db.query(`UPDATE platform_backups SET status='failed', finished_at=now(), error=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
   }
+  await db.query(`UPDATE move_items SET status = CASE WHEN status='switching' THEN 'copied' ELSE 'failed' END, state='{}', tries=0, error=$1 WHERE status IN ('queued','running','waiting','switching')`, [t('Interrupted (server restart).')]);
   // The panel's copy is taken while its own backup runs: brought back from it, that backup did succeed.
   await db.query(`UPDATE platform_backups p SET error=NULL, finished_at=COALESCE(finished_at, now()),
                          status=CASE WHEN EXISTS (SELECT 1 FROM backups b WHERE b.platform_backup_id=p.id AND b.status='failed') THEN 'partial' ELSE 'succeeded' END

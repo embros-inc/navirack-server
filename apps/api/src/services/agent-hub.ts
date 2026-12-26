@@ -13,6 +13,8 @@ import type { SpooledFile } from '../lib/spool.js';
 interface Ticket { serverId: number; resolve: (r: Readable) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 interface Pending { id: string; method: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 
+const MOVE_CALLS = new Set(['moveVolume', 'movePull', 'moveDatabase', 'moveSettle', 'moveDump', 'moveCerts']);
+
 export class AgentHub {
   private queued = new Map<number, Pending[]>();
   private inflight = new Map<string, Pending & { serverId: number }>();
@@ -38,6 +40,9 @@ export class AgentHub {
       return Promise.reject(new Error(t('update the agent of server “{serverName}” before a partial restore', { serverName })));
     }
     if ((method === 'importCheck' || method === 'uploadStart') && !this.features.get(serverId)?.has('site-import')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
+    // Said before anything is sent or created there.
+    if ((method === 'checkDatabase' || method === 'loadDatabase' || (method === 'uploadStart' && args.purpose === 'sql')) && !this.features.get(serverId)?.has('database-load')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
+    if (MOVE_CALLS.has(method) && !this.features.get(serverId)?.has('site-move')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before a transfer', { serverName })));
     return new Promise((resolve, reject) => {
       const p: Pending = { id: randomUUID(), method, args, resolve, reject, timer: setTimeout(() => {
         this.drop(serverId, p.id);
@@ -88,7 +93,7 @@ export class AgentHub {
     for (const [id, p] of this.inflight) {
       if (p.serverId !== serverId) continue;
       this.inflight.delete(id); clearTimeout(p.timer);
-      p.reject(new Error(t('server “{serverName}”: its agent restarted during the operation', { serverName })));
+      p.reject(new AgentUnreachable(t('server “{serverName}”: its agent restarted during the operation', { serverName })));
     }
   }
 
