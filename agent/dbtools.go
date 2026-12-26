@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -117,7 +118,12 @@ func (a *Agent) writeDbToolFiles(tool string) (string, error) {
 // attached again at each start: updating it creates a new container.
 const dbToolNetwork = "navirack-dbtools"
 
+// Both tools can be opened at the same moment: the network is made, and the panel attached, once.
+var dbToolNetworkMu sync.Mutex
+
 func (a *Agent) ensureDbToolNetwork() error {
+	dbToolNetworkMu.Lock()
+	defer dbToolNetworkMu.Unlock()
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"network", "inspect", "-f", `{{index .Labels "` + labelManaged + `"}}|{{range .Containers}}{{.Name}} {{end}}`, dbToolNetwork}, Timeout: 20 * time.Second})
 	if err != nil {
 		return err

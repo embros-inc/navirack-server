@@ -39,6 +39,8 @@ export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
  * server: a customer's long query or import must never take the places of the others.
  */
 const PER_CLIENT = 3;
+/** And for all customers together, by tool: below the 16 processes of Adminer (agent/dbtools.go). */
+const PER_TOOL = 12;
 const QUEUE_MS = 60_000;
 /** A page of a tool has its head within the first bytes; past this, the page goes through as it comes. */
 const HEAD_LIMIT = 256 * 1024;
@@ -119,7 +121,7 @@ export function injectIntoPage(html: string, stylesheet: string, toolPolicy: str
   const nonce = /'nonce-([A-Za-z0-9+/=_-]+)'/.exec(toolPolicy)?.[1];
   const shim = `<script${nonce ? ` nonce="${nonce}"` : ''}>${SHIM}</script>`;
   // First: right after <head>, else after <html>, else after the doctype; never before the doctype (quirks mode).
-  const first = /<head(\s[^>]*)?>/i.exec(html) ?? /<html(\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+  const first = /<head(\s[^>]{0,500})?>/i.exec(html) ?? /<html(\s[^>]{0,500})?>/i.exec(html) ?? /<!doctype[^>]{0,500}>/i.exec(html);
   const at = first ? first.index + first[0].length : 0;
   html = html.slice(0, at) + shim + html.slice(at);
   // Last in the head: before </head>, else before <body>, else at the end.
@@ -198,7 +200,8 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
   const toolChain = new Map<DbToolId, Promise<unknown>>();
   function exclusive<T>(tool: DbToolId, fn: () => Promise<T>): Promise<T> {
     const run = (toolChain.get(tool) ?? Promise.resolve()).then(fn);
-    toolChain.set(tool, run.catch(() => undefined));
+    const last: Promise<unknown> = run.catch(() => undefined).then(() => { if (toolChain.get(tool) === last) toolChain.delete(tool); });
+    toolChain.set(tool, last);
     return run;
   }
 
@@ -220,26 +223,30 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
   /** Requests being handled, by session: such a session is in use, however long the import or the query takes. */
   const inFlight = new Map<number, { tool: DbToolId; n: number }>();
-  const slots = new Map<number, { active: number; queue: (() => void)[] }>();
+  const working: { clientId: number; tool: DbToolId }[] = [];
+  const waiting: { clientId: number; tool: DbToolId; go: () => void }[] = [];
+  const free = (clientId: number, tool: DbToolId) =>
+    working.filter((w) => w.tool === tool && w.clientId === clientId).length < PER_CLIENT && working.filter((w) => w.tool === tool).length < PER_TOOL;
   /** A place for this customer's request; resolves with the function that gives it back, or null after a minute. */
   function takeSlot(clientId: number, session: number, tool: DbToolId): Promise<(() => void) | null> {
-    const sl = slots.get(clientId) ?? { active: 0, queue: [] };
-    slots.set(clientId, sl);
     const f = inFlight.get(session) ?? { tool, n: 0 };
     f.n += 1; inFlight.set(session, f);
     const leave = () => { f.n -= 1; if (!f.n) inFlight.delete(session); };
+    const place = { clientId, tool };
     let given = false;
     const give = () => {
       if (given) return;
       given = true; leave();
-      const next = sl.queue.shift();
-      if (next) next(); else { sl.active -= 1; if (!sl.active) slots.delete(clientId); }
+      working.splice(working.indexOf(place), 1);
+      // The first in line that may start: a customer already at their limit does not hold back the next one.
+      const k = waiting.findIndex((w) => free(w.clientId, w.tool));
+      if (k >= 0) waiting.splice(k, 1)[0].go();
     };
-    if (sl.active < PER_CLIENT) { sl.active += 1; return Promise.resolve(give); }
+    if (free(clientId, tool)) { working.push(place); return Promise.resolve(give); }
     return new Promise((ok) => {
-      const go = () => { clearTimeout(timer); ok(give); };
-      const timer = setTimeout(() => { sl.queue.splice(sl.queue.indexOf(go), 1); leave(); ok(null); }, QUEUE_MS);
-      sl.queue.push(go);
+      const entry = { clientId, tool, go: () => { clearTimeout(timer); working.push(place); ok(give); } };
+      const timer = setTimeout(() => { waiting.splice(waiting.indexOf(entry), 1); leave(); ok(null); }, QUEUE_MS);
+      waiting.push(entry);
     });
   }
 
@@ -275,6 +282,8 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const running: DbToolId[] = raw ? JSON.parse(raw) : [];
     const stopped: string[] = [];
     for (const tool of running) {
+      // Being started or stopped (a download can take minutes): the other tasks of the scheduler do not wait for it.
+      if (toolChain.has(tool)) continue;
       if (await stopIfUnused(tool, !s.enabled.includes(tool))) stopped.push(tool);
     }
     return stopped;
@@ -506,6 +515,8 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
       const page503 = (title: string, text: string, refresh = false) => reply.code(503).header('content-type', 'text/html; charset=utf-8')
         .header('content-security-policy', SANDBOX).header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').send(page(title, text, refresh));
+      // Never reloaded by itself: what stopped the tool would be run again.
+      const interrupted = () => page503(t('The operation was interrupted'), t('The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.'));
       const release = await takeSlot(s.client_id, s.id, s.tool);
       if (!release) { req.raw.resume(); return page503(t('The database manager is busy'), t('Several operations of this account are still running. Wait for them to end, then reload the page.')); }
       if (req.raw.destroyed && req.raw.aborted) { release(); return reply.hijack(); }
@@ -519,7 +530,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
           const out = http.request({ host: target.host, port: target.port, method: req.method, path, headers, timeout: 600_000 }, ok);
           // The place is given back when the tool has finished, not when the browser leaves: the query still runs.
           out.on('close', release);
-          out.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN' || (read && e.code === 'ECONNRESET')) ? ok(null) : ko(e));
+          out.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') ? ok(null) : ko(e));
           out.on('timeout', () => out.destroy(new Error('timeout')));
           let sent = 0;
           req.raw.on('data', (c: Buffer) => { sent += c.length; if (sent > MAX_UPLOAD_BYTES) { out.destroy(new Error(t('File too large (64 MB max): import it over SSH.'))); req.raw.destroy(); } });
@@ -530,7 +541,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       } catch (e) {
         release();
         req.log.warn({ err: e, tool: s.tool }, 'database manager request failed');
-        return page503(t('The operation was interrupted'), t('The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.'));
+        return interrupted();
       }
       if (!upstream) {
         // Just started: the tool's server takes a moment to listen.
@@ -539,7 +550,20 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
         return page503(t('Starting the database manager…'), t('This takes a few seconds the first time. The page reloads on its own.'), read);
       }
 
+      // Both policies apply: the tool's own, and the sandbox that keeps it away from the panel's session.
+      const own = upstream.headers['content-security-policy'];
+      const html = String(upstream.headers['content-type'] ?? '').startsWith('text/html');
+      const body = html ? pageInjector(`<link rel="stylesheet" href="${base}navirack-theme.css">`, String(own ?? '')) : new PassThrough();
+      // Wired before anything else is awaited: the tool can stop at any moment, and the browser must not wait for ever.
+      const from = upstream;
+      from.on('error', (e) => body.destroy(e));
+      body.on('error', () => { /* the answer is cut, the browser sees it */ });
+      // The browser left: the rest of the answer is dropped as it comes, and the place given back at its end.
+      body.on('close', () => { if (!from.readableEnded) { from.unpipe(body); from.resume(); } });
+      from.pipe(body);
+
       if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      if (body.destroyed) return interrupted();
       reply.code(upstream.statusCode ?? 502);
       for (const h of PASS_RESPONSE) {
         const v = upstream.headers[h];
@@ -549,19 +573,9 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
           reply.header('location', loc.startsWith('/') && !loc.startsWith(base) ? base + loc.slice(1) : loc);
         } else reply.header(h, v as string);
       }
-      // Both policies apply: the tool's own, and the sandbox that keeps it away from the panel's session.
-      const own = upstream.headers['content-security-policy'];
       reply.header('content-security-policy', own ? [String(own), SANDBOX] : SANDBOX);
       reply.header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('x-robots-tag', 'noindex, nofollow');
-      const type = String(upstream.headers['content-type'] ?? '');
-      const html = type.startsWith('text/html');
-      const body = html ? pageInjector(`<link rel="stylesheet" href="${base}navirack-theme.css">`, String(own ?? '')) : new PassThrough();
       if (html) reply.removeHeader('content-length').header('cache-control', 'no-store');
-      const from = upstream;
-      from.on('error', (e) => body.destroy(e));
-      // The browser left: the rest of the answer is dropped as it comes, and the place given back at its end.
-      body.on('close', () => { if (!from.readableEnded) { from.unpipe(body); from.resume(); } });
-      from.pipe(body);
       return reply.send(body);
     });
   });

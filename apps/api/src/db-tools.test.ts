@@ -29,6 +29,7 @@ const tool = http.createServer((req, res) => {
       return more();
     }
     if (req.url === '/slow') { waiting.push(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('done'); }); return; }
+    if (req.url === '/dies') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': `a=${Math.random()}; path=/` }); res.write('<html><head>'); setTimeout(() => req.socket.destroy(), 20); return; }
     if (req.url === '/reset') return req.socket.destroy();
     if (req.url === '/download') { res.writeHead(200, { 'content-type': 'application/sql', 'content-disposition': 'attachment; filename="x.sql"' }); return res.end('CREATE TABLE x (id int);'); }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': ['adminer_sid=abc123; path=/; HttpOnly'],
@@ -189,6 +190,17 @@ describe('database managers', () => {
     expect(cut.statusCode).toBe(503);
     expect(cut.body).toContain("L'opération a été interrompue");
     expect(cut.body).not.toContain('http-equiv');
+    // Nor is a page that stopped the tool loaded again and again by itself.
+    const crash = await owner.raw(`${o.body.url}reset`);
+    expect(crash.statusCode).toBe(503);
+    expect(crash.body).not.toContain('http-equiv');
+    // The tool stops while the panel saves its cookie: the browser gets an end, not a page that loads for ever.
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = async (q: string, p?: unknown[]) => { if (q.includes('SET cookies')) await new Promise((r) => setTimeout(r, 120)); return query(q, p); };
+    try {
+      const dead = await Promise.race([owner.raw(`${o.body.url}dies`).then((r: any) => r.statusCode), new Promise((r) => setTimeout(() => r('hangs'), 3000))]);
+      expect(dead).toBe(503);
+    } finally { ctx.db.query = query; }
   });
 
   it('a customer has three requests at a time, and a session at work never counts as idle', async () => {
