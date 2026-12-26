@@ -34,6 +34,8 @@ const RULES: [RegExp, string | null, Feature][] = [
   [/^\/api\/environments\/\d+\/sync/, null, 'sync'],
   [/^\/api\/environments\/\d+\/web-rules/, 'PUT', 'web_rules'],
   [/^\/api\/me\/tokens/, 'POST', 'api_tokens'],
+  // Those already there stay visible and removable.
+  [/^\/api\/services(\/import\/\w+)?$/, 'POST', 'services'],
   [/^\/api\/me\/ai-access/, 'POST', 'ai_agents'],
   [/^\/api\/dns(\/|$)/, null, 'dns'],
 ];

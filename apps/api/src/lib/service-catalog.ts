@@ -23,6 +23,8 @@ const VOL = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/;
 const VAR_KEY = /^[A-Z][A-Z0-9_]{0,63}$/;
 const IMAGE = /^[a-z0-9][a-z0-9._/-]{0,200}(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$/;
+/** The longest value the agent takes, variables filled in. */
+const MAX_VALUE = 8192;
 export const GENERATORS = /^(password|hex:\d{1,3}|laravel-key|uuid)$/;
 
 const variable = z.object({
@@ -38,7 +40,7 @@ const variable = z.object({
 const container = z.object({
   name: z.string().regex(NAME),
   image: z.string().regex(IMAGE).refine((s) => !s.includes('..')),
-  env: z.record(z.string().regex(ENV_KEY), z.string().max(8192)).optional(),
+  env: z.record(z.string().regex(ENV_KEY), z.string().max(MAX_VALUE)).refine((e) => Object.keys(e).length <= 200, 'too many variables').optional(),
   command: z.array(z.string().max(4096)).max(64).optional(),
   volumes: z.array(z.object({ name: z.string().regex(VOL), path: z.string().regex(/^\/[^\s,:]{0,254}$/).refine((p) => p !== '/' && !p.split('/').includes('..')) }).strict()).max(8).optional(),
   memory_mb: z.number().int().min(16).max(65536).optional(),
@@ -48,7 +50,7 @@ const container = z.object({
 export const templateSchema = z.object({
   containers: z.array(container).min(1).max(8),
   web: z.object({ container: z.string().regex(NAME), port: z.number().int().min(1).max(65535), domain: z.enum(['required', 'optional']).default('optional') }).strict().optional(),
-  provides: z.object({ container: z.string().regex(NAME), port: z.number().int().min(1).max(65535), variables: z.record(z.string().regex(ENV_KEY), z.string().max(2000)) }).strict().optional(),
+  provides: z.object({ container: z.string().regex(NAME), port: z.number().int().min(1).max(65535), variables: z.record(z.string().regex(ENV_KEY), z.string().max(2000)).refine((e) => Object.keys(e).length <= 40, 'too many variables') }).strict().optional(),
   variables: z.array(variable).max(40).optional(),
   notes: z.string().max(1000).optional(),
 }).strict().superRefine((t, ctx) => {
@@ -196,10 +198,19 @@ export function resolveVariables(tpl: ServiceTemplate, input: Record<string, str
 }
 
 export function render(s: string, ctx: Record<string, string>): string {
+  // Counted before anything is built: a short text naming a long value a thousand times would fill the memory.
+  let size = s.length;
+  for (const m of s.matchAll(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g)) if ((size += (ctx[m[1]] ?? '').length) > MAX_VALUE + s.length) throw new Error(t('A value of this service is too long'));
   return s.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_m, k: string) => {
     if (!(k in ctx)) throw new Error(`unknown placeholder {{${k}}}`);
     return ctx[k];
   });
+}
+
+/** What a connected site receives includes a password of the service: two customers connected to it would share their data. */
+export function sharesLogin(tpl: ServiceTemplate): boolean {
+  const own = new Set((tpl.variables ?? []).map((v) => v.key));
+  return Object.values(tpl.provides?.variables ?? {}).some((v) => [...v.matchAll(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g)].some((m) => own.has(m[1])));
 }
 
 export interface ConnectionInput { envSlug: string; alias: string }

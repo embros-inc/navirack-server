@@ -411,6 +411,8 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return nil, a.engineSvcAction(x.SvcSlug, x.Action)
 	case "engineSvcStatus":
 		return a.engineSvcStatus(x.SvcSlug)
+	case "engineSvcDisk":
+		return a.engineSvcDisk(x.SvcSlug)
 	case "engineSvcLogs":
 		return a.engineSvcLogs(x.SvcSlug, x.Container, x.Lines)
 	case "engineSvcConnect":

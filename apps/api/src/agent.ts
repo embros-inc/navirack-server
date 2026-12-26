@@ -271,6 +271,8 @@ export interface Agent {
   engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge'): Promise<void>;
   engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]>;
   engineSvcLogs(svcSlug: string, container: string, lines: number): Promise<string>;
+  /** Megabytes held by its volumes. */
+  engineSvcDisk(svcSlug: string): Promise<number>;
   /** Joins (connect=true) or leaves a site's private network under an alias. */
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
 
@@ -997,6 +999,8 @@ export class FakeAgent implements Agent {
     if (!s?.spec.containers.some((c) => c.name === container)) throw new Error(`container ${container} of the service not found`);
     return `${new Date().toISOString()} ${container} started\n${new Date().toISOString()} ${container} listening\n`;
   }
+  svcDisk = new Map<string, number>();
+  async engineSvcDisk(svcSlug: string) { return this.svcDisk.get(svcSlug) ?? 1; }
   async engineSvcConnect(svcSlug: string, c: SvcConnectionSpec, connect: boolean) {
     // The real agent refuses a site never deployed (no private network); the simulation accepts any site.
     const set = this.svcConnections.get(svcSlug) ?? new Set<string>();

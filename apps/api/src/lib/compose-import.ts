@@ -15,6 +15,21 @@ export interface ImportResult { template: ServiceTemplate; warnings: string[] }
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'app';
 const varKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^[^A-Z]+/, '').slice(0, 64) || 'VALUE';
 
+/** Splits a command as compose does: words, quotes, no shell (the image's entrypoint receives them). */
+function words(s: string): string[] {
+  const out: string[] = []; let cur = ''; let quote = ''; let open = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"' && '"\\'.includes(s[i + 1] ?? ' ')) cur += s[++i]; else cur += c; }
+    else if (c === '"' || c === "'") { quote = c; open = true; }
+    else if (c === '\\' && i + 1 < s.length) { cur += s[++i]; open = true; }
+    else if (/\s/.test(c)) { if (open || cur) out.push(cur); cur = ''; open = false; }
+    else cur += c;
+  }
+  if (open || cur) out.push(cur);
+  return out;
+}
+
 function parseMem(v: unknown): number | undefined {
   if (typeof v === 'number') return Math.round(v / 1048576) || undefined;
   if (typeof v !== 'string') return undefined;
@@ -46,9 +61,9 @@ export function importImage(input: { image: string; port?: number | null; env?: 
 
 export async function importCompose(text: string): Promise<ImportResult> {
   if (text.length > 256 * 1024) throw new Error(t('Compose file too large (256 KB at most).'));
-  const { parse } = await import('yaml');
+  const { default: YAML } = await import('yaml'); // only read when a file is imported
   let doc: any;
-  try { doc = parse(text, { maxAliasCount: 50 }); } catch (e) { throw new Error(t('Unreadable compose file: {error}', { error: (e as Error).message })); }
+  try { doc = YAML.parse(text, { maxAliasCount: 50 }); } catch (e) { throw new Error(t('Unreadable compose file: {error}', { error: (e as Error).message })); }
   if (!doc || typeof doc !== 'object' || typeof doc.services !== 'object' || !doc.services) throw new Error(t('The file has no “services” section.'));
   const warnings: string[] = [];
   const variables = new Map<string, { key: string; generate?: string; default?: string; label?: string; required?: boolean; show?: boolean }>();
@@ -64,7 +79,9 @@ export async function importCompose(text: string): Promise<ImportResult> {
   names.forEach((n) => visit(n));
 
   const nameMap = new Map(ordered.map((n) => [n, slug(n)]));
-  const interpolate = (value: string): string => value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_m, a: string, def: string | undefined, b: string) => {
+  const interpolate = (value: string): string => // « $$ » is a plain dollar. The lengths are bounded: without them, a file of a few hundred KB could be read for minutes.
+    value.replace(/\$\$|\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::?-([^}]{0,2000}))?\}|\$([A-Za-z_][A-Za-z0-9_]{0,127})/g, (m, a: string, def: string | undefined, b: string) => {
+    if (m === '$$') return '$';
     const name = a ?? b;
     const coolify = /^SERVICE_(PASSWORD_64|PASSWORD|USER|BASE64_64|BASE64|FQDN|URL)_([A-Z0-9_]+?)(?:_(\d+))?$/.exec(name);
     if (coolify) {
@@ -117,13 +134,17 @@ export async function importCompose(text: string): Promise<ImportResult> {
     for (const p of s.ports ?? []) {
       const port = portOf(p);
       if (port && !webPort) webPort = { container: cname, port };
-      else if (port) warnings.push(t('“{n}”: port {port} stays private (reachable by the other containers and the connected sites).', { n, port }));
+      else if (port) warnings.push(webPort?.container === cname
+        ? t('“{n}”: port {port} is not opened to the internet, but with a domain the other sites of the server can reach it: protect it with a password.', { n, port })
+        : t('“{n}”: port {port} stays private (reachable by the other containers and the connected sites).', { n, port }));
     }
     if (!webPort && Array.isArray(s.expose) && /SERVICE_FQDN|SERVICE_URL/.test(JSON.stringify(rawEnv ?? {}))) webPort = { container: cname, port: Number(s.expose[0]) || 80 };
     let command: string[] | undefined;
     if (Array.isArray(s.command)) command = s.command.map((a: unknown) => interpolate(String(a)));
-    else if (typeof s.command === 'string') command = ['sh', '-c', interpolate(s.command)];
+    else if (typeof s.command === 'string') command = words(s.command).map(interpolate);
     if (s.entrypoint) warnings.push(t('“{n}”: entrypoint ignored, the image\'s own is used.', { n }));
+    if (s.user) warnings.push(t('“{n}”: user ignored, the image\'s own is used.', { n }));
+    if (s.extra_hosts) warnings.push(t('“{n}”: extra_hosts ignored.', { n }));
     const memory = parseMem(s.mem_limit ?? s.deploy?.resources?.limits?.memory);
     const cpu = Number(s.cpus ?? s.deploy?.resources?.limits?.cpus) || undefined;
     return { name: cname, image, env, ...(command ? { command } : {}), ...(volumes.length ? { volumes } : {}), memory_mb: Math.min(Math.max(memory ?? 512, 32), 65536), ...(cpu ? { cpu: Math.min(Math.max(cpu, 0.05), 64) } : { cpu: 1 }) };
@@ -132,7 +153,7 @@ export async function importCompose(text: string): Promise<ImportResult> {
   // Coolify templates: the container whose variables carry the FQDN/URL is the web entry point.
   if (!webPort && wantsDomain) {
     const c = ordered.find((n) => /SERVICE_FQDN|SERVICE_URL/.test(JSON.stringify(doc.services[n]?.environment ?? {})));
-    const m = c ? /SERVICE_(?:FQDN|URL)_[A-Z0-9_]+?_(\d+)/.exec(JSON.stringify(doc.services[c].environment)) : null;
+    const m = c ? /SERVICE_(?:FQDN|URL)_[A-Z0-9_]{1,60}?_(\d{1,5})/.exec(JSON.stringify(doc.services[c].environment)) : null;
     if (c) webPort = { container: nameMap.get(c)!, port: m ? Number(m[1]) : 80 };
     if (c && !m) warnings.push(t('Web port of “{c}” unknown: 80 by default, correct it if needed.', { c }));
   }

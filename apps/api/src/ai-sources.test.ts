@@ -61,7 +61,7 @@ beforeAll(async () => {
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body.find((p: any) => p.name === 'Pro');
-  await admin.call('PUT', `/api/plans/${plan.id}`, { ...plan, cpu_limit: Number(plan.cpu_limit), disabled_features: plan.disabled_features.filter((f: string) => f !== 'ai_agents') });
+  await admin.call('PUT', `/api/plans/${plan.id}`, { ...plan, cpu_limit: Number(plan.cpu_limit), disabled_features: plan.disabled_features.filter((f: string) => f !== 'ai_agents' && f !== 'services') });
   const perms = ['view', 'logs', 'control', 'deploy', 'settings'];
   for (const [who, name, email] of [[alpha, 'Alpha', 'a@alpha.test'], [beta, 'Beta', 'b@beta.test']] as const) {
     const c = await admin.call('POST', '/api/clients', { name, plan_id: plan.id, owner: { name, email } });

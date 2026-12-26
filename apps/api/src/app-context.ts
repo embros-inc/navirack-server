@@ -36,6 +36,10 @@ export interface Ctx {
   terminalTarget?: { host: string; port: number; fingerprint?: string } | null;
   /** Ends idle database manager sessions and removes unused tool containers (routes/db-tools.ts); called by the scheduler. */
   dbToolsIdle?: (now?: Date) => Promise<string[]>;
+  /** Follows the installations under way, stops and starts the services with their customer (routes/service-instances.ts); called by the scheduler. */
+  servicesTick?: () => Promise<void>;
+  /** Disk held by the services, and the alerts. */
+  servicesDisk?: (now?: Date) => Promise<void>;
   /** DNS providers: a Cloudflare client per account token, and the local PowerDNS when configured. */
   dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
   /** HTTP client for module before-hooks (tests inject one). */

@@ -267,6 +267,7 @@ export class HostAgent implements Agent {
   engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
   engineSvcStatus(svcSlug: string) { return this.call<SvcContainerStatus[]>('engineSvcStatus', { svcSlug }, 60_000); }
   engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
+  engineSvcDisk(svcSlug: string) { return this.call<number>('engineSvcDisk', { svcSlug }, 600_000); }
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
   // The first start may download the image.
   dbToolStart(tool: string, instance: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, instance, key }, 660_000); }

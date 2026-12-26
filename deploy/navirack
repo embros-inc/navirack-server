@@ -460,9 +460,13 @@ SQL
 
 cmd_restore() {
   f=${1:-}; [ -f "$f" ] || die "fichier de sauvegarde introuvable : $f"
+  gzip -t "$f" 2>/dev/null || die "fichier de sauvegarde illisible : $f"
+  lost=$(unknown_services "$f")
+  [ -z "$lost" ] || warn "Ces services, absents de cette sauvegarde, seront ARRÊTÉS, car le panneau ne les connaîtra plus : $(echo $lost). Leurs données restent dans leurs volumes Docker (naviracksvc_*)."
   confirm "Remplacer TOUTES les données du panneau par $f ?" || { say "Annulé."; exit 1; }
   dc stop "$PANEL_SVC"
   restore_db "$f" stale || { dc start "$PANEL_SVC"; die "restauration impossible : les données n'ont pas changé."; }
+  stop_services "$lost"
   dc start "$PANEL_SVC"
   wait_healthy 90 && ok "Restauration terminée." || die "le panneau ne redémarre pas, voir : navirack logs"
 }
@@ -1104,6 +1108,19 @@ cmd_update() {
   die "mise à jour annulée : la version $target ne démarrait pas, $prev est rétablie avec ses données."
 }
 
+# Services running here that a database export does not know (installed since, or by a version that had none): once it
+# is restored the panel could neither show nor stop them, and their addresses would look free.
+unknown_services() { # unknown_services <file.sql.gz>: their technical names
+  docker ps --filter label=navirack.managed=true --filter label=navirack.role=service --format '{{.Label "navirack.svc"}}' 2>/dev/null | sort -u | while read -r s; do
+    [ -z "$s" ] || gunzip -c "$1" | grep -F -- "$s" >/dev/null || echo "$s"
+  done
+}
+stop_services() { # stop_services <names>: containers stopped, data kept
+  for s in $1; do
+    docker ps -q --filter label=navirack.managed=true --filter "label=navirack.svc=$s" | while read -r c; do docker stop -t 30 "$c" >/dev/null || warn "service $s : conteneur $c toujours en marche."; done
+  done
+}
+
 # Goes back to the version before the last update, with the panel data as it was just before that update.
 # The sites themselves (containers, files, databases) are not touched.
 cmd_rollback() {
@@ -1111,6 +1128,7 @@ cmd_rollback() {
   [ -n "$prev" ] || die "aucune mise à jour à annuler."
   [ -f "$b" ] || die "sauvegarde d'avant mise à jour introuvable ($b) : utilisez navirack restore <fichier>."
   [ "$prev" != "$NAVIRACK_VERSION" ] || die "déjà en version $prev."
+  gzip -t "$b" 2>/dev/null || die "sauvegarde d'avant mise à jour illisible ($b) : rien n'a été changé."
   # A version older than the rename does not know the sites and the proxy once the agent has moved them.
   if [ "${NAVIRACK_PREVIOUS_LAYOUT:-}" = legacy ] && { [ -f "$NAVIRACK_DATA/engine/rename-status.json" ] || [ -n "$(docker ps -aq --filter label=navirack.managed=true --filter label=navirack.role=site 2>/dev/null)" ]; }; then
     die "retour impossible à $prev : les sites et le proxy de ce serveur portent désormais les noms Navirack, que cette version ne connaît pas (navirack restore <export> pour revenir aux données du panneau)."
@@ -1121,6 +1139,8 @@ cmd_rollback() {
   fi
   warn "Retour de $NAVIRACK_VERSION à $prev, avec les données du panneau d'avant la mise à jour ($(basename "$b"))."
   warn "Ce qui a été changé DANS LE PANNEAU depuis la mise à jour sera perdu (les sites eux-mêmes ne sont pas touchés)."
+  lost=$(unknown_services "$b")
+  [ -z "$lost" ] || warn "Ces services, installés depuis, seront ARRÊTÉS, car le panneau restauré ne les connaîtra pas : $(echo $lost). Leurs données restent dans leurs volumes Docker (naviracksvc_*)."
   confirm "Continuer ?" || { say "Annulé."; exit 1; }
   progress_plan "backup|Sauvegarde des données actuelles du panneau" "wait|Attente des opérations en cours" \
     "revert|Retour à la version $prev et restauration des données" "verify|Vérification que le panneau répond" "agent|Mise à jour de l'agent serveur"
@@ -1131,6 +1151,7 @@ cmd_rollback() {
   stage wait "Attente des opérations en cours (déploiements, sauvegardes)"
   wait_idle
   stage revert "Retour à $prev et restauration des données d'avant la mise à jour"
+  stop_services "$(unknown_services "$b")"
   revert_to "$prev" "$b" stale || die "le panneau ne redémarre pas en $prev, voir : navirack logs"
   stage verify "Vérification que le panneau répond"
   say "    Le panneau répond : $(health)"
