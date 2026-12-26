@@ -1,6 +1,7 @@
 import { followSite, reportPhase } from './op-progress.js';
 import { SHARED_DATABASE_HOST } from '../lib/database-address.js';
 import { envMiddlewares } from './routes-live.js';
+import { claimDatabases, siteDatabase } from './site-database.js';
 import type { Queryable } from '../db/index.js';
 import type { Ctx } from '../app-context.js';
 import { getResources } from '../lib/resources.js';
@@ -431,7 +432,7 @@ export async function restoreSafety(ctx: Ctx, slug: string, backupId: number, db
   const b = (await ctx.db.query(`SELECT snapshot_ref, target_id FROM backups WHERE id=$1`, [backupId])).rows[0];
   if (!b?.snapshot_ref) return;
   const { storedOn } = await import('./backups.js');
-  await ctx.agent.restore(slug, b.snapshot_ref, dbName, await storedOn(ctx, b.target_id));
+  await ctx.agent.restore(slug, b.snapshot_ref, await siteDatabase(ctx, dbName), await storedOn(ctx, b.target_id));
 }
 
 /** From here on the operation rewrites the site: if the panel or the server stops, the next start puts this backup back. */
@@ -485,7 +486,7 @@ async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await markWriting(ctx, opId, pre.id);
-  try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, b.snapshot_ref, db?.name ?? null, await storedOn(ctx, b.target_id), part)); } catch (e) {
+  try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, b.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, b.target_id), part)); } catch (e) {
     const pending = await putBack(ctx, env, pre.id, db?.name ?? null);
     throw new Error(t('Restore cancelled, previous state restored: {value}', { value: (e as Error).message }) + pending);
   }
@@ -536,7 +537,7 @@ async function runRestoreRevert(ctx: Ctx, env: any, opId: number, restoreId: num
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     await markWriting(ctx, opId, keep.id);
     // The same part as the restore: a database-only restore gives the database back, the files stay as they are now.
-    try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, r.snapshot_ref, db?.name ?? null, await storedOn(ctx, r.target_id), { scope: r.scope ?? 'all', tables: r.tables ?? [] })); } catch (e) {
+    try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, r.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, r.target_id), { scope: r.scope ?? 'all', tables: r.tables ?? [] })); } catch (e) {
       await putBack(ctx, env, keep.id, db?.name ?? null);
       throw e;
     }
@@ -743,7 +744,7 @@ async function runSync(ctx: Ctx, target: any, opId: number, p: { fromId: number;
   try {
     await reportPhase(ctx.db, opId, 'copy');
     await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
-      dstRow && from && to ? { dbHost: SHARED_DATABASE_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: `https://${from}`, toUrl: `https://${to}` } : undefined);
+      dstRow ? { dbHost: SHARED_DATABASE_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: from && to ? `https://${from}` : '', toUrl: from && to ? `https://${to}` : '' } : undefined);
     let replaced = 0;
     if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
       // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
@@ -860,6 +861,17 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
       await sleep(deliveryMs);
     }
   };
+  /** Until every database has answered: after a minute, then less and less often, at most once an hour. */
+  const databaseOwners = async () => {
+    for (let wait = 60_000; !stopped; wait = Math.min(3_600_000, wait * 2)) {
+      try {
+        const { moved, left } = await claimDatabases(ctx, () => stopped);
+        if (moved) console.log(`${moved} database object(s) given back to their site's account`);
+        if (!left) return;
+      } catch (e) { console.error('database owners not checked', e); }
+      await sleep(wait);
+    }
+  };
   const scheduler = async () => {
     const { schedulerTick } = await import('./automation.js');
     const background = new Map<string, Promise<unknown>>();
@@ -876,7 +888,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
     // Before any lane starts: whatever is "running" now was cut short by the last stop.
     await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
     await tune();
-    await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler()]);
+    await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler(), databaseOwners()]);
   };
   const done = run();
   // Stops taking new work and resolves once what is in progress (if any) has finished.
