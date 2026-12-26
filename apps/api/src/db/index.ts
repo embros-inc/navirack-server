@@ -123,6 +123,8 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   }
   // An installed database manager used to be offered to every site. Only the sites where it was really opened keep it.
   if (from !== null && !grantsKnown) await keepUsedDbTools(db);
+  // Pasted certificates marked otherwise while the panel was back on 1.2.0 or older (pasted_certs in deploy/navirack).
+  await db.query(`UPDATE environment_certs SET kind='manual', provider_ref=NULL WHERE kind='cloudflare_origin' AND provider_ref='pasted'`);
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
