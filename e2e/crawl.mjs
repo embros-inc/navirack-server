@@ -22,7 +22,7 @@ for (const e of envs) {
 }
 const clients = await page.evaluate(async () => { const r = await fetch('/api/clients'); return r.ok ? (await r.json()).map((c) => c.id) : []; });
 const servers = await page.evaluate(async () => { const r = await fetch('/api/servers'); const l = r.ok ? await r.json() : []; return Array.isArray(l) ? l.map((x) => x.id) : []; });
-for (const s of servers) for (const t of ['', '/health', '/resources', '/email', '/services', '/tasks', '/terminal']) routes.push(`/servers/${s}${t}`);
+for (const s of servers) for (const t of ['', '/health', '/resources', '/database-managers', '/email', '/services', '/tasks', '/terminal']) routes.push(`/servers/${s}${t}`);
 for (const c of clients) routes.push('/clients/' + c);
 for (const r of routes) {
   where = r;

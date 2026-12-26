@@ -1022,7 +1022,20 @@ var fr = {
   "This panel is already set up: sign in.": "Ce panneau est d\xE9j\xE0 configur\xE9 : connectez-vous.",
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affich\xE9 \xE0 la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est d\xE9j\xE0 utilis\xE9e par un autre compte",
-  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9"
+  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9",
+  "Database managers need Docker on the server (not available in demo mode)": "Les gestionnaires de base de donn\xE9es ont besoin de Docker sur le serveur (indisponible en mode d\xE9mo)",
+  "Light and quick: tables, data, SQL, import and export.": "L\xE9ger et rapide : tables, donn\xE9es, SQL, import et export.",
+  "The most complete for MariaDB/MySQL: users, charts, advanced export.": "Le plus complet pour MariaDB/MySQL : requ\xEAtes guid\xE9es, graphiques, export avanc\xE9.",
+  "The installation was interrupted.": "L'installation a \xE9t\xE9 interrompue.",
+  "No database manager is turned on for this server: the hosting team turns it on in Server settings.": "Aucun gestionnaire de base de donn\xE9es n'est activ\xE9 sur ce serveur : l'\xE9quipe d'h\xE9bergement l'active dans les r\xE9glages du serveur.",
+  "The database manager is only available for sites on the main server for now.": "Le gestionnaire de base de donn\xE9es n'est disponible pour l'instant que pour les sites du serveur principal.",
+  "Session ended": "Session termin\xE9e",
+  "This database manager session has ended (inactivity, sign-out or access removed). Open it again from the Navirack panel.": "Cette session du gestionnaire de base de donn\xE9es est termin\xE9e (inactivit\xE9, d\xE9connexion ou acc\xE8s retir\xE9). Rouvrez-le depuis le panneau Navirack.",
+  "Database manager unavailable": "Gestionnaire de base de donn\xE9es indisponible",
+  "It could not be started: {value}": "Il n'a pas pu d\xE9marrer : {value}",
+  "File too large (64 MB max): import it over SSH.": "Fichier trop volumineux (64 Mo max) : importez-le par SSH.",
+  "Starting the database manager\u2026": "D\xE9marrage du gestionnaire de base de donn\xE9es\u2026",
+  "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la premi\xE8re fois. La page se recharge toute seule."
 };
 
 // apps/api/src/lib/i18n.ts

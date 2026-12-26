@@ -161,6 +161,15 @@ export interface Agent {
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
 
+  // Database managers (lib/db-tools.ts), on the panel's own host.
+  /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
+  dbToolStart(tool: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
+  dbToolStop(tool: string): Promise<void>;
+  /** Installs a tool: downloads its image (only the tools the hosting team chose). */
+  dbToolPull(tool: string): Promise<void>;
+  /** Uninstalls a tool: removes its container and its image. */
+  dbToolRemove(tool: string): Promise<void>;
+
   // Panel self-update (local host only).
   /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
   panelUpdateInfo(): Promise<PanelUpdateInfo>;
@@ -709,6 +718,25 @@ export class FakeAgent implements Agent {
     const from = offset >= 0 && offset <= buf.length ? offset : 0;
     return { ...d, log: buf.subarray(from).toString() };
   }
+
+  /** Database managers: no Docker here. Tests (and development, NAVIRACK_DEMO_DBTOOLS="adminer=127.0.0.1:8080,…")
+   *  point a tool at a server of their own. */
+  dbTools = new Map<string, { host: string; port: number }>(
+    (process.env.NAVIRACK_DEMO_DBTOOLS ?? '').split(',').map((x) => x.trim().split('=')).filter((x) => x.length === 2 && x[1].includes(':'))
+      .map(([k, v]) => [k, { host: v.slice(0, v.lastIndexOf(':')), port: Number(v.slice(v.lastIndexOf(':') + 1)) }]));
+  dbToolRunning = new Map<string, string>();
+  dbToolPulled = new Set<string>();
+  async dbToolStart(tool: string, key: string) {
+    const target = this.dbTools.get(tool);
+    if (!target) throw new Error(t('Database managers need Docker on the server (not available in demo mode)'));
+    const started = this.dbToolRunning.get(tool) !== key;
+    this.dbToolRunning.set(tool, key);
+    return { ...target, started };
+  }
+  async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
+  dbToolPullError: string | null = null;
+  async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
+  async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

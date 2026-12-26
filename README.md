@@ -47,6 +47,7 @@ Full guide, options and requirements: **[navirack.com/docs/installation](https:/
 - **Any stack**: PHP 8.2 to 8.6 (OpenLiteSpeed, Nginx or Apache), Node.js, Python, Go, Java and static sites.
 - **Git deployments** with live logs, zero-downtime switch-over, one-click rollback and webhooks (GitHub, GitLab, Gitea, Forgejo).
 - **Automatic HTTPS** with Let's Encrypt, custom domains and web rules applied without restarting the site.
+- **Database manager** on demand (Adminer by default, phpMyAdmin as an option), opened from the panel already signed in to the site's database: no port or domain opened, stopped when idle, dressed in the panel's theme.
 - **Backups** encrypted and deduplicated, to the server's disk or any S3-compatible storage, with self-service restore.
 - **Security**: WordPress vulnerability scans and one-click fixes, malware scans, web application firewall, intrusion blocking, mandatory 2FA and passkeys for staff.
 - **WordPress** tools: updates with automatic rollback, maintenance mode, fleet-wide updates.
