@@ -590,13 +590,14 @@ export function buildArtifacts(
     vars.fpm_spare_workers = Math.min(vars.workers as number, vars.spare_workers as number);
     // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
     vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
-    // Page cache of WordPress: the script and the line that loads it go into the image together, so that a site never
-    // looks for a file its image does not have.
-    if (s['wordpress.page_cache'] === true) {
+    // Before every script: the visitor's address behind Cloudflare, and the page cache of WordPress when it is on. The
+    // scripts and the line that loads them go into the image together: a site never looks for a file it does not have.
+    {
       const iniDir = env.runtime_variant === 'ols' ? `/usr/local/lsws/lsphp${vars.branch_nodot}/etc/php/${branch.branch}/mods-available` : '/usr/local/etc/php/conf.d';
-      vars.page_cache = `RUN printf 'auto_prepend_file = /usr/local/navirack/cache/page-cache.php\\nnavirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n' > ${iniDir}/98-navirack-page-cache.ini`;
-      out.files = [{ path: 'navirack/cache/page-cache.php', content: readFileSync(join(pack.dir, 'images/cache/page-cache.php'), 'utf8') }];
-    } else vars.page_cache = '# Page cache off for this site';
+      const cache = s['wordpress.page_cache'] === true ? `navirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n` : '';
+      vars.prepend = `RUN printf 'auto_prepend_file = /usr/local/navirack/prepend/prepend.php\\n${cache}' > ${iniDir}/98-navirack-prepend.ini`;
+      out.files = ['prepend.php', ...(cache ? ['page-cache.php'] : [])].map((f) => ({ path: `navirack/prepend/${f}`, content: readFileSync(join(pack.dir, 'images/prepend', f), 'utf8') }));
+    }
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
     // workers are written into its own files, shipped in the build context.
     if (env.runtime_variant === 'ols') {
