@@ -1186,3 +1186,9 @@ ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAUL
 ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
 ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
 ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- v41: where the response time of a check went (name, connection, encryption, wait for the page), in ms
+ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS dns_ms INTEGER;
+ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS connect_ms INTEGER;
+ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS tls_ms INTEGER;
+ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
