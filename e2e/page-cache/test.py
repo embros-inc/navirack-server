@@ -2,7 +2,7 @@
 Usage: python3 e2e/page-cache/test.py <address of the site container> [its name]
 The site: http://pc.test, WordPress with WooCommerce, permalinks /%postname%/, administrator boss / Essai-pc-2026, product 10
 (« Tasse », stock managed), post 11 « secret » (password x1, text CONTENU-PROTEGE), post 12 « article », posts t-cookie,
-t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, t-taken, t-big (no page needed for t-big and t-ip), pages « membres » and « acces » holding
+t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, t-taken, t-big (no page needed for t-big, t-ip, t-due and t-done), pages « membres » and « acces » holding
 [woocommerce_my_account], and mu-plugin.php in wp-content/mu-plugins."""
 import http.client,sys,re,urllib.parse as U,time,threading
 IP=sys.argv[1]; bad=0
@@ -89,6 +89,10 @@ who=lambda **h:C().r('GET','/t-ip/',**{k.replace('__','-'):v for k,v in h.items(
 ok('visitor behind Cloudflare',who(X__Forwarded__For='104.16.3.3',CF__Connecting__IP='198.51.100.7')=='198.51.100.7')
 ok('header forged without Cloudflare',who(X__Forwarded__For='203.0.113.9',CF__Connecting__IP='198.51.100.7')=='203.0.113.9')
 r=who(X__Forwarded__For='104.16.3.3',CF__Connecting__IP='198.51.100.7',CF_Connecting_IP='9.9.9.9'); ok('forged with underscores',r=='198.51.100.7',r)
+
+# due tasks: started by the visit, not waited for (http://pc.test answers nothing from inside the container)
+k='k%d'%time.time(); C().g('/t-ip/'); t0=time.time(); r=C().g('/t-due/?k='+k); d=time.time()-t0; time.sleep(5)
+ok('a due task does not hold the page',r[2]=='planned' and d<.8,(r[2][:60],d)); ok('and it runs',C().g('/t-done/')[2]==k)
 
 VARY=('date','x-navirack-cache','age')
 a=C().g('/t-plain/'); b=C().g('/t-plain/'); ok('same page, same headers',a[2]==b[2] and b[1]=='HIT' and {k:v for k,v in a[3].getheaders() if k.lower() not in VARY}=={k:v for k,v in b[3].getheaders() if k.lower() not in VARY},(a[1],b[1],len(a[2]),len(b[2]),a[3].getheaders(),b[3].getheaders()))
