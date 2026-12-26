@@ -97,6 +97,20 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   const hadServices = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
   // Same for the grants of the database managers: the 1.x line brought them with its schema 42.
   const grantsKnown = (await db.query(`SELECT to_regclass('public.db_tool_grants') IS NOT NULL AS t`)).rows[0].t;
+  // Automatic bans arrive with this version: on a server already in use, those that also cut the sites wait for the team.
+  const bansKnown = (await db.query(`SELECT to_regclass('public.ip_bans') IS NOT NULL AS t`)).rows[0].t;
+  // What this database still needs is written down before anything changes: the statements below commit one by one, so after
+  // an interruption the tables would be there and these one-time steps would look done. It is erased once they are.
+  const noted = from === null ? null : await pendingSteps(db);
+  const due = (step: string, now: boolean) => from !== null && (now || !!noted?.includes(step));
+  const steps = Object.entries({
+    services: due('services', !hadServices), accounts: due('accounts', hadServices && !accountsKnown),
+    families: due('families', !familiesSplit), grants: due('grants', !grantsKnown),
+    bans: due('bans', !bansKnown),
+  }).filter(([, d]) => d).map(([k]) => k);
+  if (steps.length) {
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('migration_pending', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [JSON.stringify(steps)]);
+  }
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -110,17 +124,17 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
   }
   // Services arrive with this version: the customers of existing plans get them once the team turns the option on.
-  if (from !== null && !hadServices) {
+  if (steps.includes('services')) {
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE NOT ('services' = ANY(disabled_features))`);
   }
   // v72: a service of the whole server was open to every customer. The accounts whose sites use it keep it; the others are chosen
   // by the team. Its address is the one its containers answer on.
-  if (from !== null && hadServices && !accountsKnown) {
+  if (steps.includes('accounts')) {
     await db.query(`UPDATE service_instances i SET held_domains=array_remove(ARRAY[i.domain], NULL), shared_clients = CASE WHEN i.scope='server' THEN ARRAY(
       SELECT DISTINCT s.client_id FROM service_connections c JOIN environments e ON e.id=c.environment_id JOIN sites s ON s.id=e.site_id WHERE c.instance_id=i.id ORDER BY 1) ELSE '{}' END`);
   }
   // v59: server alerts left the "operations" family for their own: who had turned operations off keeps both off.
-  if (from !== null && !familiesSplit) {
+  if (steps.includes('families')) {
     await db.query(`INSERT INTO notification_prefs (user_id, family, email) SELECT user_id, 'server', email FROM notification_prefs WHERE family='operations' ON CONFLICT DO NOTHING`);
   }
   // The sites' mail gateway listens without TLS on the sites' private network: SMTP_SECURE "tls" made SMTP plugins
@@ -129,7 +143,11 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     await db.query(`UPDATE environments SET env_vars = jsonb_set(env_vars, '{SMTP_SECURE}', '"none"') WHERE env_vars->>'SMTP_SECURE' = 'tls'`);
   }
   // An installed database manager used to be offered to every site. Only the sites where it was really opened keep it.
-  if (from !== null && !grantsKnown) await keepUsedDbTools(db);
+  if (steps.includes('grants')) await keepUsedDbTools(db);
+  // An address banned there reaches none of the sites either: a load balancer or a CDN in front of them, an office.
+  if (steps.includes('bans')) {
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('ip-bans', $1) ON CONFLICT DO NOTHING`, [JSON.stringify({ wordpress: { on: false }, 'host-ssh': { on: false } })]);
+  }
   // Pasted certificates marked otherwise while the panel was back on 1.2.0 or older (pasted_certs in deploy/navirack).
   await db.query(`UPDATE environment_certs SET kind='manual', provider_ref=NULL WHERE kind='cloudflare_origin' AND provider_ref='pasted'`);
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
@@ -137,7 +155,14 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
   }
   await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('installed_at', now()::text) ON CONFLICT DO NOTHING`);
+  await db.query(`DELETE FROM navirack_meta WHERE key='migration_pending'`);
   return { from, to };
+}
+
+/** The one-time steps an interrupted migration had not finished. */
+async function pendingSteps(db: Db): Promise<string[]> {
+  const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key='migration_pending'`)).rows[0]?.value;
+  try { return raw ? JSON.parse(raw) : []; } catch { return []; }
 }
 
 /** A site keeps the manager opened there; its customer too when someone of the customer opened it. */
