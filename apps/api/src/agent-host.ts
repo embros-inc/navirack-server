@@ -6,12 +6,24 @@ import http from 'node:http';
 import { Readable } from 'node:stream';
 import type { Agent, AppInstallSpec, DatabaseAccount, SiteDatabase, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
+import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
 export interface HostInfo {
   hostname: string; cpus: number; load: number[]; mem_total_mb: number; mem_free_mb: number; uptime_h: number;
   disk: { total_gb: number; free_gb: number } | null;
+  /** DNS servers of the machine as last checked (agent/resolver.go); sites: the agent's own, in front of them. Absent on an older agent. */
+  dns?: { address: string; ok: boolean; ms: number; sites: boolean }[];
+}
+
+/** One line for the panel: all good, or which server is silent. null: an older agent, or nothing checked yet. */
+export function dnsSummary(h: HostInfo | null): { ok: boolean; detail: string } | null {
+  const list = h?.dns ?? [];
+  if (!list.length) return null;
+  const silent = list.filter((d) => !d.ok).map((d) => d.address);
+  if (silent.length) return { ok: false, detail: t('{servers} not answering', { servers: silent.join(', ') }) };
+  return { ok: true, detail: list.map((d) => (d.sites ? d.address : `${d.address} (${d.ms} ms)`)).join(', ') };
 }
 
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
@@ -124,7 +136,7 @@ export class HostAgent implements Agent {
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   claimDatabase(d: SiteDatabase) { return this.call<number>('claimDatabase', { dbName: d.name, dbUser: d.user, dbPassword: d.password }, 30 * 60_000); }
-  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) { return this.call<void>('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, data: data.toString('base64') }); }
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string) { return this.call<void>('importDatabase', { dbName, envSlug, dbUser: account.user, dbPassword: account.password, data: data.toString('base64') }); }
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
   wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }
   wpMaintenance(envSlug: string, on?: boolean) { return this.call<boolean>('wpMaintenance', on === undefined ? { envSlug } : { envSlug, on }); }
@@ -157,6 +169,8 @@ export class HostAgent implements Agent {
   engineCert(envSlug: string, certs: SiteCertInput[]) { return this.call<SiteCert[]>('engineCert', { envSlug, certs }, 60_000); }
   engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
+  capacityStatus() { return this.call<CapacityStatus>('capacityStatus', {}, 60_000); }
+  capacityApply(settings: CapacitySettings) { return this.call<CapacityStatus>('capacityApply', { capacity: settings }, 5 * 60_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }

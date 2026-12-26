@@ -103,6 +103,9 @@ type Agent struct {
 	engOnce sync.Once
 	eng     *engineState
 
+	dnsOnce sync.Once
+	dns     *dnsResolver // DNS of the sites (resolver.go)
+
 	renameOnce sync.Once
 	ren        *renameState // moving a server installed before the rename (rename.go)
 
@@ -181,9 +184,23 @@ func main() {
 		os.Exit(gitDialMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	showVersion := flag.Bool("version", false, "print the version")
+	proxyLimits := flag.Bool("proxy-limits", false, "print the proxy's docker options for this server (used by proxy/run.sh)")
+	dnsCheckAddr := flag.String("dns-check", "", "check that this DNS server answers from here (used by the agent inside a container's network)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
+		return
+	}
+	if *dnsCheckAddr != "" {
+		if err := dnsCheck(*dnsCheckAddr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *proxyLimits {
+		a := &Agent{cfg: &Config{DataDir: env("NAVIRACK_DATA", "/var/lib/navirack")}, run: execRunner{}}
+		fmt.Println(proxyLimitArgs(a.loadCapacity().resolve(a.capacityHost())))
 		return
 	}
 	cfg, err := loadConfig()
@@ -197,6 +214,9 @@ func main() {
 	go a.keepGrantsTight()
 	go a.watchContainers(nil)
 	go a.watchCertificates(nil)
+	go a.watchCapacity(nil)
+	go a.watchDNS(nil)
+	go a.repairCrowdSec()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {

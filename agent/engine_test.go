@@ -103,7 +103,7 @@ func TestSiteCreateArgsAreConfined(t *testing.T) {
 	r := runSpec{CPU: 0.5, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html"}
 	args := strings.Join(siteCreateArgs(c, "boutique", "navirack-boutique-next", "navirack-site/boutique:j1764400000-abcdef", "navirack_vol_boutique", "/d/env", "/d/labels", r, false), " ")
 	for _, want := range []string{"--name navirack-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
-		"--cpus 0.5", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
+		"--cpu-period 500000 --cpu-quota 250000", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
 		"--mount type=volume,src=navirack_vol_boutique,dst=/var/www/html", "--network navirack_net_boutique", "--log-opt max-size=10m"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in %s", want, args)

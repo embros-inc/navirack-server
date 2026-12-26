@@ -60,6 +60,21 @@ describe('site logs', () => {
 });
 
 describe('uptime monitoring', () => {
+  it('says where the response time goes, and weighs checks by the time they stand for', async () => {
+    const add = (min: number, ok: boolean, steps: (number | null)[]) => ctx.db.query(
+      `INSERT INTO uptime_checks (environment_id, at, ok, ms, dns_ms, connect_ms, tls_ms, wait_ms) VALUES ($1, now() - make_interval(mins => $2), $3, 100, $4, $5, $6, $7)`, [env.id, min, ok, ...steps]);
+    await ctx.db.query(`UPDATE environments SET uptime_interval_min=60 WHERE id=$1`, [env.id]);
+    // Nine hours up seen once an hour, then one hour down seen every five minutes: 90 %, not 43 %.
+    for (let h = 10; h > 1; h--) await add(h * 60, true, [5, 10, 15, 70]);
+    for (let m = 60; m > 0; m -= 5) await add(m, false, [null, null, null, null]);
+    const u = (await owner.call('GET', `/api/environments/${env.id}/uptime`)).body;
+    expect(u.steps).toEqual({ dns: 5, connect: 10, tls: 15, wait: 70 });
+    expect(u.uptime24h).toBeGreaterThan(89.5);
+    expect(u.uptime24h).toBeLessThan(91.5);
+    await ctx.db.query(`DELETE FROM uptime_checks`);
+    await ctx.db.query(`UPDATE environments SET uptime_interval_min=NULL WHERE id=$1`, [env.id]);
+  });
+
   it('measures, only reports "offline" after 2 failures, warns on outage and recovery', async () => {
     const t = Date.now();
     await checkUptime(ctx, probe, new Date(t));

@@ -103,8 +103,8 @@ export interface Agent {
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Gives the site's account the views, triggers, routines and events of its database that belong to another one. Returns how many. */
   claimDatabase(database: SiteDatabase): Promise<number>;
-  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
-  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount): Promise<void>;
+  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account; `envSlug` empties that site's page cache. */
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -166,6 +166,9 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
 
   // Panel self-update (local host only).
   /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
@@ -211,6 +214,7 @@ export interface IntrusionDecision { id: string; ip: string; scenario: string; o
 
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
@@ -508,7 +512,7 @@ export class FakeAgent implements Agent {
   async claimDatabase(database: SiteDatabase) { this.claimed.push(database.name); return 0; }
   /** Account of the last import. */
   importedAs: DatabaseAccount | null = null;
-  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) {
+  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, _envSlug?: string) {
     this.importedAs = account;
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
@@ -720,6 +724,10 @@ export class FakeAgent implements Agent {
     const from = offset >= 0 && offset <= buf.length ? offset : 0;
     return { ...d, log: buf.subarray(from).toString() };
   }
+
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

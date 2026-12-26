@@ -1025,7 +1025,21 @@ var fr = {
   "This panel is already set up: sign in.": "Ce panneau est d\xE9j\xE0 configur\xE9 : connectez-vous.",
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affich\xE9 \xE0 la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est d\xE9j\xE0 utilis\xE9e par un autre compte",
-  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9"
+  "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9",
+  "Service memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire du service : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
+  "Proxy memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de l'entr\xE9e web : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
+  "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entr\xE9e web : entre 0,1 et ceux du serveur ({max})",
+  "Database memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de la base de donn\xE9es : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
+  "This server's agent is too old for this page: update it first": "L'agent de ce serveur est trop ancien pour cette page : mettez-le d'abord \xE0 jour",
+  "upload time must be between 1 minute and 7 days": "L'envoi le plus long doit \xEAtre compris entre 1 minute et 7 jours",
+  "connections per address must be at least 20, or no limit": "Il faut au moins 20 connexions par adresse, ou aucune limite",
+  "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
+  'The table of connections is nearly full ({count} of {size}): raise "Connections followed by the server" before the sites stop answering': "La table des connexions est presque pleine ({count} sur {size}) : augmentez \xAB Connexions suivies par le serveur \xBB avant que les sites ne r\xE9pondent plus",
+  "The connections followed by the server must be between {min} and {max}, a third of its memory": "Les connexions suivies par le serveur doivent \xEAtre entre {min} et {max}, soit un tiers de sa m\xE9moire",
+  "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under \u201Ccommand\u201D, then restart the proxy: {line}": "Le proxy de Coolify coupe les envois de plus de 60 secondes. Dans Coolify, ouvrez Servers > votre serveur > Proxy, ajoutez cette ligne sous \xAB command \xBB, puis red\xE9marrez le proxy : {line}",
+  "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
+  "DNS servers": "Serveurs DNS",
+  "{servers} not answering": "{servers} ne r\xE9pond pas"
 };
 
 // apps/api/src/lib/i18n.ts

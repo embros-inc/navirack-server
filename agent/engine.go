@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -49,10 +50,11 @@ const (
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
 type EngineConfig struct {
-	EdgeNetwork    string // network shared by the proxy and the site containers
-	ProxyMode      string // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
-	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
-	EntryHTTP      string // Traefik entrypoint names and certificate resolver
+	DNS            []string // DNS servers of the containers; empty: those of the machine (resolver.go)
+	EdgeNetwork    string   // network shared by the proxy and the site containers
+	ProxyMode      string   // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
+	CoolifyNetwork string   // Coolify's proxy network (interconnection mode)
+	EntryHTTP      string   // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
 	CertResolver   string
 	RoutesDir      string // proxy's watched directory (file provider): live routes of the sites (Navirack's proxy only)
@@ -565,9 +567,19 @@ func capArgs(rootUser bool) []string {
 	return append(args, "--security-opt", "no-new-privileges")
 }
 
+// cpuPeriodUs: the window over which a container's CPU allowance is counted. "--cpus" counts it over 100 ms: with half a
+// core, a page needing 100 ms of CPU ran for 50 ms, was frozen for 50 ms, and so on, on an otherwise idle server. Over
+// 500 ms the average limit is the same, but a page view runs at full speed.
+const cpuPeriodUs = 500_000
+
+// sitePids: processes and threads a site may have, against fork bombs; it follows its memory so that a large plan can
+// really run the PHP processes it pays for.
+func sitePids(memMb int) int { return max(512, memMb/4) }
+
 func limitArgs(cpu float64, memMb, pids int) []string {
 	m := strconv.Itoa(memMb) + "m"
-	return []string{"--cpus", strconv.FormatFloat(cpu, 'f', -1, 64), "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
+	quota := strconv.FormatInt(int64(math.Round(cpu*cpuPeriodUs)), 10)
+	return []string{"--cpu-period", strconv.Itoa(cpuPeriodUs), "--cpu-quota", quota, "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
 }
 
 // siteCreateArgs: `docker create` of a site container. No port published (the proxy reaches it on
@@ -578,7 +590,8 @@ func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFil
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
-	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, dnsArgs(c.DNS)...)
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image)
 }
@@ -636,7 +649,7 @@ func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []s
 		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
 		"--network", privateNetwork(slug), "--network-alias", name}
-	args = append(args, limitArgs(0.5, memMb, 256)...)
+	args = append(args, limitArgs(max(0.5, float64(memMb)/1024), memMb, 256)...)
 	args = append(args, capArgs(true)...)
 	if kind == "redis" {
 		return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/data", c.RedisImage, "sh", "-c", redisScript)
@@ -773,6 +786,7 @@ func (a *Agent) ecfg() EngineConfig {
 		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in navirack-proxy by install.sh
 	}
 	a.adoptLegacyEngine(&c)
+	c.DNS = a.resolver().siteDNS()
 	return c
 }
 
