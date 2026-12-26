@@ -119,7 +119,7 @@ describe('activity of the top bar', () => {
     // An agent from before this feature: the step known by the panel is shown, without a percentage.
     const importSite = agent.importSite.bind(agent), siteProgress = agent.siteProgress;
     let asked = 0;
-    agent.siteProgress = async () => { asked++; throw new Error('méthode inconnue : siteProgress'); };
+    agent.siteProgress = async () => { asked++; throw new Error('unknown method "siteProgress"'); };
     agent.importSite = async (...x: Parameters<typeof importSite>) => { await new Promise<void>((r) => { go = r; }); return importSite(...x); };
     expect((await owner.call('POST', `/api/environments/${env.id}/import`, { source: '/import/site.zip', confirm: env.name })).status).toBeLessThan(300);
     const second = drain();
