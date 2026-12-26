@@ -32,6 +32,13 @@ for (const r of routes) {
   if (/Erreur interne|undefined|NaN|\[object Object\]/.test(text)) issues.push(`[${r}] suspicious text: ${text.match(/.{0,40}(Erreur interne|undefined|NaN|\[object Object\]).{0,40}/)?.[0]}`);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
   if (overflow) issues.push(`[${r}] horizontal overflow`);
+  // An area stays short (apps/web/src/areas.tsx): ten subjects in the side menu, which never scrolls at this height, five tabs in the header.
+  const area = await page.evaluate(() => {
+    const nav = document.querySelector('aside nav'); if (!nav?.querySelector('a svg.lucide-arrow-left')) return null;
+    const box = nav.parentElement;
+    return { subjects: nav.querySelectorAll('a').length - 1, tabs: document.querySelectorAll('main .lg\\:sticky nav:not([aria-label="Fil d\'Ariane"]) a').length, scrolls: box.clientHeight > 0 && box.scrollHeight > box.clientHeight + 1 };
+  });
+  if (area && (area.subjects > 10 || area.tabs > 5 || area.scrolls)) issues.push(`[${r}] menu of the area too long: ${JSON.stringify(area)}`);
   await page.screenshot({ path: `/home/claude/e2e/crawl-${role}-${r.replace(/\W+/g, '_')}.png` });
 }
 console.log(role, 'routes', routes.length);

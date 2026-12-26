@@ -4,7 +4,7 @@
  * being viewed is always open, and a folded group still shows its badges (urgent alerts, available updates).
  * A client with few entries sees plain headings, without folding: nothing to learn.
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
@@ -18,7 +18,8 @@ import { NAV_ICONS, type ExtensionNav } from '../extensions';
 import { storedMode, useAppearance, useSetAppearance, type Mode } from '../theme';
 import { t } from '../i18n';
 import { Avatar } from './Avatar';
-import type { Area } from '../areas';
+import { SectionTabs } from './SectionTabs';
+import type { Area, AreaGroup } from '../areas';
 
 export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'access' | 'admin' | 'customize' | 'account';
 export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number; badgeTone?: 'alert' | 'accent'; badgeTitle?: string; external?: boolean; /** Other paths of the same subject: the entry stays lit on them. */ also?: string[]; /** Extra words for the quick search. */ keywords?: string }
@@ -127,11 +128,11 @@ function Badge({ item }: { item: NavItem }) {
   return <span className={`tabular-nums rounded-sm px-1.5 text-[11px] font-semibold ${cls}`} title={item.badgeTitle}>{item.badge > 99 ? '99+' : item.badge}</span>;
 }
 
-function Item({ item, path }: { item: NavItem; path: string }) {
+function Item({ item, path, inside }: { item: NavItem; path: string; /** The page viewed is one of its pages (menu of an area). */ inside?: boolean }) {
   const I = item.icon;
   if (item.external) return <a href={item.to} target="_blank" rel="noreferrer" className={linkCls(false)}><I aria-hidden className="h-4 w-4 shrink-0" /><span className="flex-1 truncate">{item.label}</span></a>;
   return (
-    <NavLink to={item.to} end={item.end} className={() => linkCls(isActive(item, path))} aria-current={isActive(item, path) ? 'page' : undefined}>
+    <NavLink to={item.to} end={item.end} className={() => linkCls(inside ?? isActive(item, path))} aria-current={isActive(item, path) ? 'page' : inside ? 'true' : undefined}>
       <I aria-hidden className="h-4 w-4 shrink-0" /><span className="flex-1 truncate">{item.label}</span><Badge item={item} />
     </NavLink>
   );
@@ -160,25 +161,30 @@ export function SideNav({ groups }: { groups: NavGroup[] }) {
   );
 }
 
-/** Menu of the area you are in, in place of the main one: the way back, what you are in, then its pages. */
+/** The subject of the area the current page belongs to. */
+export const areaSubject = (area: Area, path: string) => area.groups.find((g) => g.items.some((i) => isActive(i, path)));
+/** Its entry in the side menu: opens its first page, and gathers the badges of all of them. */
+function subjectItem({ label, icon, items }: AreaGroup): NavItem {
+  if (items.length === 1) return items[0];
+  const badged = items.filter((i) => i.badge);
+  return { ...items[0], label, icon, badge: badged.reduce((n, i) => n + (i.badge ?? 0), 0), badgeTone: badged[0]?.badgeTone, badgeTitle: badged[0]?.badgeTitle };
+}
+
+/** Menu of the area you are in, in place of the main one: the way back, what you are in, then its subjects. */
 export function AreaNav({ area }: { area: Area }) {
   const { pathname } = useLocation();
   const nav = useRef<HTMLElement>(null);
-  // A long menu keeps the page you are on in sight (opened from a link, the quick search or a phone's button).
-  useEffect(() => { nav.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' }); }, [pathname, area.id]);
+  const current = areaSubject(area, pathname);
+  // On a low screen, the subject you are in stays in sight (opened from a link, the quick search or a phone's button).
+  useEffect(() => { nav.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }); }, [pathname, area.id]);
   return (
     <nav ref={nav} aria-label={area.title} className="animate-[nv-area_180ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none" key={area.id}>
       <Link to={area.back.to} className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] text-shell-muted transition-colors duration-150 hover:bg-white/8 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
         <ArrowLeft aria-hidden className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{area.back.label}</span>
       </Link>
       <div className="mb-3 mt-2 border-b border-shell-line px-3 pb-3 font-display text-[15px] font-semibold leading-snug [overflow-wrap:anywhere]">{area.title}</div>
-      <div className="space-y-2">
-        {area.groups.map((gr) => (
-          <div key={gr.label ?? 'main'} role="group" aria-label={gr.label ?? undefined}>
-            {gr.label && <div aria-hidden className="px-3 pb-1 pt-1.5 text-[12.5px] font-semibold tracking-[0.01em] text-shell-muted/85">{gr.label}</div>}
-            <div className="space-y-0.5">{gr.items.map((i) => <Item key={i.to} item={i} path={pathname} />)}</div>
-          </div>
-        ))}
+      <div className="space-y-0.5">
+        {area.groups.map((gr) => <Item key={gr.label} item={subjectItem(gr)} path={pathname} inside={gr === current} />)}
       </div>
     </nav>
   );
@@ -189,13 +195,23 @@ export const AreaNavLoading = () => (
   <div aria-hidden className="space-y-3 px-3 pt-2">{[24, 40, 32, 36, 28, 40, 30].map((w, i) => <div key={i} className="h-4 rounded bg-white/8" style={{ width: `${w * 2}%` }} />)}</div>
 );
 
-/** On phones the menu is folded: this button says which page of the area is open and unfolds the others. */
+/** Header of an area: the pages of the subject you are in. Nothing to choose from, nothing shown. */
+export function AreaTabs({ area }: { area: Area }) {
+  const { pathname } = useLocation();
+  const subject = areaSubject(area, pathname);
+  const tabs = useMemo(() => (subject?.items ?? []).map((i) => ({ key: i.to, label: i.label, to: i.to, icon: i.icon })), [subject?.items.map((i) => i.to + i.label).join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!subject || tabs.length < 2) return null;
+  return <SectionTabs tabs={tabs} active={subject.items.find((i) => isActive(i, pathname))!.to} label={subject.label} inHeader />;
+}
+
+/** On phones the menu is folded: this button says which subject of the area is open and unfolds the others. */
 export function AreaButton({ area, onOpen }: { area: Area; onOpen: () => void }) {
   const { pathname } = useLocation();
-  const current = areaItem(area, pathname);
+  const subject = areaSubject(area, pathname);
+  const current = subject && subjectItem(subject);
   const I = current?.icon ?? Settings;
   return (
-    <button type="button" onClick={onOpen} className="mb-5 flex w-full items-center gap-2.5 rounded-lg bg-surface px-3 py-2.5 text-left text-sm ring-1 ring-stone-200 transition-colors duration-150 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-brand-500 lg:hidden">
+    <button type="button" onClick={onOpen} className="my-2 flex w-full items-center gap-2.5 rounded-lg bg-surface px-3 py-2.5 text-left text-sm ring-1 ring-stone-200 transition-colors duration-150 hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-brand-500 lg:hidden">
       <I aria-hidden className="h-4 w-4 shrink-0 text-brand-700" />
       <span className="min-w-0 flex-1 truncate"><span className="font-semibold">{current?.label ?? area.title}</span><span className="sr-only"> · {t('Open the other pages of {name}', { name: area.title })}</span></span>
       <ChevronsUpDown aria-hidden className="h-4 w-4 shrink-0 text-stone-400" />

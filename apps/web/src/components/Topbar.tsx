@@ -1,14 +1,14 @@
 /**
  * Top bar of the content area: where you are (breadcrumb, with quick switchers on sites and environments) on the
  * left; the notifications on the right. A page fills the breadcrumb with <TopbarCrumbs>;
- * otherwise the bar shows the menu group and the page.
+ * otherwise the bar shows the menu group and the page. Under it, in an area, the pages of the subject you are in.
  */
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router';
 import { ChevronRight } from 'lucide-react';
 import { NotificationBell } from './Notifications';
-import { activeGroup, areaItem, isActive, type NavGroup } from './Navigation';
+import { activeGroup, AreaButton, areaItem, AreaTabs, isActive, type NavGroup } from './Navigation';
 import type { Area } from '../areas';
 import { t } from '../i18n';
 
@@ -56,18 +56,21 @@ function DefaultCrumbs({ groups, area }: { groups: NavGroup[]; area: Area | null
   );
 }
 
-export function Topbar({ groups, area, setSlot }: { groups: NavGroup[]; area: Area | null; setSlot: (el: HTMLElement | null) => void }) {
+export function Topbar({ groups, area, setSlot, onMenu }: { groups: NavGroup[]; area: Area | null; setSlot: (el: HTMLElement | null) => void; onMenu: () => void }) {
   return (
-    <div className="z-20 flex min-h-11 items-center gap-3 border-b border-stone-200 bg-surface px-4 lg:sticky lg:top-0 lg:h-12 lg:bg-surface/85 lg:px-8 lg:backdrop-blur-md">
-      {/* On phones the indigo bar already holds the bell; the breadcrumb scrolls sideways. */}
-      <nav aria-label={t('Breadcrumb')} className="flex min-w-0 flex-1 items-center overflow-x-auto py-2 [scrollbar-width:none] lg:overflow-visible lg:py-0">
-        {/* The page's breadcrumb when it gives one, the menu position otherwise. */}
-        <div ref={setSlot} className="peer flex min-w-0 items-center empty:hidden max-lg:shrink-0" />
-        <div className="min-w-0 peer-[:not(:empty)]:hidden"><DefaultCrumbs groups={groups} area={area} /></div>
-      </nav>
-      <div className="hidden items-center gap-1 lg:flex">
-        <NotificationBell on="surface" />
+    <div className="z-20 border-b border-stone-200 bg-surface px-4 lg:sticky lg:top-0 lg:bg-surface/85 lg:px-8 lg:backdrop-blur-md">
+      <div className="flex min-h-11 items-center gap-3 lg:h-12">
+        {/* On phones the indigo bar already holds the bell; the breadcrumb scrolls sideways. */}
+        <nav aria-label={t('Breadcrumb')} className="flex min-w-0 flex-1 items-center overflow-x-auto py-2 [scrollbar-width:none] lg:overflow-visible lg:py-0">
+          {/* The page's breadcrumb when it gives one, the menu position otherwise. */}
+          <div ref={setSlot} className="peer flex min-w-0 items-center empty:hidden max-lg:shrink-0" />
+          <div className="min-w-0 peer-[:not(:empty)]:hidden"><DefaultCrumbs groups={groups} area={area} /></div>
+        </nav>
+        <div className="hidden items-center gap-1 lg:flex">
+          <NotificationBell on="surface" />
+        </div>
       </div>
+      {area && <><AreaButton area={area} onOpen={onMenu} /><AreaTabs area={area} /></>}
     </div>
   );
 }
