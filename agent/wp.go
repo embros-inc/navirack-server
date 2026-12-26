@@ -247,7 +247,7 @@ func (a *Agent) wpSearchReplace(slug, from, to string) (int, error) {
 	if from == "" || strings.ContainsAny(from+to, "\x00\n") {
 		return 0, errors.New("invalid search or replacement")
 	}
-	raw, err := a.wp(slug, 30*time.Minute, "search-replace", from, to, "--all-tables", "--precise", "--format=count")
+	raw, err := a.wp(slug, 12*time.Hour, "search-replace", from, to, "--all-tables", "--precise", "--skip-plugins", "--skip-themes", "--format=count")
 	if err != nil {
 		return 0, err
 	}

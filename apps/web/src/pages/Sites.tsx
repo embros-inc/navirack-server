@@ -159,6 +159,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const chosenTools: string[] = tools ?? choice.tools;
   const offeredExt: string[] = (pack?.extensions?.installed ?? []).filter((e: string) => me.role === 'superadmin' || !(pack?.extensions?.admin_only ?? []).includes(e));
   const [wp, setWp] = useState<WpForm>(() => ({ on: true, title: '', admin_user: suggestLogin(), admin_email: me.email ?? '', locale: 'fr_FR' }));
+  const [from, setFrom] = useState<'computer' | 'link'>('computer');
   const [created, setCreated] = useState<any>(null);
   const goToDeployment = (r: any) => { onClose(); setCreated(null); nav(`/environments/${r.environment.id}/deployments/${r.environment.firstDeployment}`); };
   const pick = (k: Kind) => { setKind(k); setExt(null); setTools(null); setF((x: any) => ({ ...x, runtime_branch: '', runtime_variant: '', preset: '', mode: '' })); };
@@ -203,7 +204,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         ...(isOwn(kind) && f.registry_credential_id ? { registry_credential_id: f.registry_credential_id } : {}),
         settings: Object.keys(settings).length ? settings : undefined,
         app: kind === 'wordpress' ? { kind: 'wordpress', title: wp.title || f.name, admin_user: wp.admin_user, admin_email: wp.admin_email, locale: wp.locale } : undefined,
-        import_source: start === 'migrate' ? archive.trim() : undefined,
+        import_source: start === 'migrate' && from === 'link' ? archive.trim() : undefined,
       });
     },
     onSuccess: (r: any) => {
@@ -211,7 +212,9 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
       toast(t('Site created: first deploy started'));
       if (r.import) toast(t('The archive is imported right after the first deploy: follow it in the Import tab'));
       if (r.webhook_warning) toast(t('Push webhook not added on the forge: {value}. Copy it from the overview of the environment.', { value: r.webhook_warning }), 'error');
-      if (r.app) setCreated(r); else goToDeployment(r);
+      if (r.app) setCreated(r);
+      else if (start === 'migrate' && from === 'computer') { onClose(); nav(`/environments/${r.environment.id}/import`); }
+      else goToDeployment(r);
     },
   });
   if (created) return (
@@ -255,11 +258,16 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
               <label className="flex items-center gap-1.5"><input type="radio" name="migrate-kind" checked={kind === 'php'} onChange={() => { setKind('php'); setExt(null); set('preset', 'wordpress'); }} />{t('A cPanel backup, a WordPress or PHP site')}</label>
               <label className="flex items-center gap-1.5"><input type="radio" name="migrate-kind" checked={kind === 'static'} onChange={() => { setKind('static'); setExt(null); set('preset', ''); }} />{t('A static site (HTML files)')}</label>
             </div>
-            <div><label className="label" htmlFor="site-archive">{t('Download link of the archive')}</label>
+            <div className="flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label={t('Where is it?')}>
+              <label className="flex items-center gap-1.5"><input type="radio" name="migrate-from" checked={from === 'computer'} onChange={() => setFrom('computer')} />{t('On my computer (ZIP and SQL)')}</label>
+              <label className="flex items-center gap-1.5"><input type="radio" name="migrate-from" checked={from === 'link'} onChange={() => setFrom('link')} />{t('At a download link')}</label>
+            </div>
+            {from === 'computer' && <p className="text-sm text-stone-600">{t('Create the site first: the next page asks for its files.')}</p>}
+            {from === 'link' && <div><label className="label" htmlFor="site-archive">{t('Download link of the archive')}</label>
               <input id="site-archive" className="input font-mono text-sm" type="url" spellCheck={false} placeholder="https://…/backup.tar.gz" value={archive} onChange={(e) => setArchive(e.target.value)}
                 required />
               <p className="mt-1 text-xs text-stone-500">{t('.tar, .tar.gz, .tgz or .zip. A temporary link is best: it is stored encrypted and its parameters are never shown. A large archive can instead be sent by SFTP into /import, then imported from the site\'s Import tab.')}</p>
-            </div>
+            </div>}
           </fieldset>
         ) : (
           <fieldset>
@@ -437,7 +445,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
         <ErrorBox error={m.error} />
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-ghost" onClick={onClose}>{t('Cancel')}</button>
-          <button className="btn-primary" disabled={!kind || m.isPending || (start === 'migrate' && !ARCHIVE_LINK.test(archive.trim()))}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
+          <button className="btn-primary" disabled={!kind || m.isPending || (start === 'migrate' && from === 'link' && !ARCHIVE_LINK.test(archive.trim()))}>{m.isPending ? t('Creating…') : t('Create and deploy')}</button>
         </div>
       </form>
     </Modal>

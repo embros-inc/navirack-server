@@ -114,6 +114,7 @@ type Agent struct {
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
 	sites     siteLocks                // calls that replace a site's content, one at a time per site (recover.go)
+	ready     sync.Map                 // imports checked, about to replace their site (importer.go)
 	retryLock sync.Once
 	canRetry  bool // this restic can wait for a lock held by another server
 }
@@ -212,6 +213,7 @@ func main() {
 	a := &Agent{cfg: cfg, run: execRunner{}}
 	a.recoverStart()
 	a.startRename()
+	go a.sweepUploadsLoop()
 	go a.startFirewall()
 	go a.startMetadataGuard()
 	go a.watchContainers(nil)

@@ -1595,3 +1595,18 @@ ALTER TABLE mail_jobs ADD CONSTRAINT mail_jobs_kind_check CHECK (kind IN ('expor
 -- Hours of one customer's mailboxes (NULL: the platform schedule), or no automatic backup at all.
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_hours INTEGER[];
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_off BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- v66: files sent from a browser for an import, in pieces (services/uploads.ts). The file is on the server of the site;
+-- the row says what is expected and what arrived.
+CREATE TABLE IF NOT EXISTS site_uploads (
+  id             TEXT PRIMARY KEY,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  purpose        TEXT NOT NULL CHECK (purpose IN ('files','database')),
+  filename       TEXT NOT NULL,
+  size_bytes     BIGINT NOT NULL,
+  received       BIGINT NOT NULL DEFAULT 0,
+  modified_ms    BIGINT NOT NULL,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, purpose)
+);

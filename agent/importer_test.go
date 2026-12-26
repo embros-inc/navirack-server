@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: "ok/link", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink})
 	})
 	out := filepath.Join(d, "x")
-	files, _, skipped, err := extractArchive(a, out, nil)
+	files, _, skipped, err := extractArchive(a, out)
 	if err != nil || files != 1 || skipped != 1 {
 		t.Fatalf("files=%d skipped=%d err=%v", files, skipped, err)
 	}
@@ -43,7 +44,7 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 	}
 	bad := filepath.Join(d, "b.tar.gz")
 	writeTarGz(t, bad, map[string]string{"../../evil.php": "x"}, nil)
-	if _, _, _, err := extractArchive(bad, filepath.Join(d, "y"), nil); err == nil || !strings.Contains(err.Error(), "unsafe") {
+	if _, _, _, err := extractArchive(bad, filepath.Join(d, "y")); err == nil || !strings.Contains(err.Error(), "unsafe") {
 		t.Fatalf("escape accepted: %v", err)
 	}
 	// zip with an absolute path
@@ -54,12 +55,12 @@ func TestExtractRefusesEscapesAndSkipsLinks(t *testing.T) {
 	w.Write([]byte("x"))
 	zw.Close()
 	f.Close()
-	if _, _, _, err := extractArchive(z, filepath.Join(d, "z"), nil); err == nil {
+	if _, _, _, err := extractArchive(z, filepath.Join(d, "z")); err == nil {
 		t.Fatal("absolute zip path accepted")
 	}
 	junk := filepath.Join(d, "junk.bin")
 	os.WriteFile(junk, []byte("not an archive at all"), 0o644)
-	if _, _, _, err := extractArchive(junk, filepath.Join(d, "j"), nil); err == nil || !strings.Contains(err.Error(), "unknown archive") {
+	if _, _, _, err := extractArchive(junk, filepath.Join(d, "j")); err == nil || !strings.Contains(err.Error(), "unknown archive") {
 		t.Fatalf("junk: %v", err)
 	}
 }
@@ -83,7 +84,7 @@ func TestImportCpanelBackup(t *testing.T) {
 		"cpmove-boulangerie/homedir/public_html/wp-config.php":            "<?php\ndefine('DB_NAME', 'boul_wp');\ndefine('DB_USER', 'boul_u');\ndefine('DB_PASSWORD', 'secret');\ndefine('DB_HOST', 'localhost');\n$table_prefix = 'bk_';\n",
 		"cpmove-boulangerie/homedir/public_html/wp-content/uploads/a.jpg": "jpg",
 		"cpmove-boulangerie/homedir/mail/inbox":                           "mail",
-		"cpmove-boulangerie/mysql/boul_wp.sql":                            "CREATE TABLE bk_options (x int);\n",
+		"cpmove-boulangerie/mysql/boul_wp.sql":                            "CREATE TABLE bk_options (x int);\nCREATE TABLE bk_posts (x int);\n-- http://boulangerie-kouadio.ci/a //boulangerie-kouadio.ci/b\n",
 		"cpmove-boulangerie/mysql/boul_stats.sql":                         strings.Repeat("-- larger but not the site's\n", 50),
 	}, nil)
 	var replaced [][]string
@@ -91,8 +92,14 @@ func TestImportCpanelBackup(t *testing.T) {
 		if c.Args[0] == "ps" {
 			return Result{Stdout: []byte("abc123\n")}, true
 		}
-		if c.Args[0] == "run" && contains(c.Args, "option") {
-			return Result{Stdout: []byte("http://boulangerie-kouadio.ci\n")}, true
+		if c.Args[0] == "exec" && contains(c.Args, "-N") {
+			if q, _ := io.ReadAll(c.Stdin); strings.Contains(string(q), "'siteurl'") {
+				return Result{Stdout: []byte("home\thttp://boulangerie-kouadio.ci\nsiteurl\thttp://boulangerie-kouadio.ci\n")}, true
+			}
+			return Result{}, true
+		}
+		if c.Args[0] == "run" && contains(c.Args, "download") {
+			return Result{}, true
 		}
 		if c.Args[0] == "run" && contains(c.Args, "search-replace") {
 			i := 0
@@ -116,10 +123,10 @@ func TestImportCpanelBackup(t *testing.T) {
 	if rep.Kind != "cpanel" || rep.SQLFile != "cpmove-boulangerie/mysql/boul_wp.sql" || rep.TablePrefix != "bk_" || rep.OldURL != "http://boulangerie-kouadio.ci" || rep.Replacements != 24 {
 		t.Fatalf("report %+v", rep)
 	}
-	if fr.imported["navirack_boutique"] != "CREATE TABLE bk_options (x int);\n" {
+	if fr.imported["navirack_boutique"] != "CREATE TABLE bk_options (x int);\nCREATE TABLE bk_posts (x int);\n-- http://boulangerie-kouadio.ci/a //boulangerie-kouadio.ci/b\n" {
 		t.Fatalf("imported %q", fr.imported["navirack_boutique"])
 	}
-	if len(replaced) != 2 || replaced[0][0] != "http://boulangerie-kouadio.ci" || replaced[0][1] != "https://boulangerie.example.ci" || replaced[1][0] != "//boulangerie-kouadio.ci" {
+	if len(replaced) != 2 || replaced[0][0] != "//boulangerie-kouadio.ci" || replaced[0][1] != "//boulangerie.example.ci" || replaced[1][0] != "http://boulangerie.example.ci" || replaced[1][1] != "https://boulangerie.example.ci" {
 		t.Fatalf("replacements %v", replaced)
 	}
 	b, _ := os.ReadFile(filepath.Join(vol, "wp-config.php"))

@@ -32,6 +32,8 @@ export type AgentTransport = (method: string, args: Record<string, unknown>, tim
 /** Opens the bytes of a streamable call; null when the agent is too old to stream (the caller falls back to a plain call). */
 export type StreamTransport = (method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>) => Promise<Readable | null>;
 
+const importArgs = (s: ImportSpec) => ({ source: s.source, dbSource: s.dbSource ?? '', url: s.url, db: s.db ?? { host: '', name: '', user: '', password: '' } });
+
 export class HostAgent implements Agent {
   readonly name: string = 'host';
   constructor(private socketPath: string, private token: string, private transport?: AgentTransport, private streams?: StreamTransport) {}
@@ -163,9 +165,12 @@ export class HostAgent implements Agent {
   wpConfigShuffleSalts(envSlug: string) { return this.call<void>('wpConfigShuffleSalts', { envSlug }, 180_000); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
   siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
-  importSite(envSlug: string, spec: ImportSpec) {
-    return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
-  }
+  uploadStart(envSlug: string, uploadId: string, size: number) { return this.call<void>('uploadStart', { envSlug, uploadId, size }, 60_000); }
+  uploadPiece(envSlug: string, uploadId: string, offset: number, data: Buffer) { return this.call<number>('uploadPiece', { envSlug, uploadId, offset, data: data.toString('base64') }, 120_000); }
+  uploadDrop(envSlug: string, uploadId: string) { return this.call<void>('uploadDrop', { envSlug, uploadId }, 60_000); }
+  importSite(envSlug: string, spec: ImportSpec) { return this.call<ImportReport>('importSite', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
+  importCheck(envSlug: string, spec: ImportSpec) { return this.call<void>('importCheck', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
+  importForget(envSlug: string) { return this.call<void>('importForget', { envSlug }, 300_000); }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
   gitHostKeys(host: string, port: number) { return this.call<string[]>('gitHostKeys', { gitHost: host, gitPort: port }, 45_000); }
   securityTools() { return this.call<SecurityTool[]>('securityTools', {}, 120_000); }

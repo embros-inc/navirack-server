@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -87,27 +86,6 @@ func (a *Agent) dumpDatabase(dbName string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-// importStream feeds SQL (plain or gzip) into a database.
-func (a *Agent) importStream(dbName string, r io.Reader) error {
-	if !identRe.MatchString(dbName) {
-		return errors.New("invalid database name")
-	}
-	br := bufio.NewReader(r)
-	if head, _ := br.Peek(2); len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
-		zr, err := gzip.NewReader(br)
-		if err != nil {
-			return err
-		}
-		defer zr.Close()
-		r = zr
-	} else {
-		r = br
-	}
-	_, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", dbName},
-		Stdin: r, Timeout: 3 * time.Hour})
-	return err
 }
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }

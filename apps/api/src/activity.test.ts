@@ -135,7 +135,7 @@ describe('activity of the top bar', () => {
     expect((await owner.call('POST', `/api/environments/${env.id}/import`, { source: '/import/site.zip', confirm: env.name })).status).toBeLessThan(300);
     const second = drain();
     try {
-      expect(await seen('import', 'Récupération de l\'archive')).toEqual({ step: 'Récupération de l\'archive', percent: null, done: 1, total: 7 });
+      expect(await seen('import', 'Installation des fichiers')).toEqual({ step: 'Installation des fichiers', percent: null, done: 3, total: 7 });
       await new Promise((r) => setTimeout(r, 4500));
       expect(asked).toBe(1);
     } finally { agent.importSite = importSite; agent.siteProgress = siteProgress; go(); await second; }

@@ -13,7 +13,7 @@ import { PRIMARY_SERVER_JOIN } from './lib/placement.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
-  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'siteProgress', 'restorePath', 'snapshotTables', 'verifyBackup',
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'siteProgress', 'importCheck', 'importForget', 'uploadStart', 'uploadPiece', 'uploadDrop', 'restorePath', 'snapshotTables', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
