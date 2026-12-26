@@ -10,6 +10,7 @@ import { Bar, InstallState, JoinCommand, ServerAdmin, STATUS } from './Servers';
 import { useMe } from '../me';
 import { serverArea } from '../areas';
 import { t } from '../i18n';
+import { CapacitySection } from './Capacity';
 import { ResourcesSection } from './Resources';
 import { ServerMailRelay } from './MailRelay';
 import { ServerTerminal } from './ServerTerminal';
@@ -53,6 +54,7 @@ export function ServerPage() {
       {page === 'health' && <History />}
       {page === 'resources' && <ResourcesSection />}
       {page === 'database-managers' && <DbToolsSection />}
+      {page === 'capacity' && <CapacitySection key={s.id} serverId={s.id} canEdit={canEdit} />}
       {page === 'email' && <ServerMailRelay serverId={s.id} isLocal={s.is_local} />}
       {page === 'services' && <LinkedServices />}
       {page === 'tasks' && <AutomaticTasks />}
