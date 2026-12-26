@@ -561,10 +561,12 @@ export function buildArtifacts(
     vars.document_root = docroot ? `/var/www/html/${docroot}` : '/var/www/html';
     vars.port = Number(out.env.PORT) || pack.contract?.default_port || 8080;
     const bounds = planBounds(plan);
-    vars.workers = Math.min(Math.max(1, Math.floor(Number(s['runtime.workers'])) || bounds.php_workers), bounds.php_workers_max);
+    vars.workers = Math.min(Math.max(2, Math.floor(Number(s['runtime.workers'])) || bounds.php_workers), bounds.php_workers_max);
     // Apache also spends processes on images and scripts: two and a half times as many.
     vars.apache_workers = Math.ceil(vars.workers as number * 2.5);
     vars.spare_workers = Math.max(3, Math.ceil(vars.workers as number / 4));
+    // PHP-FPM refuses to start with more spare processes than processes.
+    vars.fpm_spare_workers = Math.min(vars.workers as number, vars.spare_workers as number);
     // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
     vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
