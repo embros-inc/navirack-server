@@ -237,3 +237,51 @@ func TestSiteContainersUseTheResolver(t *testing.T) {
 		}
 	}
 }
+
+// Many large answers, asked for on purpose, must not fill the memory of the agent.
+func TestResolverCacheIsBoundedInBytes(t *testing.T) {
+	r := newDNSResolver()
+	now := time.Now()
+	sized := func(n int) []byte { return append(dnsReply(dnsQuery(1, "a.test"), 0, 60), make([]byte, n)...)[:n] }
+	for i := 0; i < 30_000; i++ {
+		r.remember(fmt.Sprintf("k%d", i), sized(4000), now)
+	}
+	sum := 0
+	for k, a := range r.cache {
+		sum += len(k) + len(a.msg) + 128
+	}
+	if sum != r.mem || sum > dnsCacheMem || len(r.cache) < 1000 {
+		t.Errorf("%d entries, %d bytes, counted %d", len(r.cache), sum, r.mem)
+	}
+	r.remember("k-large", sized(dnsKeepMax+1), now)
+	if _, ok := r.cache["k-large"]; ok {
+		t.Error("a very large answer was kept")
+	}
+	r.remember("same", sized(100), now)
+	before := r.mem
+	r.remember("same", sized(100), now)
+	if r.mem != before {
+		t.Error("an answer kept again counts twice")
+	}
+}
+
+func TestResolverSharesItsPlaces(t *testing.T) {
+	r := newDNSResolver()
+	leaves := []func(){}
+	for {
+		leave, ok := r.enter(r.sem, "172.18.0.5", dnsPerClient)
+		if !ok {
+			break
+		}
+		leaves = append(leaves, leave)
+	}
+	if _, ok := r.enter(r.sem, "172.18.0.6", dnsPerClient); len(leaves) != dnsPerClient || !ok {
+		t.Errorf("one client took %d places, another one allowed: %v", len(leaves), ok)
+	}
+	for _, l := range leaves {
+		l()
+	}
+	if r.busy["172.18.0.5"] != 0 || len(r.sem) != 1 {
+		t.Error("places not given back")
+	}
+}
