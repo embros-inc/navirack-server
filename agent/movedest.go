@@ -83,13 +83,13 @@ type peerBody struct {
 
 func (b peerBody) Close() error { b.close(); return nil }
 
-// idleReader cuts a connection that stopped sending.
-type idleReader struct {
+// moveIdleReader cuts a connection that stopped sending.
+type moveIdleReader struct {
 	r io.Reader
 	t *time.Timer
 }
 
-func (r idleReader) Read(p []byte) (int, error) {
+func (r moveIdleReader) Read(p []byte) (int, error) {
 	r.t.Reset(moveIdle)
 	return r.r.Read(p)
 }
@@ -146,12 +146,12 @@ func (p *movePeer) open(op string, args map[string]interface{}) (io.ReadCloser, 
 		}
 		switch c := res.StatusCode; {
 		case c >= 500, c == 408, c == 425, c == 429:
-			return nil, fmt.Errorf("old server: %s", msg)
+			return nil, fmt.Errorf("old server busy: %s", msg)
 		}
 		return nil, permanentError{"old server: " + msg}
 	}
 	t := time.AfterFunc(moveIdle, cancel)
-	return peerBody{newSealReader(idleReader{res.Body, t}, p.key, "answer|"+nonce), func() { t.Stop(); cancel(); res.Body.Close() }}, nil
+	return peerBody{newSealReader(moveIdleReader{res.Body, t}, p.key, "answer|"+nonce), func() { t.Stop(); cancel(); res.Body.Close() }}, nil
 }
 
 func (p *movePeer) json(op string, args map[string]interface{}, out interface{}) error {
@@ -312,7 +312,8 @@ func (p *puller) compare(needs string) error {
 	defer f.Close()
 	bw := bufio.NewWriter(f)
 	out := json.NewEncoder(bw)
-	in := json.NewDecoder(bufio.NewReaderSize(r, sealChunk))
+	in := bufio.NewScanner(r)
+	in.Buffer(make([]byte, sealChunk), 1<<20) // a line is one name: nothing honest comes near this
 	seed := maphash.MakeSeed()
 	var dir *os.Root
 	var dirPath string
@@ -335,10 +336,14 @@ func (p *puller) compare(needs string) error {
 	}
 	for {
 		var e moveEntry
-		if err := in.Decode(&e); err != nil {
-			if err == io.EOF {
+		if !in.Scan() {
+			err := in.Err()
+			if err == nil {
 				err = io.ErrUnexpectedEOF
 			}
+			return fmt.Errorf("list of files: %w", err)
+		}
+		if err := json.Unmarshal(in.Bytes(), &e); err != nil {
 			return fmt.Errorf("list of files: %w", err)
 		}
 		switch {
@@ -409,7 +414,7 @@ func (p *puller) fit(dir *os.Root, name string, e *moveEntry) (bool, error) {
 	case "f":
 		if here && fi.Mode().IsRegular() {
 			if fi.Size() == e.Size && fi.ModTime().UnixNano() == e.Mtime {
-				return false, setAccess(dir, name, fi, e.Mode, uid, gid)
+				return false, setAccess(dir, name, fi, e.Mode&0o777, uid, gid)
 			}
 			return true, nil // replaced once received
 		}
@@ -611,8 +616,9 @@ func readJSONFrame(r io.Reader, buf []byte, v interface{}) error {
 	return json.Unmarshal(b, v)
 }
 
-// receive writes the content frames of a file to f, and returns the tail.
-func (p *puller) receive(r io.Reader, f *os.File, buf []byte) (fileTail, error) {
+// receive writes the content frames of a file to f, and returns the tail. More than what was announced is refused: it
+// would fill the disk.
+func (p *puller) receive(r io.Reader, f *os.File, buf []byte, limit int64) (fileTail, error) {
 	var t fileTail
 	for {
 		b, err := readFrame(r, buf)
@@ -621,6 +627,9 @@ func (p *puller) receive(r io.Reader, f *os.File, buf []byte) (fileTail, error) 
 		}
 		if len(b) == 0 {
 			return t, readJSONFrame(r, buf, &t)
+		}
+		if limit -= int64(len(b)); limit < 0 {
+			return t, permanentError{"invalid answer of the old server"}
 		}
 		if _, err := f.Write(b); err != nil {
 			return t, err
@@ -678,11 +687,16 @@ func (p *puller) receiveWhole(r io.Reader, n moveNeed, buf []byte) error {
 	default:
 		return errors.New("invalid answer of the old server")
 	}
+	if h.Size > n.Size { // it grew since the list: the room was counted without that
+		if free, err := freeBytes(p.root.Name()); err == nil && free < h.Size-n.Size+moveSpare {
+			return permanentError{fmt.Sprintf("not enough free disk space on this server (%d MB needed, %d MB free)", (h.Size-n.Size+moveSpare)>>20, free>>20)}
+		}
+	}
 	f, err := p.root.OpenFile(n.work(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
-	t, err := p.receive(r, f, buf)
+	t, err := p.receive(r, f, buf, h.Size)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -753,7 +767,7 @@ func (p *puller) fetchLarge(n moveNeed, deadline time.Time) (bool, error) {
 			if state = h.State; state != "ok" {
 				return true, nil
 			}
-			t, err := p.receive(br, f, buf)
+			t, err := p.receive(br, f, buf, min(moveBatch, n.Size-at))
 			same = t.Same
 			return p.got > base+at, err
 		})
@@ -931,6 +945,9 @@ func (a *Agent) moveDatabase(slug, kind, dbName, user, password string, m moveSp
 			return res, err
 		}
 	} else {
+		if err := a.ownDatabase(dbName, user); err != nil {
+			return res, err
+		}
 		if err := a.createDatabase(dbName, user, password); err != nil {
 			return res, err
 		}
@@ -947,6 +964,22 @@ func (a *Agent) moveDatabase(slug, kind, dbName, user, password string, m moveSp
 	res.Done = true
 	_ = peer.json("dump", map[string]interface{}{"kind": kind, "action": "drop", "dump": d.ID}, &d)
 	return res, nil
+}
+
+// ownDatabase refuses a database that is there without the account of this site: it belongs to something else.
+func (a *Agent) ownDatabase(name, user string) error {
+	if err := siteDatabaseNames(name, user); err != nil {
+		return err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "-N", "-B"},
+		Stdin: strings.NewReader(fmt.Sprintf("SELECT 'taken' FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s AND NOT EXISTS (SELECT 1 FROM mysql.user WHERE User=%s);\n", sqlString(name), sqlString(user))), Timeout: time.Minute})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(out)) == "taken" {
+		return fmt.Errorf("a database named %s is already on this server and is not this site's", name)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- settings

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -512,5 +513,39 @@ func TestMoveSettleKeepsRights(t *testing.T) {
 	fi, _ := os.Stat(filepath.Join(vol, "wp-config.php"))
 	if !strings.Contains(string(b), "'b'") || fi.Mode().Perm() != 0o640 {
 		t.Fatal(string(b), fi.Mode())
+	}
+}
+
+// Nothing an old server says may reach MariaDB's own databases or accounts.
+func TestSiteDatabaseNames(t *testing.T) {
+	for _, c := range [][2]string{{"mysql", "u1_a"}, {"MySQL", "u1_a"}, {"navirack_1_a", "root"}, {"sys", "u1_a"}, {"a`b", "u1_a"}} {
+		if siteDatabaseNames(c[0], c[1]) == nil {
+			t.Errorf("%v accepted", c)
+		}
+	}
+	if err := siteDatabaseNames("navirack_1_boutique", "u1_boutique"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// More bytes than announced are refused: they would fill the disk.
+func TestMoveReceiveStopsAtTheAnnouncedSize(t *testing.T) {
+	var b bytes.Buffer
+	for i := 0; i < 3; i++ {
+		_ = binary.Write(&b, binary.BigEndian, uint32(1000))
+		b.Write(make([]byte, 1000))
+	}
+	a, _, vol := newTestAgent(t)
+	f, err := os.Create(filepath.Join(vol, "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p := &puller{a: a, slug: "boutique"}
+	if _, err := p.receive(&b, f, make([]byte, sealChunk), 1500); err == nil || !strings.Contains(err.Error(), "invalid answer") {
+		t.Fatal(err)
+	}
+	if fi, _ := f.Stat(); fi.Size() > 1500 {
+		t.Fatal(fi.Size())
 	}
 }

@@ -8,7 +8,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireSuperadmin } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
-import { checkSecondFactor } from '../services/auth.js';
+import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
 import { rpFor } from '../services/passkeys.js';
 import { answerMove, cancelItem, closeMove, createMoveCode, describeMove, listMoveCodes, listMoves, liveCode, MOVE_HEADER, openMove, refreshMove, revokeMoveCode, startMove } from '../services/server-move.js';
 
@@ -34,10 +34,13 @@ export function registerServerMoves(app: FastifyInstance, ctx: Ctx) {
     const a = owner(req);
     const b = z.object({ code: z.string().max(12).optional(), passkey: z.any().optional() }).parse(req.body ?? {});
     const user = (await db.query(`SELECT * FROM users WHERE id=$1`, [a.id])).rows[0];
+    // Six digits are not to be guessed from a stolen session: a failure keeps its reservation.
+    const attempt = b.code || b.passkey ? await reserveAttempt(db, [{ kind: 'move_code', key: String(a.id), max: 5 }], 15 * 60, t('Too many attempts: try again in a few minutes')) : null;
     // 422, not 401: a missing factor is not a lost session.
     const factor = await checkSecondFactor(db, rpFor(ctx.cfg), user, { code: b.code, passkey: b.passkey }, req.ip)
       .catch((e) => { throw e instanceof HttpError && e.status === 401 ? new HttpError(422, e.message, e.details) : e; });
     if (!factor) throw new HttpError(409, t('Add a passkey or two-factor authentication to your profile first: a transfer code opens every site of this server'));
+    await attempt?.release();
     return createMoveCode(ctx, a);
   });
 

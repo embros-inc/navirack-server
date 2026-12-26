@@ -1562,6 +1562,7 @@ var fr = {
   "Copies are still under way: wait for them, or stop them first": "Des copies sont encore en cours : attendez-les ou arr\xEAtez-les d'abord",
   "The old server described this site in a way this version does not understand ({where})": "L'ancien serveur a d\xE9crit ce site d'une fa\xE7on que cette version ne comprend pas ({where})",
   "Settings this server does not take, left at their default: {names}": "R\xE9glages que ce serveur n'accepte pas, laiss\xE9s \xE0 leur valeur par d\xE9faut : {names}",
+  "Not valid on this server, to be made again by hand: {names}": "Refus\xE9 par ce serveur, \xE0 refaire \xE0 la main : {names}",
   "A customer with the same short name was already here: \u201C{name}\u201D was added beside it": "Un client avec le m\xEAme nom court existait d\xE9j\xE0 ici : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 \xE0 c\xF4t\xE9",
   "{email} already has an account on this server: it was left as it is": "{email} a d\xE9j\xE0 un compte sur ce serveur : il est rest\xE9 tel quel",
   "Taken from {server}": "Repris depuis {server}",

@@ -227,9 +227,27 @@ describe('moving sites between two Navirack servers', () => {
     await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
   });
 
+  it('keeps what was held back when another import takes the site again', async () => {
+    const rows = (await fresh.ctx.db.query(`SELECT held, environment_id FROM move_items ORDER BY id`)).rows;
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.at(-1)).toEqual(rows[0]);
+    expect(rows[0].held).toMatchObject({ domains: ['boutique.ci', 'www.boutique.ci'], services: [{ kind: 'postgresql' }] });
+  });
+
+  it('does not hold up other work while it waits for the old server', async () => {
+    const { db } = fresh.ctx;
+    const item = (await db.query(`SELECT id, environment_id FROM move_items ORDER BY id LIMIT 1`)).rows[0];
+    await db.query(`INSERT INTO operations (environment_id, kind, payload, not_before) VALUES ($1,'move-copy',$2, now() + interval '1 hour')`, [item.environment_id, JSON.stringify({ itemId: item.id })]);
+    const other = (await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restart','{}') RETURNING id`, [item.environment_id])).rows[0].id;
+    await fresh.drain();
+    expect((await db.query(`SELECT status FROM operations WHERE id=$1`, [other])).rows[0].status).not.toBe('queued');
+    await db.query(`DELETE FROM operations WHERE status='queued' AND kind='move-copy'`);
+  });
+
   it('never copies over a site already in service here', async () => {
     const env = (await fresh.admin('GET', `/api/server-moves/${moveId}`)).body.items[0].environment_id;
-    await fresh.ctx.db.query(`UPDATE environments SET domains = domains || '["boutique.ci"]' WHERE id=$1`, [env]);
+    // Any name of its own counts, not only those it had on the old server.
+    await fresh.ctx.db.query(`UPDATE environments SET domains = domains || '["shop.example.ci"]' WHERE id=$1`, [env]);
     expect((await fresh.admin('GET', `/api/server-moves/${moveId}`)).body.sites[0].blocker).toBeTruthy();
     expect((await fresh.admin('POST', `/api/server-moves/${moveId}/start`, { sites: [envId] })).status).toBe(422);
   });
@@ -258,6 +276,46 @@ describe('moving sites between two Navirack servers', () => {
       expect((await third.ctx.db.query(`SELECT * FROM databases WHERE id=$1`, [mine.id])).rows[0]).toEqual(mine);
       expect((await third.ctx.db.query(`SELECT client_id FROM users WHERE email='ama@atelier.test'`)).rows).toEqual([{ client_id: c.client.id }]);
     } finally { await third.app.close(); await third.ctx.db.close(); }
+  }, 60_000);
+
+  it('refuses what a dishonest old server says, piece by piece, and still takes the site', async () => {
+    const third = await panel();
+    const q = old.ctx.db;
+    const db0 = (await q.query(`SELECT name, username FROM databases WHERE environment_id=$1`, [envId])).rows[0];
+    try {
+      await q.query(`UPDATE databases SET name='mysql', username='root' WHERE environment_id=$1`, [envId]);
+      await q.query(`UPDATE access_accounts SET root_path='/../../etc' WHERE environment_id=$1`, [envId]);
+      await q.query(`UPDATE environments SET dockerfile_path='../../etc/passwd', app_port=99999 WHERE id=$1`, [envId]);
+      await q.query(`UPDATE cron_jobs SET schedule='never' WHERE environment_id=$1`, [envId]);
+      await q.query(`INSERT INTO notification_channels (environment_id, kind, target, events) VALUES ($1,'webhook','http://169.254.169.254/latest','{uptime.down}')`, [envId]);
+      const id = (await third.admin('POST', '/api/server-moves', { code: (await newCode()).code })).body.id;
+      await third.admin('POST', `/api/server-moves/${id}/start`, { sites: [envId] });
+      await third.drain();
+      const item = (await third.admin('GET', `/api/server-moves/${id}`)).body.items[0];
+      expect(item).toMatchObject({ status: 'copied', error: null });
+      const rows = async (sql: string) => (await third.ctx.db.query(sql, [item.environment_id])).rows;
+      const d = (await rows(`SELECT name, username FROM databases WHERE environment_id=$1`))[0];
+      expect(d).toEqual({ name: `navirack_${item.environment_id}_site`, username: `u${item.environment_id}_site` });
+      expect(await rows(`SELECT root_path, is_primary FROM access_accounts WHERE environment_id=$1`)).toEqual([{ root_path: '/', is_primary: true }]);
+      expect(await rows(`SELECT dockerfile_path, app_port FROM environments WHERE id=$1`)).toEqual([{ dockerfile_path: null, app_port: null }]);
+      expect(await rows(`SELECT 1 FROM cron_jobs WHERE environment_id=$1`)).toEqual([]);
+      expect(await rows(`SELECT 1 FROM notification_channels WHERE environment_id=$1`)).toEqual([]);
+      expect(JSON.stringify(item.report.notes)).toContain('nightly');
+
+      // Deleted here while it waited: it does not come back.
+      await third.ctx.db.query(`UPDATE move_items SET status='waiting'`);
+      await third.ctx.db.query(`DELETE FROM environments WHERE id=$1`, [item.environment_id]);
+      await resumeMoves(third.ctx);
+      await third.drain();
+      expect((await third.ctx.db.query(`SELECT status, environment_id FROM move_items`)).rows).toEqual([{ status: 'cancelled', environment_id: null }]);
+      // Asked for again on purpose, it is made anew.
+      await third.admin('POST', `/api/server-moves/${id}/start`, { sites: [envId] });
+      await third.drain();
+      expect((await third.ctx.db.query(`SELECT status, environment_id FROM move_items`)).rows[0]).toMatchObject({ status: 'copied', environment_id: expect.any(Number) });
+    } finally {
+      await q.query(`UPDATE databases SET name=$2, username=$3 WHERE environment_id=$1`, [envId, db0.name, db0.username]);
+      await third.app.close(); await third.ctx.db.close();
+    }
   }, 60_000);
 
   it('forgets the code once closed', async () => {
