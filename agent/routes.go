@@ -154,6 +154,12 @@ const (
 	retryInterval = "50ms"
 )
 
+// compressTypes: what the proxy compresses when the site did not do it itself (Node, Python, Go and Java apps rarely
+// do; an answer already compressed passes as is). Text only: images and videos gain nothing, and event streams
+// (text/event-stream) must reach the visitor at once.
+var compressTypes = []string{"text/html", "text/css", "text/plain", "text/xml", "text/javascript", "application/javascript",
+	"application/json", "application/manifest+json", "application/xml", "application/rss+xml", "image/svg+xml"}
+
 // siteRoutes renders the dynamic configuration of a site: HTTP and HTTPS routers on all its domains, one HTTPS
 // router per wildcard (its own DNS-01 certificate), and its web-rule middlewares (already checked: only
 // traefik.http.middlewares.navirack-<slug>-* keys). Domains covered by the site's own certificate (own) get an HTTPS
@@ -188,9 +194,10 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 			}
 			out = append(out, m)
 		}
-		return append(out, svc+"-retry")
+		return append(out, svc+"-compress", svc+"-retry")
 	}
 	root := yamlNode{}
+	root.set([]string{"http", "middlewares", svc + "-compress", "compress"}, yamlNode{"includedContentTypes": compressTypes})
 	root.set([]string{"http", "middlewares", svc + "-retry", "retry"}, yamlNode{"attempts": retryAttempts, "initialInterval": retryInterval})
 	router := func(name, rule, entry string, mw []string) yamlNode {
 		n := yamlNode{"rule": rule, "entryPoints": []string{entry}, "service": svc + "@docker"}

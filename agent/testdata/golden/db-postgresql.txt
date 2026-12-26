@@ -26,8 +26,10 @@ max-file=2
 navirack_net_boutique
 --network-alias
 navirackdb-postgresql-boutique
---cpus
-0.5
+--cpu-period
+500000
+--cpu-quota
+250000
 --memory
 256m
 --memory-swap

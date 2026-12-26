@@ -23,12 +23,12 @@ func TestSiteLabelsNativeProxy(t *testing.T) {
 		"traefik.http.services.navirack-boutique.loadbalancer.server.port":       "8080",
 		"traefik.http.routers.navirack-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
 		"traefik.http.routers.navirack-boutique-http.entrypoints":                "web",
-		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts,navirack-boutique-retry",
+		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts,navirack-boutique-compress,navirack-boutique-retry",
 		"traefik.http.routers.navirack-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
 		"traefik.http.routers.navirack-boutique-https.entrypoints":               "websecure",
 		"traefik.http.routers.navirack-boutique-https.tls":                       "true",
 		"traefik.http.routers.navirack-boutique-https.tls.certresolver":          "navirackle",
-		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts,navirack-boutique-retry",
+		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts,navirack-boutique-compress,navirack-boutique-retry",
 		"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https",
 	}
 	for k, v := range want {
@@ -48,7 +48,7 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 	if l["coolify.managed"] != "false" {
 		t.Fatal("next to Coolify a site container says it is not Coolify's (its image label would say otherwise)")
 	}
-	if l["traefik.http.routers.navirack-vitrine-http.middlewares"] != "navirack-vitrine-retry" {
+	if l["traefik.http.routers.navirack-vitrine-http.middlewares"] != "navirack-vitrine-compress,navirack-vitrine-retry" {
 		t.Fatal("no chain: the deployment retry alone")
 	}
 	if n := extraNetworks(c); len(n) != 2 || n[0] != "navirack-edge" || n[1] != "coolify" {
@@ -103,7 +103,7 @@ func TestSiteCreateArgsAreConfined(t *testing.T) {
 	r := runSpec{CPU: 0.5, MemoryMb: 512, Port: 8080, VolumePath: "/var/www/html"}
 	args := strings.Join(siteCreateArgs(c, "boutique", "navirack-boutique-next", "navirack-site/boutique:j1764400000-abcdef", "navirack_vol_boutique", "/d/env", "/d/labels", r, false), " ")
 	for _, want := range []string{"--name navirack-boutique-next", "--env-file /d/env", "--label-file /d/labels", "--restart unless-stopped",
-		"--cpus 0.5", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
+		"--cpu-period 500000 --cpu-quota 250000", "--memory 512m", "--memory-swap 512m", "--pids-limit 512", "--cap-drop ALL", "--security-opt no-new-privileges",
 		"--mount type=volume,src=navirack_vol_boutique,dst=/var/www/html", "--network navirack_net_boutique", "--log-opt max-size=10m"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in %s", want, args)

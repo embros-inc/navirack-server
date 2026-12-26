@@ -20,8 +20,10 @@ type=volume,src=navirack_vol_boutique,dst=/data
 navirack_net_boutique
 --network-alias
 site
---cpus
-2
+--cpu-period
+500000
+--cpu-quota
+1000000
 --memory
 1024m
 --memory-swap
@@ -51,14 +53,15 @@ navirack.managed=true
 navirack.role=site
 traefik.docker.network=navirack-edge
 traefik.enable=true
+traefik.http.middlewares.navirack-boutique-compress.compress.includedcontenttypes=text/html,text/css,text/plain,text/xml,text/javascript,application/javascript,application/json,application/manifest+json,application/xml,application/rss+xml,image/svg+xml
 traefik.http.middlewares.navirack-boutique-retry.retry.attempts=3
 traefik.http.middlewares.navirack-boutique-retry.retry.initialinterval=50ms
 traefik.http.routers.navirack-boutique-http.entrypoints=web
-traefik.http.routers.navirack-boutique-http.middlewares=navirack-boutique-retry
+traefik.http.routers.navirack-boutique-http.middlewares=navirack-boutique-compress,navirack-boutique-retry
 traefik.http.routers.navirack-boutique-http.rule=Host(`boutique.ci`)
 traefik.http.routers.navirack-boutique-http.service=navirack-boutique
 traefik.http.routers.navirack-boutique-https.entrypoints=websecure
-traefik.http.routers.navirack-boutique-https.middlewares=navirack-boutique-retry
+traefik.http.routers.navirack-boutique-https.middlewares=navirack-boutique-compress,navirack-boutique-retry
 traefik.http.routers.navirack-boutique-https.rule=Host(`boutique.ci`)
 traefik.http.routers.navirack-boutique-https.service=navirack-boutique
 traefik.http.routers.navirack-boutique-https.tls=true
@@ -69,6 +72,9 @@ traefik.http.services.navirack-boutique.loadbalancer.server.port=8000
 # Managed by the Navirack agent: routes of navirack-boutique. Rewritten when its domains or web rules change.
 "http":
   "middlewares":
+    "navirack-boutique-compress":
+      "compress":
+        "includedContentTypes": ["text/html","text/css","text/plain","text/xml","text/javascript","application/javascript","application/json","application/manifest+json","application/xml","application/rss+xml","image/svg+xml"]
     "navirack-boutique-retry":
       "retry":
         "attempts": "3"
@@ -76,12 +82,12 @@ traefik.http.services.navirack-boutique.loadbalancer.server.port=8000
   "routers":
     "navirack-boutique-http":
       "entryPoints": ["web"]
-      "middlewares": ["navirack-boutique-retry"]
+      "middlewares": ["navirack-boutique-compress","navirack-boutique-retry"]
       "rule": "Host(`boutique.ci`)"
       "service": "navirack-boutique@docker"
     "navirack-boutique-https-own":
       "entryPoints": ["websecure"]
-      "middlewares": ["navirack-boutique-retry"]
+      "middlewares": ["navirack-boutique-compress","navirack-boutique-retry"]
       "rule": "Host(`boutique.ci`)"
       "service": "navirack-boutique@docker"
       "tls":
