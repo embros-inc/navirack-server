@@ -4,6 +4,7 @@
  * update (/api/server/update/runs/:id). If the new address does not answer over HTTPS, the host puts the former one back.
  * Former addresses keep leading to the panel until they are removed here.
  */
+import { followPanelRun } from '../services/panel-runs.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -56,6 +57,7 @@ export function registerPanelAddress(app: FastifyInstance, ctx: Ctx, opts: { res
     if (dns.status === 'unresolved') throw new HttpError(422, t('{domain} does not exist yet: create the DNS record first.', { domain }));
     if (dns.status === 'mismatch' && ctx.dns.target) throw new HttpError(422, t('{domain} points to {found}, not to this server ({target}).', { domain, found: dns.found.join(', '), target: ctx.dns.target }));
     const run = await ctx.agent.panelUpdateStart('domain', a.email, domain).catch((e) => { throw agentError(e); });
+    followPanelRun(ctx, run);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'panel.address_change_started', details: { run: run.id, from: current(), to: domain } });
     return run;
   });
@@ -67,6 +69,7 @@ export function registerPanelAddress(app: FastifyInstance, ctx: Ctx, opts: { res
     // Secondary servers call the panel at the address it had when they joined.
     if ((await db.query(`SELECT 1 FROM servers WHERE NOT is_local LIMIT 1`)).rows.length) throw new HttpError(409, t('Your other servers may still reach the panel through this address: it stays as long as they are connected.'));
     const run = await ctx.agent.panelUpdateStart('domain-forget', a.email, host).catch((e) => { throw agentError(e); });
+    followPanelRun(ctx, run);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'panel.address_removed', details: { run: run.id, host } });
     return run;
   });

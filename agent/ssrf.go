@@ -237,7 +237,7 @@ func hostFromAuthority(s, sep string) string {
 
 // downloadHTTPS fetches an https URL to dest, refusing non-https, private addresses (unless
 // allow-listed) at every hop, and anything over max bytes.
-func (a *Agent) downloadHTTPS(src, dest string, max int64) error {
+func (a *Agent) downloadHTTPS(src, dest string, max int64, read func(r io.Reader, size int64) io.Reader) error {
 	if !strings.HasPrefix(src, "https://") || strings.ContainsAny(src, " \n\r\x00") {
 		return errors.New("invalid URL")
 	}
@@ -287,7 +287,7 @@ func (a *Agent) downloadHTTPS(src, dest string, max int64) error {
 	if err != nil {
 		return err
 	}
-	n, cErr := io.Copy(out, io.LimitReader(resp.Body, max+1))
+	n, cErr := io.Copy(out, io.LimitReader(read(resp.Body, resp.ContentLength), max+1))
 	if closeErr := out.Close(); cErr == nil {
 		cErr = closeErr
 	}

@@ -30,13 +30,20 @@ func openRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
 	return f, st, nil
 }
 
+// maxSettings is far above any settings file: a site cannot fill the agent's memory with one.
+const maxSettings = 4 << 20
+
+// readFileNoFollow reads a settings file whole.
 func readFileNoFollow(path string) ([]byte, error) {
-	f, _, err := openRegularNoFollow(path)
+	f, fi, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	if fi.Size() > maxSettings {
+		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EFBIG}
+	}
+	return io.ReadAll(io.LimitReader(f, maxSettings))
 }
 
 func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {

@@ -143,6 +143,14 @@ describe('plusieurs serveurs', () => {
     const hub = new AgentHub(10);
     await new Promise((x) => setTimeout(x, 20));
     await expect(hub.call(1, 'vps-x', 'usage', {}, 1000)).rejects.toThrow('injoignable');
+    // An agent that restarts knows nothing of what the former run was doing.
+    hub.setBoot(1, 'vps-x', 'a');
+    await hub.poll(1, 1);
+    const lost = hub.call(1, 'vps-x', 'usage', {}, 60_000);
+    await hub.poll(1, 1);
+    hub.setBoot(1, 'vps-x', 'a');
+    hub.setBoot(1, 'vps-x', 'b');
+    await expect(lost).rejects.toThrow('redémarré');
   });
 });
 

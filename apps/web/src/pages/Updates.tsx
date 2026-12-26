@@ -10,15 +10,17 @@ import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, ExternalLink, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
 import { ApiError, get, post, queryClient } from '../api';
+import { lastRead, readRun } from '../panel-run';
 import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { useMe } from '../me';
 import { reloadAfterUpdate, reloadPanel } from '../fresh';
+import { activityLabel, useActivity } from '../components/Topbar';
 import { t } from '../i18n';
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 interface Step { key: string; title: string; detail?: string; state: StepState; startedAt?: number; endedAt?: number }
 type Action = 'update' | 'rollback' | 'domain' | 'domain-forget';
-interface Run { id: string; action: Action; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
+export interface Run { id: string; action: Action; by: string; startedAt: number; finishedAt?: number; from: string; to: string; state: 'running' | 'succeeded' | 'failed' | 'interrupted'; exitCode?: number; message: string; steps: Step[] }
 interface Commit { commit: string; subject: string; author: string; date: string }
 interface Release { tag: string; version: string; date: string; subject: string }
 interface Check { mode: 'source' | 'image'; channel?: 'tags' | 'branch'; releases?: Release[]; branch: string; current: string; latest: string; behind: number; diverged: boolean; rewritten?: boolean; commits: Commit[]; checkedAt: string }
@@ -26,12 +28,13 @@ interface Info {
   panel: { version: string; schema: number };
   version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
   source: { dir: string; channel?: 'tags' | 'branch'; tag?: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
-  running: Run | null; runs: Run[]; check: Check | null;
+  running: Run | null; runs: Run[]; check: Check | null; waitMinutes?: number;
 }
 
 /** 1.2.0 → v1.2.0 (release); src-<commit> as it is. */
 export const fmtVersion = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 const fmtDur = (s: number) => (s < 60 ? t('{s} s', { s }) : t('{m} min {s} s', { m: Math.floor(s / 60), s: String(s % 60).padStart(2, '0') }));
+const fmtWait = (m: number) => (m < 60 ? t('{n} min', { n: m }) : m % 60 ? t('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 }) : `${m / 60} h`);
 const fmtWhen = (unix: number) => new Date(unix * 1000).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 const rtf = new Intl.RelativeTimeFormat('fr', { numeric: 'auto' });
 function ago(iso: string) {
@@ -56,7 +59,7 @@ export function UpdatesPage() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const [confirm, setConfirm] = useState<null | 'update' | 'rollback'>(null);
-  const q = useQuery<Info>({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), refetchInterval: (query) => (query.state.data?.running ? 10_000 : 60_000), retry: false });
+  const q = useQuery<Info>({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), refetchInterval: (query) => (!query.state.data ? 3000 : query.state.data.running ? 10_000 : 60_000), retry: false });
   const check = useMutation<Check>({
     mutationFn: () => post('/server/update/check'),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); },
@@ -72,6 +75,8 @@ export function UpdatesPage() {
   }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const runId = params.get('run') ?? q.data?.running?.id ?? null;
+  // Opened on a run while the panel restarts: the run is followed all the same.
+  if (!q.data && params.get('run') && !(q.error && !unreachable(q.error))) return <><PageHeader title={t('Updates')} /><RunPanel key={params.get('run')} id={params.get('run')!} admin={admin} /></>;
   if (!q.data) return q.error && !unreachable(q.error) ? <><PageHeader title={t('Updates')} /><ErrorBox error={q.error} /></> : <Loading error={q.error} />;
   const d = q.data;
   const c = d.check;
@@ -183,27 +188,33 @@ function Releases({ releases }: { releases: Release[] }) {
 /**
  * Update (or rollback) dialog: says what will happen, starts the run, then follows it in place (onStarted absent)
  * or hands it to the page. Used by the Updates page and by the version button at the top of the menu.
+ * When a run is already under way (started here before, by a colleague, from Navirack Cloud), it is followed at once.
  */
-export function UpdateDialog({ action, d, onClose, onStarted }: { action: null | 'update' | 'rollback'; d: Info; onClose: () => void; onStarted?: (r: Run) => void }) {
+export function UpdateDialog({ action, d, running, onClose, onStarted }: { action: null | 'update' | 'rollback'; d?: Info; running?: string | null; onClose: () => void; onStarted?: (r: Run) => void }) {
   const me = useMe();
-  const [runId, setRunId] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(running ?? null);
   const start = useMutation<Run, Error, 'update' | 'rollback'>({
     mutationFn: (a) => post('/server/update', { action: a }),
-    onSuccess: (r) => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); if (onStarted) onStarted(r); else setRunId(r.id); },
+    onSuccess: (r) => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['activity'] }); if (onStarted) onStarted(r); else setRunId(r.id); },
+    // Refused because one is already under way: the fresh state below leads to it.
+    onError: () => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['activity'] }); },
   });
   useEffect(() => { if (!action) { setRunId(null); start.reset(); } }, [action]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Kept once known: the dialog stays on the run it follows until it is closed.
+  const under = running ?? d?.running?.id ?? null;
+  useEffect(() => { if (action && !runId && under) { if (onStarted && d?.running) onStarted(d.running); else setRunId(under); } }, [action, runId, under]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!action) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [action, onClose]);
-  if (!action) return null;
+  if (!action || (!d && !runId)) return null;
   const rollback = action === 'rollback';
-  const c = d.check;
+  const c = d?.check;
   const tags = c?.channel === 'tags';
   const behind = c?.behind ?? 0;
-  const title = runId ? (rollback ? t('Rollback') : t('Version update')) : rollback ? t('Go back to {v}?', { v: fmtVersion(d.previousVersion) }) : tags && c ? t('Update to {v}?', { v: fmtVersion(c.latest) }) : t('Update Navirack?');
+  const title = runId ? (rollback ? t('Rollback') : t('Version update')) : rollback ? t('Go back to {v}?', { v: fmtVersion(d?.previousVersion ?? '') }) : tags && c ? t('Update to {v}?', { v: fmtVersion(c.latest) }) : t('Update Navirack?');
   // In a portal: opened from the menu, it must not inherit the menu's colours or stacking.
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-scrim backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-16" onClick={onClose}>
@@ -212,13 +223,13 @@ export function UpdateDialog({ action, d, onClose, onStarted }: { action: null |
         <div className={`flex items-start justify-between gap-3 p-5 pb-0 ${runId ? 'absolute right-0 top-0 z-10' : ''}`}>
           <div>
             <h2 className={runId ? 'sr-only' : 'text-lg font-semibold'}>{title}</h2>
-            {!runId && <p className="mt-0.5 font-mono text-[13px] text-stone-500">{fmtVersion(d.version)} → {rollback ? fmtVersion(d.previousVersion) : tags && c ? fmtVersion(c.latest) : d.mode === 'source' ? t('{n} change(s)', { n: behind }) : t('latest image')}</p>}
+            {!runId && d && <p className="mt-0.5 font-mono text-[13px] text-stone-500">{fmtVersion(d.version)} → {rollback ? fmtVersion(d.previousVersion) : tags && c ? fmtVersion(c.latest) : d.mode === 'source' ? t('{n} change(s)', { n: behind }) : t('latest image')}</p>}
           </div>
           <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label={t('Close')}><X className="h-4 w-4" /></button>
         </div>
         {runId ? (
-          <div className="pt-2"><RunPanel id={runId} admin={me.role === 'superadmin'} bare onDone={(ok) => { if (ok && d.mode === 'source') post('/server/update/check').finally(() => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); }); }} /></div>
-        ) : (
+          <div className="pt-2"><RunPanel id={runId} admin={me.role === 'superadmin'} bare onDone={(ok) => { if (ok && d?.mode !== 'image') post('/server/update/check').finally(() => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); }); }} /></div>
+        ) : d && (
           <div className="p-5">
             <div className="space-y-3 text-sm text-stone-700">
               {rollback ? (
@@ -231,7 +242,7 @@ export function UpdateDialog({ action, d, onClose, onStarted }: { action: null |
                   {tags && c?.releases?.length ? <><p>{t('New versions since {v}:', { v: fmtVersion(d.version) })}</p><Releases releases={c.releases} /></>
                     : <p>{d.mode === 'source' ? t('{n} change(s) of the {branch} branch will be installed.', { n: behind, branch: c?.branch ?? d.source?.branch ?? '' }) : t('The latest image will be downloaded and installed.')}</p>}
                   <ul className="space-y-1.5 pt-1">
-                    {[t('The panel database is saved first.'), t('Running deploys and backups are allowed to finish.'), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
+                    {[t('The panel database is saved first.'), t('Running deploys, backups and imports are allowed to finish: the update waits for them, up to {d} (set in the background work of the server).', { d: fmtWait(d.waitMinutes ?? 120) }), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
                       <li key={x} className="flex gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />{x}</li>
                     ))}
                   </ul>
@@ -259,13 +270,14 @@ export function UpdateDialog({ action, d, onClose, onStarted }: { action: null |
 const runName = (a: Action) => (({ update: t('Version update'), rollback: t('Rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') } as const)[a] ?? a);
 
 export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; admin: boolean; onClose?: () => void; onDone?: (ok: boolean) => void; bare?: boolean }) {
-  const [run, setRun] = useState<Run | null>(null);
-  const [log, setLog] = useState('');
+  // Opened again on a run under way: at once as it was last read, whether the panel answers or not.
+  const [read, setRead] = useState(() => lastRead(id) ?? null);
+  const run = read?.run ?? null;
+  const log = read?.log ?? '';
   const [lost, setLost] = useState<number | null>(null); // since when the panel does not answer
   const [error, setError] = useState<unknown>(null);
   const [follow, setFollow] = useState(true);
-  const offset = useRef(0);
-  const sawRunning = useRef(false);
+  const sawRunning = useRef(!!read);
   const box = useRef<HTMLPreElement>(null);
   const toast = useToast();
   const running = !run || run.state === 'running';
@@ -275,12 +287,10 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
     let stop = false, timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       try {
-        const r = await get<{ run: Run; log: string; offset: number }>(`/server/update/runs/${id}?offset=${offset.current}`);
+        const r = await readRun(id);
         if (stop) return;
         setLost(null); setError(null);
-        if (r.offset < offset.current) setLog(r.log); else if (r.log) setLog((l) => l + r.log);
-        offset.current = r.offset;
-        setRun(r.run);
+        setRead(r);
         if (r.run.state === 'running') sawRunning.current = true;
         if (r.run.state !== 'running') { if (sawRunning.current) { onDone?.(r.run.state === 'succeeded'); if (r.run.state === 'succeeded') setTimeout(reloadAfterUpdate, 4000); } queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); return; }
         timer = setTimeout(tick, 1000);
@@ -384,8 +394,23 @@ function StepRow({ s, n, last, now }: { s: Step; n: number; last: boolean; now: 
           <span className="sr-only">{t('Step {n}', { n })}, {label} : </span><span title={s.detail}>{s.title}</span>
         </div>
         <div className="text-xs tabular-nums text-stone-500">{s.state === 'skipped' ? t('not needed this time') : dur !== null ? fmtDur(dur) : ' '}</div>
+        {s.key === 'wait' && s.state === 'running' && <WaitedFor />}
       </div>
     </li>
+  );
+}
+
+/** Under the step that waits for them: the operations the update lets finish, and where they are at. */
+function WaitedFor() {
+  const work = (useActivity().data?.active ?? []).filter((i) => i.type === 'operation' && i.status === 'running');
+  if (!work.length) return null;
+  return (
+    <div className="mt-1.5 text-xs text-stone-600">
+      <ul className="space-y-0.5">
+        {work.map((i) => <li key={i.key} className="tabular-nums">{[activityLabel(i), i.site_name].filter(Boolean).join(' · ')}{i.progress?.step ? ` : ${i.progress.step}` : ''}{i.progress?.percent != null ? ` (${i.progress.percent} %)` : ''}</li>)}
+      </ul>
+      <p className="mt-1 text-stone-500">{t('The update goes on by itself as soon as they are finished.')}</p>
+    </div>
   );
 }
 

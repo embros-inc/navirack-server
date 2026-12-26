@@ -109,9 +109,13 @@ type Agent struct {
 	renameOnce sync.Once
 	ren        *renameState // moving a server installed before the rename (rename.go)
 
+	progress progressBook // where the long calls on the sites are at (progress.go)
+
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
+	expected  sync.Map                 // size of the files being sent for an import, by path (uploads.go)
 	sites     siteLocks                // calls that replace a site's content, one at a time per site (recover.go)
+	ready     sync.Map                 // imports checked, about to replace their site (importer.go)
 	retryLock sync.Once
 	canRetry  bool // this restic can wait for a lock held by another server
 }
@@ -210,6 +214,7 @@ func main() {
 	a := &Agent{cfg: cfg, run: execRunner{}}
 	a.recoverStart()
 	a.startRename()
+	go a.sweepUploadsLoop()
 	go a.startMetadataGuard()
 	go a.keepGrantsTight()
 	go a.watchContainers(nil)

@@ -11,7 +11,9 @@ import type { PanelUpdateCheck } from '../agent.js';
 import type { Queryable } from '../db/index.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
+import { getResources } from '../lib/resources.js';
 import { t } from '../lib/i18n.js';
+import { followPanelRun } from '../services/panel-runs.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const RUN_ID = /^[0-9]{8}-[0-9]{6}(-[0-9]+)?$/;
@@ -45,10 +47,11 @@ export function registerUpdates(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/server/update', async (req) => {
     requireStaff(me(req));
     const info = await ctx.agent.panelUpdateInfo().catch((e) => { throw agentError(e); });
+    if (info.running) followPanelRun(ctx, info.running);
     // A check made before the last update compares with a version no longer installed: dropped (the page checks again).
     let check = await lastUpdateCheck(db);
     if (check && info.source && check.current && info.source.commit && check.current !== info.source.commit) check = null;
-    return { panel: { version: APP_VERSION, schema: SCHEMA_VERSION }, ...info, check };
+    return { panel: { version: APP_VERSION, schema: SCHEMA_VERSION }, ...info, check, waitMinutes: (await getResources(db)).updateWaitMin };
   });
 
   // Menu badge: the last stored check only (no call to the host).
@@ -70,6 +73,7 @@ export function registerUpdates(app: FastifyInstance, ctx: Ctx) {
     const action = (req.body as { action?: string } | undefined)?.action ?? 'update';
     if (action !== 'update' && action !== 'rollback') throw new HttpError(400, t('Unknown action.'));
     const run = await ctx.agent.panelUpdateStart(action, a.email).catch((e) => { throw agentError(e); });
+    followPanelRun(ctx, run);
     await audit(db, { actorId: a.id, ip: a.ip, action: action === 'update' ? 'panel.update_started' : 'panel.rollback_started', details: { run: run.id, from: run.from } });
     return run;
   });

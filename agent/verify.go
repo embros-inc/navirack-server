@@ -213,7 +213,7 @@ func (a *Agent) importScratch(dump string) (int, error) {
 		return 0, err
 	}
 	defer drop()
-	if err := a.feed(name, user, password, f); err != nil {
+	if err := a.feed(sqlLimit, name, user, password, f); err != nil {
 		return 0, err
 	}
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "-N", "-B", "-e",

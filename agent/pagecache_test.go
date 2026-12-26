@@ -26,7 +26,7 @@ func TestPageCacheForgetScript(t *testing.T) {
 	run()
 	b, _ := os.ReadFile(filepath.Join(dir, "c", "changed"))
 	at, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-	if now := float64(time.Now().UnixMicro()) / 1e6; err != nil || at > now || at < now-5 {
+	if now := float64(time.Now().UnixMicro()) / 1e6; err != nil || at > now+5 || at < now-5 { // either way: the clock of a machine may be set back in between
 		t.Errorf("time of the change: %q", b)
 	}
 }

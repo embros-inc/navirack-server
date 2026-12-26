@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { QueryClient, useQueryClient } from '@tanstack/react-query';
+import { MutationCache, QueryClient, useQueryClient } from '@tanstack/react-query';
 import { noteServedUi } from './served-ui';
 
 export class ApiError extends Error {
@@ -37,6 +37,8 @@ export const get = <T = any>(path: string) => api<T>('GET', path);
 export const post = <T = any>(path: string, body: unknown = {}) => api<T>('POST', path, body);
 
 export const queryClient = new QueryClient({
+  // An action may start a long operation: the top bar shows it at once, without waiting for its next look.
+  mutationCache: new MutationCache({ onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['activity'] }); } }),
   defaultOptions: { queries: { retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2, staleTime: 5_000, refetchOnWindowFocus: true } },
 });
 
@@ -68,6 +70,7 @@ export function useLiveInvalidation() {
     if (e.type === 'deployment.log') return; // handled by the log viewer itself
     qc.invalidateQueries({ queryKey: ['dashboard'] });
     qc.invalidateQueries({ queryKey: ['sites'] });
+    qc.invalidateQueries({ queryKey: ['activity'] });
     if (e.environmentId) qc.invalidateQueries({ queryKey: ['env', e.environmentId] });
     if (e.deploymentId) qc.invalidateQueries({ queryKey: ['deployment', e.deploymentId] });
     // A finished operation may have left a notification (failed deploy, backup…): refresh the bell.
