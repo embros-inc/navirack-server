@@ -803,8 +803,13 @@ running_ops() {
   dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc "SELECT count(*) FROM operations WHERE status='running'" </dev/null 2>/dev/null | tr -d '[:space:]'
 }
 
+panel_wait() { # minutes an update waits for the operations in progress, set in the panel
+  dc exec -T postgres psql -U "$PANEL_DB" -d "$PANEL_DB" -tAc "SELECT value::json->>'updateWaitMin' FROM navirack_meta WHERE key='resources'" </dev/null 2>/dev/null | tr -d '[:space:]'
+}
+
 # From the wait below to the restart of the agent, the panel starts no operation (NOT_PAUSED in operations.ts): the
-# restart would cut a restore or an import in two. Released when this command ends, whatever happens, or after an hour.
+# restart would cut a restore or an import in two. Released when this command ends, whatever happens, or an hour after
+# it was last asked for (a long wait asks again).
 OPS_PAUSED=0
 pause_ops() {
   OPS_PAUSED=1
@@ -817,16 +822,18 @@ resume_ops() {
 }
 
 # Lets the operations in progress (deployment, site backup, restore, import…) finish before the panel stops,
-# up to NAVIRACK_UPDATE_WAIT minutes (30 by default). Past that, the update goes on: the panel closes what was cut
+# up to NAVIRACK_UPDATE_WAIT minutes, else what the panel sets (Background work, updateWaitMin), else 120. Past that, the update goes on: the panel closes what was cut
 # short as "interrupted" when it starts again, puts the site back as it was before, and it can be run again.
 wait_idle() {
   pause_ops
-  max=$(( ${NAVIRACK_UPDATE_WAIT:-30} * 60 )); waited=0
+  wait_min=${NAVIRACK_UPDATE_WAIT:-$(panel_wait)}; case "$wait_min" in ''|*[!0-9]*) wait_min=120 ;; esac
+  max=$((wait_min * 60)); waited=0; asked=0
   n=$(running_ops); case "$n" in ''|0) return 0 ;; esac
-  say "$n opération(s) en cours (déploiement, sauvegarde…) : attente de leur fin avant la mise à jour (au plus ${NAVIRACK_UPDATE_WAIT:-30} min)…"
+  say "$n opération(s) en cours (déploiement, sauvegarde…) : attente de leur fin avant la mise à jour (au plus $wait_min min)…"
   while [ "$waited" -lt "$max" ]; do
     sleep "${NAVIRACK_IDLE_POLL:-10}"; waited=$((waited + ${NAVIRACK_IDLE_POLL:-10}))
     n=$(running_ops); case "$n" in ''|0) ok "Plus aucune opération en cours."; pause_ops; return 0 ;; esac
+    [ $((waited - asked)) -lt 600 ] || { asked=$waited; pause_ops; }
   done
   warn "Encore $n opération(s) en cours : la mise à jour continue ; elles seront marquées « interrompues », le site concerné reviendra à son état d'avant, et elles pourront être relancées."
   pause_ops

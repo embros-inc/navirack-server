@@ -29,6 +29,8 @@ export const resourceSchema = z.object({
   transfersPerClient: int(1, 20, 2),
   // Largest file sent through the panel (file manager, SQL import), in MB: streamed, so it costs disk, not memory.
   uploadMaxMb: int(1, 102_400, 1024),
+  // An update of the panel lets the operations in progress finish, up to this long (read by deploy/navirack, wait_idle).
+  updateWaitMin: int(1, 10_080, 120),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
   uptimeMin: int(0, 1440, 5),

@@ -11,6 +11,7 @@ import type { PanelUpdateCheck } from '../agent.js';
 import type { Queryable } from '../db/index.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
+import { getResources } from '../lib/resources.js';
 import { t } from '../lib/i18n.js';
 import { followPanelRun } from '../services/panel-runs.js';
 
@@ -50,7 +51,7 @@ export function registerUpdates(app: FastifyInstance, ctx: Ctx) {
     // A check made before the last update compares with a version no longer installed: dropped (the page checks again).
     let check = await lastUpdateCheck(db);
     if (check && info.source && check.current && info.source.commit && check.current !== info.source.commit) check = null;
-    return { panel: { version: APP_VERSION, schema: SCHEMA_VERSION }, ...info, check };
+    return { panel: { version: APP_VERSION, schema: SCHEMA_VERSION }, ...info, check, waitMinutes: (await getResources(db)).updateWaitMin };
   });
 
   // Menu badge: the last stored check only (no call to the host).
