@@ -56,8 +56,15 @@ func (a *Agent) dumpToFile(dbName, file string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
-		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: f, Timeout: 3 * time.Hour})
+	return a.dumpTo(dbName, f)
+}
+
+func (a *Agent) dumpTo(dbName string, w io.Writer) error {
+	if !identRe.MatchString(dbName) {
+		return errors.New("invalid database name")
+	}
+	_, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
+		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: w, Timeout: 3 * time.Hour})
 	return err
 }
 

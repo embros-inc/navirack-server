@@ -88,6 +88,8 @@ type Args struct {
 	Mailbox int      `json:"mailbox"`
 	Address string   `json:"address"`
 	Hashes  []string `json:"hashes"`
+	// Transfer of a site between two Navirack servers (movesource.go, movedest.go).
+	Move moveSpec `json:"move"`
 }
 
 const maxFile = 64 << 20
@@ -95,6 +97,7 @@ const maxFile = 64 << 20
 // contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
 var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
 	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"movePull": true, "moveDatabase": true, "moveSettle": true,
 	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
 
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
@@ -154,6 +157,19 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 	switch method {
 	case "createDatabase":
 		return nil, a.createDatabase(x.Name, x.User, x.Password)
+	case "moveDump":
+		return a.moveDumpCall(x.EnvSlug, x.DBName, x.Kind, x.Action, x.Move.Dump)
+	case "moveVolume":
+		if err := checkSlug(x.EnvSlug); err != nil {
+			return nil, err
+		}
+		return nil, a.ensureVolume(a.volumeName(x.EnvSlug), x.EnvSlug)
+	case "movePull":
+		return a.movePull(x.EnvSlug, x.Move)
+	case "moveDatabase":
+		return a.moveDatabase(x.EnvSlug, x.Kind, x.DBName, x.DBUser, x.DBPassword, x.Move)
+	case "moveSettle":
+		return a.moveSettle(x.EnvSlug, x.Move)
 	case "dropDatabase":
 		return nil, a.dropDatabase(x.Name, x.User)
 	case "backup":
