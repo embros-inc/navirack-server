@@ -198,3 +198,22 @@ export function DangerZone({ title, text, action, onClick }: { title: string; te
     </section>
   );
 }
+
+/** Where a long piece of work is at. percent: of the step under way; done/total: steps, null when it has none. */
+export interface WorkProgress { step: string; percent: number | null; done: number | null; total: number | null }
+
+/** « Step 2 of 6: Unpacking the archive · 40 % », with a bar for the whole when its length is known. */
+export function ProgressLine({ p, className = '' }: { p: WorkProgress; className?: string }) {
+  const whole = p.total ? Math.min(100, (((p.done ?? 0) + (p.percent ?? 0) / 100) / p.total) * 100) : p.percent;
+  const head = p.total ? t('Step {n} of {total}', { n: Math.min((p.done ?? 0) + 1, p.total), total: p.total }) : '';
+  return (
+    <span className={`block ${className}`}>
+      <span className="block text-xs text-stone-600">{[head, p.step].filter(Boolean).join(' : ')}{p.percent !== null && <span className="tabular-nums">{` · ${p.percent} %`}</span>}</span>
+      {whole !== null && (
+        <span role="progressbar" aria-label={t('Progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(whole)} className="mt-1 block h-1 overflow-hidden rounded-full bg-stone-100">
+          <span className="block h-full rounded-full bg-brand-600 transition-[width] duration-500 ease-out-quick motion-reduce:transition-none" style={{ width: `${Math.max(3, whole)}%` }} />
+        </span>
+      )}
+    </span>
+  );
+}

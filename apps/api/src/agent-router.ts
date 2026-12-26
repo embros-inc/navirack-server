@@ -12,7 +12,7 @@ import { t } from './lib/i18n.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
-  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'restorePath', 'verifyBackup',
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'siteProgress', 'restorePath', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'claimDatabase']);

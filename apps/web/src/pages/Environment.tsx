@@ -18,6 +18,7 @@ import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
 import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { SiteWork } from '../components/Topbar';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { HourGrid, localHour } from '../components/HourGrid';
@@ -71,6 +72,7 @@ export function EnvironmentPage() {
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
+      <SiteWork envId={id} />
       <CanCtx.Provider value={can}>
       {!allowed && <div className="card p-6 text-sm text-stone-600">{t('This page is not available for this environment, or your rights do not include it. The owner of the account can extend them.')}</div>}
       {allowed && <>

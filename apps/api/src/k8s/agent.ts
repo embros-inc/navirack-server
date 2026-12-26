@@ -41,7 +41,7 @@ export const FS_SCRIPT = [
 ].join('\n');
 
 const UNAVAILABLE = new Set(['backup', 'restore', 'restorePath', 'verifyBackup', 'checkRepository', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined',
-  'wpSearchReplace', 'wpAvailableUpdates', 'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'syncEnvironment']);
+  'wpSearchReplace', 'wpAvailableUpdates', 'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'siteProgress', 'syncEnvironment']);
 
 const enoent = (p: string) => Object.assign(new Error(`${p} introuvable`), { code: 'ENOENT' });
 

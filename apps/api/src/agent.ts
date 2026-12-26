@@ -124,6 +124,8 @@ export interface Agent {
   /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
    *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
+  /** Where the long call under way on a site is at (backup, restore, import); phase '' when there is none. */
+  siteProgress(envSlug: string): Promise<{ phase: string; percent: number | null }>;
   /** [P-1] Host system state, read on the host (not in the panel container):
    *  /etc/os-release, `uname -r`; Debian/Ubuntu: `apt list --upgradable` (security = origin *-security),
    *  /var/run/reboot-required, /etc/apt/apt.conf.d/20auto-upgrades; Red Hat: `dnf check-update`,
@@ -418,6 +420,8 @@ export class FakeAgent implements Agent {
     return { version };
   }
   imports: { envSlug: string; spec: ImportSpec }[] = [];
+  progress = new Map<string, { phase: string; percent: number | null }>();
+  async siteProgress(envSlug: string) { return this.progress.get(envSlug) ?? { phase: '', percent: null }; }
   async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
     this.imports.push({ envSlug, spec });
     const v = this.vol(envSlug);

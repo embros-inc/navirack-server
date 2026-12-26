@@ -52,7 +52,7 @@ type importReport struct {
 
 // extractArchive unpacks tar, tar.gz or zip into dst. Absolute paths and ".." are refused,
 // links and special files are skipped (counted in skipped): nothing can land outside dst.
-func extractArchive(file, dst string) (files int, bytes int64, skipped int, err error) {
+func extractArchive(file, dst string, read func(*os.File) io.Reader) (files int, bytes int64, skipped int, err error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return 0, 0, 0, err
@@ -144,7 +144,11 @@ func extractArchive(file, dst string) (files int, bytes int64, skipped int, err 
 		}
 		return files, bytes, skipped, nil
 	default:
-		var r io.Reader = bufio.NewReader(f)
+		var r io.Reader = f
+		if read != nil {
+			r = read(f)
+		}
+		r = bufio.NewReader(r)
 		if len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
 			zr, err := gzip.NewReader(r)
 			if err != nil {
@@ -330,13 +334,14 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 	}
 	defer os.RemoveAll(stage)
 	archive := filepath.Join(stage, "archive")
+	a.progress.at(slug, "fetch", -1)
 	if strings.HasPrefix(s.Source, "https://") {
 		if strings.ContainsAny(s.Source, " \n\x00") {
 			return rep, errors.New("invalid URL")
 		}
 		// SSRF guard: the download target is client-chosen; downloadHTTPS refuses private addresses
 		// at every connection (redirects and DNS rebinding included) unless AGENT_SSRF_ALLOW permits.
-		if err := a.downloadHTTPS(s.Source, archive, importMaxBytes); err != nil {
+		if err := a.downloadHTTPS(s.Source, archive, importMaxBytes, func(r io.Reader, size int64) io.Reader { return a.progress.reader(slug, "fetch", r, size) }); err != nil {
 			return rep, err
 		}
 	} else {
@@ -353,7 +358,8 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		}
 	}
 	out := filepath.Join(stage, "x")
-	_, _, skipped, err := extractArchive(archive, out)
+	a.progress.at(slug, "extract", -1)
+	_, _, skipped, err := extractArchive(archive, out, func(f *os.File) io.Reader { return a.progress.file(slug, "extract", f) })
 	if err != nil {
 		return rep, err
 	}
@@ -370,6 +376,7 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		rep.Warnings = append(rep.Warnings, "aucun fichier .sql trouvé : base de données non importée")
 	}
 
+	a.progress.at(slug, "files", -1)
 	if err := roomToReplace(l.webroot, vol); err != nil {
 		return rep, err
 	}
@@ -414,13 +421,14 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		if err != nil {
 			return rep, err
 		}
-		err = a.importAs(s.DB.Name, s.DB.User, s.DB.Password, f)
+		err = a.importAs(s.DB.Name, s.DB.User, s.DB.Password, a.progress.file(slug, "database", f))
 		f.Close()
 		if err != nil {
 			return rep, fmt.Errorf("database import: %w", err)
 		}
 	}
 	if l.kind != "files" && l.sql != "" && s.DB.Name != "" {
+		a.progress.at(slug, "addresses", -1)
 		old, err := a.wp(slug, 2*time.Minute, "option", "get", "siteurl")
 		if err != nil {
 			rep.Warnings = append(rep.Warnings, "adresse d'origine illisible : remplacement des URL non fait")

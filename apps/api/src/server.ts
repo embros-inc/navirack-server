@@ -61,6 +61,7 @@ import { registerMailboxData } from './routes/mailbox-data.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
+import { registerActivity } from './routes/activity.js';
 import { registerUpdates } from './routes/updates.js';
 import { registerPanelAddress } from './routes/panel-address.js';
 import { registerTokens } from './routes/tokens.js';
@@ -236,6 +237,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);
+  registerActivity(app, ctx);
   registerUpdates(app, ctx);
   registerPanelAddress(app, ctx, { resolver: opts.resolver });
   registerTokens(app, ctx);

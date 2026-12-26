@@ -194,8 +194,9 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		resp.Calls = calls
 	}
 	for _, c := range resp.Calls {
-		// Terminal exchanges are short and interactive: they never wait behind long jobs for a slot.
-		if !strings.HasPrefix(c.Method, "term") {
+		// Terminal exchanges are short and interactive, and siteProgress tells where a long job is at: they never wait
+		// behind long jobs for a slot.
+		if !strings.HasPrefix(c.Method, "term") && c.Method != "siteProgress" {
 			j.slots <- struct{}{}
 		} else {
 			c.free = true
