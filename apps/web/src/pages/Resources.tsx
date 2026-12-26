@@ -18,6 +18,7 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
     { key: 'busyCpuPct', label: t('Busy above (processor)'), hint: t('Automatic heavy jobs wait while the server is above this load.'), unit: '%', min: 50, max: 100 },
     { key: 'busyMemPct', label: t('Busy above (memory)'), hint: t('Same rule for the memory in use.'), unit: '%', min: 50, max: 100 },
     { key: 'transfersPerClient', label: t('Downloads per client'), hint: t('Large file downloads and database exports running at the same time for one client.'), unit: '', min: 1, max: 20 },
+    { key: 'uploadMaxMb', label: t('Largest file sent'), hint: t('File manager and SQL import. The file goes through the disk, not the memory.'), unit: 'MB', min: 1, max: 102_400 },
   ] },
   { title: t('Periodic jobs'), intro: t('Each measurement and check costs a little processor and network on every run.'), fields: [
     { key: 'hostSampleMin', label: t('Server measurement'), hint: t('Processor, memory, disk and SSH access.'), unit: 'min', min: 1, max: 60 },

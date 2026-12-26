@@ -9,6 +9,7 @@ import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
+import type { SpooledFile } from './lib/spool.js';
 import type { WpConfigChange, WpConfigEntry } from './lib/wp-config.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
@@ -32,12 +33,17 @@ export type AgentTransport = (method: string, args: Record<string, unknown>, tim
 /** Opens the bytes of a streamable call; null when the agent is too old to stream (the caller falls back to a plain call). */
 export type StreamTransport = (method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>) => Promise<Readable | null>;
 
+/** Runs a call whose data is a file of the panel; false when the agent is too old to take it (the caller falls back). */
+export type UploadTransport = (method: 'fsWrite' | 'importDatabase', args: Record<string, unknown>, file: SpooledFile, timeoutMs: number) => Promise<boolean>;
+/** Largest file still sent inside a JSON call, to an agent from before uploads. */
+const INLINE_MAX = 50 * 1024 * 1024;
+
 export class HostAgent implements Agent {
   readonly name: string = 'host';
-  constructor(private socketPath: string, private token: string, private transport?: AgentTransport, private streams?: StreamTransport) {}
+  constructor(private socketPath: string, private token: string, private transport?: AgentTransport, private streams?: StreamTransport, private uploads?: UploadTransport) {}
 
   /** Same driver over another transport (a secondary server's agent). */
-  static over(transport: AgentTransport, streams?: StreamTransport): HostAgent { const h = new HostAgent('', '', transport, streams); (h as { name: string }).name = 'remote'; return h; }
+  static over(transport: AgentTransport, streams?: StreamTransport, uploads?: UploadTransport): HostAgent { const h = new HostAgent('', '', transport, streams, uploads); (h as { name: string }).name = 'remote'; return h; }
 
   /** Streamed call: the local socket's /v1/stream, or the remote transport. Null: the agent predates streams. */
   private stream(method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>): Promise<Readable | null> {
@@ -67,6 +73,40 @@ export class HostAgent implements Agent {
       req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
+  }
+
+  /** Call whose data is streamed from a file of the panel: the local socket's /v1/upload, or the remote transport. */
+  private upload(method: 'fsWrite' | 'importDatabase', args: Record<string, unknown>, file: SpooledFile, timeoutMs: number): Promise<boolean> {
+    if (this.transport) return this.uploads ? this.uploads(method, args, file, timeoutMs) : Promise.resolve(false);
+    const head = Buffer.from(JSON.stringify({ method, args: { ...args, size: file.size, sha256: file.sha256 } })).toString('base64url');
+    return new Promise((resolve, reject) => {
+      // The agent answers before the body when it does not know uploads (404) or refuses the token.
+      const req = http.request({ socketPath: this.socketPath, path: '/v1/upload', method: 'POST', agent: false, // its own connection, closed at the end
+        headers: { 'content-type': 'application/octet-stream', 'content-length': file.size, expect: '100-continue', 'x-navirack-call': head, authorization: `Bearer ${this.token}` } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (!req.writableEnded) req.destroy(); // answered without (all) the body: nothing more to send
+          if (res.statusCode === 404) return resolve(false);
+          if (res.statusCode === 401) return reject(new Error(t('agent: token refused (AGENT_TOKEN)')));
+          try {
+            const r = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (r.ok) resolve(true); else reject(new Error(`agent : ${t(String(r.error))}`));
+          } catch (e) { reject(new Error(t('agent: unreadable answer ({value})', { value: (e as Error).message }))); }
+        });
+      });
+      let body: Readable | undefined;
+      req.on('continue', () => { body = file.open(); body.on('error', (e) => req.destroy(e)); body.pipe(req); });
+      req.on('close', () => body?.destroy());
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
+      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.flushHeaders();
+    });
+  }
+
+  private async inline(file: SpooledFile): Promise<Buffer> {
+    if (file.size > INLINE_MAX) throw new Error(t('The agent of this server is too old for a file over {value} MB: update it', { value: INLINE_MAX / 1048576 }));
+    return file.read();
   }
 
   /** Raw call; throws with the agent's message on failure. */
@@ -129,6 +169,9 @@ export class HostAgent implements Agent {
   async fsRead(envSlug: string, path: string) { return Buffer.from(await this.call<string>('fsRead', { envSlug, path }, 120_000), 'base64'); }
   async fsReadStream(envSlug: string, path: string) { return (await this.stream('fsRead', { envSlug, path })) ?? Readable.from([await this.fsRead(envSlug, path)]); }
   fsWrite(envSlug: string, path: string, data: Buffer) { return this.call<void>('fsWrite', { envSlug, path, data: data.toString('base64') }, 120_000); }
+  async fsWriteFile(envSlug: string, path: string, file: SpooledFile) {
+    if (!(await this.upload('fsWrite', { envSlug, path }, file, 3600_000))) await this.fsWrite(envSlug, path, await this.inline(file));
+  }
   fsMkdir(envSlug: string, path: string) { return this.call<void>('fsMkdir', { envSlug, path }, 60_000); }
   fsRename(envSlug: string, from: string, to: string) { return this.call<void>('fsRename', { envSlug, from, to }, 60_000); }
   fsDelete(envSlug: string, path: string) { return this.call<void>('fsDelete', { envSlug, path }, 300_000); }
@@ -153,6 +196,9 @@ export class HostAgent implements Agent {
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   claimDatabase(d: SiteDatabase) { return this.call<number>('claimDatabase', { dbName: d.name, dbUser: d.user, dbPassword: d.password }, 30 * 60_000); }
   importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string) { return this.call<void>('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, envSlug, data: data.toString('base64') }); }
+  async importDatabaseFile(dbName: string, file: SpooledFile, account: DatabaseAccount, envSlug?: string) {
+    if (!(await this.upload('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, envSlug }, file, 6 * 3600_000))) await this.importDatabase(dbName, await this.inline(file), account, envSlug);
+  }
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
   wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }
   wpMaintenance(envSlug: string, on?: boolean) { return this.call<boolean>('wpMaintenance', on === undefined ? { envSlug } : { envSlug, on }); }

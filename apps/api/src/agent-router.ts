@@ -12,13 +12,13 @@ import { t } from './lib/i18n.js';
 import { PRIMARY_SERVER_JOIN } from './lib/placement.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
-  'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
+  'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsWriteFile', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
   'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'siteProgress', 'restorePath', 'snapshotTables', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
 const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcConnect']);
-const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'claimDatabase']);
+const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'importDatabaseFile', 'claimDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
 
@@ -36,7 +36,7 @@ export function routeAgent(local: Agent, hub: AgentHub, db: () => Queryable): Ag
   const agentFor = (s: Remote | undefined): Agent => {
     if (!s || s.is_local) return local;
     let a = remotes.get(s.id);
-    if (!a) remotes.set(s.id, (a = HostAgent.over((m, args, t) => hub.call(s.id, s.name, m, args, t), (m, args) => hub.openStream(s.id, s.name, m, args))));
+    if (!a) remotes.set(s.id, (a = HostAgent.over((m, args, t) => hub.call(s.id, s.name, m, args, t), (m, args) => hub.openStream(s.id, s.name, m, args), (m, args, file, t) => hub.upload(s.id, s.name, m, args, file, t))));
     return a;
   };
   const serverOfEnv = async (slug: string) =>

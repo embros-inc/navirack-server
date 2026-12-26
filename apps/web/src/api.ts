@@ -19,8 +19,9 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
       res = await fetch(`/api${path}`, {
         method,
         credentials: 'same-origin',
-        headers: body === undefined ? {} : { 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        // A file goes as it is, read from the disk by the browser as it is sent.
+        headers: body === undefined ? {} : { 'content-type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+        body: body === undefined ? undefined : body instanceof Blob ? body : JSON.stringify(body),
       });
     } catch {
       res = new Response(null, { status: 503 });   // network error: same as a restarting panel

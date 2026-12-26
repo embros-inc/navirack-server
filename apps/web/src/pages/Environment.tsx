@@ -1051,7 +1051,6 @@ function DbImport({ env }: { env: any }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   async function run(file: File) {
-    if (file.size > 50 * 1024 * 1024) { toast(t('File over 50 MB: import it over SSH'), 'error'); return; }
     let confirmName: string | undefined;
     if (env.name === 'production') {
       confirmName = prompt(t('Import {name} into the PRODUCTION database? Its current content will be replaced (a backup is made first).\nType “production” to confirm:', { name: file.name })) ?? '';
@@ -1059,8 +1058,7 @@ function DbImport({ env }: { env: any }) {
     } else if (!confirm(t('Import {name}? The current content of the database will be replaced (a backup is made first).', { name: file.name }))) return;
     setBusy(true);
     try {
-      const dataBase64 = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] ?? ''); r.onerror = () => rej(r.error); r.readAsDataURL(file); });
-      await post(`/environments/${env.id}/database/import`, { dataBase64, filename: file.name, confirm: confirmName });
+      await api('POST', `/environments/${env.id}/database/import?${new URLSearchParams({ filename: file.name, ...(confirmName ? { confirm: confirmName } : {}) })}`, file);
       toast(t('Database imported. A backup of the previous state is available.'));
       invalidateEnv(env.id);
     } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(false); }

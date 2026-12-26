@@ -166,7 +166,7 @@ func TestUpload(t *testing.T) {
 		t.Fatal("any method accepted")
 	}
 	sql := []byte("CREATE TABLE t (a int);")
-	if r := send(a.cfg.Token, "importDatabase", uploadArgs(map[string]interface{}{"dbName": "db_acme"}, sql), sql); !r.OK || fr.imported["db_acme"] != string(sql) {
+	if r := send(a.cfg.Token, "importDatabase", uploadArgs(map[string]interface{}{"dbName": "db_acme", "dbUser": "u_acme", "dbPassword": "pw"}, sql), sql); !r.OK || fr.imported["db_acme"] != string(sql) {
 		t.Fatalf("%v %q", r.Error, fr.imported["db_acme"])
 	}
 	if left, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "agent", "upload-*")); len(left) > 0 {
