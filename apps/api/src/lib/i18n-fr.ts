@@ -62,6 +62,7 @@ export const fr: Record<string, string> = {
   "Agent binary missing from this image": "Binaire de l'agent absent de cette image",
   "agent: timed out ({method})": "agent : délai dépassé ({method})",
   "agent: token refused (AGENT_TOKEN)": "agent : jeton refusé (AGENT_TOKEN)",
+  "database account missing: update the panel, then try again": "compte de la base absent : mettez le panneau à jour, puis réessayez",
   "agent: unreadable answer ({value})": "agent : réponse illisible ({value})",
   "AI agent access is turned off on this platform (AI_ACCESS=off)": "L'accès des agents IA est désactivé sur cette plateforme (AI_ACCESS=off)",
   "AI assistant not configured (ANTHROPIC_API_KEY)": "Assistant IA non configuré (ANTHROPIC_API_KEY)",

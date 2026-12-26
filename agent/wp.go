@@ -390,6 +390,9 @@ func (a *Agent) syncEnvironment(from, to envRef, files, database bool) error {
 			return err
 		}
 		defer f.Close()
+		if to.DBUser != "" {
+			return a.importAs(to.DB, to.DBUser, to.DBPassword, f)
+		}
 		return a.importStream(to.DB, f)
 	}
 	return nil
