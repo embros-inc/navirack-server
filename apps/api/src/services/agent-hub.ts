@@ -4,6 +4,7 @@
  * be picked up and those in flight. In memory: a panel restart fails the calls in flight, which the
  * operations that made them report as failed.
  */
+import { AgentUnreachable } from '../agent.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { t } from '../lib/i18n.js';
@@ -29,7 +30,7 @@ export class AgentHub {
   online(serverId: number) { return Date.now() - (this.lastPoll.get(serverId) ?? 0) < this.offlineAfterMs; }
 
   call(serverId: number, serverName: string, method: string, args: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
-    if (!this.online(serverId)) return Promise.reject(new Error(t('server “{serverName}” unreachable: its agent has not connected for more than {value} s', { serverName, value: Math.round(this.offlineAfterMs / 1000) })));
+    if (!this.online(serverId)) return Promise.reject(new AgentUnreachable(t('server “{serverName}” unreachable: its agent has not connected for more than {value} s', { serverName, value: Math.round(this.offlineAfterMs / 1000) })));
     // Files given by people run with the site's own account: an agent that cannot do it yet does not get them.
     if ((method === 'importDatabase' || method === 'importSite') && !this.features.get(serverId)?.has('site-account')) return Promise.reject(new Error(t('update the agent of server “{serverName}” before importing', { serverName })));
     // An older agent does not know what a partial restore is: it would put back the whole site.

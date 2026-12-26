@@ -4,6 +4,7 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
+import { AgentUnreachable } from './agent.js';
 import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
@@ -71,7 +72,7 @@ export class HostAgent implements Agent {
       });
       req.setTimeout(120_000, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
       req.on('response', () => req.setTimeout(0));
-      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.on('error', (e) => reject(new AgentUnreachable(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
   }
@@ -129,7 +130,7 @@ export class HostAgent implements Agent {
         });
       });
       req.setTimeout(timeoutMs, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
-      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.on('error', (e) => reject(new AgentUnreachable(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
   }

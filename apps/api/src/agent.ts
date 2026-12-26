@@ -67,6 +67,9 @@ export interface MoveFrom { key: string; url: string; id: string; peer: string; 
 export interface MoveDump { id: string; state: 'running' | 'ready' | 'failed' | 'none'; size: number; hash: string; error?: string }
 export interface MovePull { done: boolean; files: number; bytes: number; copied: number; received: number; left: number; deleted: number; skipped: number; changed: number; unreadable: string[] }
 
+/** The agent could not be reached (restarting, or its server away): nothing says the work itself is wrong. */
+export class AgentUnreachable extends Error {}
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
