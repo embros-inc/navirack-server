@@ -7,6 +7,7 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer, flushOutbox } from './services/mail.js';
 import { currentStep, totp } from './services/automation.js';
+import { requestEmailCode } from './services/auth.js';
 
 const ORIGIN = 'https://panel.test';
 const RP_ID = 'panel.test';
@@ -159,6 +160,26 @@ describe('connexion par code e-mail', () => {
     // The refused ones gave their reservation back: the next try, a minute later, is accepted.
     await ctx.db.query(`UPDATE auth_throttle SET at = at - interval '61 seconds'`);
     expect((await client(() => app, '10.1.0.1').call('POST', '/api/auth/email-code', { email: 'ama@atelier.test' })).status).toBe(200);
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+  });
+
+  it('the refused requests of a burst never use up the hourly limit of the one that sends', async () => {
+    await ctx.db.query(`DELETE FROM auth_throttle`);
+    const sent = async () => Number((await ctx.db.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE template='account.login_code'`)).rows[0].n);
+    const before = await sent();
+    // With several database connections, the rest of the burst is recorded while the first request is still being checked.
+    let burst = false;
+    const db = { query: async (sql: string, params?: unknown[]) => {
+      const r = await ctx.db.query(sql, params);
+      if (!burst && sql.startsWith('INSERT INTO auth_throttle') && params?.[0] === 'email_code_addr') {
+        burst = true;
+        await ctx.db.query(`INSERT INTO auth_throttle (kind, key) SELECT 'email_code_addr', $1 FROM generate_series(1, 30)`, [params[1]]);
+      }
+      return r;
+    } };
+    await requestEmailCode(db as any, ctx.cfg.appKey, 'ama@atelier.test', '10.1.1.1');
+    expect(burst).toBe(true);
+    expect(await sent()).toBe(before + 1);
     await ctx.db.query(`DELETE FROM auth_throttle`);
   });
 

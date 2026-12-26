@@ -83,11 +83,9 @@ export async function reserveAttempt(q: Queryable, limits: { kind: string; key: 
     const id = Number((await q.query(`INSERT INTO auth_throttle (kind, key) SELECT $1, $2 FROM (SELECT pg_advisory_xact_lock(hashtextextended($3, 0))) held RETURNING id`,
       [l.kind, l.key, `throttle:${l.kind}:${l.key}`])).rows[0].id);
     ids.push(id);
-    const rank = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND id <= $3 AND at > now() - ($4 || ' seconds')::interval`,
-      [l.kind, l.key, id, String(windowSeconds)])).rows[0].n);
-    if (rank > l.max) { await release(); throw new HttpError(429, message, details); }
+    if (await rankOf(q, l.kind, l.key, id, windowSeconds) > l.max) { await release(); throw new HttpError(429, message, details); }
   }
-  return { release };
+  return { ids, release };
 }
 
 export async function login(q: Queryable, rp: RelyingParty, email: string, password: string, ip: string | null, ttlHours: number, factor: SecondFactor = {}) {
@@ -120,10 +118,10 @@ export async function login(q: Queryable, rp: RelyingParty, email: string, passw
 
 // ---------------------------------------------------------------- sign-in throttling
 const purgeThrottle = (q: Queryable) => q.query(`DELETE FROM auth_throttle WHERE at < now() - interval '1 day'`);
-async function overLimit(q: Queryable, kind: string, key: string, max: number, windowSeconds: number) {
-  const n = Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND at > now() - ($3 || ' seconds')::interval`,
-    [kind, key, String(windowSeconds)])).rows[0].n);
-  return n >= max;
+/** Ranks a reservation within a window. Later ones never count: those of a burst are about to be given back. */
+async function rankOf(q: Queryable, kind: string, key: string, id: number, windowSeconds: number) {
+  return Number((await q.query(`SELECT count(*)::int AS n FROM auth_throttle WHERE kind=$1 AND key=$2 AND id <= $3 AND at > now() - ($4 || ' seconds')::interval`,
+    [kind, key, id, String(windowSeconds)])).rows[0].n);
 }
 
 /** Per-IP limit of unauthenticated sign-in requests (passkey challenges and the like). */
@@ -152,7 +150,7 @@ export async function requestEmailCode(q: Queryable, appKey: Buffer, email: stri
   try {
     const byAddress = await reserveAttempt(q, [{ kind: 'email_code_addr', key: addr, max: 1 }], EMAIL_CODE.resendSeconds,
       t('A code was just requested: wait a minute before asking for another one'), { retryAfter: EMAIL_CODE.resendSeconds });
-    if (await overLimit(q, 'email_code_addr', addr, EMAIL_CODE.perAddressHour + 1, 3600)) {
+    if (await rankOf(q, 'email_code_addr', addr, byAddress.ids[0], 3600) > EMAIL_CODE.perAddressHour) {
       await byAddress.release();
       throw new HttpError(429, t('Too many codes requested for this address: try again later'));
     }
