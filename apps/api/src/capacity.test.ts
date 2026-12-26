@@ -73,6 +73,15 @@ describe('page cache of WordPress', () => {
   });
 });
 
+describe("Navirack's own services", () => {
+  it('may be given more memory, never less than they need', async () => {
+    const r = await api(admin, 'PUT', `/api/servers/${localId}/capacity`, { services: { mail: 2048 } });
+    expect(r.body.services.find((x: any) => x.key === 'mail')).toMatchObject({ valueMb: 2048, autoMb: 1024 });
+    expect((await api(admin, 'PUT', `/api/servers/${localId}/capacity`, { services: { mail: 100 } })).status).toBe(422);
+    expect((await api(admin, 'PUT', `/api/servers/${localId}/capacity`, {})).body.services.find((x: any) => x.key === 'mail').valueMb).toBe(1024);
+  });
+});
+
 describe('processes of a PHP site follow its plan', () => {
   const plan = (cpu_limit: number, memory_mb: number) => ({ cpu_limit, memory_mb, php_memory_max: '256M' }) as PlanLimits;
   const php = () => ctx.packs.get('php')!;

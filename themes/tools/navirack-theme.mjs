@@ -1048,6 +1048,7 @@ var fr = {
   "Not found": "Introuvable",
   "Access denied": "Acc\xE8s refus\xE9",
   "No database manager was added to this site.": "Aucun gestionnaire de base de donn\xE9es n'a \xE9t\xE9 ajout\xE9 \xE0 ce site.",
+  "Service memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire du service : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
   "Proxy memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de l'entr\xE9e web : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
   "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entr\xE9e web : entre 0,1 et ceux du serveur ({max})",
   "Database memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de la base de donn\xE9es : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
