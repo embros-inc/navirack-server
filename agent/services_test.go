@@ -371,3 +371,51 @@ func TestSvcApplyRefusesForeignContainers(t *testing.T) {
 		t.Fatal("a site slug is not a service slug")
 	}
 }
+
+// A service that opens after a transfer uses the images of its copy, and is checked at once by a Docker that can.
+func TestSvcOpensWithTheImagesOfItsCopy(t *testing.T) {
+	for _, x := range []struct {
+		docker             string
+		here, early, pulls bool
+	}{{"29.1.0", true, true, false}, {"24.0.7", true, false, false}, {"25.0.0", false, true, true}} {
+		a, fr, _ := newTestAgent(t)
+		a.engine().sleep = func(time.Duration) {}
+		d := &svcDocker{containers: map[string]map[string]string{}, volumes: "{}"}
+		var mu sync.Mutex
+		var ran, pulled, dropped int
+		fr.docker = func(c Cmd) (Result, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			line := strings.Join(c.Args, " ")
+			switch {
+			case c.Args[0] == "version":
+				return Result{Stdout: []byte(x.docker + "\n")}, true
+			case strings.HasPrefix(line, "image inspect -f {{.Id}} ") && !x.here:
+				return Result{ExitCode: 1}, true
+			case strings.HasPrefix(line, "image rm "):
+				dropped++
+			case c.Args[0] == "pull":
+				pulled++
+			case strings.Contains(line, "--health-start-interval 2s"):
+				ran++
+				c.Args = append([]string{"run"}, c.Args[5:]...)
+			}
+			return d.handle(c)
+		}
+		spec := validSvc()
+		spec.LocalImages = true
+		res, err := a.engineSvcApply("svc-umami-ab12cd", spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := waitJob(t, a, "svc-umami-ab12cd", res.JobID); v.Status != "succeeded" || len(d.containers) != 2 {
+			t.Fatalf("%s %q", v.Status, v.Logs)
+		}
+		if (ran == 2) != x.early || (pulled == 2) != x.pulls || ran%2+pulled%2 != 0 {
+			t.Fatalf("%+v: %d started with early checks, %d downloads", x, ran, pulled)
+		}
+		if err := a.engineSvcAction("svc-umami-ab12cd", "hold"); err != nil || len(d.containers) != 0 || dropped != 0 {
+			t.Fatalf("%v %v %d", err, d.containers, dropped)
+		}
+	}
+}

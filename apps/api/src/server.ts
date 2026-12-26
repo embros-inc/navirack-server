@@ -7,22 +7,28 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
 import { migrate, openDb , APP_VERSION, DowngradeError, SCHEMA_VERSION } from './db/index.js';
+import { domainConflicts } from './lib/domain-claims.js';
 import { EventBus, HttpError, loadConfig, type Config } from './lib/core.js';
 import { loadPacks } from './packs.js';
 import { CoolifyOrchestrator, FakeOrchestrator, type Orchestrator } from './orchestrator.js';
 import { NativeOrchestrator } from './orchestrator-native.js';
-import { kubernetesEngine } from './k8s/setup.js';
 import { FakeAgent, type Agent } from './agent.js';
 import type { Mailer } from './services/mail.js';
 import { RelayMailer } from './services/mail-relay.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
-import { registerCapacity } from './routes/capacity.js';
 import { registerServers } from './routes/servers.js';
+import { registerPreferences } from './routes/preferences.js';
+import { registerSearch } from './routes/search.js';
+import { registerLists } from './routes/lists.js';
+import { registerSoftware } from './routes/software.js';
+import { registerGitCredentials } from './routes/git-credentials.js';
+import { registerRegistryCredentials } from './routes/registry-credentials.js';
+import { registerForges } from './routes/forges.js';
 import { registerDbTools } from './routes/db-tools.js';
-import { registerServiceInstances } from './routes/service-instances.js';
 import { registerServices } from './routes/services.js';
+import { registerServiceInstances } from './routes/service-instances.js';
 import { registerExports } from './routes/exports.js';
 import { registerMcp } from './routes/mcp.js';
 import { AgentHub } from './services/agent-hub.js';
@@ -52,23 +58,27 @@ import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
 import { registerFiles } from './routes/files.js';
+import { registerServerMoves } from './routes/server-moves.js';
 import { registerManage } from './routes/manage.js';
 import { registerProfile } from './routes/profile.js';
 import { registerDomains, type Resolver } from './routes/domains.js';
 import { registerCron } from './routes/cron.js';
 import { registerMail } from './routes/mail.js';
 import { registerNotifications } from './routes/notifications.js';
+import { registerActivity } from './routes/activity.js';
 import { registerUsage } from './routes/usage.js';
 import { registerDatabase } from './routes/database.js';
 import { registerMailboxes, type MailResolver } from './routes/mailboxes.js';
 import { registerMailboxData } from './routes/mailbox-data.js';
+import { registerMailMigration } from './routes/mail-migration.js';
+import { registerMailBackups } from './routes/mail-backups.js';
 import { registerObservability } from './routes/observability.js';
 import { registerWordpress } from './routes/wordpress.js';
 import { registerServer } from './routes/server.js';
-import { registerActivity } from './routes/activity.js';
 import { registerUpdates } from './routes/updates.js';
 import { registerPanelAddress } from './routes/panel-address.js';
 import { registerTokens } from './routes/tokens.js';
+import { registerTeam } from './routes/team.js';
 import { registerAiAccess } from './routes/ai-access.js';
 import { TokenGuard } from './services/token-guard.js';
 import { registerAnnouncements } from './routes/announcements.js';
@@ -79,6 +89,13 @@ import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
 import { registerServerTerminal } from './routes/server-terminal.js';
+import { registerSecurityTools } from './routes/security-tools.js';
+import { registerServerUpkeep } from './routes/server-upkeep.js';
+import { registerNetworkSecurity } from './routes/network-security.js';
+import { loadEgressPolicy } from './lib/egress.js';
+import { isBanned, loadIpBans } from './services/ip-bans.js';
+import { registerCapacity } from './routes/capacity.js';
+import { registerFirewall } from './routes/firewall.js';
 import websocket from '@fastify/websocket';
 import { FakeMailServer, StalwartMailServer, type MailServer } from './mailserver.js';
 import { applyCatalogOverrides } from './services/automation.js';
@@ -89,6 +106,7 @@ import { t } from './lib/i18n.js';
 import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
+import { registerAiApprovals } from './routes/ai-approvals.js';
 import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
 import { loggedUrl } from './lib/logged-url.js';
 
@@ -108,6 +126,7 @@ export interface BuildOptions {
   mailImport?: Ctx['mailImport'];
   probe?: import('./services/uptime.js').HttpProbe;
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
+  forgeFetch?: import('./lib/forges.js').ForgeFetch;
   originProbe?: import('./routes/certs.js').OriginProbe;
   acme?: Ctx['acme'];
   moduleFetch?: typeof fetch;
@@ -118,11 +137,10 @@ export interface BuildOptions {
   extensions?: ExtensionOptions;
 }
 
-/** Master (impersonation) account used by the panel to read and fill hosted mailboxes. [P-1] */
-function stalwartMaster() {
-  const e = process.env;
-  if (!e.STALWART_MASTER_USER || !e.STALWART_MASTER_PASSWORD) return undefined;
-  return { user: e.STALWART_MASTER_USER, password: e.STALWART_MASTER_PASSWORD, imapHost: e.STALWART_IMAP_HOST ?? 'stalwart', imapPort: Number(e.STALWART_IMAP_PORT ?? 993), servername: e.MAIL_HOSTNAME };
+/** Stalwart as the mail stack starts it: the panel's administrator account, over the stack's own network. */
+export function stalwartOptions(e = process.env) {
+  if (!e.STALWART_URL || !e.STALWART_MASTER_USER || !e.STALWART_MASTER_PASSWORD) return null;
+  return { url: e.STALWART_URL, user: e.STALWART_MASTER_USER, password: e.STALWART_MASTER_PASSWORD, imapHost: e.STALWART_IMAP_HOST ?? 'stalwart', imapPort: Number(e.STALWART_IMAP_PORT ?? 993), servername: e.MAIL_HOSTNAME };
 }
 
 // Validation messages in French (they are shown as-is in the interface).
@@ -133,12 +151,21 @@ export async function buildApp(opts: BuildOptions = {}) {
   configureAiJournal(cfg.appKey);
   const db = await openDb(cfg.databaseUrl);
   const mig = await migrate(db);
+  // Allowed network targets (SSRF protection) and IP bans apply from the first request.
+  await loadEgressPolicy(db);
+  await loadIpBans(db);
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
+  // Domains recorded before the domain checks: say which ones a site or service holds against the rules (also in the security advisor).
+  if (opts.logger) {
+    for (const c of await domainConflicts(db, cfg.publicUrl).catch(() => [])) {
+      console.warn(t('Domain to fix: {domain} ({reason}), environments {envs}, services {svcs}', { domain: c.domain, reason: c.reason, envs: c.environments.join(',') || '-', svcs: c.services.join(',') || '-' }));
+    }
+  }
   const hub = new AgentHub();
   // Real host agent when its socket is configured; otherwise the simulated one (demo data).
   let agent = routeAgent(opts.agent ?? (process.env.AGENT_SOCKET && process.env.AGENT_TOKEN ? new HostAgent(process.env.AGENT_SOCKET, process.env.AGENT_TOKEN) : new FakeAgent({ demo: true })), hub, () => db);
   // Kubernetes: the environments' files, commands and logs go through the cluster API instead of a host agent.
-  const k8s = !opts.orch && cfg.orchestrator === 'kubernetes' ? kubernetesEngine(agent, () => db) : null;
+  const k8s = !opts.orch && cfg.orchestrator === 'kubernetes' ? (await import('./k8s/setup.js')).kubernetesEngine(agent, () => db) : null;
   if (k8s) agent = k8s.agent;
   const orch = opts.orch ?? k8s?.orch ?? (cfg.orchestrator === 'coolify'
     ? new CoolifyOrchestrator(cfg.coolifyUrl!, cfg.coolifyToken!, { serverUuid: process.env.COOLIFY_SERVER_UUID, destinationUuid: process.env.COOLIFY_DESTINATION_UUID })
@@ -150,12 +177,12 @@ export async function buildApp(opts: BuildOptions = {}) {
     mailer: opts.mailer ?? new RelayMailer(db, cfg),
     agent,
     hub,
-    mailServer: opts.mailServer ?? (process.env.STALWART_URL && process.env.STALWART_TOKEN
-      ? new StalwartMailServer(process.env.STALWART_URL, process.env.STALWART_TOKEN, stalwartMaster()) : new FakeMailServer()),
+    mailServer: opts.mailServer ?? (stalwartOptions() ? new StalwartMailServer(stalwartOptions()!) : new FakeMailServer()),
     mailImport: opts.mailImport,
     pollMs: opts.pollMs ?? 1500,
     probe: opts.probe,
     httpChecker: opts.httpChecker,
+    forgeFetch: opts.forgeFetch,
     originProbe: opts.originProbe,
     acme: opts.acme ?? (process.env.NAVIRACK_DNS_DEMO === '1' ? demoAcme() : undefined),
     moduleFetch: opts.moduleFetch,
@@ -186,8 +213,13 @@ export async function buildApp(opts: BuildOptions = {}) {
   // sniffing, no referrer to other sites, HTTPS remembered when the panel is served over HTTPS. Pages
   // also get a content policy: scripts only from the panel itself.
   const hsts = cfg.publicUrl.startsWith('https://');
-  // First hook: req.ip is read by everything after it (limits, audit).
+  // Banned addresses (services/ip-bans.ts) get nothing from the panel but its health check and the servers' agents.
+  // First hook: req.ip is read by everything after it (limits, bans, audit).
   app.addHook('onRequest', async (req) => { clientIp.rewrite(req.raw); });
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url === '/healthz' || req.url.startsWith('/api/agent/') || req.url.startsWith('/hooks/')) return;
+    if (await isBanned(ctx.db, req.ip)) return reply.code(403).header('cache-control', 'no-store').send({ error: t('This address is blocked after too many failed sign-ins. Try again later or ask the platform to lift it.') });
+  });
   // Entry file of the web interface in place: an open page compares it with its own to know it has been updated.
   const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
   const servedUi = uiEntry(web);
@@ -195,6 +227,8 @@ export async function buildApp(opts: BuildOptions = {}) {
     const ui = servedUi();
     if (ui) reply.header('x-navirack-ui', ui);
     reply.header('x-content-type-options', 'nosniff');
+    // The version that answered: its absence tells an open page that the proxy answers for a restarting panel.
+    if (req.url.startsWith('/api/')) reply.header('x-navirack-version', APP_VERSION);
     // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
     if (req.routeOptions.url?.startsWith('/dbtools/') && req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');
@@ -237,17 +271,20 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerCron(app, ctx);
   registerMail(app, ctx, { txtResolver: opts.txtResolver, resolver: opts.resolver });
   registerNotifications(app, ctx);
+  registerActivity(app, ctx);
   registerUsage(app, ctx);
   registerDatabase(app, ctx);
   registerMailboxes(app, ctx, { resolver: opts.mailResolver });
   registerMailboxData(app, ctx);
+  registerMailMigration(app, ctx);
+  registerMailBackups(app, ctx);
   registerObservability(app, ctx);
   registerWordpress(app, ctx);
   registerServer(app, ctx);
-  registerActivity(app, ctx);
   registerUpdates(app, ctx);
   registerPanelAddress(app, ctx, { resolver: opts.resolver });
   registerTokens(app, ctx);
+  registerTeam(app, ctx);
   registerAiAccess(app, ctx);
   registerAnnouncements(app, ctx);
   registerThemes(app, ctx);
@@ -256,20 +293,33 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerBackups(app, ctx);
   registerTerminal(app, ctx);
   registerServerTerminal(app, ctx);
+  registerSecurityTools(app, ctx);
+  registerServerUpkeep(app, ctx);
+  registerNetworkSecurity(app, ctx);
+  registerFirewall(app, ctx);
+  registerCapacity(app, ctx);
   registerImports(app, ctx);
   registerUploads(app, ctx);
   registerModules(app, ctx);
   registerDns(app, ctx);
   registerCerts(app, ctx);
   registerServers(app, ctx);
-  registerCapacity(app, ctx);
+  registerSoftware(app, ctx);
+  registerPreferences(app, ctx);
+  registerSearch(app, ctx);
+  registerLists(app, ctx);
+  registerGitCredentials(app, ctx);
+  registerRegistryCredentials(app, ctx);
+  registerForges(app, ctx);
   registerServices(app, ctx);
-  registerDbTools(app, ctx);
   registerServiceInstances(app, ctx);
+  registerDbTools(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);
   registerAiDeploy(app, ctx, { resolver: opts.resolver });
+  registerAiApprovals(app, ctx);
   registerMcp(app, ctx);
+  registerServerMoves(app, ctx);
   // Private modules (e.g. hosting providers): loaded only when present and licensed; the core works the same without.
   ctx.extensions = await setupExtensions(app, ctx, opts.extensions);
   await applyCatalogOverrides(ctx);

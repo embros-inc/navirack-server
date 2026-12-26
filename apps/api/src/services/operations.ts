@@ -1,4 +1,5 @@
 import { followSite, reportPhase } from './op-progress.js';
+import { SHARED_DATABASE_HOST } from '../lib/database-address.js';
 import { envMiddlewares } from './routes-live.js';
 import { claimDatabases, siteDatabase } from './site-database.js';
 import type { Queryable } from '../db/index.js';
@@ -13,16 +14,24 @@ import { dropUpload } from './uploads.js';
 import { agentText } from './agent-text.js';
 import type { ImportReport } from '../agent.js';
 import { t } from '../lib/i18n.js';
+import { awayMessage, isAway } from '../lib/moved.js';
+import { CLAIM_LOCK } from './claim-lock.js';
+import { assertNotMoving } from './server-move.js';
+import type { RestoreScope } from '../agent.js';
+import { databaseHostOf } from '../lib/database-address.js';
+import { volumePathOf } from '../lib/storage.js';
+import { gitSpecFor } from './git-credentials.js';
+import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
+import { registriesFor } from './registry-credentials.js';
+import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'backup-verify' | 'backup-integrity' | 'safety-restore' | 'delete';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
-/**
- * The shared MariaDB as the site containers reach it: its container name. Never "mariadb" alone: next to Coolify the
- * sites also join its "coolify" network, where a service of that name would answer instead.
- */
-export const SITE_DB_HOST = 'navirack-mariadb';
+/** What a person asks for that replaces the content of a site. */
+const REPLACES = new Set<OpKind>(['restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'app-install', 'wp-update']);
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
+  if (REPLACES.has(kind)) await assertNotMoving(q, envId, ...(typeof payload.fromId === 'number' ? [payload.fromId] : []));
   const { rows } = await q.query(
     `INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES ($1,$2,$3,$4) RETURNING *`,
     [envId, kind, JSON.stringify(payload), by]);
@@ -66,9 +75,21 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-/** Advisory lock key serialising the claim of operations across lanes and panel processes. */
-const CLAIM_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy', 'move-switch']);
+
+
+/** The server that builds an environment, with its limits. */
+async function buildServerOf(ctx: Ctx, envId: number): Promise<{ id: number; build_concurrency: number } | null> {
+  const r = (await ctx.db.query(
+    `SELECT sv.id, sv.build_concurrency FROM environments e JOIN servers sv ON sv.id = COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) WHERE e.id=$1`, [envId])).rows[0];
+  return r ? { id: r.id, build_concurrency: Math.min(16, Math.max(1, Number(r.build_concurrency) || 2)) } : null;
+}
+/** Deployments running on one server. */
+async function runningBuilds(q: Queryable, serverId: number): Promise<number> {
+  return (await q.query(
+    `SELECT count(*)::int AS n FROM operations o JOIN environments e ON e.id=o.environment_id
+      WHERE o.status='running' AND o.kind='deploy' AND COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) = $1`, [serverId])).rows[0].n;
+}
 
 /** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
 export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
@@ -99,12 +120,15 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
-        AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL)) AND r.status='running')
-        AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL)) AND x.status='queued'
+        AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
+        AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
+                       AND NOT (x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
                      ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}
-      ORDER BY o.id LIMIT 5`, [lane ?? null, [...HEAVY], [...BUILD]]);
+      ORDER BY o.kind='move-switch' DESC, -- a site closed for its switch goes first
+        (o.kind='move-switch' AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.state ? 'closed')) DESC, o.id LIMIT 20
+     `, [lane ?? null, [...HEAVY], [...BUILD]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
   for (const op of rows) {
@@ -118,6 +142,10 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
         continue;
       }
     }
+    // Builds: each server runs at most its own number of deployments at the same time (2 by default); the others
+    // wait in the queue, in order.
+    const buildServer = op.kind === 'deploy' && op.environment_id != null ? await buildServerOf(ctx, op.environment_id) : null;
+    if (buildServer && (await runningBuilds(ctx.db, buildServer.id)) >= buildServer.build_concurrency) continue;
     try {
       // Claimed under one lock with the conditions checked again: the row may have been read long ago (the operations
       // before it have run since), and the other lanes, or other panel processes on this database, start theirs too.
@@ -127,6 +155,7 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
           const n = (await q.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
           if (n >= res.heavyConcurrency) return { rows: [] };
         }
+        if (buildServer && (await runningBuilds(q, buildServer.id)) >= buildServer.build_concurrency) return { rows: [] };
         return q.query(`UPDATE operations o SET status='running', started_at=now(), attempts=attempts+1 WHERE o.id=$1 AND o.status='queued' AND ${SOURCE_FREE} AND ${NOT_PAUSED} RETURNING o.id`, [op.id]);
       });
       if (!claimed.rows.length) continue;
@@ -148,7 +177,7 @@ async function envRow(ctx: Ctx, envId: number) {
   return (await ctx.db.query(
     `SELECT e.*, s.client_id, s.runtime_pack, s.slug AS site_slug, s.name AS site_name, c.slug AS client_slug, c.orchestrator_ref AS project_ref,
             p.php_memory_max, p.memory_mb, p.cpu_limit, p.disk_mb, p.backup_retention_days,
-            sv.orchestrator_ref AS server_ref, sv.destination_ref AS server_destination_ref
+            sv.orchestrator_ref AS server_ref, sv.destination_ref AS server_destination_ref, sv.build_timeout_min
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
        LEFT JOIN servers sv ON sv.id=e.server_id
       WHERE e.id=$1`, [envId])).rows[0];
@@ -159,13 +188,30 @@ export async function setEnvStatus(ctx: Ctx, env: any, status: string) {
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id, data: { status } });
 }
 
+/** Refused on a site given to another server: it would run in two places. */
+const WRITES = new Set(['deploy', 'start', 'restart', 'restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'wp-update', 'app-install', 'security-fix', 'safety-restore', 'backup']);
+
 async function runOperation(ctx: Ctx, op: any) {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
+    // Security tools have a lane of their own: an install does not wait for a long server scan or backup.
+    if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
+    if (op.kind === 'move-prepare') return (await import('./server-move.js')).runMovePrepare(ctx, op);
+    if (op.kind === 'docker-cleanup') { await (await import('./docker-cleanup.js')).runDockerCleanup(ctx, op); return; }
+    if (op.kind === 'scan-server') {
+      const sec = await import('./security.js');
+      await sec.runServerScan(ctx, op.payload.serverId ?? null, op.requested_by, op.payload.envIds ?? undefined);
+      return;
+    }
     throw new Error(t('unknown platform operation: {kind}', { kind: op.kind }));
   }
   const env = await envRow(ctx, op.environment_id);
+  if (isAway(env?.moved) && WRITES.has(op.kind)) {
+    if (op.kind === 'deploy') await ctx.db.query(`UPDATE deployments SET status='failed', finished_at=now() WHERE id=$1 AND status IN ('queued','running')`, [op.payload.deploymentId]);
+    if (op.kind === 'backup') await ctx.db.query(`UPDATE backups SET status='failed', finished_at=now() WHERE id=$1`, [op.payload.backupId]);
+    throw new Error(awayMessage(env.moved));
+  }
   switch (op.kind as OpKind) {
     case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
     case 'start':
@@ -178,15 +224,18 @@ async function runOperation(ctx: Ctx, op: any) {
       return;
     }
     case 'backup': return runBackup(ctx, env, op.payload.backupId, op.id, false);
-    case 'restore': return runRestore(ctx, env, op.id, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null, op.payload.rebuild === true);
     case 'backup-verify': return (await import('./backup-verify.js')).runBackupVerify(ctx, env, op.payload, op.requested_by);
+    case 'restore': return runRestore(ctx, env, op.id, op.payload.backupId, op.requested_by, op.payload.platformRestoreId ?? null, { scope: op.payload.scope ?? 'all', tables: op.payload.tables ?? [] }, op.payload.rebuild === true);
     case 'restore-revert': return runRestoreRevert(ctx, env, op.id, op.payload.restoreId, op.requested_by);
     case 'safety-restore': return runSafetyRestore(ctx, env, op.payload as { backupId: number; tries?: number });
     case 'sync': return runSync(ctx, env, op.id, op.payload, op.requested_by);
     case 'wp-update': return runWpUpdate(ctx, env, op.id, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'import': return runImport(ctx, env, op);
-    case 'restore-path': return runRestorePath(ctx, env, op.id, op.payload as { backupId: number; path: string }, op.requested_by);
+    case 'move-switch': return (await import('./server-switch.js')).runMoveSwitch(ctx, env, op);
+    case 'move-copy': return (await import('./server-move.js')).runMoveCopy(ctx, env, op);
+    case 'db-import': return (await import('./db-import.js')).runDatabaseImport(ctx, env, op);
+    case 'restore-path': return runRestorePath(ctx, env, op.id, op.payload as { backupId: number; path: string; paths?: string[] }, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
       // The inventory is WordPress's: a PHP site without WordPress has none, and one WordPress cannot list (broken
@@ -267,6 +316,24 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     const art = buildArtifacts(pack, planOf(env), env);
     // Build mode « dockerfile »: the project's own Dockerfile replaces the pack's (native engine, Git source only).
     const ownDockerfile = env.build_mode === 'dockerfile' ? (env.dockerfile_path || 'Dockerfile') : null;
+    // Build modes « image » (a ready-made image) and « inline » (a Dockerfile written in the panel): the pack only
+    // gives the plan limits; the image decides what runs, as with a project Dockerfile.
+    const custom = env.build_mode === 'image' || env.build_mode === 'inline';
+    if (custom) {
+      if (ctx.cfg.orchestrator !== 'native' && ctx.cfg.orchestrator !== 'fake') return fail(t('This build mode needs the Navirack engine'));
+      if (env.build_mode === 'image') {
+        if (!env.source_image || !isImageRef(env.source_image)) return fail(t('Invalid image reference'));
+        art.dockerfile = `FROM ${env.source_image}\n`;
+      } else {
+        if (!env.inline_dockerfile || !startsWithFrom(env.inline_dockerfile)) return fail(t('The Dockerfile must start with FROM'));
+        art.dockerfile = env.inline_dockerfile;
+      }
+      art.files = [];
+      delete art.iniFile;
+      delete art.healthcheck;
+      if (env.app_port) art.env.PORT = String(env.app_port);
+      art.imageTag = `navirack/${env.build_mode}:${env.slug}`;
+    }
     if (ownDockerfile) {
       if (!env.git_repo) return fail(t('The project Dockerfile mode needs a Git repository'));
       if (ctx.cfg.orchestrator !== 'native' && ctx.cfg.orchestrator !== 'fake') return fail(t('The project Dockerfile mode needs the Navirack engine'));
@@ -278,7 +345,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       art.imageTag = `navirack/dockerfile:${env.slug}`;
     }
     const imageTag = dep.image_tag ?? art.imageTag;
-    await log(ctx, env, depId, 1, ownDockerfile ? t('Build from the project Dockerfile ({path})', { path: ownDockerfile }) : `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
+    await log(ctx, env, depId, 1, env.build_mode === 'image' ? t('Ready-made image {image}', { image: env.source_image }) : env.build_mode === 'inline' ? t('Build from the Dockerfile written in the panel') : ownDockerfile ? t('Build from the project Dockerfile ({path})', { path: ownDockerfile }) : `Runtime ${pack.name} ${env.runtime_branch} (${env.runtime_variant}), image ${imageTag}`);
     if (art.iniFile) await log(ctx, env, depId, 1, t('PHP configuration generated ({value} directives)', { value: art.iniFile.content.split('\n').length - 2 }));
     if (env.git_repo) await log(ctx, env, depId, 1, `Source : ${env.git_repo} @ ${dep.git_ref ?? env.git_branch ?? 'main'}`);
     const projectRef = await ctx.orch.ensureProject(env.client_slug, env.project_ref);
@@ -292,20 +359,24 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       ? await ctx.orch.rollback(env.orchestrator_ref, imageTag)
       : await ctx.orch.deploy({
           environmentSlug: env.slug, projectRef, resourceRef: env.orchestrator_ref, dockerfile: art.dockerfile, projectDockerfile: ownDockerfile, imageTag,
-          env: art.env, files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
-          git: env.git_repo ? { repo: env.git_repo, ref: dep.git_ref ?? env.git_branch ?? 'main' } : null,
+          env: withMagic(art.env, magicVariables(env, dep.commit_sha ?? null)), files: [...(art.iniFile ? [art.iniFile] : []), ...(art.files ?? [])], domains: env.domains ?? [], healthcheck: art.healthcheck ?? null,
+          git: env.build_mode === 'image' ? null : await gitSpecFor(ctx, env, dep.git_ref ?? env.git_branch ?? 'main'),
+          registries: await registriesFor(ctx, env),
+          releaseCommand: env.release_command ?? null, postDeployCommand: env.post_deploy_command ?? null,
           limits: { cpu: Number(env.cpu_limit), memoryMb: env.memory_mb }, sleepAfterMin: env.sleep_after_min,
           middlewares: await envMiddlewares(ctx, env),
           serverRef: env.server_ref ?? null, destinationRef: env.server_destination_ref ?? null,
-          port: (ownDockerfile ? env.app_port : null) || Number(art.env.PORT) || pack.contract?.default_port,
-          volumePath: ownDockerfile ? '/app/storage' : (env.git_repo && pack.contract?.git_persistent_paths?.[0]) || pack.contract?.persistent_paths?.[0],
-          runAsUser: ownDockerfile ? undefined : pack.contract?.user,
+          port: (ownDockerfile || custom ? env.app_port : null) || Number(art.env.PORT) || pack.contract?.default_port,
+          volumePath: volumePathOf(pack, env),
+          runAsUser: ownDockerfile || custom ? undefined : pack.contract?.user,
         });
     await ctx.db.query(`UPDATE environments SET orchestrator_ref=$2 WHERE id=$1`, [env.id, handle.resourceRef]);
     engineJob = handle.deploymentRef;
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: handle.imageTag ?? imageTag });
     let seen = 0;
-    const deadline = Date.now() + 60 * 60_000; // the engine itself stops a build after 45 minutes
+    // Longest build allowed on this server (45 min by default).
+    const timeoutMin = Math.min(240, Math.max(5, Number(env.build_timeout_min) || 45));
+    const deadline = Date.now() + timeoutMin * 60_000;
     let lostSince = 0;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
@@ -322,7 +393,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
       seen = d.logs.length;
       if (d.status === 'succeeded') { if (d.commitSha && !dep.commit_sha) await setDeployment(ctx, env, depId, { commit_sha: d.commitSha, commit_message: d.commitMessage ?? null }); break; }
       if (d.status === 'failed' || d.status === 'cancelled') { engineJob = null; return fail(t('The engine reported a failure; the previous version stays online.')); }
-      if (Date.now() > deadline) return fail(t('Timed out (60 min)'));
+      if (Date.now() > deadline) return fail(t('Timed out ({value} min)', { value: timeoutMin }));
       if (ctx.pollMs) await new Promise((r) => setTimeout(r, ctx.pollMs));
     }
     await setStep(ctx, env, depId, 2, 'succeeded');
@@ -363,7 +434,7 @@ export async function runBackup(ctx: Ctx, env: any, backupId: number, opId?: num
     await ctx.db.query(`UPDATE backups SET target_id=$2 WHERE id=$1`, [backupId, target?.id ?? null]);
     const r = await followSite(ctx, opId, env.slug, ctx.agent.backup(env.slug, db?.name ?? null, target), (p) => (safety ? 'safety' : p));
     await ctx.db.query(
-      `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, added_bytes=$5, finished_at=now(),
+      `UPDATE backups SET status='succeeded', snapshot_ref=$2, size_bytes=$3, finished_at=now(), added_bytes=$5,
               retain_until = COALESCE(retain_until, now() + ($4 || ' days')::interval) WHERE id=$1`,
       [backupId, r.snapshotRef, r.sizeBytes, String(env.backup_retention_days), r.addedBytes ?? null]);
     ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { id: backupId, status: 'succeeded' } });
@@ -426,7 +497,7 @@ async function runSafetyRestore(ctx: Ctx, env: any, p: { backupId: number; tries
   ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
 }
 
-async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by: number | null, platformRestoreId: number | null = null, rebuild = false) {
+async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by: number | null, platformRestoreId: number | null = null, part: { scope: RestoreScope; tables: string[] } = { scope: 'all', tables: [] }, rebuild = false) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
   if (rebuild) return (await import('./rebuild.js')).rebuildSite(ctx, env, b, platformRestoreId, by);
@@ -434,38 +505,49 @@ async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   // Safety net: snapshot the current state first. It is what "revert" brings back.
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, t('Before restoring backup #{backupId}', { backupId }), by, b.target_id])).rows[0];
+    [env.id, part.scope === 'all' ? t('Before restoring backup #{backupId}', { backupId }) : t('Before restoring backup #{backupId} ({part})', { backupId, part: partLabel(part) }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id, opId);
   const { DECIDE_DAYS, storedOn } = await import('./backups.js');
   await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [pre.id]);
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
   await markWriting(ctx, opId, pre.id);
-  try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, b.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, b.target_id))); } catch (e) {
+  try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, b.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, b.target_id), part)); } catch (e) {
     const pending = await putBack(ctx, env, pre.id, db?.name ?? null);
     throw new Error(t('Restore cancelled, previous state restored: {value}', { value: (e as Error).message }) + pending);
   }
-  const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before)
-                                  VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days') RETURNING id`, [env.id, backupId, pre.id, platformRestoreId])).rows[0];
+  const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, scope, tables)
+                                  VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days', $5, $6) RETURNING id`, [env.id, backupId, pre.id, platformRestoreId, part.scope, JSON.stringify(part.tables)])).rows[0];
   ctx.bus.publish({ type: 'backup.updated', clientId: env.client_id, environmentId: env.id, data: { restoreId: r.id, status: 'to_decide' } });
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id } });
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId, safetyBackupId: pre.id, restoreId: r.id, scope: part.scope, tables: part.tables } });
 }
 
+/** Short name of the part restored, for the notes of the backups. */
+const partLabel = (p: { scope: RestoreScope; tables: string[] }) =>
+  p.scope === 'files' ? t('files only') : p.tables.length ? t('tables {value}', { value: p.tables.slice(0, 5).join(', ') + (p.tables.length > 5 ? '…' : '') }) : t('database only');
+
 /** Self-service restore of one file or folder: the current state is backed up first (incremental, cheap), then only that path is put back. */
-async function runRestorePath(ctx: Ctx, env: any, opId: number, p: { backupId: number; path: string }, by: number | null) {
+async function runRestorePath(ctx: Ctx, env: any, opId: number, p: { backupId: number; path: string; paths?: string[] }, by: number | null) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [p.backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
+  const paths = p.paths?.length ? p.paths : [p.path];
+  const label = paths.length === 1 ? paths[0].slice(0, 150) : t('{count} paths', { count: paths.length });
   const pre = (await ctx.db.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id) VALUES ($1,'pre-change',$2,$3,$4) RETURNING id`,
-    [env.id, t('Before restoring {value}', { value: p.path.slice(0, 150) }), by, b.target_id])).rows[0];
+    [env.id, t('Before restoring {value}', { value: label }), by, b.target_id])).rows[0];
   await runBackup(ctx, env, pre.id, opId);
   const { storedOn } = await import('./backups.js');
   const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+  const target = await storedOn(ctx, b.target_id);
   await markWriting(ctx, opId, pre.id);
-  await reportPhase(ctx.db, opId, 'files');
-  try { await ctx.agent.restorePath(env.slug, b.snapshot_ref, p.path, await storedOn(ctx, b.target_id)); } catch (e) {
+  try {
+    for (const [i, path] of paths.entries()) {
+      await reportPhase(ctx.db, opId, 'files', paths.length > 1 ? (i / paths.length) * 100 : null);
+      await ctx.agent.restorePath(env.slug, b.snapshot_ref, path, target);
+    }
+  } catch (e) {
     await putBack(ctx, env, pre.id, db?.name ?? null);
     throw e;
   }
-  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: p.path, safetyBackupId: pre.id } });
+  await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.path_restored', details: { backupId: b.id, path: paths[0], paths, safetyBackupId: pre.id } });
 }
 
 /** Undo a restore: the state restored is saved (in case), then the safety snapshot taken just before is restored. */
@@ -479,7 +561,8 @@ async function runRestoreRevert(ctx: Ctx, env: any, opId: number, restoreId: num
     const { storedOn } = await import('./backups.js');
     const db = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
     await markWriting(ctx, opId, keep.id);
-    try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, r.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, r.target_id))); } catch (e) {
+    // The same part as the restore: a database-only restore gives the database back, the files stay as they are now.
+    try { await followSite(ctx, opId, env.slug, ctx.agent.restore(env.slug, r.snapshot_ref, await siteDatabase(ctx, db?.name), await storedOn(ctx, r.target_id), { scope: r.scope ?? 'all', tables: r.tables ?? [] })); } catch (e) {
       await putBack(ctx, env, keep.id, db?.name ?? null);
       throw e;
     }
@@ -607,7 +690,7 @@ async function runAppInstall(ctx: Ctx, env: any, op: any, by: number | null) {
     const { version } = await ctx.agent.installApp(env.slug, {
       app: p.app, url: `https://${host}`, title: p.title, locale: p.locale, adminUser: p.admin_user, adminEmail: p.admin_email, tablePrefix: p.table_prefix ?? 'wp_',
       adminPassword: decryptSecret(ctx.cfg.appKey, p.password_enc),
-      db: { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
+      db: { host: databaseHostOf(env), name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) },
     }).catch(async (e) => { if (safety) await putBack(ctx, env, safety, dbRow.name); throw e; });
     await reportPhase(ctx.db, op.id, 'check');
     const { refreshInventory, matchFindings } = await import('./security.js');
@@ -637,7 +720,7 @@ async function runImport(ctx: Ctx, env: any, op: any) {
       source, dbSource: p.dbSource, url: `https://${main}`,
       // The host itself may go over a plan; a customer may not.
       maxBytes: await requestedByStaff(ctx, by) ? undefined : env.disk_mb * 1048576,
-      db: dbRow ? { host: SITE_DB_HOST, name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
+      db: dbRow ? { host: databaseHostOf(env), name: dbRow.name, user: dbRow.username, password: decryptSecret(ctx.cfg.appKey, dbRow.password_enc) } : null,
     };
     // A file that will not do is refused here: nothing was changed, there is nothing to put back.
     await reportPhase(ctx.db, op.id, p.uploads?.length ? 'extract' : 'fetch');
@@ -701,7 +784,7 @@ async function runSync(ctx: Ctx, target: any, opId: number, p: { fromId: number;
   try {
     await reportPhase(ctx.db, opId, 'copy');
     await ctx.agent.syncEnvironment({ slug: source.slug, db: srcDb }, { slug: target.slug, db: dstDb }, { files: p.files, database },
-      dstRow ? { dbHost: SITE_DB_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: from && to ? `https://${from}` : '', toUrl: from && to ? `https://${to}` : '' } : undefined);
+      dstRow ? { dbHost: SHARED_DATABASE_HOST, dbUser: dstRow.username, dbPassword: decryptSecret(ctx.cfg.appKey, dstRow.password_enc), fromUrl: from && to ? `https://${from}` : '', toUrl: from && to ? `https://${to}` : '' } : undefined);
     let replaced = 0;
     if (database && from && to && from !== to && target.runtime_pack === 'php' && await ctx.agent.fsStat(target.slug, '/wp-config.php')) {
       // WordPress: the copied database still contains the source URLs, rewritten to the target's main domain.
@@ -763,7 +846,7 @@ export async function recoverInterrupted(ctx: Ctx): Promise<number> {
 }
 
 /** Work asked by the team that runs the server, not by one of its customers. */
-async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boolean> {
+export async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boolean> {
   return by != null && ((await ctx.db.query(`SELECT role FROM users WHERE id=$1`, [by])).rows[0]?.role ?? '') !== 'client';
 }
 
@@ -806,7 +889,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
       try {
         await tune();
         // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
-        if (lane === 'light') (await import('./mailjobs.js')).kickMailJobs(ctx);
+        if (lane === 'light') { (await import('./mailjobs.js')).kickMailJobs(ctx); (await import('./mail-migration.js')).kickMailMigrations(ctx); }
         if (await workOnce(ctx, lane)) { idle = intervalMs; nudgeWorker(); continue; }
         idle = await sleep(idle, true) ? intervalMs : Math.min(idleMaxMs, idle * 2);
       } catch (e) {
@@ -819,14 +902,20 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
     const { flushNotifications } = await import('./notifications.js');
     const { flushOutbox } = await import('./mail.js');
     const { flushWebhooks } = await import('./webhooks.js');
+    const { directMailIdle, kickDirectMail } = await import('./mail-direct.js');
+    const { resolveRelay } = await import('./mail-relay.js');
     while (!stopped) {
       // Notification channels first: their e-mails then leave in the same turn. One that fails never holds the others.
       for (const flush of [() => flushNotifications(ctx), () => flushOutbox(ctx.db, ctx.mailer, 20, ctx.cfg.publicUrl), () => flushWebhooks(ctx)]) {
         if (stopped) break;
         await flush().catch((e) => console.error('delivery error', e));
       }
+      // Not awaited: a slow mail server on the other side holds nothing here.
+      const way = await resolveRelay(ctx.db, ctx.cfg).catch(() => null);
+      if (way && !stopped) kickDirectMail(ctx.db, ctx.cfg, ctx.dns.target, way.source === 'direct', () => stopped);
       await sleep(deliveryMs);
     }
+    await directMailIdle();
   };
   /** Until every database has answered: after a minute, then less and less often, at most once an hour. */
   const databaseOwners = async () => {
@@ -851,8 +940,10 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
   };
   const run = async () => {
     await (await import('./mailjobs.js')).requeueStaleMailJobs(ctx).catch(() => undefined);
+    await (await import('./mail-migration.js')).requeueStaleMigrations(ctx).catch(() => undefined);
     // Before any lane starts: whatever is "running" now was cut short by the last stop.
     await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
+    await import('./server-move.js').then((m) => m.resumeMoves(ctx)).catch((e) => console.error('transfers not resumed', e));
     await tune();
     await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler(), databaseOwners()]);
   };

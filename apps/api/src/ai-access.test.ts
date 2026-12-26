@@ -83,7 +83,7 @@ describe('AI accesses', () => {
     expect((await bearer(ro, 'POST', `/api/environments/${envProd}/backups`, {})).status).toBe(403);
     const n2 = (await create(owner, { site_ids: [siteA], max_level: 2, permissions: ['view', 'control', 'deploy', 'backups.read', 'backups.restore', 'settings', 'files'] })).body.token;
     expect((await bearer(n2, 'POST', `/api/environments/${envProd}/backups`, {})).status).toBe(200);
-    // N3: sensitive (approval in phase 2) — refused with a clear message.
+    // N3: sensitive — above an N2 access, refused with a clear message (an N3 access asks for an approval: ai-approvals.test.ts).
     const n3 = await bearer(n2, 'PUT', `/api/environments/${envProd}/files/content`, { path: '/a.php', content: 'x' });
     expect(n3.status).toBe(403);
     expect(n3.body.error).toContain('N3');
@@ -102,7 +102,7 @@ describe('AI accesses', () => {
     expect(stop.body.error).toContain('N1');
     expect((await bearer(n1, 'POST', `/api/environments/${envProd}/deployments`, {})).body.error).toContain('niveau N2');
     const refused = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='ai.refused'`)).rows.map((r: any) => r.details.reason);
-    expect(refused).toEqual(expect.arrayContaining(['level', 'approval', 'forbidden']));
+    expect(refused).toEqual(expect.arrayContaining(['level', 'forbidden']));
     expect((await ctx.db.query(`SELECT count(*)::int n FROM audit_events WHERE action='ai.action'`)).rows[0].n).toBeGreaterThanOrEqual(2);
   });
 

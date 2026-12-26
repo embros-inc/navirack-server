@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -70,6 +71,11 @@ func (a *Agent) container(slug string) (string, error) {
 // toolRun starts a short-lived container sharing the site container's volumes and network (so it
 // sees the same files and reaches the same database), as the site user, with resource limits.
 func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.toolRunTo(slug, image, timeout, nil, args...)
+}
+
+// toolRunTo hands the output over as it comes; without to, it is returned.
+func (a *Agent) toolRunTo(slug, image string, timeout time.Duration, to io.Writer, args ...string) ([]byte, error) {
 	cid, err := a.container(slug)
 	if err != nil {
 		return nil, err
@@ -87,7 +93,7 @@ func (a *Agent) toolRun(slug, image string, timeout time.Duration, args ...strin
 		"--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "managed-by=navirack-agent", "--label", a.cfg.ContainerLabel + "-tool=" + slug, image}
-	out, err := a.must(Cmd{Name: "docker", Args: append(base, args...), Timeout: timeout, MaxOutput: siteOutput})
+	out, err := a.must(Cmd{Name: "docker", Args: append(base, args...), Stdout: to, Timeout: timeout})
 	a.stopTool(name, err)
 	return out, err
 }
@@ -112,21 +118,41 @@ func (a *Agent) wp(slug string, timeout time.Duration, args ...string) ([]byte, 
 	return a.toolRun(slug, a.cfg.WPCLIImage, timeout, append([]string{"wp", "--path=" + a.cfg.WebRoot}, args...)...)
 }
 
+// wpFollowed is wp for a long command: its output is read as it comes.
+func (a *Agent) wpFollowed(slug string, timeout time.Duration, to io.Writer, args ...string) error {
+	_, err := a.toolRunTo(slug, a.cfg.WPCLIImage, timeout, to, append([]string{"wp", "--path=" + a.cfg.WebRoot}, args...)...)
+	return err
+}
+
 type usageResult struct {
-	CPUPct float64 `json:"cpuPct"`
-	MemMb  float64 `json:"memMb"`
-	DiskMb float64 `json:"diskMb"`
+	CPUPct  float64 `json:"cpuPct"`
+	MemMb   float64 `json:"memMb"`
+	DiskMb  float64 `json:"diskMb"`
+	NetRxMb float64 `json:"netRxMb"`
+	NetTxMb float64 `json:"netTxMb"`
+	// Containers is the detail per container (site, workers, databases); the figures above are their sum.
+	Containers []containerUsage `json:"containers"`
 }
 
 func (a *Agent) usage(slug string) (usageResult, error) {
-	var u usageResult
-	if cid, err := a.container(slug); err == nil {
+	u := usageResult{Containers: []containerUsage{}}
+	if list, err := a.envContainers(slug); err == nil && len(list) > 0 {
+		u.Containers = list
+		for _, c := range list {
+			u.CPUPct += c.CPUPct
+			u.MemMb += c.MemMb
+			u.NetRxMb += c.NetRxMb
+			u.NetTxMb += c.NetTxMb
+		}
+		u.CPUPct, u.MemMb, u.NetRxMb, u.NetTxMb = round1(u.CPUPct), round1(u.MemMb), round1(u.NetRxMb), round1(u.NetTxMb)
+	} else if cid, err := a.container(slug); err == nil {
 		out, err := a.must(Cmd{Name: "docker", Args: []string{"stats", "--no-stream", "--format", "{{json .}}", cid}, Timeout: 30 * time.Second})
 		if err == nil {
-			var s struct{ CPUPerc, MemUsage string }
+			var s struct{ CPUPerc, MemUsage, NetIO string }
 			if json.Unmarshal([]byte(strings.TrimSpace(string(out))), &s) == nil {
 				u.CPUPct = parsePercent(s.CPUPerc)
 				u.MemMb = parseMem(strings.TrimSpace(strings.Split(s.MemUsage, "/")[0]))
+				u.NetRxMb, u.NetTxMb = splitPair(s.NetIO)
 			}
 		}
 	}
@@ -286,10 +312,10 @@ func (a *Agent) execIn(slug, command string, timeoutS int) (execResult, error) {
 	args := []string{"run", "--rm", "--name", name, "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--cpu-shares", "256", "--pids-limit", "256", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--label", "managed-by=navirack-agent", image, "sh", "-c", command}
-	var last lastOf // a command may print without end, several run at once: only the end is kept
-	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second, Stdout: &last, MaxOutput: siteOutput})
+	var last, errs lastOf // a command may print without end, several run at once: only the end is kept
+	r, err := a.run.Run(Cmd{Name: "docker", Args: args, Timeout: time.Duration(timeoutS) * time.Second, Stdout: &last, Stderr: &errs})
 	a.stopTool(name, err)
-	output := string(last.b) + string(r.Stdout) + string(r.Stderr)
+	output := string(last.b) + string(r.Stdout) + string(errs.b) + string(r.Stderr)
 	if len(output) > 256<<10 {
 		output = output[len(output)-256<<10:]
 	}

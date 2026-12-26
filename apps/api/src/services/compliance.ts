@@ -14,7 +14,7 @@ export async function runCompliance(ctx: Ctx): Promise<{ checkedAt: string; cont
   const controls: Control[] = [];
   const add = (c: Control) => controls.push(c);
 
-  const staffNo2fa = await q(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled AND NOT totp_confirmed`);
+  const staffNo2fa = await q(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled AND NOT totp_confirmed`);
   add({ id: 'B1', title: t('Staff two-factor authentication'), criterion: t('0 privileged account without 2FA'), legal: ['RGPD art. 32(1)(b)', t('CNIL security guide')],
     status: staffNo2fa.length ? 'fail' : 'pass', evidence: { withoutTotp: staffNo2fa.map((r) => r.email), enforced: ctx.cfg.requireStaff2fa } });
 

@@ -37,6 +37,9 @@ contract:
   git_persistent_paths: [/var/www/storage]   # Git mode: the code comes from the image; only this folder persists
   stop_signal: SIGTERM
   healthcheck: { path: /, expect: [200, 301, 302] }
+  # How the site behaves on several servers (high-availability module; read-only until it ships). PHP keeps its
+  # sessions in files on the container: several servers need sticky sessions or a shared session store.
+  ha: { sessions: local, shared_paths: [/var/www/html, /var/www/storage], run_once: [] }
 detect:
   files: [composer.json, wp-config.php, index.php]
   version_from: ["composer.json#require.php"]

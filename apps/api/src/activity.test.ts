@@ -66,6 +66,17 @@ describe('activity of the top bar', () => {
     expect((await app.inject({ method: 'GET', url: '/api/activity' })).statusCode).toBe(401);
   });
 
+  it('hides the sites of a private client from the team', async () => {
+    const id = (await owner.call('GET', '/api/me')).body.clientId;
+    await ctx.db.query(`UPDATE clients SET private=true WHERE id=$1`, [id]);
+    await owner.call('POST', `/api/environments/${env.id}/backups`, {});
+    expect((await owner.call('GET', '/api/activity')).body.active.map((i: any) => i.kind)).toContain('backup');
+    const seen = (await admin.call('GET', '/api/activity')).body;
+    expect([...seen.active, ...seen.recent].filter((i: any) => i.site_name)).toEqual([]);
+    await ctx.db.query(`UPDATE clients SET private=false WHERE id=$1`, [id]);
+    await drain();
+  });
+
   it('shows the work asked for on a mailbox, to the people who manage the mailboxes only', async () => {
     const me = (await owner.call('GET', '/api/me')).body;
     const d = (await ctx.db.query(`INSERT INTO mail_domains (client_id, domain, dkim_public, dkim_private_enc) VALUES ($1,'atelier.test','x','x') RETURNING id`, [me.clientId])).rows[0].id;

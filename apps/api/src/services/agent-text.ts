@@ -8,6 +8,7 @@ const WITH_VALUES: [RegExp, (...v: string[]) => string][] = [
   [/^this archive holds several WordPress sites \("(.*)", "(.*)"\)/, (a, b) => t('this archive holds several WordPress sites (“{a}”, “{b}”): make an archive of one site at a time', { a, b })],
   [/^not enough free disk: (\d+) MB needed, (\d+) MB free/, (needed, free) => t('not enough free disk on the server: {needed} MB needed, {free} MB free (the site was not touched)', { needed, free })],
   [/^database import: (?:agent : )?([^]*)$/, (detail) => t('the database could not be loaded: {detail}', { detail: agentText(detail) })],
+  [/\bERROR \d+(?: \(\w+\))? at line (\d+): ([^\n]+)\s*$/, (line, detail) => t('the file has an error at line {line}: {detail}', { line, detail })],
   [/^address replacement: ([^]*)$/, (detail) => t('the addresses could not be replaced: {detail}', { detail: agentText(detail) })],
   [/^the database file is damaged or incomplete: /, () => t('the database file is damaged or incomplete: export it again')],
   [/^\w[\w-]*: time limit exceeded/, () => t('it took too long and was stopped')],

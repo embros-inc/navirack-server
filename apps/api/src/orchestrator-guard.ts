@@ -16,7 +16,7 @@ import type { Queryable } from './db/index.js';
 import type { Orchestrator } from './orchestrator.js';
 import { NATIVE_DATABASE_RE, NATIVE_DEPLOYMENT_RE, NATIVE_RESOURCE_RE } from './orchestrator-native.js';
 import { clientNamespace } from './k8s/manifests.js';
-import { K8S_DATABASE_RE, K8S_DEPLOYMENT_RE, K8S_PROJECT_RE, K8S_RESOURCE_RE } from './orchestrator-kubernetes.js';
+import { K8S_DATABASE_RE, K8S_DEPLOYMENT_RE, K8S_PROJECT_RE, K8S_RESOURCE_RE } from './k8s/refs.js';
 import { t } from './lib/i18n.js';
 
 export class IsolationError extends Error {}

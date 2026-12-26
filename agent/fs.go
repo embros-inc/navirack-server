@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -118,6 +119,15 @@ func fsRead(root, p string, max int64) ([]byte, error) {
 
 // fsWrite writes atomically (temporary file + rename) and gives the file to the site user.
 func fsWrite(root, p string, data []byte, uid int) error {
+	return fsWriteFrom(root, p, bytes.NewReader(data), uid)
+}
+
+func fsWriteFrom(root, p string, r io.Reader, uid int) error {
+	return fsWriteWith(root, p, uid, func(w io.Writer) error { _, err := io.Copy(w, r); return err })
+}
+
+// fsWriteWith does the same with content produced as it is written. The file in place is only replaced once fill succeeds.
+func fsWriteWith(root, p string, uid int, fill func(w io.Writer) error) error {
 	full, err := resolve(root, p)
 	if err != nil {
 		return err
@@ -129,15 +139,19 @@ func fsWrite(root, p string, data []byte, uid int) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
+	err = fill(tmp)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
 	}
-	tmp.Close()
-	_ = os.Chmod(tmp.Name(), 0o644)
-	_ = os.Lchown(tmp.Name(), uid, uid)
-	return os.Rename(tmp.Name(), full)
+	if err == nil {
+		_ = os.Chmod(tmp.Name(), 0o644)
+		_ = os.Lchown(tmp.Name(), uid, uid)
+		err = os.Rename(tmp.Name(), full)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 func fsMkdir(root, p string, uid int) error {

@@ -2,6 +2,9 @@
 # Install / uninstall / reinstall scenarios, run against the real scripts (deploy/install.sh, deploy/navirack)
 # with a simulated docker (e2e/install/docker) that runs PostgreSQL 16 and the built app as local processes.
 #   FAKE_APP_0_1_0=<older build>  FAKE_APP_0_2_0=<current build>  sh e2e/install/test-install.sh
+# The older build must come from before the rename to Navirack (scenario 12 installs it with its own GSM_* install.sh
+# and --with-mail): the parent of commit 73e8359 ("Rename every remaining gsm name…") fits. A build of the last
+# release (git worktree add /tmp/v1 v1.0.0) checks the release → current upgrade path instead (scenario 12 then fails).
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=${T:-/tmp/navirack-test}
@@ -12,6 +15,8 @@ export PATH="$ROOT/e2e/install:$T/bin:$PATH" FAKE_PG_PORT=5440
 export FAKE_APP_0_1_0=${FAKE_APP_0_1_0:-/tmp/navirack-old} FAKE_APP_0_2_0=${FAKE_APP_0_2_0:-$ROOT}
 PORT=8095 B=http://127.0.0.1:8095 J=$T/cookies
 SCHEMA=$(sed -n 's/.*SCHEMA_VERSION = \([0-9]*\).*/\1/p' "$ROOT/apps/api/src/db/index.ts")
+# Schema of the older build (3 for a build from before schema versioning, which has no SCHEMA_VERSION line).
+OLD_SCHEMA=$(sed -n 's/.*SCHEMA_VERSION = \([0-9]*\).*/\1/p' "$FAKE_APP_0_1_0/apps/api/src/db/index.ts" 2>/dev/null); OLD_SCHEMA=${OLD_SCHEMA:-3}
 pass=0 fail=0
 check() { if eval "$2"; then pass=$((pass + 1)); printf '  \033[32m✓\033[0m %s\n' "$1"; else fail=$((fail + 1)); printf '  \033[31m✗ %s\033[0m\n' "$1"; fi; }
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -121,7 +126,7 @@ check "agent téléchargé depuis le panneau avec le jeton du serveur, réglages
 check "clé du panneau épinglée : l'agent n'exécute que les ordres signés" "grep -q '^AGENT_PANEL_KEY=[A-Za-z0-9_-]\\{43\\}$' $T/sec/agent.env"
 check "serveur secondaire décrit, sans panneau ni base locale" "grep -q '\"role\": \"secondary\"' $T/sec/install.json && [ ! -f $T/sec/stack.env ]"
 
-check "journal du serveur : reprise schéma 3 → $SCHEMA" "grep -q 'Reprise des données existantes : schéma 3 → $SCHEMA' $FAKE_STATE/panel.log"
+check "journal du serveur : reprise schéma $OLD_SCHEMA → $SCHEMA" "grep -q 'Reprise des données existantes : schéma $OLD_SCHEMA → $SCHEMA' $FAKE_STATE/panel.log"
 check "installation déjà présente : seconde installation refusée" "! sh $ROOT/deploy/install.sh --yes --port 8096 >/dev/null 2>&1"
 
 step "5. Mise à jour vers une version défaillante : retour automatique"

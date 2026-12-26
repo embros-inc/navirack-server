@@ -81,8 +81,8 @@ func TestSpecValidationRefusesInjection(t *testing.T) {
 		"invalid domain":      func(s *engineSpec) { s.Domains = []string{"boutique.ci`) || Host(`banque.ci"} },
 		"invalid env key":     func(s *engineSpec) { s.Env = map[string]string{"BAD KEY": "x"} },
 		"multi-line value":    func(s *engineSpec) { s.Env = map[string]string{"K": "a\nOTHER=b"} },
-		"git option":          func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"--upload-pack=touch /tmp/x", "main"} },
-		"git ref option":      func(s *engineSpec) { s.Git = &struct{ Repo, Ref string }{"https://github.com/a/b.git", "--output=/x"} },
+		"git option":          func(s *engineSpec) { s.Git = &gitSource{Repo: "--upload-pack=touch /tmp/x", Ref: "main"} },
+		"git ref option":      func(s *engineSpec) { s.Git = &gitSource{Repo: "https://github.com/a/b.git", Ref: "--output=/x"} },
 		"file escaping":       func(s *engineSpec) { s.Files = []engineFile{{Path: "../../etc/cron.d/x", Content: "x"}} },
 		"volume on root":      func(s *engineSpec) { s.VolumePath = "/" },
 		"volume traversal":    func(s *engineSpec) { s.VolumePath = "/var/../etc" },
@@ -141,7 +141,6 @@ func TestBuildAndGitArgs(t *testing.T) {
 	if strings.Join(g[1], " ") != "-C /ctx -c protocol.file.allow=never -c http.followRedirects=false -c http.curloptResolve=github.com:443:140.82.114.4 fetch -q --depth 1 -- https://token@github.com/a/b.git v1.2" {
 		t.Fatalf("%v", g[1])
 	}
-	// ssh/scp repos are not pinned, but redirect-following is still disabled.
 	if ssh := gitHTTPSHardening("git@github.com:a/b.git", nil); strings.Join(ssh, " ") != "-c http.followRedirects=false" {
 		t.Fatalf("%v", ssh)
 	}
@@ -192,11 +191,15 @@ func TestImagesToPrune(t *testing.T) {
 
 // fakeDocker simulates the containers of one server for the deployment flow.
 type fakeDocker struct {
-	imageLabels string // what the project's Dockerfile added (LABEL), as docker prints it
-	mu          sync.Mutex
-	containers  map[string]map[string]string // name -> fields (managed, env, status)
-	images      []string
-	healthy     bool
+	mu         sync.Mutex
+	containers map[string]map[string]string // name -> fields (managed, env, status)
+	images     []string
+	healthy    bool
+	// imageLabels: labels every image carries, as JSON.
+	imageLabels string
+	// releaseExit: exit code of `docker start -a` (the release command); execs: commands run with `docker exec`.
+	releaseExit int
+	execs       []string
 }
 
 func (d *fakeDocker) handle(c Cmd) (Result, bool) {
@@ -230,7 +233,7 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 			c.Stdout.Write([]byte("#1 [internal] load build definition\n#2 DONE 0.1s\n"))
 		}
 		return ok, true
-	case a[0] == "image" && a[1] == "inspect" && strings.Contains(strings.Join(a, " "), ".Config.Labels"):
+	case a[0] == "image" && a[1] == "inspect" && strings.Contains(a[3], "Labels"):
 		if d.imageLabels == "" {
 			return Result{Stdout: []byte("null\n")}, true
 		}
@@ -249,8 +252,17 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 		d.containers[a[contains2(a, "--name")+1]] = map[string]string{"managed": labels["navirack.managed"], "env": labels["navirack.env"], "status": "created",
 			"httprule": labels["traefik.http.routers.navirack-"+labels["navirack.env"]+"-http.rule"]}
 		return ok, true
+	case a[0] == "start" && a[1] == "-a":
+		if c.Stdout != nil {
+			c.Stdout.Write([]byte("Migrating: 2026_12_19_create_orders\n"))
+		}
+		d.containers[a[2]]["status"] = "exited"
+		return Result{ExitCode: d.releaseExit}, true
 	case a[0] == "start":
 		d.containers[a[1]]["status"] = "running"
+		return ok, true
+	case a[0] == "exec" && contains(a, "sh"):
+		d.execs = append(d.execs, a[1]+": "+a[len(a)-1])
 		return ok, true
 	case a[0] == "stop":
 		d.containers[a[len(a)-1]]["status"] = "exited"
@@ -411,6 +423,7 @@ func TestImageLabelsCannotTakeADomain(t *testing.T) {
 		`{"navirack.role":"site"}`:                            false,
 		`{"gsm.env":"boutique","gsm.managed":"true"}`:         true,
 		`{"coolify.applicationId":"3"}`:                       false,
+		`{"caddy_0":"victime.ci"}`:                            false,
 		`{"navirack.env":"boutique","navirack.managed":"true","coolify.managed":"true","org.opencontainers.image.source":"x","traefiker":"x"}`: true,
 	} {
 		a, fr, _ := newTestAgent(t)
@@ -548,5 +561,127 @@ func TestProjectDockerfile(t *testing.T) {
 	s := engineSpec{ProjectDockerfile: "Dockerfile", Port: 8080, CPU: 1, MemoryMb: 256}
 	if _, err := s.validate(EngineConfig{}.withDefaults(), "app", ""); err == nil || !strings.Contains(err.Error(), "git") {
 		t.Fatalf("project Dockerfile without git: %v", err)
+	}
+}
+
+func TestGitDeployKeyValidation(t *testing.T) {
+	base := func() engineSpec {
+		s := validSpec()
+		s.Git = &gitSource{Repo: "git@github.com:a/b.git", Ref: "main",
+			SSHKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----", KnownHosts: "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}
+		return s
+	}
+	if s := base(); true {
+		if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err != nil {
+			t.Fatalf("valid deploy key refused: %v", err)
+		}
+	}
+	cases := map[string]func(s *engineSpec){
+		"https with key":     func(s *engineSpec) { s.Git.Repo = "https://github.com/a/b.git" },
+		"not an ssh key":     func(s *engineSpec) { s.Git.SSHKey = "-----BEGIN RSA PRIVATE KEY-----\nx" },
+		"no known hosts":     func(s *engineSpec) { s.Git.KnownHosts = " " },
+		"control characters": func(s *engineSpec) { s.Git.KnownHosts = "github.com ssh-ed25519 AAAA\r\x00" },
+	}
+	for name, mutate := range cases {
+		s := base()
+		mutate(&s)
+		if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestGitSSHEnvWritesPrivateFilesAndCleansUp(t *testing.T) {
+	env, cleanup, err := gitSSHEnv(&gitSource{Repo: "git@github.com:a/b.git", Ref: "main", SSHKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----", KnownHosts: "github.com ssh-ed25519 AAAA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cmd string
+	for _, e := range env {
+		if strings.HasPrefix(e, "GIT_SSH_COMMAND=") {
+			cmd = e
+		}
+	}
+	if !strings.Contains(cmd, "StrictHostKeyChecking=yes") || !strings.Contains(cmd, "IdentitiesOnly=yes") {
+		t.Fatalf("ssh command: %q", cmd)
+	}
+	key := strings.Fields(strings.SplitN(cmd, "-i ", 2)[1])[0]
+	st, err := os.Stat(key)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("key file: %v %v", st, err)
+	}
+	cleanup()
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Fatal("key left on disk")
+	}
+	// Without a key: no prompt, and an ssh address still connects only through the guarded dialer.
+	if env, _, _ := gitSSHEnv(&gitSource{Repo: "https://x/y", Ref: "main"}); len(env) != 3 || !strings.Contains(env[2], "ProxyCommand=") || !strings.Contains(env[2], " git-dial %h %p") {
+		t.Fatalf("https env: %v", env)
+	}
+}
+
+func TestReleaseCommandRunsBeforeTrafficMovesAndStopsAFailedDeploy(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"},
+	}}
+	fr.docker = d.handle
+	a.engine().probe = func(url, host string) (int, error) { return 200, nil }
+	a.engine().sleep = func(time.Duration) {}
+	spec := validSpec()
+	spec.ReleaseCommand = "php artisan migrate --force"
+	spec.PostDeployCommand = "php artisan cache:clear"
+	res, err := a.engineDeploy("boutique", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t, a, "boutique", res.JobID)
+	logs := strings.Join(v.Logs, "\n")
+	if v.Status != "succeeded" || !strings.Contains(logs, "Migrating: 2026_12_19_create_orders") {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	var release []string
+	for _, c := range fr.calls {
+		if c.Name == "docker" && c.Args[0] == "create" && contains(c.Args, "navirack-boutique-release") {
+			release = c.Args
+		}
+	}
+	if release == nil || contains(release, "--label-file") || contains(release, "--network-alias") || !contains(release, "no-new-privileges") || release[len(release)-1] != "php artisan migrate --force" {
+		t.Fatalf("release container: %v", release)
+	}
+	if d.containers["navirack-boutique-release"] != nil {
+		t.Fatal("release container left behind")
+	}
+	if len(d.execs) != 1 || d.execs[0] != "navirack-boutique: php artisan cache:clear" {
+		t.Fatalf("post-deploy: %v", d.execs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "engine", "boutique", "spec.json")); strings.Contains(string(b), "migrate") {
+		t.Fatalf("deploy commands kept in spec.json: %s", b)
+	}
+
+	// A failing release command: the deployment fails, the running version is untouched.
+	d.releaseExit = 1
+	d.execs = nil
+	res, err = a.engineDeploy("boutique", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := waitJob(t, a, "boutique", res.JobID); v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "la version en ligne reste en place") {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	if ct := d.containers["navirack-boutique"]; ct == nil || ct["status"] != "running" || d.containers["navirack-boutique-next"] != nil || len(d.execs) != 0 {
+		t.Fatalf("after failed release: %v %v", d.containers, d.execs)
+	}
+}
+
+func TestDeployCommandsAreChecked(t *testing.T) {
+	s := validSpec()
+	s.ReleaseCommand = "echo a\r\nrm -rf /"
+	if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+		t.Fatal("carriage return accepted")
+	}
+	s.ReleaseCommand = strings.Repeat("x", maxDeployCommand+1)
+	if _, err := s.validate(EngineConfig{}.withDefaults(), "boutique", "/var/www/html"); err == nil {
+		t.Fatal("too long accepted")
 	}
 }

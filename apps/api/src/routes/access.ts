@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { auditChanges } from '../lib/audit-diff.js';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { isBanned, recordFailure } from '../services/ip-bans.js';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, sftpEndpoint } from '../app-context.js';
 import { audit, HttpError, notFound, randomPassword } from '../lib/core.js';
@@ -9,13 +11,14 @@ import { verifyTerminalKey } from '../services/terminal.js';
 import { fingerprint, generateSshKeyPair } from '../lib/sshkeys.js';
 import { accountUsername, requireFeature } from './api.js';
 import { t } from '../lib/i18n.js';
+import { awayMessage, isAway } from '../lib/moved.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
 
-const accountBody = z.object({
+export const accountBody = z.object({
   kind: z.enum(['sftp', 'ssh']),
   label: z.string().max(60).optional(),
   root_path: z.string().regex(/^\/[A-Za-z0-9._\/-]*$/).refine((p) => !p.includes('..'), 'chemin invalide').default('/'),
@@ -101,7 +104,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     for (const [k, v] of Object.entries(b)) { vals.push(Array.isArray(v) ? JSON.stringify(v) : v); sets.push(`${k}=$${vals.length}`); }
     if (b.status === 'active') sets.push('failed_logins=0', 'locked_until=NULL');
     const row = sets.length ? (await db.query(`UPDATE access_accounts SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0] : acc;
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b) } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b), ...auditChanges(acc, row, Object.keys(b)) } });
     return publicAccount(row);
   });
 
@@ -140,7 +143,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   /** Shared credential check for both gateways. Returns the account + environment, or null. */
   async function authenticate(username: string, cred: { password?: string; publicKey?: string }, protocol: string, ip: string | null, port: number | null) {
     const row = (await db.query(
-      `SELECT a.*, e.slug AS env_slug, e.status AS env_status, e.runtime_branch, e.runtime_variant, e.orchestrator_ref, e.env_vars,
+      `SELECT a.*, e.moved, e.slug AS env_slug, e.status AS env_status, e.runtime_branch, e.runtime_variant, e.orchestrator_ref, e.env_vars,
               s.runtime_pack, s.mode, s.client_id, c.status AS client_status, p.memory_mb, p.cpu_limit, COALESCE(sv.is_local, true) AS on_local
          FROM access_accounts a JOIN environments e ON e.id=a.environment_id JOIN sites s ON s.id=e.site_id
          JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id LEFT JOIN servers sv ON sv.id=e.server_id WHERE a.username=$1`, [username])).rows[0];
@@ -149,9 +152,13 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
         [row?.id ?? null, row?.environment_id ?? null, protocol, ip, port, success, reason]);
       if (row) ctx.bus.publish({ type: 'access.session', clientId: row.client_id, environmentId: row.environment_id, data: { username, success, reason, protocol } });
     };
-    if (!row) { await record(false, 'compte inconnu'); return null; }
-    const deny = async (reason: string) => { await record(false, reason); return null; };
+    // A banned address is refused before anything is checked; every failure counts towards a ban.
+    const source = protocol === 'ssh' ? 'ssh' : 'sftp';
+    if (await isBanned(db, ip)) { await record(false, t('address banned')); return null; }
+    if (!row) { await record(false, 'compte inconnu'); await recordFailure(db, source, ip, 1, 'unknown account'); return null; }
+    const deny = async (reason: string) => { await record(false, reason); await recordFailure(db, source, ip, 1, reason); return null; };
     if (row.status !== 'active' || row.client_status !== 'active') return deny(t('account or customer suspended'));
+    if (isAway(row.moved)) { await record(false, awayMessage(row.moved)); return null; }
     if (row.expires_at && new Date(row.expires_at) < new Date()) return deny(t('account expired'));
     if (row.locked_until && new Date(row.locked_until) > new Date()) return deny(t('account locked (too many failures)'));
     if (row.allowed_ips.length && (!ip || !row.allowed_ips.includes(ip))) return deny(t('IP address not allowed'));
@@ -162,6 +169,8 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
       const presented = cred.publicKey.trim().split(/\s+/).slice(0, 2).join(' ');
       ok = (row.public_keys as string[]).some((k) => k.trim().split(/\s+/).slice(0, 2).join(' ') === presented);
     }
+    // An SSH client offers all its keys one after the other: a key that is not the account's is no guess at a secret.
+    if (!ok && cred.password == null) { await record(false, 'identifiants invalides'); return null; }
     if (!ok) {
       const failed = row.failed_logins + 1;
       await db.query(`UPDATE access_accounts SET failed_logins=$2::int, locked_until = CASE WHEN $2::int >= $3::int THEN now() + ($4 || ' minutes')::interval ELSE locked_until END WHERE id=$1`,

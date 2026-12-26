@@ -138,12 +138,14 @@ func (n yamlNode) render(b *strings.Builder, indent string) {
 		case certList:
 			fmt.Fprintf(b, "%s%s:\n", indent, kq)
 			v.render(b, indent+"  ")
-		case []string, []map[string]string: // JSON flow sequences are valid YAML
+		case []string, []map[string]string, map[string]string: // JSON flow collections are valid YAML
 			q := quote(v)
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
-		default:
+		case string, int, bool:
 			q := quote(fmt.Sprint(v))
 			fmt.Fprintf(b, "%s%s: %s\n", indent, kq, q)
+		default: // one wrong value makes the proxy drop every route file
+			panic(fmt.Sprintf("routes: %s: unexpected %T", k, v))
 		}
 	}
 }
@@ -154,6 +156,12 @@ const (
 	retryAttempts = "3"
 	retryInterval = "50ms"
 )
+
+// compressTypes: what the proxy compresses when the site did not do it itself (Node, Python, Go and Java apps rarely
+// do; an answer already compressed passes as is). Text only: images and videos gain nothing, and event streams
+// (text/event-stream) must reach the visitor at once.
+var compressTypes = []string{"text/html", "text/css", "text/plain", "text/xml", "text/javascript", "application/javascript",
+	"application/json", "application/manifest+json", "application/xml", "application/rss+xml", "image/svg+xml"}
 
 // Switch of a deployment. Traefik learns of a stopped container up to two seconds later (it groups Docker's events), and
 // a request sent meanwhile to an address that is gone waits up to 30 s. The routes therefore leave the old container
@@ -197,9 +205,10 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 			}
 			out = append(out, m)
 		}
-		return append(out, svc+"-retry")
+		return append(out, svc+"-compress", svc+"-retry")
 	}
 	root := yamlNode{}
+	root.set([]string{"http", "middlewares", svc + "-compress", "compress"}, yamlNode{"includedContentTypes": compressTypes})
 	target := svc + "@docker"
 	if r.pinnedTo != "" {
 		target = svc + switchSuffix
@@ -245,6 +254,48 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 			add(fmt.Sprintf("wildcard%d", i+1), ruleFor([]string{w}), c.EntryHTTPS, yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}})
 		}
 	}
+	relayFromRoutes(root, slug, r.Middlewares.RelayFrom)
+	if r.Middlewares.Relay != nil {
+		relayRoutes(root, c, slug, r, func(d string) yamlNode {
+			switch {
+			case strings.HasPrefix(d, "*."):
+				return yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": d}}}
+			case covered[d]:
+				return yamlNode{"options": "default"}
+			case strings.HasSuffix(d, ".localhost"):
+				return nil
+			}
+			return yamlNode{"certResolver": c.CertResolver}
+		})
+	} else if m := r.Middlewares.Maintenance; m != nil {
+		page := svc + "-maintenance"
+		root.set([]string{"http", "services", page, "loadBalancer", "servers"}, []map[string]string{{"url": "http://" + maintenanceContainer + ":" + maintenancePort}})
+		root.set([]string{"http", "middlewares", page + "-path", "replacePath", "path"}, "/m/"+slug)
+		add := func(name, rule, entry string, tls yamlNode, mw []string) {
+			n := yamlNode{"rule": maintenanceRule(rule, m.Allow), "priority": maintenancePriority, "entryPoints": []string{entry}, "service": page, "middlewares": append(mw, page+"-path")}
+			if tls != nil {
+				n["tls"] = tls
+			}
+			root.set([]string{"http", "routers", page + "-" + name}, n)
+		}
+		// Plain HTTP keeps its redirection to HTTPS when the site forces it.
+		redirect := []string{}
+		for _, c := range r.Middlewares.Chain {
+			if c == svc+"-https" && len(public)+len(owned)+len(wildcards) > 0 {
+				redirect = append(redirect, c)
+			}
+		}
+		add("http", ruleFor(r.Domains), c.EntryHTTP, nil, redirect)
+		if len(public) > 0 {
+			add("https", ruleFor(public), c.EntryHTTPS, yamlNode{"certResolver": c.CertResolver}, nil)
+		}
+		if len(owned) > 0 {
+			add("https-own", ruleFor(owned), c.EntryHTTPS, yamlNode{"options": "default"}, nil)
+		}
+		for i, w := range wildcards {
+			add(fmt.Sprintf("wildcard%d", i+1), ruleFor([]string{w}), c.EntryHTTPS, yamlNode{"certResolver": c.WildcardResolver, "domains": []map[string]string{{"main": w}}}, nil)
+		}
+	}
 	prefix := "traefik.http.middlewares."
 	for k, v := range r.Middlewares.Labels {
 		name, rest, _ := strings.Cut(strings.TrimPrefix(k, prefix), ".")
@@ -261,6 +312,10 @@ func siteRoutes(c EngineConfig, slug string, r runSpec, own ...string) []byte {
 func (a *Agent) writeRoutes(slug string, r runSpec) error {
 	c := a.ecfg()
 	file := routeFile(c, slug)
+	// The page server first: the maintenance routers must find it when the proxy loads them.
+	if err := a.syncMaintenance(slug, r.Middlewares.Maintenance); err != nil {
+		return err
+	}
 	data := siteRoutes(c, slug, r, a.ownDomains(slug)...)
 	if data == nil {
 		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {

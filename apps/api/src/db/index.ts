@@ -71,7 +71,7 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 45;
+export const SCHEMA_VERSION = 76;
 export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '1.0.0';
 
 export class DowngradeError extends Error {}
@@ -90,9 +90,13 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
     throw new DowngradeError(t('The data was created by a newer version (schema {from}) than this one (schema {SCHEMA_VERSION}).', { from, SCHEMA_VERSION })
       + t('Install a version at least as recent, or restore a compatible backup.'));
   }
-  // Server alerts got their own notification family together with notification_prefs.in_app: that column tells if it is done.
+  // Server alerts got their own notification family together with notification_prefs.in_app: that column tells if it is
+  // done (the 1.x line brought it with its schema 37, so the version alone does not say).
   const familiesSplit = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_prefs' AND column_name='in_app') AS t`)).rows[0].t;
-  const servicesKnown = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
+  const accountsKnown = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='service_instances' AND column_name='shared_clients') AS t`)).rows[0].t;
+  const hadServices = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
+  // Same for the grants of the database managers: the 1.x line brought them with its schema 42.
+  const grantsKnown = (await db.query(`SELECT to_regclass('public.db_tool_grants') IS NOT NULL AS t`)).rows[0].t;
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -105,7 +109,17 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   if (from !== null && from < 32) {
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
   }
-  // v39: server alerts left the "operations" family for their own: who had turned operations off keeps both off.
+  // Services arrive with this version: the customers of existing plans get them once the team turns the option on.
+  if (from !== null && !hadServices) {
+    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE NOT ('services' = ANY(disabled_features))`);
+  }
+  // v72: a service of the whole server was open to every customer. The accounts whose sites use it keep it; the others are chosen
+  // by the team. Its address is the one its containers answer on.
+  if (from !== null && hadServices && !accountsKnown) {
+    await db.query(`UPDATE service_instances i SET held_domains=array_remove(ARRAY[i.domain], NULL), shared_clients = CASE WHEN i.scope='server' THEN ARRAY(
+      SELECT DISTINCT s.client_id FROM service_connections c JOIN environments e ON e.id=c.environment_id JOIN sites s ON s.id=e.site_id WHERE c.instance_id=i.id ORDER BY 1) ELSE '{}' END`);
+  }
+  // v59: server alerts left the "operations" family for their own: who had turned operations off keeps both off.
   if (from !== null && !familiesSplit) {
     await db.query(`INSERT INTO notification_prefs (user_id, family, email) SELECT user_id, 'server', email FROM notification_prefs WHERE family='operations' ON CONFLICT DO NOTHING`);
   }
@@ -114,12 +128,8 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   if (from !== null) {
     await db.query(`UPDATE environments SET env_vars = jsonb_set(env_vars, '{SMTP_SECURE}', '"none"') WHERE env_vars->>'SMTP_SECURE' = 'tls'`);
   }
-  // v44: same for the services, which run images chosen by the customer.
-  if (from !== null && !servicesKnown) {
-    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE NOT ('services' = ANY(disabled_features))`);
-  }
-  // v42: 1.2.0 offered an installed database manager to every site. Only the sites where it was really opened keep it.
-  if (from === 41) await keepUsedDbTools(db);
+  // An installed database manager used to be offered to every site. Only the sites where it was really opened keep it.
+  if (from !== null && !grantsKnown) await keepUsedDbTools(db);
   // Pasted certificates marked otherwise while the panel was back on 1.2.0 or older (pasted_certs in deploy/navirack).
   await db.query(`UPDATE environment_certs SET kind='manual', provider_ref=NULL WHERE kind='cloudflare_origin' AND provider_ref='pasted'`);
   const to = Math.max(from ?? 0, SCHEMA_VERSION);

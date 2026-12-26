@@ -37,6 +37,8 @@ type verifyResult struct {
 	Detail     string `json:"detail"`
 }
 
+var dumpCompleted = []byte("-- Dump completed")
+
 // freeBytes is the space left for unprivileged writes on the file system of dir.
 func freeBytes(dir string) (int64, error) {
 	var st syscall.Statfs_t

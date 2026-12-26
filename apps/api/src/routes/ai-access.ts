@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { isStaff, PERMISSIONS, type Actor, type Ctx } from '../app-context.js';
+import { isStaff, notPrivateSql, PERMISSIONS, type Actor, type Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { MAX_GRANTABLE_LEVEL, validIpEntry } from '../lib/ai-policy.js';
@@ -44,6 +44,7 @@ export async function createAiAccess(db: Queryable, a: Actor, b: AiAccessInput, 
   if (a.impersonatorId) throw new HttpError(403, t('Cannot create an AI access while acting as another user'));
   if (a.service || a.token) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
   const staff = isStaff(a);
+  if (b.max_level >= 3 && !a.mfa) throw new HttpError(422, t('Level N3 asks for your approval of each sensitive action with a passkey or a two-factor code: add one to your profile first'));
   if (staff && b.expires_days > 30) throw new HttpError(422, t('For the team, an AI access lasts 30 days at most'));
   // Stale OAuth grants (approved, never exchanged for a token) do not count and are cleared.
   await db.query(`DELETE FROM api_tokens WHERE user_id=$1 AND kind='ai' AND oauth_client_id IS NOT NULL AND refresh_hash IS NULL AND created_at < now() - interval '15 minutes'`, [a.id]);
@@ -54,11 +55,12 @@ export async function createAiAccess(db: Queryable, a: Actor, b: AiAccessInput, 
     // The team never gives an agent write access to the whole platform: it names the clients.
     if (b.max_level >= 1 && !clientIds.length) throw new HttpError(422, t('A team AI access that can act must name the clients concerned'));
     if (clientIds.length) {
-      const found = (await db.query(`SELECT id FROM clients WHERE id = ANY($1::int[])`, [clientIds])).rows.length;
+      // A private customer is out of the team's reach, also through an agent.
+      const found = (await db.query(`SELECT id FROM clients WHERE id = ANY($1::int[]) AND NOT private`, [clientIds])).rows.length;
       if (found !== clientIds.length) throw new HttpError(422, t('Unknown client'));
     }
     if (siteIds.length) {
-      const rows = (await db.query(`SELECT id, client_id FROM sites WHERE id = ANY($1::int[])`, [siteIds])).rows;
+      const rows = (await db.query(`SELECT s.id, s.client_id FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id = ANY($1::int[]) AND NOT c.private`, [siteIds])).rows;
       if (rows.length !== siteIds.length || (clientIds.length && rows.some((r: any) => !clientIds.includes(r.client_id)))) throw new HttpError(422, t('Unknown site or outside the chosen clients'));
       if (!clientIds.length) clientIds = [...new Set(rows.map((r: any) => r.client_id as number))];
     }
@@ -115,6 +117,19 @@ export function registerAiAccess(app: FastifyInstance, ctx: Ctx) {
   });
 
   /**
+   * Emergency stop: every AI access of the user (OAuth connections included) is revoked at once; their approvals
+   * go with them. Session only (tokens are refused on /api/me/ai-access, see routes/api.ts).
+   */
+  app.post('/api/me/ai-access/stop-all', async (req) => {
+    const a = me(req);
+    if (a.impersonatorId) throw new HttpError(403, t('Only the account holder can stop their AI agents'));
+    const { rows } = await db.query(`DELETE FROM api_tokens WHERE user_id=$1 AND kind='ai' RETURNING id, name`, [a.id]);
+    for (const r of rows) ctx.tokenGuard.forget(r.id);
+    await audit(db, { actorId: a.id, ip: a.ip, clientId: a.clientId, action: 'ai.stopped', details: { revoked: rows.length, names: rows.map((r: any) => r.name).slice(0, 50) } });
+    return { revoked: rows.length };
+  });
+
+  /**
    * What an agent needs to know before it starts: who it acts for, the plan, what this access allows and what is left
    * of its daily budget. The first call an assistant makes (MCP tool whoami).
    */
@@ -125,7 +140,7 @@ export function registerAiAccess(app: FastifyInstance, ctx: Ctx) {
       `SELECT c.name, p.name AS plan, p.max_sites, p.disabled_features FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [a.clientId])).rows[0] : null;
     const onlySites = ai?.siteIds.length ? ai.siteIds : null;
     const sites = (isStaff(a)
-      ? await db.query(`SELECT count(*)::int AS n FROM sites WHERE ($1::int[] IS NULL OR client_id = ANY($1::int[])) AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
+      ? await db.query(`SELECT count(*)::int AS n FROM sites WHERE ${notPrivateSql('client_id')} AND ($1::int[] IS NULL OR client_id = ANY($1::int[])) AND ($2::int[] IS NULL OR id = ANY($2::int[]))`,
         [ai?.clientIds.length ? ai.clientIds : null, onlySites])
       : await db.query(`SELECT count(*)::int AS n FROM sites s WHERE s.client_id=$1 AND ($2::int[] IS NULL OR s.id = ANY($2::int[]))
              AND ($3 OR EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id=s.id AND sp.user_id=$4))`,

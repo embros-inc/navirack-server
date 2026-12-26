@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -459,7 +458,9 @@ func renderCapacity(v capacityValues, trusted []string) (string, error) {
 		return head, nil
 	}
 	free := append([]string{}, defaultInternal...)
-	free = append(free, cloudflareRanges...)
+	for _, n := range cloudflareRanges {
+		free = append(free, n.String())
+	}
 	v4, v6, err := parseNets(append(free, trusted...))
 	if err != nil {
 		return "", err
@@ -560,7 +561,7 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 	}
 	st, err := a.capacityStatus()
 	for _, p := range problems {
-		if !slices.Contains(st.Warnings, p.Error()) {
+		if !hasString(st.Warnings, p.Error()) {
 			st.Warnings = append(st.Warnings, p.Error())
 		}
 	}

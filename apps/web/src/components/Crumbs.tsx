@@ -6,12 +6,13 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AppWindow, Boxes, Check, ChevronsUpDown, Globe, Layers, Plus, Search } from 'lucide-react';
 import { get } from '../api';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 import { CrumbSep, TopbarCrumbs } from './Topbar';
 import { matches } from './CommandPalette';
+import { useDebounced } from './Paged';
 import { t } from '../i18n';
 
 // ---------------------------------------------------------------------------------------------------- state dot
@@ -42,8 +43,10 @@ export function CrumbState({ status }: { status: string }) {
 export interface SwitchOption { key: string; label: string; hint?: string; to: string; status?: string; icon?: typeof Globe; keywords?: string }
 
 /** One level of the breadcrumb: its name links to it, the chevron opens the list of its siblings. */
-export function CrumbSwitcher({ label, to, icon: Icon, options, current, title, footer, strong }: {
+export function CrumbSwitcher({ label, to, icon: Icon, options, current, title, footer, strong, remote }: {
   label: string; to: string; icon?: typeof Globe; options: SwitchOption[]; current: string; title: string; footer?: ReactNode; strong?: boolean;
+  /** Options read from the server, only once the list is open: told when it opens, and what is typed in its filter. */
+  remote?: { onOpen: (open: boolean) => void; onQuery: (q: string) => void; loading: boolean };
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
@@ -57,9 +60,11 @@ export function CrumbSwitcher({ label, to, icon: Icon, options, current, title, 
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
-  const list = useMemo(() => (q.trim() ? options.filter((o) => matches({ label: o.label, keywords: `${o.hint ?? ''} ${o.keywords ?? ''}` }, q)) : options), [options, q]);
+  const list = useMemo(() => (q.trim() && !remote ? options.filter((o) => matches({ label: o.label, keywords: `${o.hint ?? ''} ${o.keywords ?? ''}` }, q)) : options), [options, q, !remote]);
   useEffect(() => setSel(Math.max(0, list.findIndex((o) => o.key === current))), [list, current]);
-  const searchable = options.length > 6;
+  const searchable = !!remote || options.length > 6;
+  useEffect(() => { remote?.onOpen(open); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { remote?.onQuery(q); }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
   // Fixed position, from the button: on phones the breadcrumb scrolls sideways and would clip an absolute list.
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => {
@@ -97,7 +102,7 @@ export function CrumbSwitcher({ label, to, icon: Icon, options, current, title, 
             </div>
           )}
           <ul id={id} role="listbox" aria-label={title} tabIndex={searchable ? undefined : -1} ref={(el) => { if (el && !searchable) el.focus(); }} className="max-h-72 overflow-y-auto py-1 outline-none">
-            {list.length === 0 && <li className="px-3 py-3 text-sm text-stone-500">{t('No match.')}</li>}
+            {list.length === 0 && <li className="px-3 py-3 text-sm text-stone-500">{remote?.loading ? t('Searching…') : t('No match.')}</li>}
             {list.map((o, i) => {
               const OI = o.icon;
               return (
@@ -134,14 +139,18 @@ interface TrailProps {
 /** customer › site › environment › resource · state, put in the top bar. */
 export function SiteTrail({ siteId, envId, resource, status }: TrailProps) {
   const me = useMe();
-  const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites'), staleTime: 30_000 });
+  const [siteList, setSiteList] = useState(false);
+  const [siteQ, setSiteQ] = useState('');
+  const dq = useDebounced(siteQ.trim(), 140);
+  const here = useQuery<{ items: any[] }>({ queryKey: ['sites', 'here', siteId ?? null, envId ?? null], queryFn: () => get(`/sites?limit=1&${siteId ? `id=${siteId}` : `environment_id=${envId}`}`), enabled: !!(siteId || envId), staleTime: 30_000 });
+  const sites = useQuery<{ items: any[] }>({ queryKey: ['sites', 'switch', dq], queryFn: () => get(`/sites?limit=30&q=${encodeURIComponent(dq)}`), enabled: siteList, placeholderData: keepPreviousData, staleTime: 30_000 });
   const res = useQuery<any>({ queryKey: ['services', 'env', envId], queryFn: () => get(`/environments/${envId}/resources`), enabled: !!envId && resource !== undefined, staleTime: 15_000 });
-  const site = sites.data?.find((s) => (siteId ? s.id === siteId : s.environments?.some((e: any) => e.id === envId)));
+  const site = here.data?.items[0];
   if (!site) return null;
   const env = site.environments?.find((e: any) => e.id === envId);
-  const siteOptions: SwitchOption[] = (sites.data ?? []).map((s) => ({
+  const siteOptions: SwitchOption[] = (sites.data?.items ?? []).map((s) => ({
     key: `s${s.id}`, label: s.name, hint: isStaff(me) ? s.client_name : (s.environments ?? []).map((e: any) => e.name).join(', '),
-    to: `/sites/${s.id}`, icon: Globe, keywords: (s.environments ?? []).flatMap((e: any) => e.domains ?? []).join(' '),
+    to: `/sites/${s.id}`, icon: Globe,
   }));
   const envOptions: SwitchOption[] = (site.environments ?? []).map((e: any) => ({
     key: `e${e.id}`, label: e.name, hint: (e.domains ?? [])[0] ?? e.runtime_branch, to: `/environments/${e.id}`, status: e.status,
@@ -162,7 +171,7 @@ export function SiteTrail({ siteId, envId, resource, status }: TrailProps) {
             <li aria-hidden className="max-lg:hidden"><CrumbSep /></li>
           </>
         )}
-        <li className="min-w-0"><CrumbSwitcher label={site.name} to={`/sites/${site.id}`} icon={Globe} options={siteOptions} current={`s${site.id}`} title={t('Switch site')} strong={!env}
+        <li className="min-w-0"><CrumbSwitcher label={site.name} to={`/sites/${site.id}`} icon={Globe} options={siteOptions} current={`s${site.id}`} title={t('Switch site')} strong={!env} remote={{ onOpen: setSiteList, onQuery: setSiteQ, loading: sites.isFetching }}
           footer={<Link to="/sites" className={footLink}><Layers aria-hidden className="h-4 w-4" />{t('All sites')}</Link>} /></li>
         {env && (
           <>
@@ -176,7 +185,7 @@ export function SiteTrail({ siteId, envId, resource, status }: TrailProps) {
             <li aria-hidden><CrumbSep /></li>
             <li className="min-w-0"><CrumbSwitcher label={resLabel || '…'} to={resource === 'app' ? `/environments/${env.id}` : `/services/${resource}`} icon={resource === 'app' ? AppWindow : Boxes}
               options={resOptions} current={currentRes} title={t('Resources of this environment')} strong
-              footer={<Link to={`/environments/${env.id}/services`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Add a service')}</Link>} /></li>
+              footer={!hasFeature(me, 'services') ? undefined : <Link to={`/environments/${env.id}/services`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Add a service')}</Link>} /></li>
           </>
         )}
         {status && <li className="shrink-0 pl-1"><CrumbState status={status} /></li>}

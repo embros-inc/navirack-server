@@ -67,13 +67,3 @@ func (a *Agent) startMetadataGuard() {
 		time.Sleep(time.Duration(i+1) * 3 * time.Second)
 	}
 }
-
-// nftApply loads an nftables script (with check, only checks it).
-func (a *Agent) nftApply(script string, check bool) error {
-	args := []string{"-f", "-"}
-	if check {
-		args = []string{"-c", "-f", "-"}
-	}
-	_, err := a.must(Cmd{Name: "nft", Args: args, Stdin: strings.NewReader(script), Timeout: 30 * time.Second})
-	return err
-}

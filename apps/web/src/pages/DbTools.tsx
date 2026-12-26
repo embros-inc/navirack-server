@@ -140,7 +140,7 @@ export function DbToolsSection() {
 
 /** The accounts of what is open to the whole server (a database tool, a service): none until they are ticked. */
 export function ServerAccounts({ chosen, editable, busy, onSave, title, none }: { title?: string; none?: string; chosen: number[]; editable: boolean; busy: boolean; onSave: (ids: number[]) => void }) {
-  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients') });
+  const clients = useQuery({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name') });
   const [ids, setIds] = useState(chosen);
   const [find, setFind] = useState('');
   if (!clients.data) return <Loading error={clients.error} />;

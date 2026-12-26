@@ -11,6 +11,48 @@ describe('migrations and recovery', () => {
     await db.close();
   });
 
+  it('services stay off for the plans of an installation from before them, once', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    await db.query(`INSERT INTO plans (name, disabled_features) VALUES ('Ancien', '{ai_agents}')`);
+    const off = async () => (await db.query(`SELECT disabled_features AS d FROM plans WHERE name='Ancien'`)).rows[0].d;
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents']);
+    await db.query(`DROP TABLE service_instances CASCADE`);
+    await db.query(`UPDATE navirack_meta SET value='41' WHERE key='schema_version'`);
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents', 'services']);
+    await db.query(`UPDATE plans SET disabled_features='{ai_agents}' WHERE name='Ancien'`);
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents']);
+    await db.close();
+  });
+
+  it('a service of the whole server stays with the customers whose sites use it, and keeps its address', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    const id = async (sql: string) => (await db.query(`${sql} RETURNING id`)).rows[0].id;
+    const plan = await id(`INSERT INTO plans (name) VALUES ('P')`);
+    const server = (await db.query(`SELECT id FROM servers LIMIT 1`)).rows[0]?.id ?? await id(`INSERT INTO servers (name, is_local) VALUES ('Main', TRUE)`);
+    const env = async (n: string) => {
+      const client = await id(`INSERT INTO clients (name, slug, plan_id) VALUES ('${n}','${n}',${plan})`);
+      const site = await id(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES (${client},'S','s','php','files')`);
+      return { client, env: await id(`INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant) VALUES (${site},'production','${n}-s','8.3','fpm-nginx')`) };
+    };
+    const user = await env('user'); await env('other');
+    const svc = await id(`INSERT INTO service_instances (slug, server_id, name, source, template, values_enc, scope, domain, status) VALUES ('svc-x',${server},'X','image','{}','','server','x.navirack.test','running')`);
+    await db.query(`INSERT INTO service_connections (instance_id, environment_id, alias) VALUES (${svc},${user.env},'x')`);
+    await db.query(`ALTER TABLE service_instances DROP COLUMN shared_clients, DROP COLUMN held_domains`);
+    await db.query(`UPDATE navirack_meta SET value='70' WHERE key='schema_version'`);
+    const row = async () => (await db.query(`SELECT shared_clients, held_domains FROM service_instances WHERE id=${svc}`)).rows[0];
+    await migrate(db);
+    expect(await row()).toEqual({ shared_clients: [user.client], held_domains: ['x.navirack.test'] });
+    await db.query(`UPDATE service_instances SET shared_clients='{}'`);
+    await migrate(db);
+    expect((await row()).shared_clients).toEqual([]);
+    await db.close();
+  });
+
   it('starts again with a certificate of each kind', async () => {
     const db = await openDb('pglite:memory');
     await migrate(db);

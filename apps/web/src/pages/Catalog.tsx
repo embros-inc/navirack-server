@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { get, post, queryClient } from '../api';
 import { Loading, PageHeader, Status, useToast } from '../components/ui';
+import { SoftwareTabs } from '../components/SoftwareTabs';
 import { useMe } from '../me';
 import { t } from '../i18n';
 
@@ -19,6 +20,7 @@ export function CatalogPage() {
     <>
       <PageHeader title={t('Runtime catalogue')} subtitle={t('N, N-1, N-2 rule: the last three branches are managed; the others move to legacy then end of life, without interruption. A version still used by a site or an app is never removed.')}
         actions={<button className="btn-ghost" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Synchronisation…' : 'Synchroniser (endoflife.date)'}</button>} />
+      <SoftwareTabs active="catalog" />
       <div className="space-y-6">
         {q.data.map((p: any) => (
           <section key={p.id} className="card p-4">

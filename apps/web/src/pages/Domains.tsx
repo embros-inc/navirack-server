@@ -92,6 +92,40 @@ export function DomainsTab({ envId }: { envId: number }) {
   );
 }
 
+/**
+ * Values asked by an AI agent (?request=…): the owner types them here; the agent only learns which names are filled.
+ */
+function SecretRequest({ envId, onSaved }: { envId: number; onSaved: () => void }) {
+  const requestId = Number(new URLSearchParams(location.search).get('request')) || 0;
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['secret-request', requestId], queryFn: () => get(`/secret-requests/${requestId}`), enabled: requestId > 0 });
+  const [values, setValues] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${envId}/variables`, { set: Object.fromEntries(Object.entries(values).filter(([, v]) => v !== '')) }),
+    onSuccess: () => { toast(t('Saved: your agent sees that these values are filled, never the values')); setValues({}); q.refetch(); onSaved(); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  if (!requestId || !q.data || q.data.environment_id !== envId) return null;
+  const r = q.data;
+  if (!r.missing.length) return <section className="card border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">{t('Every value asked by your AI agent is filled in.')}</section>;
+  return (
+    <section className="card border-amber-200 p-4">
+      <h3 className="text-sm font-semibold">{t('Your AI agent asks for these values')}</h3>
+      {r.note && <p className="mt-1 text-sm text-stone-600">{r.note}</p>}
+      <p className="mb-3 mt-1 text-xs text-stone-500">{t('Type them here, never in the conversation with the agent. It will only see which ones are filled.')}</p>
+      <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        {r.missing.map((name: string) => (
+          <div key={name} className="grid gap-1 sm:grid-cols-[14rem_1fr] sm:items-center">
+            <label className="font-mono text-xs" htmlFor={`secret-${name}`}>{name}</label>
+            <input id={`secret-${name}`} className="input" type="password" autoComplete="off" value={values[name] ?? ''} onChange={(e) => setValues({ ...values, [name]: e.target.value })} />
+          </div>
+        ))}
+        <button className="btn-primary" disabled={save.isPending || !Object.values(values).some((v) => v)}>{t('Save')}</button>
+      </form>
+    </section>
+  );
+}
+
 export function VariablesTab({ envId, env }: { envId: number; env: any }) {
   const can = useCan();
   const toast = useToast();
@@ -115,6 +149,7 @@ export function VariablesTab({ envId, env }: { envId: number; env: any }) {
   const sys = q.data.filter((x: any) => x.system);
   return (
     <div className="space-y-6">
+      <SecretRequest envId={envId} onSaved={inv} />
       <section className="card p-4">
         <h3 className="text-sm font-semibold">Mise en veille automatique</h3>
         <p className="mb-3 text-sm text-stone-600">Le site s'arrête après une période sans visite et redémarre à la visite suivante (quelques secondes d'attente). Idéal pour les préproductions.</p>
@@ -224,6 +259,7 @@ export function WebRulesSection({ envId }: { envId: number }) {
             ? t('Blocks known attacks (published flaws, injections) in the proxy before they reach the site, with no extra process. If the firewall does not answer, the site stays reachable.')
             : t('Not installed on this server yet (host\'s “navirack waf-setup” command): the setting will apply as soon as it is installed.')}</p>
         </div>
+        <RateLimitField value={f.rate_limit ?? { enabled: false, average: 20, burst: 100, source: 'ip' }} disabled={ro} onChange={(rate_limit) => setF({ ...f, rate_limit })} />
         <div>
           <div className="label">{t('Page redirects')}</div>
           {f.redirects.length === 0 && <p className="text-xs text-stone-500">{t('None. Useful after a redesign to keep the ranking of old addresses.')}</p>}
@@ -264,5 +300,39 @@ export function WebRulesSection({ envId }: { envId: number }) {
       <ErrorBox error={save.error} />
       {!ro && <div className="flex justify-end"><button className="btn-primary" disabled={save.isPending}>{save.isPending ? 'Enregistrement…' : t('Save and apply')}</button></div>}
     </form>
+  );
+}
+
+type RateLimit = { enabled: boolean; average: number; burst: number; source: 'ip' | 'cloudflare' };
+/** Presets for people who do not count requests; the numbers stay editable for those who do. */
+const RATE_PRESETS: Array<{ id: string; label: string; average: number; burst: number }> = [
+  { id: 'relaxed', label: 'Relaxed (50 requests/s per visitor)', average: 50, burst: 200 },
+  { id: 'normal', label: 'Normal (20 requests/s per visitor)', average: 20, burst: 100 },
+  { id: 'strict', label: 'Strict (5 requests/s per visitor)', average: 5, burst: 30 },
+];
+
+function RateLimitField({ value: v, disabled, onChange }: { value: RateLimit; disabled: boolean; onChange: (v: RateLimit) => void }) {
+  const preset = RATE_PRESETS.find((p) => p.average === v.average && p.burst === v.burst)?.id ?? 'custom';
+  return (
+    <div className="space-y-2">
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} checked={v.enabled} onChange={(e) => onChange({ ...v, enabled: e.target.checked })} />{t('Limit the requests of each visitor (against floods and brute force)')}</label>
+      {v.enabled && (
+        <div className="space-y-2 pl-6">
+          <select aria-label={t('Limit level')} className="input max-w-md" disabled={disabled} value={preset}
+            onChange={(e) => { const p = RATE_PRESETS.find((x) => x.id === e.target.value); if (p) onChange({ ...v, average: p.average, burst: p.burst }); }}>
+            {RATE_PRESETS.map((p) => <option key={p.id} value={p.id}>{t(p.label)}</option>)}
+            {preset === 'custom' && <option value="custom">{t('Custom')}</option>}
+          </select>
+          <div className="flex flex-wrap gap-3">
+            <label className="text-xs text-stone-600">{t('Requests per second')}
+              <input type="number" min={1} max={10000} className="input mt-1 w-32" disabled={disabled} value={v.average} onChange={(e) => onChange({ ...v, average: Number(e.target.value) })} /></label>
+            <label className="text-xs text-stone-600">{t('Allowed at once')}
+              <input type="number" min={1} max={20000} className="input mt-1 w-32" disabled={disabled} value={v.burst} onChange={(e) => onChange({ ...v, burst: Number(e.target.value) })} /></label>
+          </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} checked={v.source === 'cloudflare'} onChange={(e) => onChange({ ...v, source: e.target.checked ? 'cloudflare' : 'ip' })} />{t('The site is behind Cloudflare\'s proxy (orange cloud)')}</label>
+          <p className="text-xs text-stone-500">{t('Beyond the limit the visitor gets a “429 Too many requests” answer for a moment; the site itself never sees those requests. Behind Cloudflare, tick the box, otherwise all visitors would share the limit of Cloudflare\'s addresses.')}</p>
+        </div>
+      )}
+    </div>
   );
 }

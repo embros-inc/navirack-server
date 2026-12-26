@@ -28,6 +28,9 @@ contract:
   persistent_paths: [/app/storage]
   stop_signal: SIGTERM
   healthcheck: { path: /, expect: [200] }
+  # How the site behaves on several servers (high-availability module; read-only until it ships). Sessions depend
+  # on the framework the project uses: "app" until the project declares them in navirack.yaml.
+  ha: { sessions: app, shared_paths: [/app/storage], run_once: [] }
 detect:
   files: [go.mod]
   version_from: ["go.mod#go"]

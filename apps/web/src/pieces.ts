@@ -8,15 +8,18 @@ import { useSyncExternalStore } from 'react';
 import { ApiError, post, queryClient } from './api';
 import { t } from './i18n';
 
-export type Purpose = 'files' | 'database';
+export type Purpose = 'files' | 'database' | 'sql';
 export interface Sending { files: { name: string; size: number }[]; sent: number; total: number; startedAt: number; startedWith: number; waiting: boolean; error: string | null }
-interface Remote { id: string; received: number; size: number; piece_bytes: number }
+export interface Remote { id: string; received: number; size: number; piece_bytes: number }
 
-const sendings = new Map<number, Sending>();
-const stops = new Map<number, AbortController>();
+/** One transfer at a time per use: « 12 » is the site of environment 12, « sql:12 » its database alone. */
+export const siteKey = (env: number) => String(env);
+export const sqlKey = (env: number) => `sql:${env}`;
+const sendings = new Map<string, Sending>();
+const stops = new Map<string, AbortController>();
 const listeners = new Set<() => void>();
-const set = (env: number, s: Sending | null) => { if (s) sendings.set(env, s); else sendings.delete(env); listeners.forEach((l) => l()); };
-export const useSending = (env: number) => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => sendings.get(env));
+const set = (key: string, s: Sending | null) => { if (s) sendings.set(key, s); else sendings.delete(key); listeners.forEach((l) => l()); };
+export const useSending = (key: string) => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => sendings.get(key));
 
 const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
 const RETRY_S = [2, 5, 10, 30, 60];
@@ -28,15 +31,26 @@ const pause = (s: number, signal: AbortSignal) => new Promise<void>((ok) => {
   signal.addEventListener('abort', () => { clearTimeout(id); ok(); }, { once: true });
 });
 
-export function stopSending(env: number) { stops.get(env)?.abort(); set(env, null); }
+export function stopSending(key: string) { stops.get(key)?.abort(); set(key, null); }
 
 /** Sends the files, then starts the import. Resolves once it is started; a failure stays readable in useSending. */
-export async function sendAndImport(env: number, chosen: { purpose: Purpose; file: File }[], confirm: string): Promise<boolean> {
-  if (sendings.get(env) && !sendings.get(env)!.error) return false;
+export const sendAndImport = (env: number, chosen: { purpose: Purpose; file: File }[], confirm: string) => sendThen(siteKey(env), env, chosen, async (opened) => {
+  await post(`/environments/${env}/import`, { files_upload: opened.find((o) => o.purpose === 'files')!.id, database_upload: opened.find((o) => o.purpose === 'database')?.id, confirm });
+  await queryClient.invalidateQueries({ queryKey: ['env', env, 'imports'] });
+});
+
+/** Sends an export of the database alone, then starts its import. */
+export const sendAndLoad = (env: number, file: File, options: object) => sendThen(sqlKey(env), env, [{ purpose: 'sql', file }], async ([sent]) => {
+  await post(`/environments/${env}/database/imports`, { upload_id: sent.id, ...options });
+  await queryClient.invalidateQueries({ queryKey: ['env', env, 'db-imports'] });
+});
+
+async function sendThen(key: string, env: number, chosen: { purpose: Purpose; file: File }[], start: (opened: (Remote & { purpose: Purpose })[]) => Promise<void>): Promise<boolean> {
+  if (sendings.get(key) && !sendings.get(key)!.error) return false;
   const stop = new AbortController();
-  stops.set(env, stop);
+  stops.set(key, stop);
   const state: Sending = { files: chosen.map(({ file }) => ({ name: file.name, size: file.size })), sent: 0, total: chosen.reduce((n, { file }) => n + file.size, 0), startedAt: Date.now(), startedWith: 0, waiting: false, error: null };
-  const show = (p: Partial<Sending>) => { Object.assign(state, p); if (!stop.signal.aborted) set(env, { ...state }); };
+  const show = (p: Partial<Sending>) => { Object.assign(state, p); if (!stop.signal.aborted) set(key, { ...state }); };
   show({});
   window.addEventListener('beforeunload', warn);
   try {
@@ -52,16 +66,15 @@ export async function sendAndImport(env: number, chosen: { purpose: Purpose; fil
       if (stop.signal.aborted) return false;
       before += o.size;
     }
-    await post(`/environments/${env}/import`, { files_upload: opened.find((o) => o.purpose === 'files')!.id, database_upload: opened.find((o) => o.purpose === 'database')?.id, confirm });
-    await queryClient.invalidateQueries({ queryKey: ['env', env, 'imports'] });
+    await start(opened);
     void queryClient.invalidateQueries({ queryKey: ['activity'] });
-    if (!stop.signal.aborted) set(env, null);
+    if (!stop.signal.aborted) set(key, null);
     return true;
   } catch (e) {
     show({ error: (e as Error).message, waiting: false });
     return false;
   } finally {
-    if (stops.get(env) === stop) stops.delete(env);
+    if (stops.get(key) === stop) stops.delete(key);
     if (!stops.size) window.removeEventListener('beforeunload', warn);
   }
 }

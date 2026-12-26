@@ -208,6 +208,30 @@ describe('where a manager is offered', () => {
     await removeAll();
   });
 
+  it('a private customer: the hosting team neither adds a tool there nor sees the one they have', async () => {
+    const own = await add(owner, { tool: 'adminer', scope: 'site', siteId });
+    await ctx.db.query(`UPDATE clients SET private=TRUE WHERE id=$1`, [clientId]);
+    const seen = (await admin.call('GET', '/api/db-tools')).body.tools[0];
+    expect([seen.state, seen.grants]).toEqual(['installed', []]);
+    for (const b of [{ scope: 'site', siteId }, { scope: 'client', clientId }]) expect((await add(admin, { tool: 'phpmyadmin', ...b })).status).toBe(404);
+    expect((await admin.call('DELETE', `/api/db-tools/grants/${own.body.id}`)).status).toBe(404);
+    expect((await openTool(admin, 'adminer')).status).toBe(404);
+    expect(await page(owner, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    await ctx.db.query(`UPDATE clients SET private=FALSE WHERE id=$1`, [clientId]);
+    await removeAll();
+  });
+
+  it('a customer who also belongs to the team opens it on the side they are on', async () => {
+    await add(admin, { tool: 'adminer', scope: 'site', siteId });
+    await ctx.db.query(`UPDATE users SET staff_role='technician' WHERE email='koffi@autre.test'`);
+    expect(await page(stranger, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    const o = await openTool(stranger, 'adminer');
+    await ctx.db.query(`UPDATE sessions SET space='client' WHERE user_id=(SELECT id FROM users WHERE email='koffi@autre.test')`);
+    expect((await stranger.raw(o.body.url)).statusCode).toBe(410);
+    await ctx.db.query(`UPDATE users SET staff_role=NULL WHERE email='koffi@autre.test'`);
+    await removeAll();
+  });
+
   it('an owner adds one in their own account only, when the plan includes it', async () => {
     const own = await add(owner, { tool: 'adminer', scope: 'site', siteId, clientAccess: false });
     expect(own.body.client_access).toBe(true); // for themselves
@@ -237,10 +261,10 @@ describe('where a manager is offered', () => {
 
   it('a server coming from 1.2.0 keeps a manager only on the sites where it was opened', async () => {
     const upgrade = async (enabled: string[], opened: [any, number, string][]) => {
-      await ctx.db.query(`DELETE FROM db_tool_grants`); await ctx.db.query(`DELETE FROM db_tool_sessions`);
+      await ctx.db.query(`DROP TABLE db_tool_grants`); await ctx.db.query(`DELETE FROM db_tool_sessions`);
       await ctx.db.query(`DELETE FROM audit_events WHERE action='database.manager_opened'`);
       for (const [email, env, tool] of opened) await ctx.db.query(`INSERT INTO audit_events (actor_id, environment_id, action, details) VALUES ((SELECT id FROM users WHERE email=$1),$2,'database.manager_opened',$3)`, [email, env, JSON.stringify({ tool })]);
-      for (const [k, v] of [['db_tools', JSON.stringify({ enabled, default: 'adminer', idleMinutes: 30 })], ['db_tools_running', JSON.stringify(enabled)], ['db_tools_state', JSON.stringify(Object.fromEntries(enabled.map((x) => [x, { state: 'installed', at: new Date().toISOString() }])))], ['schema_version', '41']])
+      for (const [k, v] of [['db_tools', JSON.stringify({ enabled, default: 'adminer', idleMinutes: 30 })], ['db_tools_running', JSON.stringify(enabled)], ['db_tools_state', JSON.stringify(Object.fromEntries(enabled.map((x) => [x, { state: 'installed', at: new Date().toISOString() }])))], ['schema_version', '65']])
         await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [k, v]);
       for (const x of enabled) { agent.dbToolPulled.add(x); agent.dbToolRunning.set(x, 'old'); }
       await migrate(ctx.db);

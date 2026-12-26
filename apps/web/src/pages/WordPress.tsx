@@ -8,13 +8,34 @@ import { Empty, ErrorBox, Loading, Modal, PageHeader, SecretOnce, useToast } fro
 import { NewSiteModal, suggestLogin, WordPressCreated, WordPressFields, type WpForm } from './Sites';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { WpConfigPanel } from './WpConfig';
 
 const TYPE: Record<string, string> = { core: 'WordPress', plugin: 'Extension', theme: t('Theme') };
 
 /** Hours of the automatic updates, stored in UTC, shown in the viewer's local time. */
 const localHour = (utc: number) => { const d = new Date(); d.setUTCHours(utc, 0, 0, 0); return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
 
-export function WordPressTab({ envId }: { envId: number }) {
+/** WordPress tab: updates and plugins, and the wp-config.php settings (for those who may change the configuration). */
+export function WordPressTab({ envId, view }: { envId: number; view?: string }) {
+  const can = useCan();
+  const installed = useQuery({ queryKey: ['env', envId, 'wordpress'], queryFn: () => get(`/environments/${envId}/wordpress`) }).data?.installed;
+  const showConfig = can('settings') && installed;
+  const base = `/environments/${envId}/wordpress`;
+  const cls = (on: boolean) => `-mb-px border-b-2 pb-2 ${on ? 'border-stone-900 font-medium' : 'border-transparent text-stone-500 hover:text-stone-800'}`;
+  return (
+    <>
+      {showConfig && (
+        <div className="mb-4 flex gap-4 border-b border-stone-100 text-sm">
+          <Link to={base} className={cls(view !== 'config')}>{t('Updates and plugins')}</Link>
+          <Link to={`${base}/config`} className={cls(view === 'config')}>{t('Configuration')} <span className="font-mono text-xs text-stone-400">wp-config.php</span></Link>
+        </div>
+      )}
+      {view === 'config' && showConfig ? <WpConfigPanel envId={envId} /> : <WordPressOverview envId={envId} />}
+    </>
+  );
+}
+
+function WordPressOverview({ envId }: { envId: number }) {
   const can = useCan();
   const toast = useToast();
   const key = ['env', envId, 'wordpress'];

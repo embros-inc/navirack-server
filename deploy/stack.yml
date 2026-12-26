@@ -36,8 +36,8 @@ services:
     stop_grace_period: 60s
 
   # Mail gateway of the sites (apps/api/src/mail-gateway.ts, same image): SMTP on the sites' network as "navirack-smtp-relay:587".
-  # It checks each message with the panel (credentials, quotas, spoofing) then hands it to the server's SMTP relay
-  # (Server page > E-mail sending, or SMTP_URL). Not published on the host; keeps no mail on disk.
+  # It checks each message with the panel (credentials, quotas, spoofing) then hands it to the SMTP relay when one is
+  # set, or back to the panel, which signs and delivers it (Settings > E-mail). Not published on the host; keeps no mail on disk.
   mail-gateway:
     image: ${NAVIRACK_IMAGE}:${NAVIRACK_VERSION}
     restart: unless-stopped

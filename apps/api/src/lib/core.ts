@@ -151,7 +151,7 @@ export function maskSecrets(line: string, secrets: string[] = []): string {
   let out = line;
   for (const s of secrets) if (s && s.length >= 4) out = out.split(s).join('••••');
   return out
-    .replace(/(password|passwd|secret|token|api[_-]?key)(["'\s:=]+)([^\s"',]+)/gi, '$1$2••••')
+    .replace(/(password|passwd|secret|token|api[_-]?key)(["'\s:=]+)([^\s"',\]}]+)/gi, '$1$2••••')
     .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/g, '$1$2:••••@');
 }
 
@@ -186,7 +186,15 @@ export interface AuditInput {
   ip?: string | null;
 }
 
+/** Audit actions that are failed sign-ins to the panel. */
+const FAILED_SIGN_INS = new Set(['auth.login_failed', 'auth.totp_failed', 'auth.email_code_failed', 'auth.passkey_failed']);
+
 export async function audit(q: Queryable, a: AuditInput): Promise<void> {
+  // A failed sign-in to the panel counts towards banning its address (services/ip-bans.ts).
+  if (a.ip && FAILED_SIGN_INS.has(a.action)) {
+    const { recordFailure } = await import('../services/ip-bans.js');
+    await recordFailure(q, 'panel', a.ip, 1, a.action);
+  }
   const { rows } = await q.query(
     `INSERT INTO audit_events (actor_id, impersonator_id, client_id, environment_id, action, details, ip)
      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, at`,

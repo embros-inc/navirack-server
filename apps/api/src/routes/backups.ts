@@ -1,4 +1,5 @@
 /** Backup destinations (staff), schedules per environment, keep-or-revert restores, platform-wide backups. */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -6,9 +7,11 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
 import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js';
-import { backupMode, cancelWaiting, getBackupPolicy, hoursOf, hoursSchema, saveBackupPolicy } from '../services/backup-policy.js';
-import { targetSpec } from '../services/backups.js';
+import { backupMode, cancelWaiting, getBackupPolicy, hoursOf, saveBackupPolicy } from '../services/backup-policy.js';
+import { getLocalRotation, LOCAL_ROTATION_DEFAULTS, saveLocalRotation, targetSpec } from '../services/backups.js';
 import { enqueue } from '../services/operations.js';
+import { assertNotMoving } from '../services/server-move.js';
+import { hoursSchema } from '../lib/scan-schedule.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -40,7 +43,11 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const { getVerifySettings } = await import('../services/backup-verify.js');
     const [panel, verify] = [await getPanelBackupSchedule(db), await getVerifySettings(db)];
     const change = (await db.query(`SELECT a.at, u.name AS by FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.action IN ('backup.automatic_on','backup.automatic_off') ORDER BY a.id DESC LIMIT 1`)).rows[0] ?? null;
-    return { ...policy, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
+    const { getMailBackupPolicy } = await import('../services/mail-backup.js');
+    const mailPolicy = await getMailBackupPolicy(db);
+    const mail = (await db.query(`SELECT count(*)::int AS mailboxes, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM mail_archives a JOIN mail_backups b ON b.archive_id=a.id
+                                     WHERE a.mailbox_id=m.id AND b.status='succeeded' AND b.finished_at > now() - interval '48 hours'))::int AS saved FROM mailboxes m`)).rows[0];
+    return { ...policy, mail: { ...mail, enabled: mailPolicy.enabled, hours: mailPolicy.hours }, environments: { total: envs.length, default: count('default'), custom: count('custom'), off: count('off') },
       activity: { ...last, bytes: Number(last.bytes) }, panel: { enabled: panel.enabled, hour: panel.hour }, tests: { enabled: verify.enabled, hour: verify.hour }, last_change: change };
   });
   app.put('/api/backup-policy', async (req) => {
@@ -53,7 +60,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     }
     const pick = (p: typeof policy) => ({ hours: p.hours, clientsMayDisable: p.clientsMayDisable });
     if (JSON.stringify(pick(before)) !== JSON.stringify(pick(policy))) {
-      await audit(db, { ...who, action: 'backup.policy_updated', details: pick(policy) });
+      await audit(db, { ...who, action: 'backup.policy_updated', details: { ...pick(policy), ...auditChanges(pick(before), pick(policy)) } });
     }
     return { policy, cancelled };
   });
@@ -61,9 +68,26 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ destinations (staff)
   app.get('/api/backup-targets', async (req) => {
     requireStaff(me(req));
-    const rows = (await db.query(`SELECT ${TARGET_COLS}, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS backups
+    const rows = (await db.query(`SELECT ${TARGET_COLS}, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS backups,
+                                    (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS mail_backups
                                     FROM backup_targets t ORDER BY id`)).rows;
     return { providers: PROVIDERS, targets: rows.map((t: any) => ({ ...t, repository: repositoryOf(t), access_key: t.access_key ? `${t.access_key.slice(0, 4)}…` : null })) };
+  });
+  // Rotation of the backups kept on the server's disk: used whenever no external storage is set as the default.
+  app.get('/api/backup-rotation', async (req) => {
+    requireStaff(me(req));
+    const stats = (await db.query(`SELECT count(*)::int AS backups, COALESCE(sum(size_bytes), 0)::bigint AS bytes FROM backups b
+      WHERE b.status='succeeded' AND (b.target_id IS NULL OR b.target_id IN (SELECT id FROM backup_targets WHERE provider='local'))`)).rows[0];
+    const def = (await db.query(`SELECT name, provider FROM backup_targets WHERE is_default LIMIT 1`)).rows[0];
+    return { rotation: await getLocalRotation(db), defaults: LOCAL_ROTATION_DEFAULTS, backups: stats.backups, bytes: Number(stats.bytes),
+      default_storage: !def || def.provider === 'local' ? 'local' : 'external', default_name: def?.name ?? null };
+  });
+  app.put('/api/backup-rotation', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const prevRotation = await getLocalRotation(db);
+    const rotation = await saveLocalRotation(db, req.body ?? {});
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.rotation_updated', details: { ...rotation, ...auditChanges(prevRotation, rotation) } });
+    return { rotation };
   });
   app.post('/api/backup-targets', async (req) => {
     const a = me(req); requireStaff(a);
@@ -112,7 +136,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.delete('/api/backup-targets/:id', async (req) => {
     const a = me(req); requireStaff(a);
-    const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+    const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded')
+                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
     if (!target) throw notFound('Destination');
     if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
@@ -172,12 +197,16 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   // ------------------------------------------------------------------ schedule per environment
   const settings = async (env: any, a: Actor) => {
     const plan = (await db.query(`SELECT p.backups_per_day_max, p.backup_retention_days FROM sites s JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE s.id=$1`, [env.site_id])).rows[0];
+    const target = (await db.query(env.backup_target_id ? `SELECT provider FROM backup_targets WHERE id=$1` : `SELECT provider FROM backup_targets WHERE is_default LIMIT 1`,
+      env.backup_target_id ? [env.backup_target_id] : [])).rows[0];
+    const storage = !target || target.provider === 'local' ? 'local' : 'external';
     const policy = await getBackupPolicy(db);
     const max = isStaff(a) ? 24 : plan.backups_per_day_max;
     return { mode: backupMode(env), hours: hoursOf(env, policy, plan.backups_per_day_max), platform_hours: policy.hours.slice(0, plan.backups_per_day_max),
       may_disable: isStaff(a) || policy.clientsMayDisable, platform_enabled: policy.enabled, platform_resume_at: policy.resumeAt,
       keep_last: env.backup_keep_last, target_id: isStaff(a) ? env.backup_target_id : undefined,
-      max_per_day: max, retention_days: plan.backup_retention_days };
+      max_per_day: max, retention_days: plan.backup_retention_days,
+      storage, rotation: storage === 'local' ? await getLocalRotation(db) : null };
   };
   app.get('/api/environments/:id/backup-settings', async (req) => {
     const a = me(req);
@@ -207,7 +236,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (b.mode === 'off') await cancelWaiting(db, env.id);
     const target_id = b.target_id === undefined ? env.backup_target_id : b.target_id;
     const after = await settings({ ...env, ...next, backup_keep_last: b.keep_last, backup_target_id: target_id }, a);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { mode: after.mode, hours: after.hours, keep_last: b.keep_last } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { mode: after.mode, hours: after.hours, keep_last: b.keep_last,
+      ...auditChanges({ mode: cur.mode, hours: cur.hours, keep_last: cur.keep_last, target_id: env.backup_target_id }, { mode: after.mode, hours: after.hours, keep_last: b.keep_last, target_id }) } });
     return after;
   });
 
@@ -227,6 +257,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (action === 'keep') {
       await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
     } else {
+      await assertNotMoving(db, env.id);
       await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]);
       await enqueue(db, env.id, 'restore-revert', { restoreId: r.id }, a.id);
     }
@@ -284,7 +315,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const p = (await db.query(`SELECT * FROM platform_backups WHERE id=$1`, [pid(req)])).rows[0];
     if (!p) throw notFound('Sauvegarde globale');
     if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, t('This platform backup is not finished'));
-    const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'`, [p.id])).rows;
+    const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'
+                                    AND NOT EXISTS (SELECT 1 FROM move_items i WHERE i.environment_id=b.environment_id AND i.status IN ('queued','running','waiting','switching'))`, [p.id])).rows;
     if (!items.length) throw new HttpError(409, t('No usable site backup in this set'));
     const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id, created_by) VALUES ($1,$2) RETURNING id`, [p.id, a.id])).rows[0];
     for (const it of items) await enqueue(db, it.environment_id, 'restore', { backupId: it.id, platformRestoreId: pr.id }, a.id);
@@ -305,6 +337,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const action = z.enum(['keep', 'revert']).parse((req.params as any).action);
     const list = (await db.query(`SELECT r.id, r.environment_id FROM restores r WHERE r.platform_restore_id=$1 AND r.status='to_decide'`, [pid(req)])).rows;
     if (!list.length) throw new HttpError(409, t('Nothing to decide for this platform restore'));
+    if (action === 'revert') await assertNotMoving(db, ...list.map((r) => r.environment_id as number));
     for (const r of list) {
       if (action === 'keep') await db.query(`UPDATE restores SET status='kept', decided_by=$2, decided_at=now() WHERE id=$1`, [r.id, a.id]);
       else { await db.query(`UPDATE restores SET status='reverting', decided_by=$2 WHERE id=$1`, [r.id, a.id]); await enqueue(db, r.environment_id, 'restore-revert', { restoreId: r.id }, a.id); }

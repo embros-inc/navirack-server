@@ -7,7 +7,6 @@
  * Coolify's magic variables: SERVICE_PASSWORD_<X> / SERVICE_PASSWORD_64_<X> / SERVICE_USER_<X> / SERVICE_BASE64_<X>
  * become generated variables; SERVICE_FQDN_<X> / SERVICE_URL_<X> become the service's domain and address.
  */
-import YAML from 'yaml';
 import { templateSchema, type ServiceTemplate } from './service-catalog.js';
 import { t } from './i18n.js';
 
@@ -60,8 +59,9 @@ export function importImage(input: { image: string; port?: number | null; env?: 
   return { template, warnings };
 }
 
-export function importCompose(text: string): ImportResult {
+export async function importCompose(text: string): Promise<ImportResult> {
   if (text.length > 256 * 1024) throw new Error(t('Compose file too large (256 KB at most).'));
+  const { default: YAML } = await import('yaml'); // only read when a file is imported
   let doc: any;
   try { doc = YAML.parse(text, { maxAliasCount: 50 }); } catch (e) { throw new Error(t('Unreadable compose file: {error}', { error: (e as Error).message })); }
   if (!doc || typeof doc !== 'object' || typeof doc.services !== 'object' || !doc.services) throw new Error(t('The file has no “services” section.'));

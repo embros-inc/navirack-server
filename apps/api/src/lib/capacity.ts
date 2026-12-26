@@ -4,16 +4,7 @@
  * an upper bound of ours: the agent refuses only what the server cannot give.
  */
 import { z } from 'zod';
-
-const networkAddress = z.string().trim().min(2).max(64).refine((s) => {
-  const [ip, bits, extra] = s.split('/');
-  if (extra !== undefined) return false;
-  const v4 = z.ipv4().safeParse(ip).success, v6 = z.ipv6().safeParse(ip).success;
-  if (!v4 && !v6) return false;
-  if (bits === undefined) return true;
-  const n = Number(bits);
-  return /^\d{1,3}$/.test(bits) && n >= 0 && n <= (v4 ? 32 : 128);
-}, { message: 'IPv4 or IPv6 address or network' });
+import { networkAddress } from './firewall.js';
 
 export interface CapacityValues {
   proxyMemoryMb: number; proxyCpus: number; uploadMinutes: number; addressConns: number;

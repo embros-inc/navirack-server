@@ -12,7 +12,8 @@ import { uploadError } from './agent-text.js';
 /** Small enough for any proxy in front of the panel (Cloudflare: 100 MB) and for a slow line. */
 export const PIECE_BYTES = 8 * 1024 * 1024;
 
-export type UploadPurpose = 'files' | 'database';
+/** files, database: the two halves of a site to import. sql: the database alone, for a site already here. */
+export type UploadPurpose = 'files' | 'database' | 'sql';
 export interface SiteUpload { id: string; environment_id: number; purpose: UploadPurpose; filename: string; size_bytes: number; received: number; modified_ms: number }
 
 const row = (r: any): SiteUpload => ({ ...r, size_bytes: Number(r.size_bytes), received: Number(r.received), modified_ms: Number(r.modified_ms) });
@@ -34,7 +35,7 @@ export async function startUpload(ctx: Ctx, env: { id: number; slug: string }, b
   }
   if (had) await dropUpload(ctx, env.slug, had);
   const id = randomBytes(16).toString('hex');
-  try { await ctx.agent.uploadStart(env.slug, id, f.size); } catch (e) { throw uploadError(e); }
+  try { await ctx.agent.uploadStart(env.slug, id, f.size, f.purpose); } catch (e) { throw uploadError(e); }
   return row((await ctx.db.query(`INSERT INTO site_uploads (id, environment_id, purpose, filename, size_bytes, modified_ms, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)
     ON CONFLICT (environment_id, purpose) DO UPDATE SET id=EXCLUDED.id, filename=EXCLUDED.filename, size_bytes=EXCLUDED.size_bytes, modified_ms=EXCLUDED.modified_ms, received=0, created_by=EXCLUDED.created_by, created_at=now()
     RETURNING *`, [id, env.id, f.purpose, f.filename, f.size, f.modified, by])).rows[0]);

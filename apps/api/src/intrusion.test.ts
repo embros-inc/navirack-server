@@ -91,7 +91,7 @@ describe('intrusion probes (release audit)', () => {
     const owner = (await ctx.db.query(`SELECT id FROM users WHERE email='a@a.test'`)).rows[0].id;
     const imp = actor();
     await imp.login('admin@navirack.test', 'admin-password-123');
-    const r = await imp.call('POST', `/api/auth/impersonate/${owner}`);
+    const r = await imp.call('POST', `/api/auth/impersonate/${owner}`, { reason: 'Support ticket 42' });
     await ctx.db.query(`UPDATE sessions SET expires_at = now() + interval '20 minutes' WHERE impersonator_id IS NOT NULL`);
     await imp.call('GET', '/api/me');
     const left = Number((await ctx.db.query(`SELECT extract(epoch FROM max(expires_at) - now()) AS s FROM sessions WHERE impersonator_id IS NOT NULL`)).rows[0].s);

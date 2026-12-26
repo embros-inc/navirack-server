@@ -23,6 +23,8 @@ contract:
   git_persistent_paths: [/srv/storage]   # Git mode: the site comes from the image; only this folder persists
   stop_signal: SIGQUIT
   healthcheck: { path: /, expect: [200] }
+  # How the site behaves on several servers (high-availability module; read-only until it ships).
+  ha: { sessions: none, shared_paths: [/usr/share/nginx/html, /srv/storage], run_once: [] }
 detect:
   files: [index.html]
 ecosystem: none

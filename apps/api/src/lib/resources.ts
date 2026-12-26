@@ -27,8 +27,12 @@ export const resourceSchema = z.object({
   busyMemPct: int(50, 100, 92),
   // Large downloads (files, database exports) running at the same time for one client.
   transfersPerClient: int(1, 20, 2),
+  // Largest file sent through the panel (file manager, SQL import), in MB: streamed, so it costs disk, not memory.
+  uploadMaxMb: int(1, 102_400, 1024),
   // An update of the panel lets the operations in progress finish, up to this long (read by deploy/navirack, wait_idle).
   updateWaitMin: int(1, 10_080, 120),
+  // Largest database export sent for an import, in MB: sent in pieces and kept on the site's server until it is loaded.
+  dbImportMaxMb: int(1, 10_485_760, 51_200),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
   uptimeMin: int(0, 1440, 5),
@@ -70,6 +74,8 @@ export async function getResources(db: Queryable): Promise<Resources> {
   cache.set(db, { at: Date.now(), value });
   return value;
 }
+
+export const uploadMaxBytes = async (db: Queryable) => (await getResources(db)).uploadMaxMb * 1024 * 1024;
 
 /** Validates a partial change, merges it with the stored settings and saves them. */
 export async function saveResources(db: Queryable, change: unknown): Promise<Resources> {

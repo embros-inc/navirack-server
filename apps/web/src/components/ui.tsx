@@ -37,6 +37,8 @@ const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
   legacy: [t('Legacy'), 'warn'],
   eol: [t('End of life'), 'err'],
   candidate: ['Candidate', 'info'],
+  declared: [t('Declared'), 'info'],
+  removing: [t('Removing…'), 'warn', Loader2],
 };
 export function Status({ value, task }: { value: string; task?: boolean }) {
   if (task && value === 'running') value = 'in_progress';

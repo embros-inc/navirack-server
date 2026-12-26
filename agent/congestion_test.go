@@ -23,17 +23,17 @@ func TestCongestionControl(t *testing.T) {
 	}
 	now := setup("cubic", "reno cubic bbr")
 	conf, module := congestionFiles()
-	if !applyCongestion(true) || now() != "bbr" || !onDisk(conf) || !onDisk(module) {
+	if !applyCongestion(true) || now() != "bbr" || !fileExists(conf) || !fileExists(module) {
 		t.Error("BBR is not in force, or would be lost when the server restarts")
 	}
 	if applyCongestion(true) {
 		t.Error("the second time must change nothing: the proxy would restart")
 	}
-	if !applyCongestion(false) || now() != "cubic" || onDisk(conf) || onDisk(module) {
+	if !applyCongestion(false) || now() != "cubic" || fileExists(conf) || fileExists(module) {
 		t.Error("the system's default is not back")
 	}
 	now = setup("cubic", "reno cubic")
-	if conf, _ := congestionFiles(); applyCongestion(true) || now() != "cubic" || onDisk(conf) {
+	if conf, _ := congestionFiles(); applyCongestion(true) || now() != "cubic" || fileExists(conf) {
 		t.Error("a kernel without BBR must be left as it is")
 	}
 	now = setup("cubic", "reno cubic bbr")
@@ -54,5 +54,3 @@ func TestCongestionControl(t *testing.T) {
 		}
 	}
 }
-
-func onDisk(p string) bool { _, err := os.Stat(p); return err == nil }

@@ -231,6 +231,8 @@ func TestSiteContainersUseTheResolver(t *testing.T) {
 	c := EngineConfig{DNS: []string{"172.19.0.1", "9.9.9.9"}}.withDefaults()
 	for _, a := range [][]string{
 		siteCreateArgs(c, "s", "n", "i", "v", "e", "l", runSpec{}, false),
+		releaseCreateArgs(c, "s", "n", "i", "v", "e", runSpec{}, false, "x"),
+		svcRunArgs(c, "svc-a", svcContainer{Name: "a", Image: "i"}, "e", "l", false),
 	} {
 		if !strings.Contains(strings.Join(a, " "), "--dns 172.19.0.1 --dns 9.9.9.9 ") {
 			t.Error(a)

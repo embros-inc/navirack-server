@@ -23,8 +23,8 @@ func TestSiteRoutesFile(t *testing.T) {
 	for _, want := range []string{
 		`"navirack-boutique-http":`, `"rule": "Host(` + "`boutique.ci`" + `) || Host(` + "`client1.boutique.ci`" + `) || Host(` + "`boutique.localhost`" + `)"`,
 		`"entryPoints": ["web"]`, `"service": "navirack-boutique@docker"`,
-		`"middlewares": ["navirack-waf@file","navirack-boutique-auth","navirack-boutique-https","navirack-boutique-retry"]`,
-		`"navirack-boutique-https":`, `"entryPoints": ["websecure"]`, `"certResolver": "navirackle"`, `"middlewares": ["navirack-waf@file","navirack-boutique-auth","navirack-boutique-retry"]`,
+		`"middlewares": ["navirack-waf@file","navirack-boutique-auth","navirack-boutique-https","navirack-boutique-compress","navirack-boutique-retry"]`,
+		`"navirack-boutique-https":`, `"entryPoints": ["websecure"]`, `"certResolver": "navirackle"`, `"middlewares": ["navirack-waf@file","navirack-boutique-auth","navirack-boutique-compress","navirack-boutique-retry"]`,
 		`"users": "awa:$2a$10$abc\"def"`, `"X-Robots-Tag": "noindex, nofollow"`, `"scheme": "https"`,
 	} {
 		if !strings.Contains(y, want) {

@@ -1,4 +1,5 @@
 /** Server dashboard for staff: host resources, panel internals (database, queue, outbox, scheduler) and connected services. */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
@@ -10,8 +11,11 @@ import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources
 import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
-import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
+import { clearMailQueue, directReady, directSender, directSettings, lastDirectCheck, publishSendingDns, queueSummary, runDirectCheck, saveDirect, unchooseDirect } from '../services/mail-direct.js';
+import { clearRelay, forgetRelayCache, RELAY_PRESETS, relayView, resolveRelay, savedRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
 import { z } from 'zod';
+import { dnsZoneOf } from './dns.js';
+import { getHealthThresholds, HEALTH_KEY, healthChecks, healthSchema } from '../services/monitoring.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -58,6 +62,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
         { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
         relay.relay
           ? { name: t('Panel e-mail sending'), driver: 'smtp', ok: Number(outbox.failed) === 0, detail: t('{host} · {failed} failure(s)', { host: relay.relay.host, failed: outbox.failed }) }
+          : relay.source === 'direct' ? { name: t('Panel e-mail sending'), driver: 'direct', ...(await directHealth()) }
           : { name: t('Panel e-mail sending'), driver: 'journal', ok: false, detail: t('No SMTP relay: e-mails are only written to the log (Settings > E-mail)') },
       ],
       counts: { clients: counts.clients, sites: counts.sites, environments: counts.environments, running: counts.running, mailboxes: counts.mailboxes },
@@ -74,30 +79,108 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const before = await getResources(db);
     const settings = await saveResources(db, req.body);
     const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
-    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
+    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: { ...changed, ...auditChanges(before, settings) } });
     return { settings, defaults: RESOURCE_DEFAULTS };
+  });
+  // Health monitor: each check against its threshold (with the disk trend), and the thresholds themselves.
+  app.get('/api/server/health', async (req) => {
+    requireStaff(me(req));
+    const thresholds = await getHealthThresholds(db);
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
+  });
+  app.put('/api/server/health', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // zod fills the defaults of missing keys: keep only the keys sent, so a partial change leaves the others alone.
+    const b = Object.fromEntries(Object.entries(healthSchema.partial().strict().parse(body)).filter(([k]) => k in body));
+    const thresholds = { ...(await getHealthThresholds(db)), ...b };
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [HEALTH_KEY, JSON.stringify(thresholds)]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.health_thresholds_updated', details: b });
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
   });
   // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
   // What the owner still has to do before the panel is complete: shown on every page until it is done.
   app.get('/api/server/todo', async (req) => {
     requireSuperadmin(me(req));
-    return { items: (await resolveRelay(db, ctx.cfg)).relay ? [] : ['smtp'] };
+    const way = await resolveRelay(db, ctx.cfg);
+    if (way.source !== 'direct') return { items: way.relay ? [] : ['smtp'] };
+    const { reason } = await directReady(db, ctx.cfg);
+    if (reason) return { items: [reason === 'port' ? 'mail_port' : 'mail_sender'] };
+    const check = await lastDirectCheck(db);
+    return { items: check?.dns && !check.dns.ready ? ['mail_dns'] : [] };
   });
 
-  const globalView = async () => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), presets: RELAY_PRESETS });
+  /** The server sending by itself: its state in one line. */
+  const directHealth = async () => {
+    const [{ ok, reason }, n] = [await directReady(db, ctx.cfg), await queueSummary(db)];
+    const detail = reason === 'port' ? t('Port 25 is closed by the hosting provider: no e-mail leaves (Settings > E-mail)')
+      : reason === 'sender' ? t('No sender address: give the panel a domain name (Settings > E-mail)')
+      : t('Sent by this server · {sent} delivered, {queued} waiting, {failed} refused in 7 days', { sent: n.sent, queued: n.queued, failed: n.failed });
+    return { ok, detail };
+  };
+  const directView = async (a: Actor) => {
+    const settings = await directSettings(db), check = await lastDirectCheck(db);
+    return { settings, sender: directSender(ctx.cfg, settings), check, queue: await queueSummary(db),
+      can_publish: !!check?.dns && !check.dns.ready && a.role === 'superadmin' && !!(await dnsZoneOf(ctx, a, check.dns.domain)) };
+  };
+  const globalView = async (a: Actor) => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), saved: await savedRelay(db, ctx.cfg), direct: await directView(a), presets: RELAY_PRESETS });
   const testBody = z.object({ to: z.string().trim().email().max(320) });
-  app.get('/api/settings/mail', async (req) => { requireStaff(me(req)); return globalView(); });
+  app.get('/api/settings/mail', async (req) => { const a = me(req); requireStaff(a); return globalView(a); });
+  // The server sends by itself: its settings. Saving them chooses this way; a saved relay is kept for later.
+  app.put('/api/settings/mail/direct', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const before = { ...await directSettings(db), source: (await resolveRelay(db, ctx.cfg)).source };
+    const s = await saveDirect(db, req.body);
+    forgetRelayCache();
+    await runDirectCheck(db, ctx.cfg, ctx.dns.target);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_direct', details: auditChanges(before, { ...s, source: 'direct' }) });
+    return globalView(a);
+  });
+  // Back to the relay kept aside.
+  app.post('/api/settings/mail/use-relay', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const saved = await savedRelay(db, ctx.cfg);
+    if (!saved) throw new HttpError(409, t('No relay configured'));
+    await unchooseDirect(db); forgetRelayCache();
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: saved.host } });
+    return globalView(a);
+  });
+  // A site that fills the queue: what it has waiting is forgotten (its sending mode is on its E-mails page).
+  app.post('/api/settings/mail/direct/clear-queue', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { environment_id } = z.object({ environment_id: z.number().int().positive() }).parse(req.body);
+    const removed = await clearMailQueue(db, environment_id);
+    await audit(db, { actorId: a.id, ip: a.ip, environmentId: environment_id, action: 'mail.queue_cleared', details: { removed } });
+    return globalView(a);
+  });
+  app.post('/api/settings/mail/direct/check', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    await runDirectCheck(db, ctx.cfg, ctx.dns.target);
+    return globalView(a);
+  });
+  app.post('/api/settings/mail/direct/publish-dns', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const { dns, ip } = await runDirectCheck(db, ctx.cfg, ctx.dns.target);
+    const zone = dns && ip ? await dnsZoneOf(ctx, a, dns.domain) : null;
+    if (!dns || !ip || !zone) throw new HttpError(409, t('This domain is not managed in the panel: publish the records at its DNS provider'));
+    const published = await publishSendingDns(zone.provider, zone.zone, dns, ip).catch((e) => { throw new HttpError(502, (e as Error).message); });
+    await runDirectCheck(db, ctx.cfg, ctx.dns.target);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_dns_published', details: { domain: dns.domain, records: published } });
+    return globalView(a);
+  });
   app.put('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    const prevRelay = relayView(await resolveRelay(db, ctx.cfg));
     const r = await saveRelay(db, ctx.cfg, req.body);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
-    return globalView();
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from,
+      ...auditChanges(prevRelay, { ...prevRelay, host: r.host, port: r.port, security: r.security, username: r.username, from: r.from }, ['host', 'port', 'security', 'username', 'from']) } });
+    return globalView(a);
   });
   app.delete('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
     await clearRelay(db);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_removed', details: {} });
-    return globalView();
+    return globalView(a);
   });
   app.post('/api/settings/mail/test', async (req) => {
     const a = me(req); requireSuperadmin(a);

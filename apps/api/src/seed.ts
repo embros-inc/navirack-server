@@ -16,7 +16,7 @@ export async function seed(q: Queryable, admin: { email: string; password: strin
                  ON CONFLICT (name) DO NOTHING`);
   const exists = (await q.query(`SELECT id FROM users WHERE lower(email)=lower($1)`, [admin.email])).rows[0];
   if (exists) return exists.id as number;
-  const active = (await q.query(`SELECT id FROM users WHERE role='superadmin' AND NOT disabled AND NOT is_service ORDER BY id LIMIT 1`)).rows[0];
+  const active = (await q.query(`SELECT id FROM users WHERE COALESCE(staff_role, role)='superadmin' AND NOT disabled AND NOT is_service ORDER BY id LIMIT 1`)).rows[0];
   if (active) return active.id as number;
   assertStrongPassword(admin.password);
   const r = await q.query(`INSERT INTO users (email, name, password_hash, role) VALUES ($1,$2,$3,'superadmin') RETURNING id`,

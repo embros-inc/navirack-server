@@ -140,5 +140,3 @@ func (a *Agent) sweepUploadsLoop() {
 		time.Sleep(6 * time.Hour)
 	}
 }
-
-func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

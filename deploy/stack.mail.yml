@@ -1,13 +1,13 @@
 # Added by install.sh --with-mail: Stalwart (SMTP, IMAP, POP3, JMAP) reading the mailboxes managed by the panel.
 # Recommended on its own server: mail ports cannot go through Cloudflare's proxy, so the server IP becomes public.
-# [P-1] Image name and in-container paths to confirm against the Stalwart release used.
+# "navirack mail-setup" (run by the installer and by updates) gives a new Stalwart its host name and the panel's accounts.
 # Without a limit, Docker keeps the logs of a container for as long as it exists: they end up filling the disk.
 x-logging: &logging
   driver: json-file
   options: { max-size: 20m, max-file: "3" }
 services:
   stalwart:
-    image: ${STALWART_IMAGE:-stalwartlabs/stalwart:latest}
+    image: ${STALWART_IMAGE:-stalwartlabs/stalwart:v1.3}   # the panel's driver (apps/api/src/mailserver.ts) speaks to the 1.x API
     restart: unless-stopped
     logging: *logging
     hostname: ${MAIL_HOSTNAME}
@@ -18,15 +18,23 @@ services:
       - "993:993"
       - "4190:4190"
       - "127.0.0.1:${STALWART_ADMIN_PORT:-8091}:8080"   # administration, local only
-    volumes:
-      - ${NAVIRACK_DATA}/stalwart:/opt/stalwart
-    mem_limit: 256m
+    environment:
+      # The panel's own administrator: accounts, quotas, DKIM keys, and mailboxes for backups, exports and imports.
+      STALWART_RECOVERY_ADMIN: navirack-master:${STALWART_MASTER_PASSWORD}
+      STALWART_HEALTHCHECK_URL: http://127.0.0.1:8080/healthz/live
+    volumes:                                       # owned by uid 2000, the user of the image
+      - ${NAVIRACK_DATA}/stalwart/etc:/etc/stalwart
+      - ${NAVIRACK_DATA}/stalwart/data:/var/lib/stalwart
+    mem_limit: 512m
     networks: [navirack]
 
-  # Work space of mailbox export / import jobs (exports kept 24 h at most, uploads deleted once imported).
+  # Work space of the mail jobs: exports (24 h at most), uploads (deleted once imported), and backups/, a compressed copy of
+  # the mailboxes the agent reads to back them up.
   panel:
     environment:
       MAIL_WORK_DIR: /var/lib/navirack-mail
+      STALWART_URL: http://stalwart:8080
+      STALWART_MASTER_USER: navirack-master
     volumes:
       - ${NAVIRACK_DATA}/mail-work:/var/lib/navirack-mail
 

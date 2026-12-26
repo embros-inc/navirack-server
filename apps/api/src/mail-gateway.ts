@@ -5,12 +5,14 @@
  *   /hooks/mail/auth   → are the credentials valid?
  *   /hooks/mail/policy → accept, capture (non-production), defer (hourly quota) or reject (spoofing, blocked…)
  *   /hooks/mail/relay  → the server's SMTP relay (Brevo, Mailgun, SES…), to which accepted mail is handed as it is.
+ *   /hooks/mail/queue/<id> → or, when the server sends by itself, the content goes back to the panel, which delivers it.
  * The gateway keeps nothing: no queue, no content on disk. A refused or deferred message is answered with the
  * matching SMTP code, so the site's mailer sees the reason.
  *
  * Run: node apps/api/dist/mail-gateway.js (service "mail-gateway" of deploy/stack.yml, same image as the panel).
  * Environment: PANEL_URL (http://panel:3001), HOOK_SECRET, MAIL_GATEWAY_LISTEN (0.0.0.0:587), MAIL_GATEWAY_MAX_MB (25).
  */
+import { checkedMessage, MessageRefused } from './lib/mail-message.js';
 import { SMTPServer, type SMTPServerOptions } from 'smtp-server';
 import { pathToFileURL } from 'node:url';
 import type { Relay } from './services/mail-relay.js';
@@ -75,16 +77,27 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
           if ((stream as any).sizeExceeded || size > maxBytes) throw new SmtpError('Message too large', 552);
           // The policy checks the envelope sender; recipients read the From: header. Both must name the same domain,
           // otherwise a site allowed to send as its own domain could still show anyone's address.
-          const bad = headerSenderMismatch(Buffer.concat(chunks), sender);
-          if (bad) throw new SmtpError(`Sender header does not match the envelope sender (${bad})`, 550);
-          const p = await hook('/mail/policy', { username: user, sender, recipients, size });
+          let raw: Buffer;
+          try { raw = checkedMessage(Buffer.concat(chunks), sender); } catch (e) { if (e instanceof MessageRefused) throw new SmtpError(e.message, 550); throw e; }
+          const p = await hook('/mail/policy', { username: user, sender, recipients, size: raw.length });
           if (p.action === 'reject') throw new SmtpError(p.message || 'Rejected', 550);
           if (p.action === 'defer') throw new SmtpError(p.message || 'Try again later', 451);
           if (p.action === 'capture') { log(`mail-gateway: ${user} captured (${recipients.length} recipient(s))`); return cb(null, 'Captured: not delivered outside production'); }
+          if (p.queue) {
+            const r = await fetch(`${base}/hooks/mail/queue/${Number(p.queue)}`, {
+              method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-navirack-hook-secret': o.hookSecret }, body: new Uint8Array(raw),
+              signal: AbortSignal.timeout(60_000),
+            });
+            const taken = (r.ok ? await r.json() : {}) as { ok?: boolean; refused?: string };
+            if (taken.refused) throw new SmtpError(taken.refused, 550);
+            if (!taken.ok) throw new SmtpError('The message could not be queued: try again later', 451);
+            log(`mail-gateway: ${user} queued for direct delivery (${recipients.length} recipient(s))`);
+            return cb(null, 'Queued for delivery');
+          }
           // The panel gives the relay of the site's server with its answer (older panels: the global one).
           const upstream: Relay | null = p.relay ?? await relay();
           if (!upstream) throw new SmtpError('No outgoing relay configured on this server yet: ask its administrator (Settings > E-mail)', 451);
-          await (await transportFor(upstream)).sendMail({ envelope: { from: sender, to: recipients }, raw: Buffer.concat(chunks) });
+          await (await transportFor(upstream)).sendMail({ envelope: { from: sender, to: recipients }, raw });
           log(`mail-gateway: ${user} relayed to ${upstream.host} (${recipients.length} recipient(s))`);
           cb(null, 'Queued by the relay');
         } catch (e) {
@@ -103,30 +116,6 @@ export async function startMailGateway(o: GatewayOptions): Promise<{ port: numbe
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(o.port ?? 587, o.host ?? '0.0.0.0', () => resolve()); });
   const addr = (server as any).server.address();
   return { port: typeof addr === 'object' && addr ? addr.port : (o.port ?? 587), close: () => new Promise((r) => server.close(() => r())) };
-}
-
-/** Domain part of an address, lower-cased ('' when there is none). */
-const domainOf = (addr: string) => (addr.split('@').pop() ?? '').trim().toLowerCase().replace(/[>\s]+$/, '');
-
-/**
- * Returns the offending header (From or Sender) when one of its addresses is not in the envelope sender's domain,
- * or null when they agree. A message without a From: header is left to the relay.
- */
-export function headerSenderMismatch(raw: Buffer, envelopeSender: string): string | null {
-  const text = raw.subarray(0, Math.min(raw.length, 256 * 1024)).toString('latin1');
-  const end = text.search(/\r?\n\r?\n/);
-  const head = (end < 0 ? text : text.slice(0, end)).replace(/\r?\n[ \t]+/g, ' '); // unfold continuation lines
-  const want = domainOf(envelopeSender);
-  for (const line of head.split(/\r?\n/)) {
-    const m = /^(from|sender)\s*:(.*)$/i.exec(line);
-    if (!m) continue;
-    // Quoted display names may contain "@": drop them, then take every address token.
-    const value = m[2].replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\([^)]*\)/g, '');
-    const addrs = value.match(/[^\s<>,;:]+@[^\s<>,;]+/g) ?? [];
-    if (!addrs.length || !want) return m[1];
-    if (addrs.some((a) => domainOf(a) !== want)) return m[1];
-  }
-  return null;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

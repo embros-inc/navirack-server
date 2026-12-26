@@ -18,6 +18,8 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
     { key: 'busyCpuPct', label: t('Busy above (processor)'), hint: t('Automatic heavy jobs wait while the server is above this load.'), unit: '%', min: 50, max: 100 },
     { key: 'busyMemPct', label: t('Busy above (memory)'), hint: t('Same rule for the memory in use.'), unit: '%', min: 50, max: 100 },
     { key: 'transfersPerClient', label: t('Downloads per client'), hint: t('Large file downloads and database exports running at the same time for one client.'), unit: '', min: 1, max: 20 },
+    { key: 'uploadMaxMb', label: t('Largest file sent'), hint: t('File manager. The file goes through the disk, not the memory.'), unit: 'MB', min: 1, max: 102_400 },
+    { key: 'dbImportMaxMb', label: t('Largest database import'), hint: t('Size of the .sql or .sql.gz file. It is sent in pieces, so no other limit applies, not even the one of Cloudflare.'), unit: 'MB', min: 1, max: 10_485_760 },
     { key: 'updateWaitMin', label: t('Wait before an update of Navirack'), hint: t('An update lets the operations in progress finish, up to this long. Raise it for the import of very large sites.'), unit: 'min', min: 1, max: 10_080 },
   ] },
   { title: t('Periodic jobs'), intro: t('Each measurement and check costs a little processor and network on every run.'), fields: [
@@ -26,7 +28,6 @@ const GROUPS: { title: string; intro: string; fields: Field[] }[] = [
     { key: 'usageMin', label: t('Resource use per site'), hint: t('Disk and memory of each site, quota alerts.'), unit: 'min', min: 5, max: 1440 },
     { key: 'reconcileMin', label: t('Reconciliation with the engine'), hint: t('Compares the state of each site with its containers.'), unit: 'min', min: 1, max: 60 },
     { key: 'backupsCheckMin', label: t('Scheduled backups check'), hint: t('Looks for backups that are due.'), unit: 'min', min: 1, max: 60 },
-    { key: 'scanHourUtc', label: t('Nightly security scan'), hint: t('Hour, in UTC.'), unit: 'h UTC', min: 0, max: 23 },
     { key: 'wpUpdateHourUtc', label: t('Automatic WordPress updates'), hint: t('Hour, in UTC.'), unit: 'h UTC', min: 0, max: 23 },
   ] },
 ];

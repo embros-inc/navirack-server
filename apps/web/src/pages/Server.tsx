@@ -13,10 +13,13 @@ import { t } from '../i18n';
 import { CapacitySection } from './Capacity';
 import { ResourcesSection } from './Resources';
 import { ServerMailRelay } from './MailRelay';
-import { ServerTerminal } from './ServerTerminal';
 import { DbToolsSection } from './DbTools';
+import { ServerTerminal } from './ServerTerminal';
+import { SecurityTools } from './SecurityTools';
+import { FirewallSection } from './Firewall';
+import { HealthMonitor, HostServices, ServerUpkeep } from './ServerUpkeep';
 
-const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks') };
+const JOBS: Record<string, string> = { backups: 'Sauvegardes', retention: t('Backup retention'), reconcile: t('Reconciliation with the engine'), catalog: t('Version catalogue'), 'security-scan': t('Security scan'), scans: t('Security scan'), 'security-digest': t('Security summary'), 'log-retention': t('Log purge'), usage: t('Resource measurement'), uptime: t('Site availability'), 'wp-auto-update': t('Automatic WordPress updates'), certificates: 'Certificats HTTPS', 'host-sample': t('Server measurement and SSH access'), 'host-rollup': t('Hourly server averages'), 'log-archive': t('Compressed log archives'), cron: t('Site scheduled tasks'), 'backup-drills': t('Restore tests'), 'backup-integrity': t('Integrity check of the backups'), 'cert-renew': t('Certificate renewal'), 'db-tools-idle': t('Stop of the idle database managers'), 'docker-cleanup': t('Docker cleanup'), 'ip-bans': t('Bans on the servers'), 'maintenance-end': t('End of planned maintenance'), 'panel-backup': t('Nightly backup of the panel'), 'panel-update-check': t('Search for panel updates'), 'scans-check': t('Follow-up of the scans') };
 
 /** Old address of the main server's page: now /servers/<id>. */
 export function LegacyServerRedirect() {
@@ -51,12 +54,15 @@ export function ServerPage() {
         </section>
         {s.is_local ? <LocalOverview /> : <RemoteHealth d={q.data} />}
       </>}
-      {page === 'health' && <History />}
+      {page === 'health' && <><HealthMonitor canEdit={canEdit} /><History /></>}
+      {page === 'firewall' && <FirewallSection serverId={s.id} canEdit={canEdit} />}
+      {page === 'security-tools' && <SecurityTools serverId={s.id} canEdit={canEdit} />}
+      {page === 'upkeep' && <ServerUpkeep serverId={s.id} canEdit={canEdit} />}
+      {page === 'capacity' && <CapacitySection key={s.id} serverId={s.id} canEdit={canEdit} />}
       {page === 'resources' && <ResourcesSection />}
       {page === 'database-managers' && <DbToolsSection />}
-      {page === 'capacity' && <CapacitySection key={s.id} serverId={s.id} canEdit={canEdit} />}
       {page === 'email' && <ServerMailRelay serverId={s.id} isLocal={s.is_local} />}
-      {page === 'services' && <LinkedServices />}
+      {page === 'services' && <><HostServices serverId={s.id} canEdit={canEdit} />{s.is_local && <LinkedServices />}</>}
       {page === 'tasks' && <AutomaticTasks />}
       {page === 'terminal' && <ServerTerminal serverId={s.id} />}
     </>

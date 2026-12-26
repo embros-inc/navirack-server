@@ -10,6 +10,7 @@ import type { Queryable } from '../db/index.js';
 import { audit, decryptSecret } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DECIDE_DAYS, storedOn } from './backups.js';
+import { queueMailRebuild } from './mail-backup.js';
 
 /**
  * Queues the restore of every site of this server from its newest usable backup: one kept off the server first (the
@@ -24,6 +25,7 @@ export async function queueRebuild(db: Queryable) {
     await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE status='queued'`);
     await db.query(`UPDATE platform_backups SET status='failed', finished_at=now(), error=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
   }
+  await db.query(`UPDATE move_items SET status = CASE WHEN status='switching' THEN 'copied' ELSE 'failed' END, state='{}', tries=0, error=$1 WHERE status IN ('queued','running','waiting','switching')`, [t('Interrupted (server restart).')]);
   // The panel's copy is taken while its own backup runs: brought back from it, that backup did succeed.
   await db.query(`UPDATE platform_backups p SET error=NULL, finished_at=COALESCE(finished_at, now()),
                          status=CASE WHEN EXISTS (SELECT 1 FROM backups b WHERE b.platform_backup_id=p.id AND b.status='failed') THEN 'partial' ELSE 'succeeded' END
@@ -36,13 +38,14 @@ export async function queueRebuild(db: Queryable) {
   const without = (await db.query(
     `SELECT e.slug FROM environments e LEFT JOIN servers s ON s.id=e.server_id
       WHERE e.orchestrator_ref IS NOT NULL AND (s.id IS NULL OR s.is_local) AND NOT (e.id = ANY($1)) ORDER BY e.slug`, [items.map((i: any) => i.environment_id)])).rows.map((r: any) => r.slug as string);
-  if (!items.length) throw new Error(t('no usable backup of the sites'));
+  const mailboxes = await queueMailRebuild(db);
+  if (!items.length && !mailboxes) throw new Error(t('no usable backup of the sites'));
   const last = Math.max(0, ...items.map((i: any) => i.platform_backup_id ?? 0)) || null;
   const pr = (await db.query(`INSERT INTO platform_restores (platform_backup_id) VALUES ($1) RETURNING id`, [last])).rows[0];
   for (const it of items) {
     await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restore',$2)`, [it.environment_id, JSON.stringify({ backupId: it.id, platformRestoreId: pr.id, rebuild: true })]);
   }
-  return { platformBackupId: last as number | null, platformRestoreId: pr.id as number, sites: items.length, withoutBackup: without };
+  return { platformBackupId: last as number | null, platformRestoreId: pr.id as number, sites: items.length, mailboxes, withoutBackup: without };
 }
 
 /** The site's files exist on its server. Any other failure (agent stopped…) is not an answer: it is thrown. */
@@ -92,7 +95,7 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
     await runBackup(ctx, env, safety);
     await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [safety]);
   }
-  await ctx.agent.restore(env.slug, backup.snapshot_ref, await siteDatabase(ctx, dbName), await storedOn(ctx, backup.target_id), true);
+  await ctx.agent.restore(env.slug, backup.snapshot_ref, await siteDatabase(ctx, dbName), await storedOn(ctx, backup.target_id), { create: true });
   // Nothing to go back to on a new server: the restore is final.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, status, decided_at)

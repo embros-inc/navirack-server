@@ -33,6 +33,10 @@ func (f *fakeRunner) Run(c Cmd) (Result, error) {
 	if c.Name == "docker" {
 		if f.docker != nil {
 			if r, ok := f.docker(c); ok {
+				if c.Stdout != nil { // as the real runner: a streamed output is not captured as well
+					c.Stdout.Write(r.Stdout)
+					r.Stdout = nil
+				}
 				return r, nil
 			}
 		}
@@ -297,7 +301,7 @@ func TestParsers(t *testing.T) {
 	}
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "x.php"), []byte("bad"), 0o644)
-	c := parseClamscan([]byte(root+"/x.php: Php.Webshell-1 FOUND\n"), root)
+	c := parseClamscan([]byte(root+"/x.php: Php.Webshell-1 FOUND\n"), root, root)
 	if len(c) != 1 || c[0].Path != "/x.php" || c[0].Signature != "Php.Webshell-1" || len(c[0].Sha256) != 64 {
 		t.Fatalf("%+v", c)
 	}

@@ -4,6 +4,7 @@
  * the Navirack agent, see orchestrator-native.ts — the default), kubernetes (second supported engine, see
  * orchestrator-kubernetes.ts), coolify (optional connector), fake (simulation).
  */
+import type { Middlewares } from './lib/webrules.js';
 import { SENSITIVE_PATHS } from './lib/webrules.js';
 import { t } from './lib/i18n.js';
 export interface DeploySpec {
@@ -18,7 +19,12 @@ export interface DeploySpec {
   env: Record<string, string>;
   files: { path: string; content: string }[];
   domains: string[];
-  git?: { repo: string; ref: string } | null;
+  git?: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
+  /** Deploy commands (native engine): release before traffic moves, post-deploy after. */
+  releaseCommand?: string | null;
+  postDeployCommand?: string | null;
+  /** Private registries the build pulls from (never logged). */
+  registries?: { host: string; username: string; password: string }[];
   limits: { cpu: number; memoryMb: number };
   sleepAfterMin: number | null;
   /** HTTP health check of the container (path, internal port); null/absent: engine default. */
@@ -62,7 +68,7 @@ export interface Orchestrator {
   removeDatabase?(ref: string): Promise<void>;
   /** Domains and web rules applied live by the proxy (no restart, no rebuild). false: the engine needs a
    *  redeployment for them (labels routing, never deployed, or a container from before live routes). */
-  updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean }): Promise<boolean>;
+  updateRoutes?(resourceRef: string, environmentSlug: string, domains: string[], middlewares: Middlewares): Promise<boolean>;
   /** S3 storages already declared in the engine (credentials are not returned), to reuse them for Navirack backups. */
   listS3Storages?(): Promise<{ ref: string; name: string; endpoint: string; bucket: string; region: string; usable: boolean | null }[]>;
   /** Servers known to the engine, to link them to Navirack servers. */

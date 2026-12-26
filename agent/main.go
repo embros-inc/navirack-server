@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -111,6 +112,8 @@ type Agent struct {
 
 	progress progressBook // where the long calls on the sites are at (progress.go)
 
+	moveDumps moveDumpBook // exports waiting for another Navirack server (movesource.go)
+
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
 	expected  sync.Map                 // size of the files being sent for an import, by path (uploads.go)
@@ -139,6 +142,11 @@ func (a *Agent) handler() http.Handler {
 	mux.HandleFunc("/v1/stream", func(w http.ResponseWriter, r *http.Request) {
 		if a.authorized(w, r) {
 			a.serveStream(w, r)
+		}
+	})
+	mux.HandleFunc("/v1/upload", func(w http.ResponseWriter, r *http.Request) {
+		if a.authorized(w, r) {
+			a.serveUpload(w, r)
 		}
 	})
 	mux.HandleFunc("/v1/call", func(w http.ResponseWriter, r *http.Request) {
@@ -182,6 +190,8 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+const agentMemory = 256 << 20
+
 func main() {
 	// ssh's ProxyCommand for Git fetches (gitguard.go): before flags, it takes positional arguments.
 	if len(os.Args) > 1 && os.Args[1] == "git-dial" {
@@ -212,8 +222,12 @@ func main() {
 		log.Fatal(err)
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(agentMemory) // memory of a finished job goes back to the sites before the unit's ceiling (MemoryMax=512M)
+	}
 	a.recoverStart()
 	a.startRename()
+	go a.startFirewall()
 	go a.sweepUploadsLoop()
 	go a.startMetadataGuard()
 	go a.keepGrantsTight()

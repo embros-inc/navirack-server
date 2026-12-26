@@ -81,9 +81,9 @@ export function Topbar({ groups, area, setSlot, onMenu }: { groups: NavGroup[]; 
 
 // ---------------------------------------------------------------------------------------------------- activity
 export interface ActivityItem {
-  key: string; type: 'operation' | 'mail' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
+  key: string; type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'move-app' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
   environment_id: number | null; environment_name: string | null; site_id: number | null; site_name: string | null; client_name: string | null;
-  deployment_id: number | null;
+  deployment_id: number | null; service_id: number | null; service_name: string | null;
   subject: string | null; target: string | null; progress: WorkProgress | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 }
@@ -92,13 +92,18 @@ const KIND: Record<string, string> = {
   deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: t('Backup'), restore: t('Restore'),
   'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
-  import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
+  import: t('Site import'), 'db-import': t('Database import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
+  'move-prepare': t('Import from another Navirack'), 'move-copy': t('Import from another Navirack'), 'move-switch': t('Switch to this server'),
 };
-const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore') };
+const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore'), move: t('Import from another Navirack') };
 const PANEL_KIND: Record<string, string> = { update: t('Navirack update'), rollback: t('Navirack rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') };
 export function activityLabel(i: ActivityItem): string {
   switch (i.type) {
+    case 'service': return t('Installing {name}', { name: i.service_name ?? '' });
+    case 'tool': return t('Installing {name}', { name: i.subject ?? '' });
     case 'mail': return MAIL_KIND[i.kind] ?? i.kind;
+    case 'mail-import': return t('Import of mailboxes');
+    case 'move-app': return i.kind === 'switch' ? t('Switch to this server') : t('Import from another Navirack');
     case 'panel': return PANEL_KIND[i.kind] ?? i.kind;
     default: return KIND[i.kind] ?? i.kind;
   }
@@ -107,7 +112,12 @@ export function activityLabel(i: ActivityItem): string {
 /** Where a click on an item lands: the page that follows that operation. */
 export function activityHref(i: ActivityItem): string {
   if (i.type === 'panel') return `/updates?run=${i.target}`;
+  if (i.type === 'service') return `/services/${i.service_id}`;
+  if (i.type === 'tool') return i.target ? `/servers/${i.target}/database-managers` : '/servers';
+  if (i.type === 'move-app') return `/settings/import?move=${i.target}&part=apps`;
+  if (i.type === 'mail-import') return `/mail/import/${i.target}`;
   if (i.type === 'mail') return i.kind === 'backup' || i.kind === 'restore' ? '/mail/backups' : `/mail/${i.target}`;
+  if (['move-prepare', 'move-copy', 'move-switch'].includes(i.kind) && i.target) return `/settings/import?move=${i.target}`;
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
   if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'scan-server' ? '/security/antivirus' : i.kind === 'docker-cleanup' ? '/servers' : '/security';
   switch (i.kind) {
@@ -116,6 +126,7 @@ export function activityHref(i: ActivityItem): string {
     case 'scan': case 'security-fix': return `${e}/security`;
     case 'wp-update': case 'app-install': return `${e}/wordpress`;
     case 'import': return `${e}/import`;
+    case 'db-import': return `${e}/database/import`;
     default: return e;
   }
 }
@@ -195,7 +206,7 @@ export function SiteWork({ envId }: { envId: number }) {
   const { pathname } = useLocation();
   // A deploy and an import are followed step by step on their own page, which does not tell why it has not started yet.
   const activity = useActivity().data;
-  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !((i.kind === 'deploy' || i.kind === 'import') && pathname.startsWith(activityHref(i)) && !(i.status === 'queued' && activity?.held)));
+  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(['deploy', 'import', 'db-import'].includes(i.kind) && pathname.startsWith(activityHref(i)) && !(i.status === 'queued' && activity?.held)));
   // The time elapsed moves on even when the answers of the server do not change.
   const [, tick] = useState(0);
   const running = work.some((i) => i.status === 'running');
@@ -233,7 +244,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function Row({ i, held, onGo }: { i: ActivityItem; held?: boolean; onGo: () => void }) {
-  const where = [i.site_name, i.environment_name].filter(Boolean).join(' · ') || [i.type === 'panel' && i.subject ? releaseName(i.subject) : i.subject, i.client_name].filter(Boolean).join(' · ');
+  const where = [i.site_name, i.environment_name].filter(Boolean).join(' · ') || [i.type === 'tool' ? null : i.type === 'panel' && i.subject ? releaseName(i.subject) : i.subject, i.client_name].filter(Boolean).join(' · ');
   const state = {
     running: [t('In progress'), 'text-amber-700', Loader2],
     queued: [t('Waiting'), 'text-stone-500', Clock],

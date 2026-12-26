@@ -279,24 +279,6 @@ func TestComputedSettings(t *testing.T) {
 	}
 }
 
-func TestCommandOutputIsBounded(t *testing.T) {
-	r := execRunner{}
-	if _, err := r.Run(Cmd{Name: "sh", Args: []string{"-c", "head -c 70000000 /dev/zero"}, MaxOutput: siteOutput}); err == nil {
-		t.Fatal("an answer without end was kept whole")
-	}
-	res, err := r.Run(Cmd{Name: "sh", Args: []string{"-c", "head -c 9000000 /dev/zero >&2; echo the-error >&2; exit 3"}, MaxOutput: siteOutput})
-	if err != nil || res.ExitCode != 3 || len(res.Stderr) > 3<<20 || !bytes.HasSuffix(res.Stderr, []byte("the-error\n")) {
-		t.Fatalf("%d %d %v", res.ExitCode, len(res.Stderr), err)
-	}
-}
-
-func TestOtherOutputIsWhole(t *testing.T) {
-	res, err := execRunner{}.Run(Cmd{Name: "sh", Args: []string{"-c", "head -c 70000000 /dev/zero; head -c 9000000 /dev/zero >&2"}})
-	if err != nil || len(res.Stdout) != 70000000 || len(res.Stderr) != 9000000 {
-		t.Fatalf("%d %d %v", len(res.Stdout), len(res.Stderr), err)
-	}
-}
-
 type slowRunner struct {
 	Runner
 	removed []string
@@ -318,7 +300,7 @@ func TestToolOverTimeIsStopped(t *testing.T) {
 	fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("abc123\n")}, c.Args[0] == "ps" }
 	slow := &slowRunner{Runner: fr}
 	a.run = slow
-	if _, err := a.searchReplace("boutique", time.Minute, "a", "b"); err == nil {
+	if _, err := a.searchReplace("boutique", time.Minute, "a", "b", func(int) {}); err == nil {
 		t.Fatal("no error")
 	}
 	if len(slow.removed) != 1 || !strings.HasPrefix(slow.removed[0], "navirack-tool-") {

@@ -19,8 +19,7 @@ async function call(method: string, url: string, payload: unknown, ip: string, h
 let n = 0;
 const failLogin = (ip: string, headers: Record<string, string> = {}) =>
   call('POST', '/api/auth/login', { email: `nobody${n++}@cf.test`, password: 'wrong-password-000' }, ip, headers);
-// Main has no automatic bans: the per-address sign-in limit (auth_throttle, kind login_fail_ip) shows whom the panel counted.
-const counted = async (ip: string) => (await ctx.db.query(`SELECT 1 FROM auth_throttle WHERE kind='login_fail_ip' AND key=$1`, [ip])).rows.length > 0;
+const banned = async (ip: string) => (await ctx.db.query(`SELECT 1 FROM ip_bans WHERE ip=$1 AND lifted_at IS NULL`, [ip])).rows.length > 0;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', hookSecret: 'test-secret', dockerGateways: [GW] }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
@@ -59,19 +58,22 @@ describe('client address policy (unit)', () => {
   });
 });
 
-describe('limits behind Cloudflare', () => {
-  it('failed sign-ins through Cloudflare count against the visitor, not Cloudflare', async () => {
+describe('automatic bans and limits behind Cloudflare', () => {
+  it('failed sign-ins through Cloudflare ban the visitor, not Cloudflare', async () => {
     const visitor = '198.51.100.77';
-    for (let i = 0; i < 3; i++) await failLogin('172.18.0.9', { 'x-forwarded-for': CF, 'cf-connecting-ip': visitor });
-    expect(await counted(visitor)).toBe(true);
-    expect(await counted(CF)).toBe(false);
+    for (let i = 0; i < 12; i++) await failLogin('172.18.0.9', { 'x-forwarded-for': CF, 'cf-connecting-ip': visitor });
+    expect(await banned(visitor)).toBe(true);
+    expect(await banned(CF)).toBe(false);
+    // The visitor is refused; another visitor through the same Cloudflare address is not.
+    expect(await call('GET', '/api/me', undefined, '172.18.0.9', { 'x-forwarded-for': CF, 'cf-connecting-ip': visitor })).toBe(403);
+    expect(await call('GET', '/api/me', undefined, '172.18.0.9', { 'x-forwarded-for': CF, 'cf-connecting-ip': '198.51.100.78' })).not.toBe(403);
   });
 
-  it('a forged CF-Connecting-IP sent straight to the server is not believed (the sender is counted, not the victim)', async () => {
+  it('a forged CF-Connecting-IP sent straight to the server is not believed (no ban of the victim, the sender is counted)', async () => {
     const victim = '198.51.100.88', attacker = '203.0.113.88';
-    for (let i = 0; i < 3; i++) await failLogin(attacker, { 'cf-connecting-ip': victim });
-    expect(await counted(victim)).toBe(false);
-    expect(await counted(attacker)).toBe(true);
+    for (let i = 0; i < 12; i++) await failLogin(attacker, { 'cf-connecting-ip': victim });
+    expect(await banned(victim)).toBe(false);
+    expect(await banned(attacker)).toBe(true);
   });
 
   it('IPv6 clients seen from the Docker gateway cannot pick their address with X-Forwarded-For', async () => {

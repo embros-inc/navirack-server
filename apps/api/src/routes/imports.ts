@@ -7,13 +7,15 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertSitePermission, envFor } from '../app-context.js';
+import { assertSitePermission, envFor, isStaff } from '../app-context.js';
+import { customerHostAllowed } from '../lib/egress.js';
+import { isLocalHost } from '../lib/local-host.js';
 import { audit, encryptSecret, HttpError } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { uploadOf, uploadSource } from '../services/uploads.js';
 import { assertNoImport } from './uploads.js';
 import { t } from '../lib/i18n.js';
-import { assertPublicHttps } from '../lib/ssrf.js';
+import { assertNotMoving } from '../services/server-move.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -49,7 +51,7 @@ export function registerImports(app: FastifyInstance, ctx: Ctx) {
     if (!b.files_upload === !b.source || (b.database_upload && !b.files_upload)) throw new HttpError(422, t('Choose the files of the site to import'));
     await assertNoImport(ctx, env.id);
     if (b.source) {
-      await checkImportSource(b.source);
+      await checkImportSource(a, b.source);
       return queueImport(ctx, a, env, b.source);
     }
     const sent = [await uploadOf(ctx, env.id, b.files_upload!), ...(b.database_upload ? [await uploadOf(ctx, env.id, b.database_upload)] : [])];
@@ -64,19 +66,21 @@ export function registerImports(app: FastifyInstance, ctx: Ctx) {
 export const importSourceSchema = z.string().trim().min(2).max(2000)
   .refine((s) => !s.includes('\0') && (s.startsWith('/') || s.startsWith('https://')), t('Path in the site (starting with /) or https:// link'));
 
-/** Checks an import source before anything is queued: archive name, no credentials, no private address. */
-export async function checkImportSource(source: string): Promise<void> {
+/** Checks an import source before anything is queued: archive name, no credentials, no private address for customers. */
+export async function checkImportSource(a: Actor, source: string): Promise<void> {
   let pathPart = source;
   if (source.startsWith('https://')) {
     let u: URL;
     try { u = new URL(source); } catch { throw new HttpError(422, 'Lien invalide'); }
     if (u.username || u.password) throw new HttpError(422, t('No credentials in the link: use a temporary download link'));
-    // The server downloads the archive itself: a link cannot point at its machine or private network.
-    try { await assertPublicHttps(source); } catch { throw new HttpError(422, t('private or local address refused')); }
+    // The server downloads the archive itself: a customer's link cannot point at its machine or private network.
+    if (!isStaff(a) && (isLocalHost(u.hostname) || !(await customerHostAllowed(u.hostname)))) throw new HttpError(422, t('private or local address refused'));
     pathPart = u.pathname;
   } else if (/(^|\/)\.\.(\/|$)/.test(source)) throw new HttpError(422, 'Chemin invalide');
   if (!ARCHIVE.test(pathPart)) throw new HttpError(422, t('Archive expected: .tar, .tar.gz, .tgz or .zip (full cPanel backup accepted)'));
 }
+
+export const canImportInto = (runtimePack: string) => IMPORTABLE.has(runtimePack);
 
 /** The web root of a Git site comes from its repository: files put there would vanish at the next deploy. */
 export function assertImportable(env: { runtime_pack: string; mode: string }) {
@@ -87,6 +91,7 @@ export function assertImportable(env: { runtime_pack: string; mode: string }) {
 /** Queues an import, after anything already queued on the environment. */
 export async function queueImport(ctx: Ctx, a: Actor, env: { id: number; client_id: number }, source: string, sent?: { label: string; dbSource?: string; uploads: string[] }) {
   const { db } = ctx;
+  await assertNotMoving(db, env.id);
   const imp = (await db.query(`INSERT INTO site_imports (environment_id, source, created_by) VALUES ($1,$2,$3) RETURNING id, source, status, created_at`,
     [env.id, sent?.label ?? displaySource(source), a.id])).rows[0];
   // The source travels encrypted (a presigned link is a credential) and is dropped from the operation once used.

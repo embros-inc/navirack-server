@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import type { Readable } from 'node:stream';
 import WebSocket from 'ws';
 import { t } from '../lib/i18n.js';
 
@@ -165,7 +166,7 @@ export class KubeClient {
    * command itself starts one, so paths passed as arguments are never interpreted.
    * [P-1] Checked against a fake API server only; to check on a real API server (protocol negotiation, status frame).
    */
-  exec(ns: string, pod: string, container: string, command: string[], opts: { stdin?: Buffer; timeoutMs?: number; maxOutput?: number } = {}): Promise<ExecResult> {
+  exec(ns: string, pod: string, container: string, command: string[], opts: { stdin?: Buffer | Readable; timeoutMs?: number; maxOutput?: number } = {}): Promise<ExecResult> {
     const base = this.conn.server.replace(/^http/, 'ws');
     const path = `/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(pod)}/exec`;
     const url = base + path + queryString({ container, command, stdout: 1, stderr: 1, stdin: opts.stdin ? 1 : undefined });
@@ -182,8 +183,17 @@ export class KubeClient {
       ws.on('open', () => {
         if (!opts.stdin) return;
         // Stdin in chunks; v5 can also signal its end (channel 255, then the stream number).
-        for (let i = 0; i < opts.stdin.length || i === 0; i += 256 * 1024) ws.send(Buffer.concat([Buffer.from([0]), opts.stdin.subarray(i, i + 256 * 1024)]));
-        if (ws.protocol === 'v5.channel.k8s.io') ws.send(Buffer.from([255, 0]));
+        const end = () => { if (ws.protocol === 'v5.channel.k8s.io') ws.send(Buffer.from([255, 0])); };
+        if (Buffer.isBuffer(opts.stdin)) {
+          for (let i = 0; i < opts.stdin.length || i === 0; i += 256 * 1024) ws.send(Buffer.concat([Buffer.from([0]), opts.stdin.subarray(i, i + 256 * 1024)]));
+          return end();
+        }
+        const input = opts.stdin;
+        ws.on('close', () => input.destroy());
+        void (async () => { // one piece at a time: the next is read once this one has left
+          for await (const c of input) await new Promise<void>((ok, ko) => ws.send(Buffer.concat([Buffer.from([0]), c as Buffer]), (e) => (e ? ko(e) : ok())));
+          end();
+        })().catch((e) => finish(() => reject(e as Error)));
       });
       ws.on('message', (data: Buffer) => {
         const b = Buffer.isBuffer(data) ? data : Buffer.from(data as any);

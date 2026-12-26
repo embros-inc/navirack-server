@@ -5,6 +5,7 @@ import { envFor, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { LOGIN_LIMIT, reserveAttempt, verifyPassword } from '../services/auth.js';
 import { createDeployment } from '../services/operations.js';
+import { cloudLinkState } from '../services/cloud-link.js';
 import { newTotpSecret, newWebhookSecret, otpauthUrl, parsePush, syncCatalog, verifyTotp } from '../services/automation.js';
 import { t } from '../lib/i18n.js';
 
@@ -88,6 +89,7 @@ export function registerAutomation(app: FastifyInstance, ctx: Ctx) {
       if (!push) return reply.code(401).send({ error: 'signature invalide' });
       if (push.ping) return { ok: true, ignored: t('non-triggering event') };
       if (env.client_status !== 'active') return reply.code(409).send({ error: 'client suspendu' });
+      if (cloudLinkState.readOnly) return reply.code(423).send({ error: t('Account suspended by Navirack Cloud: the panel is read-only') });
       if (push.branch !== (env.git_branch ?? 'main')) return { ok: true, ignored: `branche ${push.branch} non suivie` };
       const dep = await createDeployment(ctx, env.id, { trigger: 'push', authorId: null, gitRef: push.sha ?? push.branch, commitSha: push.sha, commitMessage: push.message });
       await audit(db, { clientId: env.client_id, environmentId: env.id, action: 'deployment.push', details: { provider: push.provider, sha: push.sha, author: push.author }, ip: req.ip });

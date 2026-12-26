@@ -42,9 +42,11 @@ describe('changing the address of the panel', () => {
     for (const [d, s] of [['pas un nom', 422], ['--forget', 422], ['a.ci;reboot', 422], ['panel.exemple.ci', 409], ['ailleurs.exemple.ci', 422], ['inconnu.exemple.ci', 422]] as const) expect((await change(d)).status, d).toBe(s);
     expect(agent.updateRuns).toHaveLength(0);
     agent.updateStepMs = 60_000;   // still running at the second request, however slow the machine
+    agent.updateStepMs = 500; // still running when the second request arrives, even on a busy machine
     const r = await change('neuf.exemple.ci');
     expect(r.body).toMatchObject({ action: 'domain', to: 'neuf.exemple.ci', state: 'running', by: 'admin@navirack.test' });
     expect((await change('cf.exemple.ci')).status).toBe(409); // one run at a time
+    agent.updateStepMs = 5;
     agent.updateStepMs = 5;
     await settled();
     expect((await call('GET', `/api/server/update/runs/${r.body.id}`)).body.run).toMatchObject({ state: 'succeeded', message: 'Le panneau répond à https://neuf.exemple.ci.' });

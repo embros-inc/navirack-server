@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './server.js';
 import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
-import { FakeAgent } from './agent.js';
+import { AgentUnreachable, FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 
@@ -140,6 +140,24 @@ describe('plusieurs serveurs', () => {
   it('disconnected agent: clear error instead of waiting', async () => {
     stopRemote();
     const { AgentHub } = await import('./services/agent-hub.js');
+    const partial = new AgentHub(60_000);
+    void partial.poll(1, 1);
+    partial.setFeatures(1, ['stream', 'site-account']);
+    // An agent from before partial restores would put the whole site back.
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'files', tables: [] }, 50)).rejects.toThrow('restauration partielle');
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'all', tables: [] }, 50)).rejects.toThrow('délai dépassé');
+    partial.setFeatures(1, ['partial-restore']);
+    await expect(partial.call(1, 'vps-x', 'restore', { scope: 'files', tables: [] }, 50)).rejects.toThrow('délai dépassé');
+    // Said before a file is sent or a site made for nothing.
+    await expect(partial.call(1, 'vps-x', 'loadDatabase', {}, 50)).rejects.toThrow("avant d'importer");
+    await expect(partial.call(1, 'vps-x', 'moveVolume', {}, 50)).rejects.toThrow('avant un transfert');
+    partial.setFeatures(1, ['database-load', 'site-move', 'site-import']);
+    for (const m of ['loadDatabase', 'moveVolume', 'uploadStart']) await expect(partial.call(1, 'vps-x', m, { purpose: 'sql' }, 50)).rejects.toThrow('délai dépassé');
+    // One that moves sites does not know the volumes of the applications yet.
+    await expect(partial.call(1, 'vps-x', 'movePull', { svcSlug: 'svc-n8n-ab12cd' }, 50)).rejects.toThrow('avant un transfert');
+    await expect(partial.call(1, 'vps-x', 'movePull', { slug: 'boutique' }, 50)).rejects.toThrow('délai dépassé');
+    partial.setFeatures(1, ['site-move', 'service-move']);
+    await expect(partial.call(1, 'vps-x', 'movePull', { svcSlug: 'svc-n8n-ab12cd' }, 50)).rejects.toThrow('délai dépassé');
     const hub = new AgentHub(10);
     await new Promise((x) => setTimeout(x, 20));
     await expect(hub.call(1, 'vps-x', 'usage', {}, 1000)).rejects.toThrow('injoignable');
@@ -151,6 +169,7 @@ describe('plusieurs serveurs', () => {
     hub.setBoot(1, 'vps-x', 'a');
     hub.setBoot(1, 'vps-x', 'b');
     await expect(lost).rejects.toThrow('redémarré');
+    await expect(lost).rejects.toBeInstanceOf(AgentUnreachable); // a copy waits and goes on
   });
 });
 

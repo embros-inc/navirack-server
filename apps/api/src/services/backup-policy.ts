@@ -2,7 +2,7 @@
  * Platform-wide policy of the automatic backups (superadmin, Backups page): the general switch, the hours of the
  * sites that set none of their own, and whether customers may switch the backups of their sites off.
  *
- * Switched off, nothing starts by itself any more: scheduled backups of the sites, nightly backup of the panel,
+ * Switched off, nothing starts by itself any more: scheduled backups of the sites, backups of the mailboxes, nightly backup of the panel,
  * restore tests and integrity checks. Backups asked by hand still work, and so do the safety backups taken before a
  * restore, an update or a version change (they are what makes the way back possible). `resumeAt` brings everything
  * back by itself. Backups already made stay, and the latest one of each site never expires meanwhile (applyRetention).
@@ -11,10 +11,8 @@
 import { z } from 'zod';
 import type { Queryable } from '../db/index.js';
 import { HttpError } from '../lib/core.js';
+import { hoursSchema } from '../lib/scan-schedule.js';
 import { t } from '../lib/i18n.js';
-
-export const hoursSchema = z.array(z.number().int().min(0).max(23)).min(1).max(24)
-  .transform((h) => [...new Set(h)].sort((x, y) => x - y));
 
 export const BACKUP_POLICY_KEY = 'backup-policy';
 export const backupPolicySchema = z.object({
@@ -67,12 +65,14 @@ export async function cancelWaiting(db: Queryable, envId: number | null = null):
   const checks = (await db.query(
     `UPDATE operations SET status='cancelled', finished_at=now()
       WHERE status='queued' AND requested_by IS NULL AND (kind='backup-integrity' OR (kind='backup-verify' AND payload->>'automatic'='true')) RETURNING id`)).rows.length;
+  const { cancelWaitingMailBackups } = await import('./mail-backup.js');
+  const mail = await cancelWaitingMailBackups(db);
   const panel = (await db.query(
     `UPDATE operations o SET status='cancelled', finished_at=now()
        FROM platform_backups p
       WHERE o.kind='platform-backup' AND o.status='queued' AND p.id=(o.payload->>'platformBackupId')::int AND p.scheduled RETURNING p.id`)).rows.map((x: any) => x.id as number);
   if (panel.length) await db.query(`DELETE FROM platform_backups WHERE id = ANY($1) AND status='queued'`, [panel]);
-  return sites.length + checks + panel.length;
+  return sites.length + checks + mail + panel.length;
 }
 
 export type BackupMode = 'default' | 'custom' | 'off';

@@ -49,6 +49,35 @@ func (a *Agent) importWithin(limit time.Duration, dbName, user, password string,
 	return err
 }
 
+// loadAlone replaces a whole database while the site cannot reach it: its account has another password meanwhile. On an
+// emptied database WordPress would offer its installation page, and the site with it, to the first visitor.
+func (a *Agent) loadAlone(limit time.Duration, dbName, user, password string, r io.Reader) (err error) {
+	if !identRe.MatchString(dbName) || !identRe.MatchString(user) || user == "root" || password == "" {
+		return errNoAccount
+	}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	alone := hex.EncodeToString(b)
+	defer func() {
+		// Whatever happened, the site gets its access back.
+		if back := a.createDatabase(dbName, user, password); err == nil {
+			err = back
+		}
+	}()
+	if err := a.createDatabase(dbName, user, alone); err != nil {
+		return err
+	}
+	if err := a.mariadb("KILL USER '"+user+"'@'%';\n", ""); err != nil { // the connections already open
+		return err
+	}
+	if err := a.recreateDatabase(dbName); err != nil {
+		return err
+	}
+	return a.importWithin(limit, dbName, user, alone, r)
+}
+
 // signIn checks that the account works, before anything is emptied or loaded. A site can change the password of its own
 // account: the one the panel knows is put back, or nothing could be loaded. A busy server is asked again.
 func (a *Agent) signIn(dbName, user, password string) error {

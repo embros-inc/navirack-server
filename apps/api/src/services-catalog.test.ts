@@ -44,8 +44,8 @@ describe('import', () => {
     expect(r.warnings.length).toBe(1);
   });
 
-  it('converts a Coolify template: magic variables, bind mounts, dependency order', () => {
-    const r = importCompose(`
+  it('converts a Coolify template: magic variables, bind mounts, dependency order', async () => {
+    const r = await importCompose(`
 services:
   app:
     image: ghcr.io/example/app:1.2.0
@@ -72,8 +72,8 @@ services:
     expect(r.warnings.join(' ')).toMatch(/\.\/data/);
   });
 
-  it('reads a command as arguments, « $$ » as a dollar, and answers at once to a hostile file', () => {
-    const r = importCompose(`
+  it('reads a command as arguments, « $$ » as a dollar, and answers at once to a hostile file', async () => {
+    const r = await importCompose(`
 services:
   a:
     image: x:1
@@ -85,7 +85,7 @@ services:
     expect(r.warnings.length).toBe(2);
     const started = Date.now();
     for (const bomb of ['${A:-'.repeat(60_000), '$' + 'A'.repeat(300_000), 'SERVICE_FQDN_'.repeat(20_000)]) {
-      try { importCompose(`services:\n  a:\n    image: x:1\n    environment:\n      X: "${bomb}"\n`); } catch { /* refused is fine */ }
+      try { await importCompose(`services:\n  a:\n    image: x:1\n    environment:\n      X: "${bomb}"\n`); } catch { /* refused is fine */ }
     }
     expect(Date.now() - started).toBeLessThan(5000);
   });
@@ -95,11 +95,11 @@ services:
     expect(() => buildSpec(tpl, { V: 'x'.repeat(2000) }, null, [])).toThrow();
   });
 
-  it('refuses what would give away the server', () => {
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).toThrow(/privil/i);
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).toThrow(/hôte|host/);
-    expect(() => importCompose('services:\n  a:\n    image: x:1\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n')).toThrow(/Docker/);
-    expect(() => importCompose('services:\n  a:\n    build: .\n')).toThrow(/Dockerfile/);
+  it('refuses what would give away the server', async () => {
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).rejects.toThrow(/privil/i);
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).rejects.toThrow(/hôte|host/);
+    await expect(importCompose('services:\n  a:\n    image: x:1\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]\n')).rejects.toThrow(/Docker/);
+    await expect(importCompose('services:\n  a:\n    build: .\n')).rejects.toThrow(/Dockerfile/);
   });
 });
 

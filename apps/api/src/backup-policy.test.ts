@@ -7,6 +7,11 @@ import { LogMailer } from './services/mail.js';
 import { enqueue, workOnce } from './services/operations.js';
 import { applyRetention, scheduleBackups } from './services/backups.js';
 import { getBackupPolicy } from './services/backup-policy.js';
+import { schedulePanelBackup } from './services/panel-backup.js';
+import { scheduleDrills, scheduleIntegrity } from './services/backup-verify.js';
+import { applyCommand } from './services/cloud-link.js';
+import { buildCloudReport } from './services/cloud-report.js';
+import { securityAdvice } from './services/security-advisor.js';
 
 let app: any, ctx: any;
 function actor() {
@@ -59,13 +64,18 @@ describe('general switch of the automatic backups', () => {
     await put({ hours: [5] });
   });
 
-  it('off: no scheduled backup starts; what waits is cancelled', async () => {
+  it('off: no scheduled backup, panel backup, restore test or integrity check starts; what waits is cancelled', async () => {
     expect(await scheduleBackups(ctx, at(2, 5), enqueue)).toBe(2); // still waiting in the queue
     const r = await put({ enabled: false });
     expect(r.body).toMatchObject({ policy: { enabled: false, resumeAt: null }, cancelled: 2 });
     expect((await ctx.db.query(`SELECT count(*)::int AS n FROM backups WHERE status='queued'`)).rows[0].n).toBe(0);
     await drain();
     expect(await scheduleBackups(ctx, at(3, 5), enqueue)).toBe(0);
+    expect(await schedulePanelBackup(ctx, at(3, 2))).toBeNull();
+    expect(await scheduleDrills(ctx, at(3, 4))).toBe(0);
+    expect(await scheduleIntegrity(ctx)).toBe(0);
+    expect((await securityAdvice(ctx)).checks.find((c) => c.id === 'backups-automatic')?.status).toBe('fail');
+    expect((await buildCloudReport(ctx)).backups).toMatchObject({ automatic: false, resume_at: null });
     expect((await owner.call('GET', `/api/environments/${envA}/backup-settings`)).body.platform_enabled).toBe(false);
   });
 
@@ -93,6 +103,15 @@ describe('general switch of the automatic backups', () => {
     await drain();
     const log = (await ctx.db.query(`SELECT action FROM audit_events WHERE action LIKE 'backup.automatic%' ORDER BY id`)).rows.map((x: any) => x.action);
     expect(log).toEqual(['backup.automatic_off', 'backup.automatic_on', 'backup.automatic_off', 'backup.automatic_on']);
+  });
+
+  it('Navirack Cloud can switch it too', async () => {
+    const order = (payload: any) => applyCommand(ctx, { id: 1, kind: 'backups', payload, created_at: '' });
+    expect(await order({ enabled: false })).toMatchObject({ ok: true });
+    expect((await getBackupPolicy(ctx.db)).enabled).toBe(false);
+    expect(await order({})).toMatchObject({ ok: false });
+    expect(await order({ enabled: true })).toMatchObject({ ok: true });
+    expect((await getBackupPolicy(ctx.db)).enabled).toBe(true);
   });
 });
 

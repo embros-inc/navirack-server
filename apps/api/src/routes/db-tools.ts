@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertSitePermission, envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
+import { assertNotPrivateForStaff, assertSitePermission, envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, decryptSecret, HttpError, sha256 } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DB_TOOL_IDS, DB_TOOLS, getSettings, grantsFor, instanceKey, instanceOf, MAX_SESSION_MS, saveSettings, settingsSchema, themeVariables, TOOL_CSS, toolKey, type DbToolId, type Grant, type GrantScope } from '../lib/db-tools.js';
@@ -31,7 +31,7 @@ import { NAVIRACK, type Palette } from '../services/themes.js';
 import { requireFeature } from './api.js';
 import { disabledFeatures } from '../services/branding.js';
 import { sessionCookie } from '../services/auth.js';
-import { SITE_DB_HOST } from '../services/operations.js';
+import { databaseHostOf } from '../lib/database-address.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -48,7 +48,9 @@ const QUEUE_MS = 60_000;
 /** A page of a tool has its head within the first bytes; past this, the page goes through as it comes. */
 const HEAD_LIMIT = 256 * 1024;
 const RUNNING_KEY = 'db_tools_running';
-const STATE_KEY = 'db_tools_state';
+export const STATE_KEY = 'db_tools_state';
+// The side the panel session is on (actorFromToken): a customer's user may also belong to the hosting team.
+const SPACE_ROLE = `CASE WHEN u.staff_role IS NOT NULL AND ps.impersonator_id IS NULL AND ps.space IS DISTINCT FROM 'client' THEN u.staff_role ELSE u.role END`;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const FONT_RE = /^(gantari|bai-jamjuree|azeret-mono)-latin-[\w-]+\.woff2$/;
 
@@ -263,7 +265,8 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
   async function inUse(): Promise<Set<string>> {
     const used = new Set([...inFlight.values()].map((f) => f.name));
     const s = await getSettings(db);
-    const open = (await db.query(`SELECT DISTINCT ts.tool, e.site_id, st.client_id, u.role FROM db_tool_sessions ts JOIN users u ON u.id=ts.user_id
+    const open = (await db.query(`SELECT DISTINCT ts.tool, e.site_id, st.client_id, ${SPACE_ROLE} AS role FROM db_tool_sessions ts JOIN users u ON u.id=ts.user_id
+                                    LEFT JOIN sessions ps ON ps.token_hash=ts.panel_session_hash
                                     JOIN environments e ON e.id=ts.environment_id JOIN sites st ON st.id=e.site_id WHERE ts.closed_at IS NULL`)).rows;
     for (const o of open) {
       const g = usable(await grantsFor(db, s, o.site_id, o.client_id), o.role !== 'client').find((x) => x.tool === o.tool);
@@ -350,7 +353,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const running = await runningNow();
     const st = await states();
     const grants = (await db.query(
-      `SELECT g.id, g.tool, g.scope, g.client_access, g.site_id, COALESCE(g.client_id, s.client_id) AS client_id, s.name AS site_name, c.name AS client_name
+      `SELECT g.id, g.tool, g.scope, g.client_access, g.site_id, COALESCE(g.client_id, s.client_id) AS client_id, s.name AS site_name, c.name AS client_name, c.private
          FROM db_tool_grants g LEFT JOIN sites s ON s.id=g.site_id LEFT JOIN clients c ON c.id=COALESCE(g.client_id, s.client_id)
         ORDER BY c.name, s.name, g.id`)).rows;
     return {
@@ -360,7 +363,8 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
         return { id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), engines: DB_TOOLS[k].engines, sizeMb: DB_TOOLS[k].sizeMb,
           // not_installed: nothing on the server; installing: downloading; installed: ready where it was added.
           state: !mine.length ? 'not_installed' : (st[k]?.state ?? 'installed'), error: mine.length ? st[k]?.error ?? null : null,
-          grants: mine.map((g: any) => ({ ...g, running: running.includes(nameOf(k, instanceOf(g))) })) };
+          // A private customer's sites are not the team's to see.
+          grants: mine.filter((g: any) => !g.private).map(({ private: _p, ...g }: any) => ({ ...g, running: running.includes(nameOf(k, instanceOf(g))) })) };
       }),
     };
   });
@@ -377,7 +381,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
   /** Who adds and removes tools: the hosting team anywhere, an owner in their own account when the plan includes it. */
   async function assertManages(a: Actor, scope: GrantScope, clientId: number | null) {
-    if (a.role === 'superadmin') return;
+    if (a.role === 'superadmin') return assertNotPrivateForStaff(db, a, clientId);
     // Another customer's site or account is never said to exist.
     if (!isStaff(a) && scope !== 'server' && a.clientId !== clientId) throw new HttpError(404, t('Not found'));
     if (isStaff(a) || a.clientRole !== 'owner' || scope === 'server') throw new HttpError(403, t('Access denied'));
@@ -518,7 +522,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     if (!TOKEN_RE.test(token)) return null;
     const r = (await db.query(
       `SELECT ts.*, d.name AS db_name, d.username AS db_user, d.password_enc, d.engine, e.env_vars, e.site_id, s.client_id,
-              u.role, u.client_id AS user_client_id, u.client_role, u.email, u.name AS user_name, ps.impersonator_id AS ps_impersonator
+              ${SPACE_ROLE} AS role, u.client_id AS user_client_id, u.client_role, u.email, u.name AS user_name, ps.impersonator_id AS ps_impersonator
          FROM db_tool_sessions ts
          JOIN users u ON u.id=ts.user_id AND NOT u.disabled
          JOIN sessions ps ON ps.token_hash=ts.panel_session_hash AND ps.user_id=ts.user_id AND ps.expires_at > now()
@@ -613,7 +617,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
         'accept-encoding': 'identity',
         'x-navirack-key': instanceKey(await toolKey(db, ctx.cfg.appKey), s.instance),
         'x-navirack-db-driver': b64(s.engine === 'postgresql' ? 'pgsql' : 'server'),
-        'x-navirack-db-server': b64(SITE_DB_HOST),
+        'x-navirack-db-server': b64(databaseHostOf(s)),
         'x-navirack-db-username': b64(s.db_user),
         'x-navirack-db-password': b64(password),
         'x-navirack-db-db': b64(s.db_name),

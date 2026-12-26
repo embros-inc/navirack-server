@@ -187,12 +187,24 @@ func TestImportAccountReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask("SET PASSWORD FOR 'imp_1_one'@'%' = PASSWORD('changed')")
-	if err := a.recreateDatabase(one); err != nil {
-		t.Fatal(err)
-	}
 	f, _ := os.Open(dump)
 	defer f.Close()
-	if err := a.importAs(one, one, "pw-"+one, f); err != nil {
+	enters := func() bool {
+		return exec.Command("docker", "exec", "-e", "MYSQL_PWD=pw-"+one, ct, "mariadb", "-u"+one, "-e", "DO 0").Run() == nil
+	}
+	shut := false
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, &watchedReader{r: f, total: 1, read: func(int64, int64) { shut = shut || !enters() }}); err != nil {
+		t.Fatal(err)
+	}
+	if !shut || !enters() {
+		t.Fatal("the site must be kept out of its database while it is loaded, and only then")
+	}
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, strings.NewReader("NOT SQL;\n")); err == nil || !enters() {
+		t.Fatalf("after a failure the site gets its access back: %v", err)
+	}
+	f2, _ := os.Open(dump)
+	defer f2.Close()
+	if err := a.loadAlone(time.Minute, one, one, "pw-"+one, f2); err != nil {
 		t.Fatal(err)
 	}
 	mine("restore")
@@ -201,5 +213,59 @@ func TestImportAccountReal(t *testing.T) {
 	}
 	if got := ask("SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='imp_2_two')*100 + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='imp_1_one')*10 + (SELECT COUNT(*) FROM mysql.global_priv WHERE User LIKE 'nv\\_scratch%')"); got != "120" {
 		t.Fatal(got)
+	}
+}
+
+// A database in use: what holds it is ended, and a statement that waits all the same never runs after we stopped waiting.
+func TestDropInUseReal(t *testing.T) {
+	ct := os.Getenv("NAVIRACK_TEST_MARIADB")
+	if ct == "" {
+		t.Skip("needs a MariaDB container")
+	}
+	a := &Agent{cfg: &Config{MariaDB: ct, MariaDBRootPW: "rootpw", DataDir: t.TempDir()}, run: execRunner{}}
+	const db = "drop_1_one"
+	root := func(args ...string) *exec.Cmd {
+		return exec.Command("docker", append([]string{"exec", "-e", "MYSQL_PWD=rootpw", ct, "mariadb", "-uroot", "-N", "-B"}, args...)...)
+	}
+	tables := func() string {
+		out, _ := root("-e", "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+db+"'").Output()
+		return strings.TrimSpace(string(out))
+	}
+	fill := func() {
+		if err := a.createDatabase(db, db, "pw"); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := root("-e", "CREATE OR REPLACE TABLE "+db+".t (x INT); INSERT INTO "+db+".t VALUES (1)").CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
+	}
+	defer a.dropDatabase(db, db)
+	fill()
+	hold := "START TRANSACTION; SELECT * FROM " + db + ".t; DO SLEEP(40)"
+	export := root("-D", db, "-e", hold) // as an export being downloaded does
+	if err := export.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	start := time.Now()
+	if err := a.recreateDatabase(db); err != nil || time.Since(start) > 15*time.Second || tables() != "0" {
+		t.Fatalf("after %s: %v, %s tables", time.Since(start), err, tables())
+	}
+	if export.Wait() == nil {
+		t.Fatal("an export cut short must say so")
+	}
+	fill()
+	other := root("-e", hold) // from elsewhere: not seen as using this database
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	if err := a.recreateDatabase(db); err == nil || !strings.Contains(err.Error(), "1205") {
+		t.Fatalf("expected to give up: %v", err)
+	}
+	_ = other.Wait()
+	time.Sleep(3 * time.Second)
+	if tables() != "1" {
+		t.Fatal("the database was emptied after all")
 	}
 }

@@ -148,19 +148,24 @@ type engineSpec struct {
 	Dockerfile string `json:"dockerfile"`
 	// ProjectDockerfile: path of the project's own Dockerfile in the fetched repository, built instead of
 	// Dockerfile (build mode « dockerfile »). Needs Git.
-	ProjectDockerfile string                      `json:"projectDockerfile"`
-	Files             []engineFile                `json:"files"`
-	Git               *struct{ Repo, Ref string } `json:"git"`
-	Env               map[string]string           `json:"env"`
-	Domains           []string                    `json:"domains"`
-	CPU               float64                     `json:"cpu"`
-	MemoryMb          int                         `json:"memoryMb"`
-	Port              int                         `json:"port"`
-	VolumePath        string                      `json:"volumePath"`
-	HealthPath        string                      `json:"healthPath"`
-	Middlewares       middlewares                 `json:"middlewares"`
-	SleepAfterMin     int                         `json:"sleepAfterMin"`
-	RuntimeTag        string                      `json:"runtimeTag"`
+	ProjectDockerfile string       `json:"projectDockerfile"`
+	Files             []engineFile `json:"files"`
+	Git               *gitSource   `json:"git"`
+	// Registries: credentials of private registries the build pulls from (see registry.go).
+	Registries    []registryAuth    `json:"registries,omitempty"`
+	Env           map[string]string `json:"env"`
+	Domains       []string          `json:"domains"`
+	CPU           float64           `json:"cpu"`
+	MemoryMb      int               `json:"memoryMb"`
+	Port          int               `json:"port"`
+	VolumePath    string            `json:"volumePath"`
+	HealthPath    string            `json:"healthPath"`
+	Middlewares   middlewares       `json:"middlewares"`
+	SleepAfterMin int               `json:"sleepAfterMin"`
+	RuntimeTag    string            `json:"runtimeTag"`
+	// ReleaseCommand / PostDeployCommand: see hooks.go.
+	ReleaseCommand    string `json:"releaseCommand,omitempty"`
+	PostDeployCommand string `json:"postDeployCommand,omitempty"`
 }
 
 type middlewares struct {
@@ -169,6 +174,11 @@ type middlewares struct {
 	// BlockSensitive: the proxy answers 403 to sensitive files (.env, .git, logs, SQL dumps…, see
 	// sensitivePaths) before they reach the site, whatever its technology.
 	BlockSensitive bool `json:"blockSensitive"`
+	// Maintenance: visitors get the site's maintenance page (503), except the allowed addresses (maintenance.go).
+	Maintenance *maintenanceSpec `json:"maintenance,omitempty"`
+	// Relay: the site moved, its visitors are handed to the new server. RelayFrom: the old server hands its visitors here (relay.go).
+	Relay     *relaySpec     `json:"relay,omitempty"`
+	RelayFrom *relayFromSpec `json:"relayFrom,omitempty"`
 }
 
 // runSpec is what the engine needs to (re)create the site container; stored next to the env file so
@@ -187,6 +197,9 @@ type runSpec struct {
 	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
 	// keeps those routes instead of the ones it was sent.
 	RoutesAt int64 `json:"routesAt,omitempty"`
+	// Deploy commands of this deployment only (hooks.go): not kept in spec.json.
+	ReleaseCommand    string `json:"-"`
+	PostDeployCommand string `json:"-"`
 	// pinnedTo: address the routes send visitors to during a switch, instead of the site's Docker service. Never stored.
 	pinnedTo string
 }
@@ -210,7 +223,7 @@ func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
 // validate checks everything that reaches a file, a label or a command line.
 func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runSpec, error) {
 	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
-		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
+		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag, ReleaseCommand: s.ReleaseCommand, PostDeployCommand: s.PostDeployCommand}
 	if s.ProjectDockerfile != "" {
 		if _, err := projectDockerfilePath(s.ProjectDockerfile); err != nil {
 			return r, err
@@ -241,6 +254,30 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 		}
 		if !refRe.MatchString(s.Git.Ref) || strings.HasPrefix(s.Git.Ref, "-") || strings.Contains(s.Git.Ref, "..") {
 			return r, errors.New("invalid git reference")
+		}
+		if s.Git.SSHKey != "" {
+			if strings.HasPrefix(s.Git.Repo, "https://") {
+				return r, errors.New("deploy key with an https address")
+			}
+			if len(s.Git.SSHKey) > 16384 || !strings.HasPrefix(strings.TrimSpace(s.Git.SSHKey), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+				return r, errors.New("invalid deploy key")
+			}
+			if len(s.Git.KnownHosts) > 16384 || strings.TrimSpace(s.Git.KnownHosts) == "" || strings.ContainsAny(s.Git.KnownHosts, "\x00\r") {
+				return r, errors.New("invalid known hosts")
+			}
+		}
+	}
+	for _, cmd := range []string{s.ReleaseCommand, s.PostDeployCommand} {
+		if err := validDeployCommand(cmd); err != nil {
+			return r, err
+		}
+	}
+	if len(s.Registries) > 10 {
+		return r, errors.New("too many registries")
+	}
+	for _, reg := range s.Registries {
+		if err := reg.validate(); err != nil {
+			return r, err
 		}
 	}
 	if len(s.Env) > 500 {
@@ -310,6 +347,17 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 // another site's domain through its web rules.
 func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 	out := middlewares{Labels: map[string]string{}, Chain: []string{}, BlockSensitive: m.BlockSensitive}
+	mt, err := checkMaintenance(m.Maintenance)
+	if err != nil {
+		return out, err
+	}
+	out.Maintenance = mt
+	if out.Relay, err = checkRelay(m.Relay); err != nil {
+		return out, err
+	}
+	if out.RelayFrom, err = checkRelayFrom(m.RelayFrom); err != nil {
+		return out, err
+	}
 	prefix := "traefik.http.middlewares.navirack-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
@@ -370,7 +418,7 @@ func projectDockerfilePath(p string) (string, error) {
 // readProjectDockerfile reads the project's Dockerfile from the build context: a regular file (never a link
 // that could point outside the repository), at most 1 MiB.
 // siteImageRef: a reference to the images the server builds for its sites (current or former name). The build runs on the
-// host's Docker, which finds local images first: a Dockerfile from one customer (their project Dockerfile) could
+// host's Docker, which finds local images first: a Dockerfile written by one customer (inline, project or image mode) could
 // otherwise start FROM, or copy files out of, another customer's built site, with its code.
 var siteImageRef = regexp.MustCompile(`(?im)^[^#\n]*(?:^|[\s=])(` + regexp.QuoteMeta(strings.TrimSuffix(imageRepo, "/")) + `|` + regexp.QuoteMeta(strings.TrimSuffix(legacyImageRepo, "/")) + `)/`)
 
@@ -511,6 +559,8 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 		}
 		return strings.Join(append(out, svc+"-retry"), ",")
 	}
+	// No compression here (Navirack's own proxy has it, routes.go): Coolify's proxy may still be Traefik v2, which does
+	// not know includedcontenttypes and ignores a container altogether when one of its labels is unknown.
 	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
 	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
@@ -922,8 +972,13 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 		}
 		j.log("Construction de l'image %s (priorité basse)…", image)
 		name, args := buildArgs(a.ecfg(), slug, image, dir)
+		regEnv, regCleanup, err := registryEnv(s.Registries)
+		if err != nil {
+			return err
+		}
+		defer regCleanup()
 		lw := &lineWriter{j: j}
-		res, err := a.run.Run(Cmd{Name: name, Args: args, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
+		res, err := a.run.Run(Cmd{Name: name, Args: args, Env: regEnv, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
 		lw.Flush()
 		if err != nil {
 			return err
@@ -964,6 +1019,11 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 	df := s.Dockerfile
 	if s.Git != nil {
 		j.log("Récupération du code (%s @ %s)…", urlCred.ReplaceAllString(s.Git.Repo, "$1•••@"), s.Git.Ref)
+		gitEnv, cleanup, err := gitSSHEnv(s.Git)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		// SSRF guard: a client picks the repository address; refuse private, loopback and link-local
 		// targets (unless an administrator re-permitted the range in AGENT_SSRF_ALLOW). The verified
 		// addresses are pinned on the fetch and redirect-following is disabled, so git cannot be steered
@@ -976,6 +1036,9 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 		if herr != nil {
 			return herr
 		}
+		// GIT_LFS_SKIP_SMUDGE: without it, checkout runs the git-lfs smudge filter, which fetches the
+		// URL in the client-controlled .lfsconfig with no SSRF guard. We do not need LFS blobs to build.
+		gitEnv = append(gitEnv, "GIT_LFS_SKIP_SMUDGE=1")
 		// git connects only through the agent's guarded dialer (gitguard.go): the address is checked on the
 		// connection git really makes, so a name resolved again to a private address (rebinding) is refused,
 		// whatever the git version, over https and ssh alike.
@@ -984,10 +1047,7 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 			return gerr
 		}
 		defer closeGuard()
-		// GIT_LFS_SKIP_SMUDGE: without it, checkout runs the git-lfs smudge filter, which fetches the
-		// URL in the client-controlled .lfsconfig with no SSRF guard. We do not need LFS blobs to build.
-		gitEnv := append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true", "GIT_LFS_SKIP_SMUDGE=1",
-			"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20 " + gitDialCommand()}, guardEnv...)
+		gitEnv = append(gitEnv, guardEnv...)
 		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref, guardFlags) {
 			lw := &lineWriter{j: j}
 			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: gitEnv,
@@ -1075,6 +1135,7 @@ func writePrivate(file string, data []byte) error {
 type ctrState struct {
 	Exists, Managed bool
 	Env, Status     string
+	Health          string // starting, healthy, unhealthy; empty when the image has no check of its own
 	Restarts        int
 }
 
@@ -1086,7 +1147,7 @@ func (a *Agent) inspectContainer(name string) (ctrState, error) {
 // former ones of a site created before the rename, see rename.go).
 func (a *Agent) inspectLabelled(name, managedKey, envKey string) (ctrState, error) {
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
-		`{{index .Config.Labels "` + managedKey + `"}}|{{index .Config.Labels "` + envKey + `"}}|{{.State.Status}}|{{.RestartCount}}`, name}, Timeout: 20 * time.Second})
+		`{{index .Config.Labels "` + managedKey + `"}}|{{index .Config.Labels "` + envKey + `"}}|{{.State.Status}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
 		return ctrState{}, err
 	}
@@ -1094,11 +1155,11 @@ func (a *Agent) inspectLabelled(name, managedKey, envKey string) (ctrState, erro
 		return ctrState{}, nil // no such container
 	}
 	f := strings.Split(strings.TrimSpace(string(r.Stdout)), "|")
-	for len(f) < 4 {
+	for len(f) < 5 {
 		f = append(f, "")
 	}
 	n, _ := strconv.Atoi(f[3])
-	return ctrState{Exists: true, Managed: f[0] == "true", Env: f[1], Status: f[2], Restarts: n}, nil
+	return ctrState{Exists: true, Managed: f[0] == "true", Env: f[1], Status: f[2], Restarts: n, Health: f[4]}, nil
 }
 
 // refuseForeign is the agent-side isolation guard: a container with this name that Navirack did not
@@ -1112,6 +1173,29 @@ func (a *Agent) refuseForeign(slug, name string) error {
 		return fmt.Errorf("isolation: container %s was not created by Navirack for %s, it is left untouched", name, slug)
 	}
 	return nil
+}
+
+// databaseAlias is the stable address of a site's database (high-availability groundwork, ADR 0002). The shared
+// MariaDB answers to it on each environment's private network; later, the address can point to a proxy that follows
+// the primary database, and the site never changes its DB_HOST. Until every agent sets the alias, the panel keeps
+// giving sites the former address ("mariadb" on the edge network), which keeps working beside it.
+const databaseAlias = "db.svc.internal"
+
+// attachDatabaseAlias connects the shared MariaDB to the environment's private network under databaseAlias. A new
+// connection is added (an existing one is left as is), so no running site loses its database.
+func (a *Agent) attachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" || !a.exists("container", a.cfg.MariaDB) {
+		return
+	}
+	a.connect(privateNetwork(slug), a.cfg.MariaDB, databaseAlias)
+}
+
+// detachDatabaseAlias removes that connection, which would otherwise keep the private network from being removed.
+func (a *Agent) detachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" {
+		return
+	}
+	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"network", "disconnect", "-f", privateNetwork(slug), a.cfg.MariaDB}, Timeout: 30 * time.Second})
 }
 
 func (a *Agent) ensureNetwork(name, slug string, mustExist bool) error {
@@ -1195,6 +1279,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := a.ensureNetwork(privateNetwork(slug), slug, false); err != nil {
 		return err
 	}
+	a.attachDatabaseAlias(slug)
 	for _, n := range extraNetworks(c) {
 		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
 			return err
@@ -1219,6 +1304,12 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	}
 	if st, _ := a.inspectContainer(next); st.Exists {
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", next}, Timeout: time.Minute})
+	}
+	if err := a.runRelease(j, slug, volume, envFile, r); err != nil {
+		return err
+	}
+	if j.cancelled() {
+		return nil
 	}
 	j.log("Démarrage du nouveau conteneur…")
 	if _, err := a.must(Cmd{Name: "docker", Args: siteCreateArgs(c, slug, next, r.Image, volume, envFile, labelFile, r, a.imageRunsAsRoot(r.Image)), Timeout: 2 * time.Minute}); err != nil {
@@ -1288,6 +1379,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
+	a.runPostDeploy(j, containerName(slug), r)
 	a.pruneImages(slug, r.Image)
 	return nil
 }
@@ -1605,6 +1697,7 @@ func (a *Agent) engineAction(slug, action string) error {
 			}
 		}
 		if a.labelOf("network", privateNetwork(slug)) == "true" {
+			a.detachDatabaseAlias(slug)
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
 		}
 		if c := a.ecfg(); c.fileRoutes() {

@@ -11,6 +11,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import { checkUptime, type HttpProbe } from './services/uptime.js';
+import { checkTarget, EgressRefused, egressSchema, setEgressPolicy } from './lib/egress.js';
 import { flushNotifications } from './services/notifications.js';
 import { decryptSecret } from './lib/core.js';
 
@@ -77,6 +78,28 @@ describe('availability check settings', () => {
     const n = probed.length;
     await checkUptime(ctx, probe, new Date(t0 + 300_000));
     expect(probed.length).toBe(n);
+  });
+
+  it('a site the panel may not reach is not declared down; its own servers are always reachable', async () => {
+    const seen: string[][] = [];
+    const refused = (kind: 'policy' | 'unresolved'): HttpProbe => async (_u, _t, own) => { seen.push(own ?? []); throw new EgressRefused('refused', kind); };
+    const state = async () => (await owner.call('GET', `/api/environments/${env.id}/uptime`)).body.state;
+    const t0 = Date.parse('2030-01-01T12:00:00Z');
+    await ctx.db.query(`UPDATE servers SET agent_ip='10.0.0.4' WHERE is_local`);
+    for (let i = 0; i < 4; i++) await checkUptime(ctx, refused('policy'), new Date(t0 + i * 600_000));
+    expect(await state()).toBe('unknown');
+    expect(seen[0]).toContain('10.0.0.4');
+    // A name that leads nowhere is a site that is down.
+    for (let i = 4; i < 7; i++) await checkUptime(ctx, refused('unresolved'), new Date(t0 + i * 600_000));
+    expect(await state()).toBe('down');
+    await checkUptime(ctx, probe, new Date(t0 + 4_800_000));
+    expect(await state()).toBe('up');
+    await ctx.db.query(`UPDATE servers SET agent_ip=NULL WHERE is_local`);
+    // The real probe accepts these addresses and no other private one, even when customers are held to a list of hosts.
+    setEgressPolicy(egressSchema.parse({ allowHostsOnly: true }));
+    expect((await checkTarget('https://10.0.0.4/', { scope: 'customer', ownAddresses: ['10.0.0.4'] })).address).toBe('10.0.0.4');
+    await expect(checkTarget('https://10.0.0.5/', { scope: 'customer', ownAddresses: ['10.0.0.4'] })).rejects.toMatchObject({ kind: 'policy' });
+    setEgressPolicy(egressSchema.parse({}));
   });
 
   it('a long interval delays neither the alert nor the return, and 0 turns the monitoring off', async () => {

@@ -2,17 +2,21 @@
  * Lifecycle and account management: team members (remove, reset password), own password,
  * client plan changes, and deletion of environments and sites (with a final backup first).
  */
+import { auditChanges } from '../lib/audit-diff.js';
 import { assertNoPrivateService, assertNoSharedService, unplugServices } from './service-instances.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
+import { forgetDeleted } from '../services/server-move.js';
 import { assertStrongPassword, hashPassword, LOGIN_LIMIT, reserveAttempt, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
 import { targetSpec } from '../services/backups.js';
+import { moveSigningKeys } from '../services/mail-direct.js';
 import { t } from '../lib/i18n.js';
+import { grantNewSite } from '../lib/members.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -26,9 +30,13 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   async function memberOf(a: Actor, clientId: number, userId: number) {
     if (!isStaff(a) && a.clientId !== clientId) throw notFound();
     if (!canManageClient(a, clientId)) throw forbidden();
+    await assertNotPrivateForStaff(db, a, clientId);
     const u = (await db.query(`SELECT * FROM users WHERE id=$1 AND client_id=$2`, [userId, clientId])).rows[0];
     if (!u) throw notFound('Utilisateur');
     if (u.id === a.id) throw new HttpError(422, t('Use “My profile” for your own account'));
+    // A member of the hosting team is managed from the Team page only: neither the customer nor another team member
+    // can reset their password or delete their account from here.
+    if (u.staff_role) throw new HttpError(403, t('This user is a member of the team: manage them from the Team page'));
     return u;
   }
 
@@ -66,6 +74,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const cid = id.parse((req.params as { id: string }).id);
     if (!isStaff(a) && a.clientId !== cid) throw notFound();
     if (!canManageClient(a, cid)) throw forbidden();
+    await assertNotPrivateForStaff(db, a, cid);
     return (await db.query(`SELECT sp.user_id, sp.site_id, sp.permissions FROM site_permissions sp JOIN sites s ON s.id=sp.site_id WHERE s.client_id=$1`, [cid])).rows;
   });
 
@@ -104,7 +113,31 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
       if (sites > plan.max_sites) throw new HttpError(422, t('This plan allows {max_sites} sites; the customer has {sites}.', { max_sites: plan.max_sites, sites }));
     }
     const r = (await db.query(`UPDATE clients SET name=COALESCE($2,name), plan_id=COALESCE($3,plan_id) WHERE id=$1 RETURNING *`, [cid, b.name ?? null, b.plan_id ?? null])).rows[0];
-    await audit(db, { ...auditFor(a, req.ip), clientId: cid, action: 'client.updated', details: b });
+    await audit(db, { ...auditFor(a, req.ip), clientId: cid, action: 'client.updated', details: { ...b, ...auditChanges(client, r, Object.keys(b)) } });
+    return r;
+  });
+
+  // ---------------------------------------------------------------- private customer
+  // Turning it on: an owner, or the team (it only takes rights away from the team). Turning it off: an owner only,
+  // in their own session (not « signed in as », not an API token), so the team can never lift it to look inside.
+  app.put('/api/clients/:id/private', async (req) => {
+    const a = me(req);
+    const cid = id.parse((req.params as { id: string }).id);
+    const b = z.object({ enabled: z.boolean() }).parse(req.body);
+    const client = (await db.query(`SELECT * FROM clients WHERE id=$1`, [cid])).rows[0];
+    if (!client || (!isStaff(a) && a.clientId !== cid)) throw notFound(t('Customer'));
+    const owner = a.clientId === cid && a.clientRole === 'owner' && !a.impersonatorId && !a.token;
+    if (b.enabled ? !(owner || isStaff(a)) : !owner) throw new HttpError(403, b.enabled ? t('Only an owner can change this') : t('Only an owner of the account can turn off private mode'));
+    if (client.private === b.enabled) return { private: client.private, private_since: client.private_since };
+    if (b.enabled && !(await db.query(`SELECT 1 FROM users WHERE client_id=$1 AND client_role='owner' LIMIT 1`, [cid])).rows.length) {
+      throw new HttpError(422, t('A private customer needs an owner: add one first'));
+    }
+    const r = (await db.query(`UPDATE clients SET private=$2, private_since=$3 WHERE id=$1 RETURNING private, private_since`, [cid, b.enabled, b.enabled ? new Date() : null])).rows[0];
+    if (b.enabled) {
+      // Sessions the team opened « as » this customer's users end now.
+      await db.query(`DELETE FROM sessions WHERE impersonator_id IS NOT NULL AND user_id IN (SELECT id FROM users WHERE client_id=$1)`, [cid]);
+    }
+    await audit(db, { ...auditFor(a, req.ip), clientId: cid, action: b.enabled ? 'client.private_enabled' : 'client.private_disabled' });
     return r;
   });
 
@@ -116,6 +149,8 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   async function reserveForDeletion(envIds: number[], by: number, message: string): Promise<void> {
     try {
       await db.tx(async (q) => {
+        // Between two steps nothing runs, but the applications and sites of its group wait for it.
+        if ((await q.query(`SELECT 1 FROM move_items WHERE environment_id = ANY($1::int[]) AND status='switching'`, [envIds])).rows.length) throw new HttpError(409, t('This site is being put in service, or given back to its old server: wait for the end'));
         for (const envId of envIds) {
           await q.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);
           await q.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE environment_id=$1 AND status='queued'`, [envId]);
@@ -144,10 +179,11 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     }
     await unplugServices(ctx, env.id, env.slug);
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
-    // Never deployed: at most an empty network, created for one of its services.
-    else if (ctx.orch.name === 'native') { try { await ctx.agent.engineAction(env.slug, 'remove'); } catch { /* nothing runs in it */ } }
+    // Never deployed (a first copy stopped halfway): its volume and its services are there all the same, under a name another site may get.
+    else if (ctx.orch.name === 'native') await ctx.agent.engineAction(env.slug, 'remove');
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
+    await forgetDeleted(db);
     await audit(db, { ...auditFor(a, ip), clientId: env.client_id, action: 'environment.deleted', details: { slug: env.slug, finalSnapshot: snapshot } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id, data: { deleted: true } });
     return snapshot;
@@ -156,6 +192,10 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
   const requireDeleteRight = (a: Actor, clientId: number) => {
     if (!isStaff(a) && a.clientId !== clientId) throw notFound();
     if (!canManageClient(a, clientId)) throw forbidden();
+  };
+  const requireSiteDeleteRight = async (a: Actor, clientId: number) => {
+    requireDeleteRight(a, clientId);
+    await assertNotPrivateForStaff(db, a, clientId);
   };
 
   app.delete('/api/environments/:id', async (req) => {
@@ -193,10 +233,11 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const site = (await db.query(`SELECT * FROM sites WHERE id=$1`, [id.parse((req.params as { id: string }).id)])).rows[0];
     if (!site) throw notFound('Site');
-    requireDeleteRight(a, site.client_id);
+    await requireSiteDeleteRight(a, site.client_id);
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== site.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: site.name }));
     const envs = (await db.query(`SELECT e.*, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.site_id=$1`, [site.id])).rows;
+    await assertNoPrivateService(ctx, envs.map((e) => e.id as number));
     const snapshots: string[] = [];
     const ids = envs.map((e) => e.id as number);
     await assertNoPrivateService(ctx, ids);
@@ -215,11 +256,13 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (!isStaff(a)) throw forbidden();
     const site = (await db.query(`SELECT s.*, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE s.id=$1`, [id.parse((req.params as { id: string }).id)])).rows[0];
     if (!site) throw notFound('Site');
+    await assertNotPrivateForStaff(db, a, site.client_id);
     const b = z.object({ client_id: z.number().int().positive(), confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== site.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: site.name }));
     if (b.client_id === site.client_id) throw new HttpError(422, t('The site already belongs to this customer'));
     const target = (await db.query(`SELECT c.*, p.max_sites FROM clients c JOIN plans p ON p.id=c.plan_id WHERE c.id=$1`, [b.client_id])).rows[0];
     if (!target) throw notFound(t('Customer'));
+    if (target.private) throw new HttpError(409, t('The receiving customer is private: it must move the site itself'));
     if (target.status !== 'active') throw new HttpError(409, t('The receiving customer is suspended'));
     const count = (await db.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [target.id])).rows[0].n;
     if (count >= target.max_sites) throw new HttpError(409, t('The receiving customer\'s plan is full ({max_sites} sites)', { max_sites: target.max_sites }));
@@ -234,6 +277,9 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
       await q.query(`UPDATE service_instances SET client_id=$2 WHERE environment_id IN (SELECT id FROM environments WHERE site_id=$1)`, [site.id, target.id]);
       const r = await q.query(`DELETE FROM site_permissions WHERE site_id=$1 RETURNING user_id`, [site.id]);
       await q.query(`UPDATE sites SET client_id=$2 WHERE id=$1`, [site.id, target.id]);
+      await moveSigningKeys(q, site.id, site.client_id, target.id);
+      // The receiving customer's collaborators with « all sites » get it, as for a site it creates.
+      await grantNewSite(q, site.id, target.id);
       const details = { site: site.name, from: site.client_name, to: target.name, collaborator_access_removed: r.rows.length };
       await audit(q, { ...auditFor(a, req.ip), clientId: site.client_id, action: 'site.transferred_out', details });
       await audit(q, { ...auditFor(a, req.ip), clientId: target.id, action: 'site.transferred_in', details });

@@ -1,8 +1,9 @@
 import type { MailServer } from './mailserver.js';
 import type { Db, Queryable } from './db/index.js';
 import type { Config, EventBus } from './lib/core.js';
-import { forbidden, notFound } from './lib/core.js';
+import { forbidden, HttpError, notFound } from './lib/core.js';
 import { t } from './lib/i18n.js';
+import { awayMessage, isAway } from './lib/moved.js';
 import type { Pack, PlanLimits } from './packs.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { Mailer } from './services/mail.js';
@@ -21,6 +22,8 @@ export interface Ctx {
   mailServer: MailServer;
   /** HTTP probe for uptime checks (tests inject a fake). */
   probe?: import('./services/uptime.js').HttpProbe;
+  /** HTTP client of forge connections (GitHub, GitLab, Gitea, Bitbucket APIs; tests inject a fake forge). */
+  forgeFetch?: import('./lib/forges.js').ForgeFetch;
   /** HTTP/TLS diagnostic (tests inject a fake). */
   httpChecker?: import('./services/httpcheck.js').HttpChecker;
   /** Certificate served by a server for a name (Cloudflare Full strict check; tests inject a fake). */
@@ -45,6 +48,10 @@ export interface Ctx {
   mailImport?: {
     connect?(spec: import('./lib/mailstore.js').ImapSpec): Promise<import('./lib/mailstore.js').MailboxSession>;
     lookup?(host: string): Promise<string[]>;
+    /** HTTP client of the cPanel link (tests inject a fake cPanel). */
+    cpanelFetch?: import('./lib/cpanel-api.js').CpanelFetch;
+    /** Delay between two looks at a cPanel backup being made (ms). */
+    cpanelPollMs?: number;
   };
   /** Calls waiting for, or running on, the agents of secondary servers. */
   hub: import('./services/agent-hub.js').AgentHub;
@@ -57,17 +64,25 @@ export interface Actor {
   id: number; email: string; name: string; role: Role;
   clientId: number | null; clientRole: 'owner' | 'collaborator' | null;
   impersonatorId: number | null; ip: string | null; totp?: boolean;
+  /** Support session (« sign in as »): the reason given and whether it may change anything. */
+  impersonation?: { reason: string; readOnly: boolean };
+  /** Collaborator allowed to manage the customer's mail domains and mailboxes (sub-account « mail »). */
+  mailAccess?: boolean;
   /** Has a second factor: TOTP or at least one passkey. */
   mfa?: boolean;
   /** Set when the request is authenticated with a personal API token. */
   token?: { id: number; readOnly: boolean; ai?: AiScope };
   /** Service account of a module (API token only, never a panel session). */
   service?: boolean;
+  /** Set for a customer's user who also belongs to the hosting team: both sides it can switch between. */
+  spaces?: { staff: 'superadmin' | 'technician'; clientId: number };
 }
 
 /** What an AI access (api_tokens.kind='ai') narrows its owner's rights to. Empty lists mean « no limit » only for clientIds of a client user. */
 export interface AiScope {
   maxLevel: number; permissions: string[]; clientIds: number[]; siteIds: number[]; nonProduction: boolean; dailyBudget: number; name: string;
+  /** Has read third-party text recently (MCP untrusted content): production changes then need a human approval. */
+  tainted?: boolean;
 }
 
 export const PERMISSIONS = [
@@ -81,6 +96,28 @@ export const isStaff = (a: Actor) => a.role === 'superadmin' || a.role === 'tech
 export function requireStaff(a: Actor) { if (!isStaff(a)) throw forbidden(); }
 export function requireSuperadmin(a: Actor) { if (a.role !== 'superadmin') throw forbidden(); }
 
+/**
+ * Private customers: the hosting team sees the account itself (name, plan, status, usage) but none of its resources.
+ * SQL condition, true when the customer in `col` is NOT private; staff list queries add it so private resources never
+ * show up. Resources without a customer (server-wide services) stay visible.
+ */
+export const notPrivateSql = (col: string) => `NOT EXISTS (SELECT 1 FROM clients pc_ WHERE pc_.id=${col} AND pc_.private)`;
+
+export async function isPrivateClient(q: Queryable, clientId: number | null | undefined): Promise<boolean> {
+  if (!clientId) return false;
+  return !!(await q.query(`SELECT private FROM clients WHERE id=$1`, [clientId])).rows[0]?.private;
+}
+
+/** Whether the actor is staff looking at a private customer's resources (they must then get a 404, as for a stranger). */
+export async function hiddenFromStaff(q: Queryable, a: Actor, clientId: number | null | undefined): Promise<boolean> {
+  return isStaff(a) && a.clientId !== clientId && await isPrivateClient(q, clientId);
+}
+
+/** Throws 404 when staff reach for a private customer's resources. */
+export async function assertNotPrivateForStaff(q: Queryable, a: Actor, clientId: number | null | undefined) {
+  if (await hiddenFromStaff(q, a, clientId)) throw notFound();
+}
+
 /** Loads an environment the actor may act on with the given permission, or throws 404/403. */
 export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permission) {
   const { rows } = await q.query(
@@ -93,6 +130,7 @@ export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permis
   const env = rows[0];
   if (!env) throw notFound('Environnement');
   await assertSitePermission(q, a, env.site_id, env.client_id, perm);
+  if (isAway(env.moved) && !['view', 'logs', 'backups.read'].includes(perm)) throw new HttpError(409, awayMessage(env.moved));
   if (a.token?.ai?.nonProduction && env.name === 'production') throw forbidden(t('This AI access is limited to non-production environments'));
   return env;
 }
@@ -104,13 +142,31 @@ export async function assertSitePermission(q: Queryable, a: Actor, siteId: numbe
     if ((ai.clientIds.length && !ai.clientIds.includes(clientId)) || (ai.siteIds.length && !ai.siteIds.includes(siteId))) throw notFound();
     if (!ai.permissions.includes(perm) && !(perm === 'view' && ai.permissions.length)) throw forbidden(t('This AI access does not have the permission “{perm}”', { perm }));
   }
-  if (isStaff(a)) return;
+  if (isStaff(a)) { await assertNotPrivateForStaff(q, a, clientId); return; }
   // A client never learns that another client's resource exists.
   if (a.clientId !== clientId) throw notFound();
   if (a.clientRole === 'owner') return;
   const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
   const perms: string[] = rows[0]?.permissions ?? [];
   if (!perms.includes(perm) && !(perm === 'view' && perms.length)) throw rows[0] ? forbidden() : notFound();
+}
+
+/**
+ * SQL condition: the sites (alias `s`) the actor may see, the same rule as assertSitePermission(…, 'view') for a whole
+ * list at once. Its parameters are added to `params`.
+ */
+export function visibleSitesSql(a: Actor, params: unknown[], s = 's'): string {
+  const add = (v: unknown) => `$${params.push(v)}`;
+  const and: string[] = [];
+  const ai = a.token?.ai;
+  if (ai?.clientIds.length) and.push(`${s}.client_id = ANY(${add(ai.clientIds)}::int[])`);
+  if (ai?.siteIds.length) and.push(`${s}.id = ANY(${add(ai.siteIds)}::int[])`);
+  if (isStaff(a)) and.push(notPrivateSql(`${s}.client_id`));
+  else {
+    and.push(`${s}.client_id = ${add(a.clientId)}`);
+    if (a.clientRole !== 'owner') and.push(`EXISTS (SELECT 1 FROM site_permissions sp_ WHERE sp_.site_id=${s}.id AND sp_.user_id=${add(a.id)} AND sp_.permissions <> '[]')`);
+  }
+  return `(${and.join(' AND ')})`;
 }
 
 /** Permissions the actor actually has on a site (all of them for staff and owners). */
@@ -121,7 +177,8 @@ export async function effectivePermissions(q: Queryable, a: Actor, siteId: numbe
     const own = await effectivePermissions(q, { ...a, token: { ...a.token!, ai: undefined } }, siteId, clientId);
     return own.filter((p) => ai.permissions.includes(p) || (p === 'view' && ai.permissions.length > 0));
   }
-  if (isStaff(a) || (a.clientId === clientId && a.clientRole === 'owner')) return [...PERMISSIONS];
+  if (isStaff(a)) return (await hiddenFromStaff(q, a, clientId)) ? [] : [...PERMISSIONS];
+  if (a.clientId === clientId && a.clientRole === 'owner') return [...PERMISSIONS];
   if (a.clientId !== clientId) return [];
   const { rows } = await q.query(`SELECT permissions FROM site_permissions WHERE user_id=$1 AND site_id=$2`, [a.id, siteId]);
   const perms = new Set<Permission>(rows[0]?.permissions ?? []);

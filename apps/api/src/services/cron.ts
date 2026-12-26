@@ -6,6 +6,7 @@
 import type { Ctx } from '../app-context.js';
 import { maskSecrets } from '../lib/core.js';
 import { nextRun } from '../lib/cron.js';
+import { primaryServerId } from '../lib/placement.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
@@ -25,9 +26,11 @@ export async function runJob(ctx: Ctx, jobId: number, trigger: 'schedule' | 'man
     const why: Record<string, string> = { deploying: t('Deploy in progress'), provisioning: t('Site being created'), stopped: t('Site stopped'), sleeping: 'Site en veille', suspended: 'Site suspendu', error: 'Site en erreur' };
     return skip(t('{value}: run skipped.', { value: why[job.env_status] ?? 'Site indisponible' }));
   }
+  // Runs on the environment's primary server only (the agent router sends exec there); recorded for the history.
+  const serverId = await primaryServerId(db, job.env_id);
   let run;
   try {
-    run = (await db.query(`INSERT INTO cron_runs (job_id, trigger) VALUES ($1,$2) RETURNING *`, [job.id, trigger])).rows[0];
+    run = (await db.query(`INSERT INTO cron_runs (job_id, trigger, server_id) VALUES ($1,$2,$3) RETURNING *`, [job.id, trigger, serverId])).rows[0];
   } catch {
     return skip(t('Previous run still in progress: no overlap.'));
   }
@@ -63,7 +66,7 @@ export async function runDueJobs(ctx: Ctx, now = new Date(), opts: { await?: boo
                         FROM cron_jobs j WHERE j.id=r.job_id AND r.status='running' AND r.started_at < $1::timestamptz - make_interval(secs => j.timeout_s + 120)`, [now.toISOString(), t('Interrupted (server restart).')]);
   const candidates = (await ctx.db.query(
     `SELECT j.id, j.schedule, j.next_run_at FROM cron_jobs j JOIN environments e ON e.id=j.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-      WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;
+      WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' AND COALESCE(e.moved->>'state','') NOT IN ('closing','relay') ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;
   // Each due job is claimed by moving its next run forward only if nobody did it first: when several panel
   // processes share the database, a job still runs once.
   const due: { id: number }[] = [];

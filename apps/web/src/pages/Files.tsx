@@ -8,16 +8,6 @@ import { t } from '../i18n';
 
 const size = (n: number) => (n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(1)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
 const join = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/${name}`);
-const MAX_UPLOAD = 20 * 1024 * 1024;
-
-function toBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
-}
 
 export function FileManager({ envId }: { envId: number }) {
   const [params, setParams] = useSearchParams();
@@ -49,14 +39,17 @@ export function FileManager({ envId }: { envId: number }) {
 
   async function upload(files: FileList | File[]) {
     for (const f of Array.from(files)) {
-      if (f.size > MAX_UPLOAD) { toast(t('{name}: over 20 MB, use SFTP', { name: f.name }), 'error'); continue; }
+      const replace = () => confirm(t('{name} already exists. Replace it?', { name: f.name }));
+      const send = (overwrite: boolean) => api('POST', `/environments/${envId}/files/upload?${new URLSearchParams({ dir, name: f.name, overwrite: overwrite ? '1' : '0' })}`, f);
+      // Known from the list on screen: asked before sending the file rather than after.
+      const known = entries.some((e) => e.name === f.name);
+      if (known && !replace()) continue;
       setUploads((u) => [...u, f.name]);
       try {
-        const body = { dir, name: f.name, dataBase64: await toBase64(f) };
-        try { await post(`/environments/${envId}/files/upload`, body); }
+        try { await send(known); }
         catch (e: any) {
-          if (e.status !== 409 || !confirm(t('{name} already exists. Replace it?', { name: f.name }))) throw e;
-          await post(`/environments/${envId}/files/upload`, { ...body, overwrite: true });
+          if (e.status !== 409 || known || !replace()) throw e;
+          await send(true);
         }
       } catch (e: any) { toast(`${f.name} : ${e.message}`, 'error'); }
       finally { setUploads((u) => u.filter((n) => n !== f.name)); }

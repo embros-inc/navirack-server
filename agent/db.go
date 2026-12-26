@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,13 +27,52 @@ func (a *Agent) mariadb(sql string, db string) error {
 	if db != "" {
 		args = append(args, db)
 	}
-	_, err := a.must(Cmd{Name: "docker", Args: args, Stdin: strings.NewReader(sql), Timeout: 2 * time.Minute})
+	_, err := a.must(Cmd{Name: "docker", Args: args, Stdin: strings.NewReader(shortWait + sql), Timeout: 2 * time.Minute})
 	return err
 }
 
-func (a *Agent) createDatabase(name, user, password string) error {
+// shortWait: the server goes on with a statement after its client was stopped. One that waits for a table in use must give
+// up well before that, or it would run later, when nobody expects it any more (a DROP DATABASE on the site put back since).
+const shortWait = "SET lock_wait_timeout=20;\n"
+
+// freeDatabase ends the connections that use a database about to be dropped: an export being downloaded would hold it for
+// as long as it lasts.
+func (a *Agent) freeDatabase(name string) error {
+	ids, err := a.ask(fmt.Sprintf("SELECT ID FROM information_schema.PROCESSLIST WHERE DB=%s AND ID<>CONNECTION_ID()", sqlString(name)))
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+			continue
+		}
+		// Gone meanwhile (1094): what was wanted.
+		if err := a.mariadb("KILL "+id+";\n", ""); err != nil && sqlErrorCode(err) != "1094" {
+			return err
+		}
+	}
+	return nil
+}
+
+// siteDatabaseNames refuses what cannot be a site's: MariaDB's own databases and accounts.
+func siteDatabaseNames(name, user string) error {
 	if !identRe.MatchString(name) || !identRe.MatchString(user) {
 		return errors.New("invalid database or user name")
+	}
+	switch strings.ToLower(name) {
+	case "mysql", "sys", "information_schema", "performance_schema":
+		return errors.New("invalid database or user name")
+	}
+	switch strings.ToLower(user) {
+	case "root", "mysql", "mariadb", "healthcheck", "public":
+		return errors.New("invalid database or user name")
+	}
+	return nil
+}
+
+func (a *Agent) createDatabase(name, user, password string) error {
+	if err := siteDatabaseNames(name, user); err != nil {
+		return err
 	}
 	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"+
 		"CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY %s;\nALTER USER '%s'@'%%' IDENTIFIED BY %s;\n"+
@@ -41,8 +81,11 @@ func (a *Agent) createDatabase(name, user, password string) error {
 }
 
 func (a *Agent) dropDatabase(name, user string) error {
-	if !identRe.MatchString(name) || !identRe.MatchString(user) {
-		return errors.New("invalid database or user name")
+	if err := siteDatabaseNames(name, user); err != nil {
+		return err
+	}
+	if err := a.freeDatabase(name); err != nil {
+		return err
 	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nDROP USER IF EXISTS '%s'@'%%';\n", name, user), "")
 }
@@ -56,8 +99,15 @@ func (a *Agent) dumpToFile(dbName, file string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
-		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: f, Timeout: 3 * time.Hour})
+	return a.dumpTo(dbName, f)
+}
+
+func (a *Agent) dumpTo(dbName string, w io.Writer) error {
+	if !identRe.MatchString(dbName) {
+		return errors.New("invalid database name")
+	}
+	_, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
+		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: w, Timeout: 3 * time.Hour})
 	return err
 }
 
@@ -91,8 +141,8 @@ func (a *Agent) dumpDatabase(dbName string) ([]byte, error) {
 // recreateDatabase empties a database by dropping and creating it again with the same character set and collation.
 // The site user's grants are kept (MariaDB keeps database-level privileges when the database is dropped).
 func (a *Agent) recreateDatabase(name string) error {
-	if !identRe.MatchString(name) {
-		return errors.New("invalid database name")
+	if err := siteDatabaseNames(name, "site"); err != nil {
+		return err
 	}
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "-N", "-B"},
 		Stdin: strings.NewReader(fmt.Sprintf("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s;\n", sqlString(name))), Timeout: time.Minute})
@@ -103,29 +153,8 @@ func (a *Agent) recreateDatabase(name string) error {
 	if f := strings.Fields(string(out)); len(f) == 2 && identRe.MatchString(f[0]) && identRe.MatchString(f[1]) {
 		charset, collation = f[0], f[1]
 	}
+	if err := a.freeDatabase(name); err != nil {
+		return err
+	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET %s COLLATE %s;\n", name, name, charset, collation), "")
 }
-
-// dumpCompleted is the last line mariadb-dump writes: without it the dump was cut short.
-var dumpCompleted = []byte("-- Dump completed")
-
-// dumpIsComplete: mariadb-dump writes "-- Dump completed" last; a dump cut short lacks it. The reader is put back at
-// its start.
-func dumpIsComplete(f *os.File) (bool, error) {
-	st, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	off := st.Size() - 4096
-	if off < 0 {
-		off = 0
-	}
-	tail := make([]byte, st.Size()-off)
-	if _, err := f.ReadAt(tail, off); err != nil && err != io.EOF {
-		return false, err
-	}
-	_, err = f.Seek(0, io.SeekStart)
-	return bytes.Contains(tail, dumpCompleted), err
-}
-
-func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }

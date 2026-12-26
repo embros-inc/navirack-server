@@ -20,6 +20,10 @@ import { FEATURE_KEYS } from '../lib/features.js';
 import { createSite, createUser, setClientStatus, setCookie } from '../routes/api.js';
 import { createSession } from '../services/auth.js';
 import { setBrandingResolver } from '../services/branding.js';
+import { panelLinksSchema, setPanelLinksResolver } from '../lib/panel-links.js';
+import { setCatalogHiddenResolver } from '../lib/catalog-policy.js';
+import { PREVIEW_DOMAIN_RE, setPreviewDomainResolver } from '../services/deploy-extras.js';
+import { backupClientMailboxes } from '../services/mail-backup.js';
 import { createDeployment, enqueue } from '../services/operations.js';
 import { LicenceManager, type LicenceKeys, type LicenceStatus } from './licence.js';
 import { LICENCE_PUBLIC_KEYS } from './licence-keys.js';
@@ -50,6 +54,7 @@ export interface ExtensionsRuntime {
 const NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const ASSET = /^[A-Za-z0-9._-]+\.(js|css)$/;
 const NAV_ICONS = new Set(['store', 'palette', 'plug', 'users', 'credit-card', 'building', 'key', 'globe']);
+const NAV_GROUPS = new Set(['hosting', 'domains', 'customers', 'infrastructure', 'security', 'customize', 'account']);
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 
@@ -113,8 +118,10 @@ function coreApi(ctx: Ctx): CoreApi {
     z, HttpError, forbidden, notFound, audit, slugify, sha256,
     actor: me, isStaff, requireStaff, requireSuperadmin,
     featureKeys: FEATURE_KEYS,
-    createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue,
+    createUser, createSession, setSessionCookie: setCookie, setClientStatus, createSite, createDeployment, enqueue, backupMailboxes: backupClientMailboxes,
     config: { publicUrl: ctx.cfg.publicUrl, sessionTtlHours: ctx.cfg.sessionTtlHours },
+    panelLinksSchema,
+    previewDomainRe: PREVIEW_DOMAIN_RE,
     runtimePacks: () => [...ctx.packs.values()].map((p) => ({
       id: p.id, name: p.name, modes: [...p.modes],
       presets: Object.entries(p.presets ?? {}).map(([key, v]) => ({ key, label: v.label })),
@@ -186,10 +193,13 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
           licence: { licensee: payload.licensee, edition: payload.edition, features: [...payload.features], payload, has: (f) => payload.features.includes(f), state: async () => (await licence.status()).state },
           nav: (e) => {
             if (typeof e?.path !== 'string' || !/^\/[a-z0-9/_-]{1,60}$/.test(e.path) || typeof e.label !== 'string') throw new Error(t('invalid navigation entry'));
-            nav.push({ ...e, label: e.label.slice(0, 40), icon: e.icon && NAV_ICONS.has(e.icon) ? e.icon : undefined, section: e.section === 'admin' ? 'admin' : 'main' });
+            nav.push({ ...e, label: e.label.slice(0, 40), icon: e.icon && NAV_ICONS.has(e.icon) ? e.icon : undefined, section: e.section === 'admin' ? 'admin' : 'main', group: e.group && NAV_GROUPS.has(e.group) ? e.group : undefined });
           },
           hooks: {
             branding: (fn) => { setBrandingResolver(fn); app.addHook('onClose', async () => setBrandingResolver(null)); },
+            panelLinks: (fn) => { setPanelLinksResolver(fn); app.addHook('onClose', async () => setPanelLinksResolver(null)); },
+            catalogHidden: (fn) => { setCatalogHiddenResolver(fn); app.addHook('onClose', async () => setCatalogHiddenResolver(null)); },
+            previewDomain: (fn) => { setPreviewDomainResolver(fn); app.addHook('onClose', async () => setPreviewDomainResolver(null)); },
             onClose: (fn) => { app.addHook('onClose', async () => { await fn(); }); },
           },
           settings: {
@@ -248,7 +258,7 @@ export async function setupExtensions(app: FastifyInstance, ctx: Ctx, opts: Exte
         if (e.section === 'admin' && !isStaff(a)) continue;
         let ok = true;
         try { ok = e.visible ? !!(await e.visible(a, ctx.db)) : true; } catch { ok = false; }
-        if (ok) entries.push({ path: e.path, label: e.label, icon: e.icon ?? null, section: e.section });
+        if (ok) entries.push({ path: e.path, label: e.label, icon: e.icon ?? null, section: e.section, group: e.group ?? null });
       }
       const base = `/api/extensions/${pkg.name}/web/`;
       out.push({ name: pkg.name, title: pkg.title, version: pkg.version, features: loadedFeatures, nav: entries,

@@ -12,13 +12,16 @@ import type { Readable } from 'node:stream';
 import { takeTransferSlot } from '../lib/transfers.js';
 import { createHash } from 'node:crypto';
 import { audit, HttpError } from '../lib/core.js';
+import { uploadMaxBytes } from '../lib/resources.js';
+import { spoolRequest, type SpooledFile } from '../lib/spool.js';
 import { beforeHook } from '../services/modules.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 export const MAX_EDIT_BYTES = 1024 * 1024;
-export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+/** Older JSON uploads only: a file sent as the request's body follows the Resources setting. */
+const MAX_INLINE_BYTES = 20 * 1024 * 1024;
 
 /** Normalizes a user-supplied path to an absolute path inside the volume; rejects escapes and control characters. */
 export function safePath(input: string): string {
@@ -36,9 +39,9 @@ const isText = (b: Buffer) => !b.subarray(0, 8000).includes(0);
 export function registerFiles(app: FastifyInstance, ctx: Ctx) {
   const { db, agent } = ctx;
   // Security modules see what is about to be written (content up to 1 MB) and may refuse it.
-  const fileHook = (env: any, path: string, data: Buffer, actorId: number) => beforeHook(ctx, 'before:file.write', {
-    environment_id: env.id, client_id: env.client_id, path, size: data.length, sha256: createHash('sha256').update(data).digest('hex'),
-    content_base64: data.length <= 1024 * 1024 ? data.toString('base64') : null, actor_id: actorId });
+  const fileHook = async (env: any, path: string, file: Pick<SpooledFile, 'size' | 'sha256' | 'read'>, actorId: number) => beforeHook(ctx, 'before:file.write', {
+    environment_id: env.id, client_id: env.client_id, path, size: file.size, sha256: file.sha256,
+    content_base64: file.size <= 1024 * 1024 ? (await file.read()).toString('base64') : null, actor_id: actorId });
 
   /** Agent errors become 404/422 instead of 500. */
   async function run<T>(fn: () => Promise<T>): Promise<T> {
@@ -87,9 +90,10 @@ export function registerFiles(app: FastifyInstance, ctx: Ctx) {
     if (st?.type === 'dir') throw new HttpError(422, t('{path} is a folder', { path: b.path }));
     // Optimistic lock: refuse to overwrite a file changed by someone else (SFTP, deploy) since it was opened.
     if (st && b.expectedMtime && st.mtime !== b.expectedMtime) throw new HttpError(409, t('The file was changed in the meantime (SFTP, deploy or another user). Reload it before saving.'));
-    await fileHook(env, b.path, Buffer.from(b.content, 'utf8'), a.id);
-    await run(() => agent.fsWrite(env.slug, b.path, Buffer.from(b.content, 'utf8')));
-    await log(a, env, st ? 'edit' : 'create', { path: b.path, bytes: Buffer.byteLength(b.content) }, req.ip);
+    const data = Buffer.from(b.content, 'utf8');
+    await fileHook(env, b.path, { size: data.length, sha256: createHash('sha256').update(data).digest('hex'), read: async () => data }, a.id);
+    await run(() => agent.fsWrite(env.slug, b.path, data));
+    await log(a, env, st ? 'edit' : 'create', { path: b.path, bytes: data.length }, req.ip);
     return { ok: true, ...(await agent.fsStat(env.slug, b.path)) };
   });
 
@@ -119,19 +123,30 @@ export function registerFiles(app: FastifyInstance, ctx: Ctx) {
     return { ok: true, deleted: b.paths.length };
   });
 
-  app.post('/api/environments/:id/files/upload', { bodyLimit: Math.ceil(MAX_UPLOAD_BYTES * 1.4) + 4096 }, async (req) => {
-    const { a, env } = await load(req);
-    const b = z.object({ dir: pathField, name: safeName, dataBase64: z.string(), overwrite: z.boolean().default(false) }).parse(req.body);
-    const data = Buffer.from(b.dataBase64, 'base64');
-    if (data.length > MAX_UPLOAD_BYTES) throw new HttpError(413, 'Fichier trop volumineux (20 Mo max) : utiliser SFTP.');
-    const path = posix.join(b.dir, b.name);
-    const st = await run(() => agent.fsStat(env.slug, path));
-    if (st && !b.overwrite) throw new HttpError(409, t('{name} already exists', { name: b.name }));
-    if (st?.type === 'dir') throw new HttpError(422, t('{path} is a folder', { path }));
-    await fileHook(env, path, data, a.id);
-    await run(() => agent.fsWrite(env.slug, path, data));
-    await log(a, env, 'upload', { path, bytes: data.length }, req.ip);
-    return { ok: true, path };
+  /** The file as the request's body (dir, name and overwrite in the address), or an older JSON call ({dataBase64}). */
+  app.register(async (scope) => {
+    scope.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload));
+    scope.post('/api/environments/:id/files/upload', { bodyLimit: Math.ceil(MAX_INLINE_BYTES * 1.4) + 4096 }, async (req) => {
+      const { a, env } = await load(req);
+      const streamed = typeof (req.body as Readable | undefined)?.pipe === 'function';
+      const b = z.object({ dir: pathField, name: safeName, overwrite: streamed ? z.enum(['0', '1']).default('0').transform((v) => v === '1') : z.boolean().default(false) })
+        .parse(streamed ? req.query : req.body);
+      const path = posix.join(b.dir, b.name);
+      const st = await run(() => agent.fsStat(env.slug, path));
+      if (st && !b.overwrite) throw new HttpError(409, t('{name} already exists', { name: b.name }));
+      if (st?.type === 'dir') throw new HttpError(422, t('{path} is a folder', { path }));
+      const release = await takeTransferSlot(db, env.client_id);
+      try {
+        const body = streamed ? (req.body as Readable) : Buffer.from(z.object({ dataBase64: z.string() }).parse(req.body).dataBase64, 'base64');
+        const file = await spoolRequest(req.raw, body, await uploadMaxBytes(db));
+        try {
+          await fileHook(env, path, file, a.id);
+          await run(() => agent.fsWriteFile(env.slug, path, file));
+        } finally { await file.remove(); }
+        await log(a, env, 'upload', { path, bytes: file.size }, req.ip);
+      } finally { release(); }
+      return { ok: true, path };
+    });
   });
 
   app.get('/api/environments/:id/files/download', async (req, reply) => {
