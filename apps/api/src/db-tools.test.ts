@@ -203,6 +203,35 @@ describe('database managers', () => {
     } finally { ctx.db.query = query; }
   });
 
+  it('answers one spelling of its address only, so that the sandbox and the hidden session always apply', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const token = o.body.url.split('/')[2], before = seen.length;
+    const other = token[0].charCodeAt(0).toString(16);
+    for (const url of [`/%64btools/${token}/?z=${o.body.url}`, `/%64btools/${token}`, `/dbtools/%${other}${token.slice(1)}/?z=${o.body.url}`]) {
+      const r = await owner.raw(url);
+      expect([url, r.statusCode]).toEqual([url, 404]);
+      expect([r.headers['content-type'], r.body]).toEqual(['text/plain; charset=utf-8', 'Not found']);
+    }
+    expect(seen.length).toBe(before); // the tool saw nothing
+    const { loggedUrl } = await import('./lib/logged-url.js');
+    expect(loggedUrl(`${o.body.url}?db=a%20b`)).toBe('/dbtools/***/?db=a%20b');
+    expect(loggedUrl('/hooks/k/secret/push')).toBe('/hooks/k/***/push');
+    expect(loggedUrl('/api/sites?q=100%25')).toBe('/api/sites?q=100%25');
+    for (const url of [`/%64btools/${token}/?z=${o.body.url}`, `/%2564btools/${token}/`, `/%2fdbtools%2f${token}`]) expect(loggedUrl(url)).not.toContain(token);
+  });
+
+  it('gives the place back when a read announces a body, or when its cookie cannot be saved', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const within = (p: Promise<any>) => Promise.race([p.then((r) => r.statusCode), new Promise((r) => setTimeout(() => r('hangs'), 3000))]);
+    expect(await within(owner.raw(o.body.url, { method: 'GET', payload: 'a=1', headers: { 'content-type': 'text/plain' } }))).toBe(200);
+    expect(seen.at(-1)!.headers['content-length']).toBeUndefined();
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = async (q: string, p?: unknown[]) => { if (q.includes('SET cookies')) throw new Error('database away'); return query(q, p); };
+    await query(`UPDATE db_tool_sessions SET cookies='{}'`);
+    try { for (let i = 0; i < 4; i++) expect(await within(owner.raw(`${o.body.url}dies`))).toBe(500); } finally { ctx.db.query = query; }
+    expect(await within(owner.raw(o.body.url))).toBe(200);
+  });
+
   it('a customer has three requests at a time, and a session at work never counts as idle', async () => {
     const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
     const calls = [1, 2, 3, 4].map(() => owner.raw(`${o.body.url}slow`));

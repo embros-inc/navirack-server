@@ -86,6 +86,7 @@ import { configureAiJournal } from './lib/ai-journal.js';
 import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
 import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
+import { loggedUrl } from './lib/logged-url.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -173,7 +174,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   const clientIp = clientIpPolicy(cfg.trustProxy, cfg.trustProxyExplicit ?? [], cfg.dockerGateways ?? (process.env.VITEST ? [] : dockerGateways()));
   const app = Fastify({
     // Never log the secrets carried in the addresses: /hooks/k/<secret>/…, /dbtools/<session>/…
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***').replace(/^\/dbtools\/[^/?]+/, '/dbtools/***'), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: loggedUrl(String(r.url)), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
   // Every route, as registered: the isolation matrix test walks this list so a new route cannot skip it.
   const routes: { method: string; url: string }[] = [];
   app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) if (m !== 'HEAD') routes.push({ method: m, url: r.url }); });
@@ -191,7 +192,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     if (ui) reply.header('x-navirack-ui', ui);
     reply.header('x-content-type-options', 'nosniff');
     // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
-    if (req.url.startsWith('/dbtools/')) return payload;
+    if (req.routeOptions.url?.startsWith('/dbtools/') && req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');
     reply.header('x-frame-options', 'SAMEORIGIN');
     reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');

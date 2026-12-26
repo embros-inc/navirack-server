@@ -450,6 +450,12 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     sub.removeAllContentTypeParsers();
     sub.addContentTypeParser('*', (_req, _payload, done) => done(null, undefined));
 
+    // One spelling only. The router also accepts an encoded one (/%64btools/…), but the panel's headers, the logs
+    // and the path sent to the tool are decided on the address as received.
+    sub.addHook('onRequest', async (req, reply) => {
+      if (!req.url.startsWith(`/dbtools/${(req.params as any).token}`)) { req.raw.resume(); return reply.code(404).send('Not found'); }
+    });
+
     sub.all('/dbtools/:token', async (req, reply) => reply.redirect(`/dbtools/${(req.params as any).token}/`));
 
     sub.all('/dbtools/:token/*', async (req, reply) => {
@@ -494,6 +500,9 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
       const headers: Record<string, string> = {};
       for (const h of PASS_REQUEST) { const v = req.headers[h]; if (typeof v === 'string') headers[h] = v; }
+      const read = req.method === 'GET' || req.method === 'HEAD';
+      // A read is sent without a body: announcing one would leave the tool waiting for it.
+      if (read) { delete headers['content-length']; delete headers['content-type']; }
       const password = decryptSecret(ctx.cfg.appKey, s.password_enc);
       const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64');
       Object.assign(headers, {
@@ -518,15 +527,14 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       // Never reloaded by itself: what stopped the tool would be run again.
       const interrupted = () => page503(t('The operation was interrupted'), t('The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.'));
       const release = await takeSlot(s.client_id, s.id, s.tool);
-      if (!release) { req.raw.resume(); return page503(t('The database manager is busy'), t('Several operations of this account are still running. Wait for them to end, then reload the page.')); }
+      if (!release) { req.raw.resume(); return page503(t('The database manager is busy'), t('Several operations are still running. Wait for them to end, then reload the page.')); }
       if (req.raw.destroyed && req.raw.aborted) { release(); return reply.hijack(); }
 
-      const read = req.method === 'GET' || req.method === 'HEAD';
       let upstream: http.IncomingMessage | null;
       try {
         upstream = await new Promise<http.IncomingMessage | null>((ok, ko) => {
           // The address goes on exactly as received (already encoded), after the session's part.
-          const path = req.url.slice(req.url.indexOf(base) + base.length - 1);
+          const path = req.url.slice(base.length - 1);
           const out = http.request({ host: target.host, port: target.port, method: req.method, path, headers, timeout: 600_000 }, ok);
           // The place is given back when the tool has finished, not when the browser leaves: the query still runs.
           out.on('close', release);
@@ -562,7 +570,9 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       body.on('close', () => { if (!from.readableEnded) { from.unpipe(body); from.resume(); } });
       from.pipe(body);
 
-      if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      try {
+        if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      } catch (e) { body.destroy(); throw e; }
       if (body.destroyed) return interrupted();
       reply.code(upstream.statusCode ?? 502);
       for (const h of PASS_RESPONSE) {
