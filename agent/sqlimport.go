@@ -22,7 +22,7 @@ import (
 )
 
 // clientFlags: the file holds SQL and nothing else, the client's own commands stay off (loose: older clients lack that option).
-var clientFlags = []string{"--binary-mode", "--loose-sandbox", "--local-infile=0"}
+var clientFlags = []string{"--binary-mode", "--loose-sandbox", "--local-infile=0", "--default-character-set=utf8mb4"}
 
 var errNoAccount = errors.New("database account missing: update the panel, then try again")
 
@@ -40,17 +40,20 @@ func (a *Agent) importAs(dbName, user, password string, r io.Reader) error {
 // signIn checks that the account works, before anything is emptied or loaded. A site can change the password of its own
 // account: the one the panel knows is put back, or nothing could be loaded. A busy server is asked again.
 func (a *Agent) signIn(dbName, user, password string) error {
+	reset := false
 	for try := 1; ; try++ {
 		err := a.runAs(dbName, user, password, strings.NewReader("DO 0;\n"))
-		switch {
-		case err == nil:
+		if err == nil {
 			return nil
-		case strings.Contains(err.Error(), "ERROR 1045") && try == 1:
+		}
+		switch code := sqlErrorCode(err); {
+		case code == "1045" && !reset:
+			reset = true
 			log.Printf("database %s: the account %s no longer had the password the panel knows, put back", dbName, user)
 			if err := a.createDatabase(dbName, user, password); err != nil {
 				return err
 			}
-		case try < 6 && busy(err):
+		case try < 6 && (code == "1040" || code == "1203" || code == "1226"): // too many connections
 			time.Sleep(busyPause)
 		default:
 			return err
@@ -60,10 +63,16 @@ func (a *Agent) signIn(dbName, user, password string) error {
 
 var busyPause = 10 * time.Second
 
-var busyRe = regexp.MustCompile(`ERROR (?:1040|1203|1226|1205|1213|20\d\d)\b`)
+var sqlErrorRe = regexp.MustCompile(`(?m)(?:^|exit 1: )ERROR (\d+)\b`)
 
-// busy: too many connections, a lock held by another, or a server that is stopping.
-func busy(err error) bool { return busyRe.MatchString(err.Error()) }
+// sqlErrorCode is the number of the error that stopped the client (its last line), empty when the client did not run.
+func sqlErrorCode(err error) string {
+	m := sqlErrorRe.FindAllStringSubmatch(err.Error(), -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return m[len(m)-1][1]
+}
 
 func (a *Agent) feed(dbName, user, password string, r io.Reader) error {
 	br := bufio.NewReader(r)
@@ -147,10 +156,13 @@ func (a *Agent) tightenGrants() (int, error) {
 
 // keepGrantsTight does it at start, and tries again while the database server does not answer (or is not installed).
 func (a *Agent) keepGrantsTight() {
-	for wait := 5 * time.Second; ; wait = min(2*wait, time.Hour) {
+	const firstWait = 5 * time.Second
+	for wait := firstWait; ; wait = min(2*wait, time.Hour) {
 		n, err := a.tightenGrants()
 		if err == nil {
-			a.dropScratch()
+			if wait == firstWait { // later, a restore test may be running
+				a.dropScratch()
+			}
 			if n > 0 {
 				log.Printf("databases: rights of %d accounts limited to the exact name of their database", n)
 			}
@@ -179,6 +191,59 @@ func (a *Agent) foreignObjects(dbName, user string) (int, error) {
 	return len(rows), err
 }
 
+// lostView: the errors that say a view is out of reach of its site, or no longer works.
+var lostView = map[string]bool{"1044": true, "1049": true, "1054": true, "1142": true, "1143": true, "1146": true, "1227": true, "1305": true, "1356": true, "1370": true}
+
+// briefLocks: a table in use is left for another time, rather than making the visitors of the site wait behind.
+const briefLocks = "--init-command=SET lock_wait_timeout=5"
+
+type otherView struct {
+	name, create string
+	lost         bool
+}
+
+func quoteName(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
+
+// viewsOfOthers returns the views of a database that belong to another account, with the statement that makes each again.
+func (a *Agent) viewsOfOthers(dbName, user string) ([]*otherView, error) {
+	rows, err := a.ask(fmt.Sprintf("SELECT HEX(TABLE_NAME) FROM information_schema.VIEWS WHERE TABLE_SCHEMA=%s AND DEFINER<>%s", sqlString(dbName), sqlString(user+"@%")))
+	if err != nil {
+		return nil, err
+	}
+	out := []*otherView{}
+	for _, row := range rows {
+		b, err := hex.DecodeString(row)
+		if err != nil {
+			return nil, err
+		}
+		name := string(b)
+		// name, definition, character set, collation, separated by tabs.
+		raw, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "--default-character-set=utf8mb4", "--binary-mode", "-N", "-B", "-r"},
+			Stdin: strings.NewReader("SHOW CREATE VIEW " + quoteName(dbName) + "." + quoteName(name) + ";\n"), Timeout: 2 * time.Minute})
+		if err != nil {
+			return nil, err
+		}
+		def, ok := strings.CutPrefix(string(raw), name+"\tCREATE ")
+		collation := ""
+		for range 2 {
+			if i := strings.LastIndexByte(def, '\t'); i >= 0 {
+				if collation == "" {
+					collation = strings.TrimSpace(def[i+1:])
+				}
+				def = def[:i]
+			}
+		}
+		if !ok || !identRe.MatchString(collation) {
+			return nil, fmt.Errorf("view %q: definition not understood", name)
+		}
+		if !strings.HasPrefix(collation, "utf8mb4_") {
+			collation = "utf8mb4_unicode_ci"
+		}
+		out = append(out, &otherView{name: name, create: "SET NAMES utf8mb4 COLLATE " + collation + ";\nCREATE OR REPLACE " + def + ";\n"})
+	}
+	return out, nil
+}
+
 // claimDatabase gives the site's account the views, triggers, routines and events that an import of an earlier version
 // left to another one. Returns how many there were; tables and their content are not touched. The definitions are first
 // written to agent/claimed/<database>.sql, which stays: a view the site has no right to (it reads another database) or
@@ -203,9 +268,13 @@ func (a *Agent) claimDatabase(dbName, user, password string) (int, error) {
 		return 0, err
 	}
 	defer f.Close()
-	views, err := a.ask(fmt.Sprintf("SELECT HEX(CONCAT('CREATE OR REPLACE ALGORITHM=', ALGORITHM, ' SQL SECURITY ', SECURITY_TYPE, ' VIEW `', REPLACE(TABLE_NAME,'`','``'), '` AS ', VIEW_DEFINITION, "+
-		"IF(CHECK_OPTION='NONE', '', CONCAT(' WITH ', CHECK_OPTION, ' CHECK OPTION')))), HEX(CONCAT('DROP VIEW IF EXISTS `', REPLACE(TABLE_NAME,'`','``'), '`')) "+
-		"FROM information_schema.VIEWS WHERE TABLE_SCHEMA=%s AND DEFINER<>%s", sqlString(dbName), sqlString(user+"@%")))
+	todo, err := a.viewsOfOthers(dbName, user)
+	if err != nil {
+		return 0, err
+	}
+	others := fmt.Sprintf("SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=%[1]s)+(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=%[1]s)+"+
+		"(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=%[1]s)", sqlString(dbName))
+	before, err := a.ask(others)
 	if err != nil {
 		return 0, err
 	}
@@ -216,21 +285,13 @@ func (a *Agent) claimDatabase(dbName, user, password string) (int, error) {
 	if ok, err := dumpIsComplete(f); err != nil || !ok {
 		return 0, fmt.Errorf("incomplete dump (%v)", err)
 	}
-	type view struct{ create, drop string }
-	todo := []view{}
-	for _, row := range views {
-		c, d, _ := strings.Cut(row, "\t")
-		create, err1 := hex.DecodeString(c)
-		drop, err2 := hex.DecodeString(d)
-		if err := errors.Join(err1, err2); err != nil {
-			return 0, err
-		}
-		todo = append(todo, view{string(create) + ";\n", string(drop) + ";\n"})
-	}
 	if n > len(todo) {
 		// One that fails does not hold the others back (--force).
-		if err := a.runAs(dbName, user, password, newSQLFilter(io.NewSectionReader(f, 0, 1<<62)), "--force"); err != nil {
+		if err := a.runAs(dbName, user, password, newSQLFilter(io.NewSectionReader(f, 0, 1<<62)), "--force", briefLocks); err != nil {
 			log.Printf("database %s: %v", dbName, err)
+		}
+		if after, err := a.ask(others); err != nil || strings.Join(after, "") != strings.Join(before, "") {
+			log.Printf("database %s: %v routines, triggers and events before, %v after (%v): %s keeps their definitions", dbName, before, after, err, f.Name())
 		}
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
@@ -245,26 +306,34 @@ func (a *Agent) claimDatabase(dbName, user, password string) (int, error) {
 		return 0, err
 	}
 	// A view may use another one: as many turns as it takes. The old one stays in place until the new one is accepted.
+	var kept error
 	for again := true; again; {
-		again = false
+		again, kept = false, nil
 		left := todo[:0]
 		for _, v := range todo {
-			switch err := a.runAs(dbName, user, password, strings.NewReader(v.create)); {
-			case err == nil:
+			if err := a.runAs(dbName, user, password, newSQLFilter(strings.NewReader(v.create)), briefLocks); err == nil {
 				again = true
-			case !strings.Contains(err.Error(), "ERROR ") || busy(err):
-				return 0, err // the server, not the view: another time
-			default:
-				left = append(left, v)
+				continue
+			} else if !lostView[sqlErrorCode(err)] {
+				kept = err
+			} else {
+				v.lost = true
 			}
+			left = append(left, v)
 		}
 		todo = left
 	}
 	for _, v := range todo {
-		log.Printf("database %s: a view of another account cannot belong to its site, removed (%s keeps it)", dbName, f.Name())
-		if err := a.runAs(dbName, user, password, strings.NewReader(v.drop)); err != nil {
+		if !v.lost {
+			continue
+		}
+		log.Printf("database %s: view %q of another account cannot belong to its site, removed (%s keeps it)", dbName, v.name, f.Name())
+		if err := a.runAs(dbName, user, password, strings.NewReader("DROP VIEW IF EXISTS "+quoteName(v.name)+";\n"), briefLocks); err != nil {
 			return 0, err
 		}
+	}
+	if kept != nil {
+		return 0, fmt.Errorf("a view of %s still belongs to another account: %w", dbName, kept)
 	}
 	if left, err := a.foreignObjects(dbName, user); err != nil || left > 0 {
 		return n - left, fmt.Errorf("%d objects of %s still belong to another account (%v)", left, dbName, err)

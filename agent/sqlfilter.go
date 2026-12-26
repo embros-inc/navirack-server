@@ -111,6 +111,10 @@ func (f *sqlFilter) take(part []byte) {
 			f.finish(true)
 		} else if c == '\n' && f.holding && f.in == 0 && i+1-from+len(f.held) < sqlHeld {
 			flush(i + 1)
+			if leading(f.held) == len(f.held) { // blanks and whole comments: nothing to keep
+				f.finish(true)
+				continue
+			}
 			if !isDelimiterLine(f.held) {
 				continue
 			}
