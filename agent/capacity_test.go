@@ -278,7 +278,7 @@ func TestHttp3NeverKeepsTheSitesOffline(t *testing.T) {
 	old := udp443Free
 	defer func() { udp443Free = old }()
 	udp443Free = func() bool { return false }
-	if _, err := a.capacityApply(capacitySettings{Http3: true}); err != errHttp3Port || starts != 0 || onDisk(a.capacityFile()) {
+	if _, err := a.capacityApply(capacitySettings{Http3: true}); err != errHttp3Port || starts != 0 || fileExists(a.capacityFile()) {
 		t.Fatalf("err=%v starts=%d", err, starts)
 	}
 	save := func() { os.WriteFile(a.capacityFile(), []byte(`{"http3":true,"backupMbps":100}`), 0o600) }

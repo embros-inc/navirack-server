@@ -10,6 +10,7 @@ navirack-boutique-next
 unless-stopped
 --stop-timeout
 20
+--no-healthcheck
 --log-opt
 max-size=10m
 --log-opt

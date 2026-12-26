@@ -54,7 +54,7 @@ describe('outgoing requests (SSRF)', () => {
     await expect(checkTarget('https://[::1]/', { scope: 'customer' })).rejects.toBeInstanceOf(EgressRefused);
     await expect(checkTarget('https://169.254.169.254/latest/meta-data/', { scope: 'customer' })).rejects.toBeInstanceOf(EgressRefused);
     const ok = await checkTarget('https://hooks.example/', { scope: 'customer', resolver: resolverOf({ 'hooks.example': ['93.184.215.14'] }) });
-    expect(ok.addresses[0].address).toBe('93.184.215.14');
+    expect(ok.address).toBe('93.184.215.14');
   });
 
   it('refuses a name with one public and one private address, credentials in the URL, http and unresolvable hosts', async () => {

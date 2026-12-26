@@ -157,7 +157,7 @@ const systemResolver: Resolver = (host) => dnsLookup(host, { all: true, verbatim
  * `httpsOnly` (default) refuses http://. `ownAddresses` (uptime checks): the platform's servers, private or not; the
  * list of allowed hosts, meant for what customers call, then does not apply.
  */
-export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] } ): Promise<{ url: URL; addresses: { address: string; family: 4 | 6 }[] }> {
+export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] } ): Promise<{ url: URL; address: string; addresses: { address: string; family: 4 | 6 }[] }> {
   let u: URL;
   try { u = new URL(url); } catch { throw new EgressRefused(t('invalid address')); }
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && opts.httpsOnly === false)) throw new EgressRefused(t('only https:// addresses are accepted'));
@@ -170,7 +170,7 @@ export async function checkTarget(url: string, opts: { scope: EgressScope; https
   if (!addrs.length) throw new EgressRefused(t('this host cannot be resolved'), 'unresolved');
   // Every address must pass: a name that resolves to one public and one private address is refused.
   if (!allowedNames.has(host) && addrs.some((a) => !opts.ownAddresses?.includes(a.address) && !addressAllowed(a.address, opts.scope, p))) throw new EgressRefused(t('private or local address refused'));
-  return { url: u, addresses: addrs.map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 })) };
+  return { url: u, address: addrs[0].address, addresses: addrs.map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 })) };
 }
 
 /** Where the time of a request went, in ms: name, connection, encryption, then the wait for the first byte. */
