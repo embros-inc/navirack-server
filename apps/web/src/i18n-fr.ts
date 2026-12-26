@@ -2796,6 +2796,8 @@ export const fr: Record<string, string> = {
   "More memory keeps more data at hand and speeds up the sites.": "Plus de mémoire garde plus de données à portée et accélère les sites.",
   "Shared database: connections": "Base de données partagée : connexions",
   "Pages that may query it at the same time, all sites together.": "Pages qui peuvent l'interroger en même temps, tous sites confondus.",
+  "Connections followed by the server": "Connexions suivies par le serveur",
+  "When this table is full, no site answers any more. Automatic: sized to the memory.": "Quand cette table est pleine, plus aucun site ne répond. Automatique : taille calculée selon la mémoire.",
   "Backups: upload rate": "Sauvegardes : débit d'envoi",
   "Automatic: no limit. Set it if backups slow the connection of a small server.": "Automatique : aucune limite. À régler si les sauvegardes ralentissent la connexion d'un petit serveur.",
   "Limits saved and in force": "Limites enregistrées et appliquées",
