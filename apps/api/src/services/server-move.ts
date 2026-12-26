@@ -29,9 +29,10 @@ import { open, seal, SealError } from '../lib/seal.js';
 import { branchViews, validateSettings } from '../packs.js';
 import { planOf } from '../app-context.js';
 import { provisionalAddress } from './deploy-extras.js';
+import { answerMail, describeMails, mailInventory } from './server-move-mail.js';
 import { answerSwitch, assertCodeIdle, switchRequest } from './server-switch.js';
 import { followSite, reportPhase } from './op-progress.js';
-import { checkChannel, checkedColumns, envColumns, checkedList, checkJob, movedAccount, movedChannel, movedForge, movedGit, movedJob, movedRegistry, ourDatabaseName, ourDatabaseUser, passwordHash } from './server-move-checks.js';
+import { checkChannel, checkedColumns, customerShape, envColumns, MAIL_OPS, mailRequest, moveSlug as slug, checkedList, checkJob, movedAccount, movedChannel, movedForge, movedGit, movedJob, movedRegistry, ourDatabaseName, ourDatabaseUser } from './server-move-checks.js';
 
 /** Version of the exchange between the two servers; an older or newer one is refused with a clear message. */
 export const MOVE_PROTOCOL = 1;
@@ -108,11 +109,11 @@ export async function liveCode(ctx: Ctx, codeId: unknown): Promise<any> {
 }
 
 const request = z.object({
-  op: z.enum(['hello', 'inventory', 'site', 'list', 'files', 'dump', 'dumpRead', 'close', 'certs', 'relay', 'reopen']),
+  op: z.enum(['hello', 'inventory', 'site', 'list', 'files', 'dump', 'dumpRead', 'close', 'certs', 'relay', 'reopen', ...MAIL_OPS]),
   nonce: z.string().regex(/^[a-f0-9]{32}$/), peer: z.string().regex(/^[A-Za-z0-9_-]{32,64}$/),
   env: z.number().int().nonnegative().optional(), name: z.string().max(200).optional(),
   items: z.array(z.object({ p: z.string().max(12_000), o: z.number().int().nonnegative().optional(), n: z.number().int().nonnegative().optional(), s: z.number().int().nonnegative(), m: z.string().regex(/^-?\d{1,19}$/), w: z.boolean().optional() })).max(2000).optional(),
-  kind: z.enum(['mariadb', 'postgresql']).optional(), action: z.enum(['', 'drop']).optional(), dump: z.string().regex(/^([a-f0-9]{32})?$/).optional(), offset: z.number().int().nonnegative().optional(), ...switchRequest,
+  kind: z.enum(['mariadb', 'postgresql']).optional(), action: z.enum(['', 'drop']).optional(), dump: z.string().regex(/^([a-f0-9]{32})?$/).optional(), offset: z.number().int().nonnegative().optional(), ...switchRequest, ...mailRequest,
 });
 
 /** Answers one sealed request of the new server: a sealed document, or the sealed bytes of the agent as they come. */
@@ -138,6 +139,10 @@ export async function answerMove(ctx: Ctx, code: any, body: Buffer, ip: string):
     return doc({ protocol: MOVE_PROTOCOL, id: await installationId(ctx.db), version: APP_VERSION, name: new URL(ctx.cfg.publicUrl).hostname });
   }
   if (b.op === 'inventory') return doc(await inventory(ctx));
+  if ((MAIL_OPS as readonly string[]).includes(b.op)) {
+    const r = await answerMail(ctx, code, b, ip);
+    return 'bytes' in r ? seal(key, context, r.bytes) : doc(r.doc);
+  }
   const env = await movableEnv(ctx, b.env ?? 0, b.op === 'reopen');
   if (b.op === 'site') {
     await audit(ctx.db, { ip, clientId: env.client_id, environmentId: env.id, action: 'move.site_read', details: { code: code.id } });
@@ -183,38 +188,46 @@ async function inventory(ctx: Ctx) {
   for (const s of sites) s.domains = await ownDomains(ctx, s);
   const count = async (sql: string) => Number((await db.query(sql)).rows[0].n);
   return {
-    clients: clients.map((c: any) => ({ id: c.id, name: c.name, status: c.status, private: c.private, reseller: c.is_reseller, parent: c.parent_id })), sites,
+    clients: clients.map((c: any) => ({ id: c.id, name: c.name, status: c.status, private: c.private, reseller: c.is_reseller, parent: c.parent_id })), sites, mail: await mailInventory(ctx),
     // Shown as not taken by this version: nothing is left out in silence.
-    others: { mailboxes: await count(`SELECT count(*)::int AS n FROM mailboxes`), services: await count(`SELECT count(*)::int AS n FROM service_instances WHERE status <> 'removed'`),
+    others: { mailboxes: await count(`SELECT count(*)::int AS n FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id JOIN clients c ON c.id=d.client_id WHERE c.private`), services: await count(`SELECT count(*)::int AS n FROM service_instances WHERE status <> 'removed'`),
       team: await count(`SELECT count(*)::int AS n FROM users WHERE role <> 'client' AND NOT is_service AND NOT disabled`) },
   };
 }
 
-const PLAN_COLUMNS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'disabled_features', 'backups_per_day_max'] as const;
+const PLAN_COLUMNS = ['name', 'max_sites', 'cpu_limit', 'memory_mb', 'disk_mb', 'php_memory_max', 'backup_retention_days', 'allow_sleep', 'mail_per_hour', 'mail_per_day', 'mailboxes_max', 'mailbox_quota_mb', 'disabled_features', 'backups_per_day_max', 'services_max', 'services_cpu', 'services_memory_mb', 'services_disk_mb'] as const;
 /** Settings of an environment that go along as they are. The rest is made on the new server, or held until the switch. */
 const ENV_COLUMNS = ['runtime_branch', 'runtime_variant', 'version_policy', 'pinned_patch', 'git_repo', 'git_branch', 'settings', 'webhook_secret', 'backup_hour', 'backup_hours', 'backup_keep_last',
   'web_rules', 'build_mode', 'dockerfile_path', 'app_port', 'uptime_interval_min', 'uptime_fail_threshold', 'wp_auto_update_hour', 'scan_mode', 'scan_hours', 'source_image', 'inline_dockerfile', 'forge_repo',
   'release_command', 'post_deploy_command'] as const;
 const pick = (row: any, cols: readonly string[]) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null]));
 
-/** A site with all it needs to run elsewhere, secrets included: only ever sent sealed. */
-async function describeSite(ctx: Ctx, env: any) {
-  const { db } = ctx;
-  const plain = (s: string | null) => (s ? decryptSecret(ctx.cfg.appKey, s) : null);
-  const all = async (sql: string, p: unknown[] = [env.id]) => (await db.query(sql, p)).rows;
-  const client = (await all(`SELECT * FROM clients WHERE id=$1`, [env.client_id]))[0];
+/** A customer with their plan and people (what each may do on the site named, if any). */
+export async function describeCustomer(ctx: Ctx, clientId: number, siteId: number | null) {
+  const all = async (sql: string, p: unknown[]) => (await ctx.db.query(sql, p)).rows;
+  const client = (await all(`SELECT * FROM clients WHERE id=$1`, [clientId]))[0];
   const plan = (await all(`SELECT * FROM plans WHERE id=$1`, [client.plan_id]))[0];
-  const git = env.git_credential_id ? (await all(`SELECT * FROM git_credentials WHERE id=$1`, [env.git_credential_id]))[0] : null;
-  const reg = env.registry_credential_id ? (await all(`SELECT * FROM registry_credentials WHERE id=$1`, [env.registry_credential_id]))[0] : null;
-  const forge = env.forge_connection_id ? (await all(`SELECT * FROM forge_connections WHERE id=$1`, [env.forge_connection_id]))[0] : null;
-  const last = (await all(`SELECT git_ref, commit_sha FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 1`))[0] ?? null;
   return {
     plan: { id: plan.id, ...pick(plan, PLAN_COLUMNS) },
     client: { id: client.id, name: client.name, slug: client.slug, status: client.status, disabled_features: client.disabled_features, mail_backup_hours: client.mail_backup_hours, mail_backup_off: client.mail_backup_off },
     users: await all(`SELECT u.id, u.email, u.name, u.password_hash, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, u.all_sites_permissions, u.mail_access,
                              EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id=u.id) AS passkeys,
                              (SELECT permissions FROM site_permissions p WHERE p.user_id=u.id AND p.site_id=$2) AS permissions
-                        FROM users u WHERE u.client_id=$1 AND u.role='client' AND NOT u.is_service ORDER BY u.id`, [client.id, env.site_id]),
+                        FROM users u WHERE u.client_id=$1 AND u.role='client' AND NOT u.is_service ORDER BY u.id`, [client.id, siteId]),
+  };
+}
+
+/** A site with all it needs to run elsewhere, secrets included: only ever sent sealed. */
+async function describeSite(ctx: Ctx, env: any) {
+  const { db } = ctx;
+  const plain = (s: string | null) => (s ? decryptSecret(ctx.cfg.appKey, s) : null);
+  const all = async (sql: string, p: unknown[] = [env.id]) => (await db.query(sql, p)).rows;
+  const git = env.git_credential_id ? (await all(`SELECT * FROM git_credentials WHERE id=$1`, [env.git_credential_id]))[0] : null;
+  const reg = env.registry_credential_id ? (await all(`SELECT * FROM registry_credentials WHERE id=$1`, [env.registry_credential_id]))[0] : null;
+  const forge = env.forge_connection_id ? (await all(`SELECT * FROM forge_connections WHERE id=$1`, [env.forge_connection_id]))[0] : null;
+  const last = (await all(`SELECT git_ref, commit_sha FROM deployments WHERE environment_id=$1 AND status='succeeded' ORDER BY id DESC LIMIT 1`))[0] ?? null;
+  return {
+    ...await describeCustomer(ctx, env.client_id, env.site_id),
     site: { id: env.site_id, name: env.site_name, slug: env.site_slug, runtime_pack: env.runtime_pack, mode: env.mode },
     env: { id: env.id, name: env.name, slug: env.slug, ...pick(env, ENV_COLUMNS), env_vars: env.env_vars ?? {}, stopped: (isAway(env.moved) ? env.moved.was : env.status) === 'stopped', deployed: last },
     held: { domains: await ownDomains(ctx, env), sleep_after_min: env.sleep_after_min, wp_auto_update: env.wp_auto_update, backup_off: env.backup_off,
@@ -239,10 +252,14 @@ export class Unreachable extends Error {}
 
 /** One sealed question and its answer, opened. */
 export async function ask(link: Link, op: string, args: Record<string, unknown> = {}): Promise<any> {
+  return JSON.parse((await askBytes(link, op, args)).toString('utf8'));
+}
+
+export async function askBytes(link: Link, op: string, args: Record<string, unknown> = {}, limits: { timeoutMs?: number; maxBytes?: number } = {}): Promise<Buffer> {
   const nonce = randomBytes(16).toString('hex');
   let res: Response;
   try {
-    res = await egressFetch(`${link.url}/transfer/v1/call`, { scope: 'team', httpsOnly: false, method: 'POST', timeoutMs: 60_000, maxBytes: 64 * 1024 * 1024,
+    res = await egressFetch(`${link.url}/transfer/v1/call`, { scope: 'team', httpsOnly: false, method: 'POST', timeoutMs: limits.timeoutMs ?? 60_000, maxBytes: limits.maxBytes ?? 64 * 1024 * 1024,
       headers: { 'content-type': 'application/octet-stream', [MOVE_HEADER]: link.id }, body: seal(link.key, `request|${link.id}`, Buffer.from(JSON.stringify({ op, nonce, peer: link.peer, ...args }))) });
   } catch (e) { throw new Unreachable(t('The old server does not answer: {reason}', { reason: (e as Error).message })); }
   const body = Buffer.from(await res.arrayBuffer().catch((e) => { throw new Unreachable(t('The old server does not answer: {reason}', { reason: (e as Error).message })); }));
@@ -254,7 +271,7 @@ export async function ask(link: Link, op: string, args: Record<string, unknown> 
     if (res.status >= 500 || res.status === 429 || res.status === 408) throw new Unreachable(why);
     throw new HttpError(422, why);
   }
-  try { return JSON.parse(open(link.key, `answer|${nonce}`, body).toString('utf8')); } catch (e) {
+  try { return open(link.key, `answer|${nonce}`, body); } catch (e) {
     if (e instanceof SealError) throw new HttpError(422, t('The answer of the old server could not be verified'));
     throw e;
   }
@@ -266,6 +283,7 @@ const inventoryShape = z.object({
   clients: z.array(z.object({ id: z.number().int(), name: text, status: text, private: z.boolean(), reseller: z.boolean().catch(false), parent: z.number().int().nullable() })),
   sites: z.array(z.object({ id: z.number().int(), environment: text, slug: text, domains: z.array(text), status: text, runtime_branch: text, runtime_variant: text, build_mode: text.nullable(),
     site_id: z.number().int(), name: text, client_id: z.number().int(), runtime_pack: text, wordpress: z.boolean(), database: text.nullable(), services: z.array(text), disk_mb: z.number().nullable() })),
+  mail: z.array(z.object({ id: z.number().int(), domain: text, client_id: z.number().int(), mailboxes: z.number().int(), used_mb: z.number().nullable() })).nullable().default(null), // null: a server that does not know mail transfers
   others: z.object({ mailboxes: z.number(), services: z.number(), team: z.number() }),
 });
 type Inventory = z.infer<typeof inventoryShape>;
@@ -350,7 +368,7 @@ export async function describeMove(ctx: Ctx, id: number) {
   const already = new Map((await ctx.db.query(`SELECT l.remote_id, l.local_id FROM move_links l JOIN environments e ON e.id=l.local_id WHERE l.source=$1 AND l.kind='environment'`, [m.source])).rows.map((r: any) => [r.remote_id, r.local_id]));
   const live = await liveHere(ctx.db, m.source, inv.sites);
   return {
-    id: m.id, name: m.name, url: m.url, version: m.version, created_at: m.created_at, inventory_at: m.inventory_at, closed_at: m.closed_at, others: inv.others,
+    id: m.id, name: m.name, url: m.url, version: m.version, created_at: m.created_at, inventory_at: m.inventory_at, closed_at: m.closed_at, others: inv.others, mail: await describeMails(ctx, m),
     clients: inv.clients.filter((c) => !c.reseller || inv.sites.some((s) => s.client_id === c.id)),
     sites: inv.sites.map((s) => ({ ...s, type: typeOf(ctx, s), blocker: blockerOf(ctx, s) ?? (live.has(s.id) ? alreadyLive() : null), taken_domains: live.has(s.id) ? [] : s.domains.filter((d) => taken.has(d.toLowerCase())), here: already.get(s.id) ?? null })),
     items: items.map((i: any) => ({ id: i.id, remote_env: i.remote_env, label: i.label, environment_id: i.environment_id, status: i.status, error: i.error, report: i.report, domains: i.held.domains ?? [],
@@ -421,6 +439,7 @@ export async function cancelItem(ctx: Ctx, a: Actor, moveId: number, itemId: num
 export async function closeMove(ctx: Ctx, a: Actor, id: number) {
   await moveRow(ctx.db, id);
   if ((await ctx.db.query(`SELECT 1 FROM move_items WHERE move_id=$1 AND status IN ('queued','running','waiting','switching')`, [id])).rows.length) throw new HttpError(409, t('Copies are still under way: wait for them, or stop them first'));
+  if ((await ctx.db.query(`SELECT 1 FROM move_mails WHERE move_id=$1 AND status IN ('queued','copying','following','waiting')`, [id])).rows.length) throw new HttpError(409, t('Mailboxes are still being brought from the old server: wait until their DNS leads here, or stop them first'));
   await ctx.db.query(`UPDATE moves SET secret_enc=NULL, peer_enc=NULL, closed_at=COALESCE(closed_at, now()) WHERE id=$1`, [id]);
   await audit(ctx.db, { actorId: a.id, ip: a.ip, action: 'move.closed', details: { move: id } });
   return { ok: true };
@@ -428,16 +447,11 @@ export async function closeMove(ctx: Ctx, a: Actor, id: number) {
 
 // ---------------------------------------------------------------- new server: creating
 
-const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/);
 const nullableText = z.string().max(100_000).nullable();
 const jsonObject = z.record(z.string(), z.any());
 
-const perms = z.array(z.string().max(40)).max(40);
 const siteShape = z.object({
-  plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
-  client: z.object({ id: z.number().int(), name: text, slug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
-  users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
-    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
+  ...customerShape,
   site: z.object({ id: z.number().int(), name: text, slug, runtime_pack: z.string().regex(/^[a-z0-9-]{1,40}$/), mode: text }),
   env: z.looseObject({ id: z.number().int(), name: z.string().regex(/^[a-z][a-z0-9-]{0,19}$/), slug, settings: jsonObject, env_vars: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(100_000)), stopped: z.boolean(),
     runtime_branch: text, runtime_variant: text, build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).nullable(),
@@ -586,6 +600,67 @@ async function updateFrom(ctx: Ctx, env: any, item: any, by: number | null) {
   });
 }
 
+/** What was already created here for the objects of an old server, and names still free. */
+export function linksOf(q: Queryable, source: string) {
+  return {
+    known: async (kind: string, remote: number, table: string): Promise<number | null> =>
+      (await q.query(`SELECT l.local_id FROM move_links l JOIN ${table} x ON x.id=l.local_id WHERE l.source=$1 AND l.kind=$2 AND l.remote_id=$3`, [source, kind, remote])).rows[0]?.local_id ?? null,
+    remember: (kind: string, remote: number, local: number) =>
+      q.query(`INSERT INTO move_links (source, kind, remote_id, local_id) VALUES ($1,$2,$3,$4) ON CONFLICT (source, kind, remote_id) DO UPDATE SET local_id=EXCLUDED.local_id`, [source, kind, remote, local]),
+    free: async (sql: string, first: string, next: (n: number) => string) => {
+      let v = first;
+      for (let n = 2; (await q.query(sql, [v])).rows.length; n++) v = next(n);
+      return v;
+    },
+  };
+}
+interface From { source: string; server: string }
+
+/** The customer of a description with their plan, created here unless an earlier import did. Call it under the lock 'server-move'. */
+export async function putCustomer(q: Queryable, item: From, d: Pick<SiteDoc, 'plan' | 'client'>, notes: string[]): Promise<number> {
+  const { known, remember, free } = linksOf(q, item.source);
+  // Plan: the same one when it is here already (name and limits), else a copy.
+  let planId = await known('plan', d.plan.id, 'plans');
+  if (!planId) {
+    const same = (await q.query(`SELECT * FROM plans WHERE name=$1`, [d.plan.name])).rows[0];
+    const cols = PLAN_COLUMNS.filter((c) => c !== 'name' && (d.plan as any)[c] !== null && (d.plan as any)[c] !== undefined);
+    if (same && ['max_sites', 'memory_mb', 'disk_mb', 'php_memory_max'].every((c) => String(same[c]) === String((d.plan as any)[c])) && Number(same.cpu_limit) === d.plan.cpu_limit) planId = same.id;
+    else {
+      const name = await free(`SELECT 1 FROM plans WHERE name=$1`, d.plan.name, (n) => `${d.plan.name} (${item.server}${n > 2 ? ` ${n - 1}` : ''})`);
+      planId = (await q.query(`INSERT INTO plans (name, ${cols.join(', ')}) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING id`, [name, ...cols.map((c) => (d.plan as any)[c])])).rows[0].id;
+    }
+    await remember('plan', d.plan.id, planId!);
+  }
+
+  let clientId = await known('client', d.client.id, 'clients');
+  if (!clientId) {
+    const s = await free(`SELECT 1 FROM clients WHERE slug=$1`, d.client.slug, (n) => `${d.client.slug.slice(0, 70)}-${n}`);
+    if (s !== d.client.slug) notes.push(t('A customer with the same short name was already here: “{name}” was added beside it', { name: d.client.name }));
+    clientId = (await q.query(`INSERT INTO clients (name, slug, plan_id, status, disabled_features, mail_backup_hours, mail_backup_off) VALUES ($1,$2,$3,$4,COALESCE($5::text[],'{}'),$6,$7) RETURNING id`,
+      [d.client.name, s, planId, d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off])).rows[0].id;
+    await remember('client', d.client.id, clientId!);
+  }
+  await assertTeamMay(q, clientId!);
+  return clientId!;
+}
+
+/** The customer's people, with their passwords. An address that already has an account here is left alone. */
+export async function putPeople(q: Queryable, item: From, d: Pick<SiteDoc, 'users'>, clientId: number, siteId: number | null, notes: string[]) {
+  const { known, remember } = linksOf(q, item.source);
+  for (const u of d.users) {
+    let uid = await known('user', u.id, 'users');
+    if (!uid) {
+      if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) { notes.push(t('{email} already has an account on this server: it was left as it is', { email: u.email })); continue; }
+      uid = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role, totp_secret, totp_confirmed, disabled, member_preset, all_sites, all_sites_permissions, mail_access)
+                            VALUES ($1,$2,$3,'client',$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+        [u.email, u.name, u.password_hash, clientId, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, JSON.stringify(u.all_sites_permissions), u.mail_access])).rows[0].id;
+      await remember('user', u.id, uid!);
+      if (u.passkeys) notes.push(t('{email} signed in with a passkey: it only works on the former address, a new one has to be added here', { email: u.email }));
+    }
+    if (siteId && u.permissions?.length) await q.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [uid, siteId, JSON.stringify(u.permissions)]);
+  }
+}
+
 async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): Promise<number> {
   const { settings, columns, accounts, cronJobs, alerts, refused, left } = await checkedParts(ctx, d);
   const { serverLoads } = await import('../routes/servers.js');
@@ -598,15 +673,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
   const envId = await ctx.db.tx(async (q) => {
     // One creation at a time: two sites of the same customer must meet.
     await q.query(`SELECT pg_advisory_xact_lock(hashtext('server-move'))`);
-    const known = async (kind: string, remote: number, table: string): Promise<number | null> =>
-      (await q.query(`SELECT l.local_id FROM move_links l JOIN ${table} x ON x.id=l.local_id WHERE l.source=$1 AND l.kind=$2 AND l.remote_id=$3`, [item.source, kind, remote])).rows[0]?.local_id ?? null;
-    const remember = (kind: string, remote: number, local: number) =>
-      q.query(`INSERT INTO move_links (source, kind, remote_id, local_id) VALUES ($1,$2,$3,$4) ON CONFLICT (source, kind, remote_id) DO UPDATE SET local_id=EXCLUDED.local_id`, [item.source, kind, remote, local]);
-    const free = async (sql: string, first: string, next: (n: number) => string) => {
-      let v = first;
-      for (let n = 2; (await q.query(sql, [v])).rows.length; n++) v = next(n);
-      return v;
-    };
+    const { known, remember, free } = linksOf(q, item.source);
 
     const before = await known('environment', d.env.id, 'environments');
     if (before) {
@@ -617,28 +684,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       return before;
     }
 
-    // Plan: the same one when it is here already (name and limits), else a copy.
-    let planId = await known('plan', d.plan.id, 'plans');
-    if (!planId) {
-      const same = (await q.query(`SELECT * FROM plans WHERE name=$1`, [d.plan.name])).rows[0];
-      const cols = PLAN_COLUMNS.filter((c) => c !== 'name' && (d.plan as any)[c] !== null && (d.plan as any)[c] !== undefined);
-      if (same && ['max_sites', 'memory_mb', 'disk_mb', 'php_memory_max'].every((c) => String(same[c]) === String((d.plan as any)[c])) && Number(same.cpu_limit) === d.plan.cpu_limit) planId = same.id;
-      else {
-        const name = await free(`SELECT 1 FROM plans WHERE name=$1`, d.plan.name, (n) => `${d.plan.name} (${item.server}${n > 2 ? ` ${n - 1}` : ''})`);
-        planId = (await q.query(`INSERT INTO plans (name, ${cols.join(', ')}) VALUES ($1, ${cols.map((_, i) => `$${i + 2}`).join(', ')}) RETURNING id`, [name, ...cols.map((c) => (d.plan as any)[c])])).rows[0].id;
-      }
-      await remember('plan', d.plan.id, planId!);
-    }
-
-    let clientId = await known('client', d.client.id, 'clients');
-    if (!clientId) {
-      const s = await free(`SELECT 1 FROM clients WHERE slug=$1`, d.client.slug, (n) => `${d.client.slug.slice(0, 70)}-${n}`);
-      if (s !== d.client.slug) notes.push(t('A customer with the same short name was already here: “{name}” was added beside it', { name: d.client.name }));
-      clientId = (await q.query(`INSERT INTO clients (name, slug, plan_id, status, disabled_features, mail_backup_hours, mail_backup_off) VALUES ($1,$2,$3,$4,COALESCE($5::text[],'{}'),$6,$7) RETURNING id`,
-        [d.client.name, s, planId, d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off])).rows[0].id;
-      await remember('client', d.client.id, clientId!);
-    }
-    await assertTeamMay(q, clientId!);
+    const clientId = await putCustomer(q, item, d, notes);
     const client = (await q.query(`SELECT * FROM clients WHERE id=$1`, [clientId])).rows[0];
     const plan = (await q.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
 
@@ -653,19 +699,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     }
     const site = (await q.query(`SELECT * FROM sites WHERE id=$1`, [siteId])).rows[0];
 
-    // The customer's people, with their passwords. An address that already has an account here is left alone.
-    for (const u of d.users) {
-      let uid = await known('user', u.id, 'users');
-      if (!uid) {
-        if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [u.email])).rows.length) { notes.push(t('{email} already has an account on this server: it was left as it is', { email: u.email })); continue; }
-        uid = (await q.query(`INSERT INTO users (email, name, password_hash, role, client_id, client_role, totp_secret, totp_confirmed, disabled, member_preset, all_sites, all_sites_permissions, mail_access)
-                              VALUES ($1,$2,$3,'client',$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
-          [u.email, u.name, u.password_hash, clientId, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, JSON.stringify(u.all_sites_permissions), u.mail_access])).rows[0].id;
-        await remember('user', u.id, uid!);
-        if (u.passkeys) notes.push(t('{email} signed in with a passkey: it only works on the former address, a new one has to be added here', { email: u.email }));
-      }
-      if (u.permissions?.length) await q.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [uid, siteId, JSON.stringify(u.permissions)]);
-    }
+    await putPeople(q, item, d, clientId, siteId!, notes);
 
     const credential = async (kind: 'git' | 'registry' | 'forge', table: string, c: any, cols: string[]) => {
       if (!c) return null;

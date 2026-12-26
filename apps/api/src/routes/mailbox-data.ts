@@ -58,7 +58,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     return jobs.map((j: any) => publicJob(j, files));
   }
   async function assertNoActiveJob(mailboxId: number) {
-    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore') AND status IN ('queued','running')`, [mailboxId])).rows.length)
+    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore','move') AND status IN ('queued','running')`, [mailboxId])).rows.length)
       throw new HttpError(409, t('An export or import is already running for this mailbox'));
   }
   async function createJob(a: Actor, m: any, kind: string, options: Record<string, unknown>, secretEnc: string | null) {
