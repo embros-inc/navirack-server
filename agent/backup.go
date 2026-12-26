@@ -476,7 +476,7 @@ func (a *Agent) backupPanel(t *Target) (snapshotResult, error) {
 	}
 	defer os.Remove(dumpPath)
 	defer df.Close()
-	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "-U", a.cfg.PanelDB, a.cfg.PanelDB}, Stdout: df, Timeout: time.Hour}); err != nil {
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"exec", a.cfg.PanelPostgres, "pg_dump", "-Fc", "--exclude-table-data=mail_queue_chunks", "-U", a.cfg.PanelDB, a.cfg.PanelDB}, Stdout: df, Timeout: time.Hour}); err != nil {
 		return snapshotResult{}, err
 	}
 	if fi, err := df.Stat(); err != nil || fi.Size() == 0 {

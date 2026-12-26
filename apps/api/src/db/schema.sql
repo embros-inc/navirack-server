@@ -1226,3 +1226,59 @@ ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS dns_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS connect_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS tls_ms INTEGER;
 ALTER TABLE uptime_checks ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
+
+-- v44: mail the server sends itself, without a provider (services/mail-direct.ts).
+-- One signing key per domain and customer (client_id NULL: the panel's own sender). A key is never handed to another
+-- customer: its record in DNS is what proves who may send for the domain. Mailboxes hosted here use the key of mail_domains.
+CREATE TABLE IF NOT EXISTS mail_signing_keys (
+  id               SERIAL PRIMARY KEY,
+  domain           TEXT NOT NULL,
+  client_id        INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  dkim_selector    TEXT NOT NULL,
+  dkim_public      TEXT NOT NULL,
+  dkim_private_enc TEXT NOT NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_signing_keys_owner ON mail_signing_keys (domain, COALESCE(client_id, 0));
+-- environment_id NULL: the panel's mail. size_bytes: announced, then real. stored: its content is still in
+-- mail_queue_chunks (removed as soon as every recipient has an outcome). expires_at: given up after that.
+CREATE TABLE IF NOT EXISTS mail_queue (
+  id             BIGSERIAL PRIMARY KEY,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  mail_log_id    BIGINT REFERENCES mail_log(id) ON DELETE SET NULL,
+  sender         TEXT NOT NULL,
+  sign_as        TEXT NOT NULL,
+  secure         BOOLEAN NOT NULL DEFAULT FALSE,
+  size_bytes     BIGINT NOT NULL DEFAULT 0,
+  chunks         INTEGER NOT NULL DEFAULT 0,
+  eight_bit      BOOLEAN NOT NULL DEFAULT FALSE,
+  stored         BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  filled_at      TIMESTAMPTZ,
+  expires_at     TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_queue_log ON mail_queue (mail_log_id);
+CREATE INDEX IF NOT EXISTS mail_queue_stored ON mail_queue (environment_id) WHERE stored;
+-- The signed message, in pieces: a large one never has to be whole in memory. Left out of the panel's backups.
+CREATE TABLE IF NOT EXISTS mail_queue_chunks (
+  queue_id BIGINT NOT NULL REFERENCES mail_queue(id) ON DELETE CASCADE,
+  seq      INTEGER NOT NULL,
+  data     BYTEA NOT NULL,
+  PRIMARY KEY (queue_id, seq)
+);
+-- leased_until: a delivery is at work.
+CREATE TABLE IF NOT EXISTS mail_queue_recipients (
+  id           BIGSERIAL PRIMARY KEY,
+  queue_id     BIGINT NOT NULL REFERENCES mail_queue(id) ON DELETE CASCADE,
+  address      TEXT NOT NULL,
+  domain       TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','queued','sent','failed')),
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  next_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  leased_until TIMESTAMPTZ,
+  error        TEXT,
+  server       TEXT,
+  done_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_queue_recipients_queue ON mail_queue_recipients (queue_id, domain);
+CREATE INDEX IF NOT EXISTS mail_queue_recipients_due ON mail_queue_recipients (next_at) WHERE status = 'queued';

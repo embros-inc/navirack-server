@@ -15,7 +15,7 @@ import { verifyTotp } from '../services/automation.js';
 import { LOGIN_LIMIT, reserveAttempt, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { nudgeWorker } from '../services/operations.js';
-import { RelayMailer, resolveRelay } from '../services/mail-relay.js';
+import { canSendMail, RelayMailer } from '../services/mail-relay.js';
 
 export const EMAIL_CHANGE = { ttlMinutes: 15, maxAttempts: 5, perUserHour: 5 };
 
@@ -31,8 +31,8 @@ const self = (req: FastifyRequest): Actor => {
 export function registerProfile(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   const codeHash = (userId: number, email: string, code: string) => createHmac('sha256', ctx.cfg.appKey).update(`email-change:${userId}:${email}:${code}`).digest();
-  /** False when the panel has no SMTP relay: a code would never arrive. */
-  const canMail = async () => !(ctx.mailer instanceof RelayMailer) || !!(await resolveRelay(db, ctx.cfg)).relay;
+  /** False when the panel's mail has no way out: a code would never arrive. */
+  const canMail = async () => !(ctx.mailer instanceof RelayMailer) || await canSendMail(db, ctx.cfg);
 
   async function assertFree(q: Queryable, email: string, userId: number) {
     if ((await q.query(`SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2`, [email, userId])).rows.length) throw new HttpError(409, t('Address already in use'));

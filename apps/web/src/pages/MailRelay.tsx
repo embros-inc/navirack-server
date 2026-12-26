@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { api, get, queryClient } from '../api';
+import { api, get, post, queryClient } from '../api';
 import { Loading, useToast } from '../components/ui';
 import { useMe } from '../me';
 import { t } from '../i18n';
+import { DirectSending } from './DirectSending';
 
-type Relay = { source: 'server' | 'settings' | 'env' | 'none'; host: string; port: number; security: string; username: string; has_password: boolean; from_name: string; from_address: string };
+type Relay = { source: 'server' | 'settings' | 'env' | 'direct' | 'none'; host: string; port: number; security: string; username: string; has_password: boolean; from_name: string; from_address: string };
 type Preset = { id: string; label: string; host: string; port: number; security: string };
 type Form = { host: string; port: number; security: string; username: string; password: string; from_name: string; from_address: string };
 
@@ -118,33 +119,67 @@ function RelayForm({ base, saved, start, presets, editable, onSaved, extraAction
   );
 }
 
-/** Settings > E-mail: the global relay, used by the panel and by the sites of every server without its own. */
+/** Settings > E-mail: how mail leaves, for the panel and for the sites of every server without its own relay. */
 export function MailSettings() {
   const me = useMe();
   const toast = useToast();
   const editable = me.role === 'superadmin';
   const q = useQuery({ queryKey: ['settings', 'mail'], queryFn: () => get('/settings/mail') });
-  const done = (r: any, msg: string) => {
+  const [picked, setPicked] = useState<'direct' | 'relay' | null>(null);
+  const done = (r: any, msg?: string) => {
     queryClient.setQueryData(['settings', 'mail'], r);
     queryClient.invalidateQueries({ queryKey: ['server'] });
     queryClient.invalidateQueries({ queryKey: ['server-todo'] });
     queryClient.invalidateQueries({ queryKey: ['servers'] });
-    toast(msg);
+    setPicked(null);
+    if (msg) toast(msg);
   };
-  const remove = useMutation({ mutationFn: () => api('DELETE', '/settings/mail'), onSuccess: (r: any) => done(r, t('Relay removed')), onError: (e: any) => toast(e.message, 'error') });
+  const onError = (e: any) => { setPicked(null); toast(e.message, 'error'); };
+  const remove = useMutation({ mutationFn: () => api('DELETE', '/settings/mail'), onSuccess: (r: any) => done(r, t('Relay removed')), onError });
+  const goDirect = useMutation({ mutationFn: () => api('PUT', '/settings/mail/direct', q.data.direct.settings), onSuccess: (r: any) => done(r, t('The server now sends the e-mails itself')), onError });
+  const goRelay = useMutation({ mutationFn: () => post('/settings/mail/use-relay'), onSuccess: (r: any) => done(r, t('E-mails now go through {host}', { host: r.relay.host })), onError });
   if (!q.data) return <Loading error={q.error} />;
   const relay: Relay = q.data.relay;
-  const status = relay.source === 'settings' ? t('Relay in use: {host}', { host: relay.host })
-    : relay.source === 'env' ? t('Relay in use: {host} (from navirack.env, SMTP_URL). Saving here replaces it.', { host: relay.host })
-    : t('No relay yet: the panel\'s e-mails are only written to the log and the sites cannot send any.');
+  const saved: Relay | null = q.data.saved;
+  const inUse = relay.source === 'direct' ? 'direct' : 'relay';
+  const shown = picked ?? inUse;
+  const busy = goDirect.isPending || goRelay.isPending;
+  const pick = (way: 'direct' | 'relay') => {
+    setPicked(way);
+    if (way === inUse) return setPicked(null);
+    if (way === 'direct') goDirect.mutate();
+    else if (saved) goRelay.mutate();
+  };
+  const ways = [
+    { id: 'direct', title: t('From this server'), text: t('Nothing to subscribe to. You add a few records to your domain, shown below.') },
+    { id: 'relay', title: t('Through an SMTP provider'), text: t('Brevo, Mailgun, Amazon SES… Useful when your hosting provider blocks e-mail, or to send a lot of it.') },
+  ] as const;
   return (
-    <section className="card p-4" aria-labelledby="mail-settings-title">
-      <h2 id="mail-settings-title" className="text-base font-semibold">{t('E-mail delivery')}</h2>
-      <p className="mb-1 text-sm text-stone-500">{t('The default SMTP relay (Brevo, Mailgun, Amazon SES…): it delivers the panel\'s alerts and invitations, and the sites\' e-mails (WordPress forms, orders…) of every server. A server can use its own relay instead, from its page.')}</p>
-      <p className={`mb-4 text-sm ${relay.source === 'none' ? 'text-amber-700' : 'text-emerald-700'}`} role="status">{status}</p>
-      <RelayForm base="/settings/mail" saved={relay.source === 'settings' || relay.source === 'env' ? relay : null} start={null} presets={q.data.presets} editable={editable} onSaved={done}
-        extraActions={relay.source === 'settings' && <button type="button" className="btn-ghost" disabled={remove.isPending} onClick={() => remove.mutate()}>{t('Remove the relay')}</button>} />
-    </section>
+    <div className="space-y-6">
+      <fieldset disabled={!editable || busy}>
+        <legend className="mb-2 text-base font-semibold">{t('How e-mails leave')}</legend>
+        <div className="grid gap-3 md:grid-cols-2">
+          {ways.map((w) => (
+            <label key={w.id} className={`card flex gap-3 p-4 ${editable ? 'cursor-pointer' : ''} ${shown === w.id ? 'border-brand-500 bg-brand-50/40' : ''}`}>
+              <input type="radio" name="mail-way" className="mt-1" checked={shown === w.id} onChange={() => pick(w.id)} />
+              <span><span className="block text-sm font-medium">{w.title}</span><span className="block text-sm text-stone-500">{w.text}</span></span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {shown === 'direct' ? (inUse === 'direct' ? <DirectSending direct={q.data.direct} editable={editable} onChanged={done} /> : <Loading />) : (
+        <section className="card p-4" aria-labelledby="mail-settings-title">
+          <h2 id="mail-settings-title" className="mb-1 text-base font-semibold">{t('SMTP provider')}</h2>
+          <p className={`mb-4 text-sm ${inUse === 'direct' || relay.source === 'none' ? 'text-stone-600' : 'text-emerald-700'}`} role="status">
+            {relay.source === 'settings' ? t('Relay in use: {host}', { host: relay.host })
+              : relay.source === 'env' ? t('Relay in use: {host} (from navirack.env, SMTP_URL). Saving here replaces it.', { host: relay.host })
+              : t('Fill in what your provider gives you. The server keeps sending by itself until you save.')}
+          </p>
+          <RelayForm base="/settings/mail" saved={relay.source === 'settings' || relay.source === 'env' ? relay : null} start={null} presets={q.data.presets} editable={editable} onSaved={done}
+            extraActions={relay.source === 'settings' && <button type="button" className="btn-ghost" disabled={remove.isPending} onClick={() => remove.mutate()}>{t('Remove the relay')}</button>} />
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -166,13 +201,13 @@ export function ServerMailRelay({ serverId, isLocal }: { serverId: number; isLoc
     <section className="card mb-6 p-4" aria-labelledby="server-mail-title">
       <h3 id="server-mail-title" className="text-sm font-semibold">{t('E-mail sending')}</h3>
       <p className="mb-3 text-sm text-stone-500">
-        {global.source === 'none' ? t('No global relay yet.') : t('Global relay: {host}.', { host: global.host })}{' '}
+        {global.source === 'none' ? t('No global relay yet.') : global.source === 'direct' ? t('By default, this server\'s sites send through the main server itself.') : t('Global relay: {host}.', { host: global.host })}{' '}
         <Link to="/settings/email" className="text-brand-700 underline">{t('Settings > E-mail')}</Link>
       </p>
       <fieldset disabled={!editable} className="mb-4 space-y-2 text-sm">
         <label className="flex items-start gap-2">
           <input type="radio" name={`mail-${serverId}`} className="mt-1" checked={!own} onChange={() => (override ? back.mutate() : setCustom(false))} />
-          <span>{t('Use the global relay')} <span className="block text-xs text-stone-500">{t('Recommended: one place to change it for every server.')}</span></span>
+          <span>{t('Use the global setting')} <span className="block text-xs text-stone-500">{t('Recommended: one place to change it for every server.')}</span></span>
         </label>
         <label className="flex items-start gap-2">
           <input type="radio" name={`mail-${serverId}`} className="mt-1" checked={own} onChange={() => setCustom(true)} />
@@ -180,7 +215,7 @@ export function ServerMailRelay({ serverId, isLocal }: { serverId: number; isLoc
         </label>
       </fieldset>
       {!isLocal && <p className="mb-3 text-xs text-amber-700">{t('For now, only the sites of the main server reach the mail gateway: the sites of this server cannot send e-mail yet, whatever is set here.')}</p>}
-      {own && <RelayForm base={`/servers/${serverId}/mail-relay`} saved={override} start={global.source === 'none' ? null : global} presets={q.data.presets} editable={editable} onSaved={done} />}
+      {own && <RelayForm base={`/servers/${serverId}/mail-relay`} saved={override} start={global.source === 'none' || global.source === 'direct' ? null : global} presets={q.data.presets} editable={editable} onSaved={done} />}
     </section>
   );
 }

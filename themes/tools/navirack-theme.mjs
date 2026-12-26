@@ -1069,7 +1069,32 @@ var fr = {
   "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
   "the connection failed": "la connexion a \xE9chou\xE9",
   "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilis\xE9 par un autre programme de ce serveur (souvent un VPN). Rien n'a \xE9t\xE9 chang\xE9.",
-  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement."
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement.",
+  "This server cannot send e-mail: its hosting provider closes port 25. Ask the administrator (Settings > E-mail)": "Ce serveur ne peut pas envoyer d'e-mails : son h\xE9bergeur bloque le port 25. Demandez \xE0 l'administrateur (Param\xE8tres > E-mail)",
+  "This domain is not managed in the panel: publish the records at its DNS provider": "Ce domaine n'est pas g\xE9r\xE9 dans le panneau : ajoutez les enregistrements chez son fournisseur DNS",
+  "Port 25 is closed by the hosting provider: no e-mail leaves (Settings > E-mail)": "Port 25 bloqu\xE9 par l'h\xE9bergeur : aucun e-mail ne part (Param\xE8tres > E-mail)",
+  "No sender address: give the panel a domain name (Settings > E-mail)": "Pas d'adresse d'exp\xE9diteur : donnez un nom de domaine au panneau (Param\xE8tres > E-mail)",
+  "Sent by this server \xB7 {sent} delivered, {queued} waiting, {failed} refused in 7 days": "Envoi par ce serveur \xB7 {sent} remis, {queued} en attente, {failed} refus\xE9(s) en 7 jours",
+  "Invalid sending settings": "R\xE9glages d'envoi invalides",
+  "{domain} does not accept e-mail": "{domain} n'accepte pas d'e-mails",
+  "No mail server found for {domain}: check the address": "Aucun serveur de messagerie trouv\xE9 pour {domain} : v\xE9rifiez l'adresse",
+  "DNS of {domain} does not answer: {error}": "Le DNS de {domain} ne r\xE9pond pas : {error}",
+  "The recipient wants proof that the mail comes from you: publish the SPF and DKIM records.": "Le destinataire veut la preuve que l'e-mail vient de vous : ajoutez les enregistrements SPF et DKIM.",
+  "The recipient wants a reverse DNS name for this server: set it at your hosting provider.": "Le destinataire demande un nom DNS inverse pour ce serveur : r\xE9glez-le chez votre h\xE9bergeur.",
+  "The address of this server has a bad reputation with this recipient: use an SMTP provider, or ask your hosting provider for another address.": "L'adresse de ce serveur a mauvaise r\xE9putation chez ce destinataire : passez par un service SMTP, ou demandez une autre adresse \xE0 votre h\xE9bergeur.",
+  "The recipient's mail server cannot be reached. If this happens with every address, port 25 is probably closed by your hosting provider.": "Le serveur de messagerie du destinataire est injoignable. Si cela arrive avec toutes les adresses, votre h\xE9bergeur bloque sans doute le port 25.",
+  "This address does not exist.": "Cette adresse n'existe pas.",
+  "The message is too large for this recipient.": "Le message est trop lourd pour ce destinataire.",
+  "Give the panel a domain name first, or fill in the sender address": "Donnez d'abord un nom de domaine au panneau, ou remplissez l'adresse d'exp\xE9diteur",
+  "Hello,\n\nThis e-mail confirms that your server sends mail by itself, without an external provider. The panel's alerts and the sites' e-mails (WordPress forms\u2026) leave the same way.\n": "Bonjour,\n\nCet e-mail confirme que votre serveur envoie ses e-mails lui-m\xEAme, sans service externe. Les alertes du panneau et les e-mails des sites (formulaires WordPress\u2026) partent de la m\xEAme fa\xE7on.\n",
+  "Message too large: {max} MB at most": "Message trop lourd : {max} Mo au maximum",
+  "Too many e-mails are waiting to be delivered: try again later": "Trop d'e-mails attendent d'\xEAtre remis : r\xE9essayez plus tard",
+  "Sender not allowed: this address belongs to the hosting team or to another customer": "Exp\xE9diteur refus\xE9 : cette adresse appartient \xE0 l'\xE9quipe d'h\xE9bergement ou \xE0 un autre client",
+  "Waited too long: not sent": "Attente trop longue : non envoy\xE9",
+  "Removed from the queue": "Retir\xE9 de la file d'attente",
+  "Its content is no longer here: not sent": "Son contenu n'est plus l\xE0 : non envoy\xE9",
+  "This domain belongs to the hosting team: ask them to open its mailboxes": "Ce domaine appartient \xE0 l'\xE9quipe d'h\xE9bergement : demandez-lui d'ouvrir ses bo\xEEtes",
+  "Domain {value} not verified for sending yet: publish its DKIM record (E-mails page of the site) or point it to this server": "Domaine {value} pas encore v\xE9rifi\xE9 pour l'envoi : ajoutez son enregistrement DKIM (page E-mails du site) ou faites-le pointer vers ce serveur"
 };
 
 // apps/api/src/lib/i18n.ts

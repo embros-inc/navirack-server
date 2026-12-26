@@ -3,18 +3,16 @@
  * on/off), aliases and distribution lists. Managed by staff and by the owner of the client account.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { generateKeyPairSync } from 'node:crypto';
 import { promises as dnsp } from 'node:dns';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
+import { assertNotPanelDomain, keepSigningKey } from '../services/mail-domains.js';
+import { signingKey } from '../services/mail-direct.js';
 import { mergeSpf } from './mail.js';
 import { t } from '../lib/i18n.js';
-
-/** DKIM selector of new mail domains (domains added earlier keep theirs, already published in their DNS). */
-const DKIM_SELECTOR = 'navirack';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -100,17 +98,17 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     canManage(a, clientId);
     const domain = b.domain.trim().toLowerCase().replace(/\.$/, '');
     if (!DOMAIN.test(domain)) throw new HttpError(422, 'Domaine invalide');
+    if (!isStaff(a)) await assertNotPanelDomain(ctx, domain);
     if ((await db.query(`SELECT 1 FROM mail_domains WHERE domain=$1`, [domain])).rows.length) throw new HttpError(409, t('This mail domain already exists'));
     // A domain used by another client's site cannot get mailboxes here (it would capture their mail).
     const other = (await db.query(`SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id, jsonb_array_elements_text(e.domains) x
                                     WHERE s.client_id <> $1 AND (x = $2 OR x LIKE '%.' || $2)`, [clientId, domain])).rows.length;
     if (other) throw new HttpError(409, t('This domain is used by another customer\'s site'));
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    await ms().ensureDomain(domain, { selector: DKIM_SELECTOR, privateKeyPem: priv });
+    // The key this server may already sign the domain's mail with: its DNS record stays valid.
+    const { selector, publicKey, privatePem } = await signingKey(db, ctx.cfg.appKey, domain, clientId);
+    await ms().ensureDomain(domain, { selector, privateKeyPem: privatePem });
     const d = (await db.query(`INSERT INTO mail_domains (client_id, domain, dkim_selector, dkim_public, dkim_private_enc) VALUES ($1,$2,$3,$4,$5) RETURNING id, domain, client_id`,
-      [clientId, domain, DKIM_SELECTOR, pub, encryptSecret(ctx.cfg.appKey, priv)])).rows[0];
+      [clientId, domain, selector, publicKey, encryptSecret(ctx.cfg.appKey, privatePem)])).rows[0];
     await log(a, clientId, 'domain_added', { domain }, req.ip);
     return d;
   });
@@ -141,6 +139,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== d.domain) throw new HttpError(422, t('Type “{domain}” to confirm', { domain: d.domain }));
     const boxes = (await db.query(`SELECT address FROM mailboxes WHERE domain_id=$1`, [d.id])).rows.map((r: any) => r.address);
+    await keepSigningKey(db, d.id);
     await db.query(`DELETE FROM mail_domains WHERE id=$1`, [d.id]);
     for (const addr of boxes) await ms().purgeAccount(addr);
     await ms().removeDomain(d.domain);

@@ -700,7 +700,7 @@ fi
 # Optional SMTP relay, asked on a first installation run from a terminal (never through curl … | bash, which has no
 # terminal: there, pass --smtp-url, or set the relay later in the panel, Settings > E-mail).
 if [ "$EXISTING" = 0 ] && [ -z "$SMTP_URL" ] && [ -t 0 ] && [ "$ASSUME_YES" = 0 ] && [ -z "$JOIN_URL" ]; then
-  say "Relais SMTP (facultatif) : sans lui, aucun e-mail ne part (alertes, invitations, formulaires des sites)."
+  say "Relais SMTP (facultatif) : sans lui, ce serveur envoie lui-même les e-mails (alertes, invitations, formulaires des sites)."
   say "  Brevo : smtp://<identifiant>:<clé SMTP>@smtp-relay.brevo.com:587 · Mailgun : smtp://<login>:<mot de passe>@smtp.mailgun.org:587"
   printf 'URL du relais (Entrée pour passer, réglable plus tard dans le panneau) : '; stty -echo 2>/dev/null || true; read -r SMTP_URL || true; stty echo 2>/dev/null || true; echo
   if [ -n "$SMTP_URL" ] && [ -z "$MAIL_FROM" ]; then printf 'Expéditeur [Navirack <no-reply@%s>] : ' "${DOMAIN:-localhost}"; read -r MAIL_FROM || true; fi
@@ -1075,8 +1075,8 @@ fi
 if grep -q '^SMTP_URL=.' "$NAVIRACK_HOME/navirack.env"; then
   say "  E-mails      : relais $(sed -n 's/^SMTP_URL=//p' "$NAVIRACK_HOME/navirack.env" | sed -E 's#^(smtps?://).*@#\1#') (panneau et sites ; e-mail de test : Paramètres > E-mail)"
 elif [ "$EXISTING" = 0 ]; then
-  warn "  E-mails      : aucun relais SMTP pour l'instant, rien ne part. Réglez-le dans le panneau (Paramètres > E-mail)"
-  warn "                 ou relancez avec --smtp-url smtp://identifiant:clé@smtp-relay.brevo.com:587."
+  say "  E-mails      : envoyés par ce serveur. Le panneau vérifie s'ils peuvent arriver et dit quoi ajouter (Paramètres > E-mail),"
+  say "                 ou passez par un fournisseur : --smtp-url smtp://identifiant:clé@smtp-relay.brevo.com:587."
 fi
 if [ "$PRO" = 1 ]; then say "  Module       : Hébergeurs ($NAVIRACK_PRO_HOST_DIR) — état de la licence : navirack licence status"; fi
 say "  Commandes    : navirack status | navirack update | navirack backup | navirack uninstall [--purge]"

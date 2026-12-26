@@ -286,6 +286,7 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     await ctx.db.query(`DELETE FROM sessions WHERE expires_at < now()`);
     // Send log holds recipient addresses (personal data): 30 days is enough to investigate abuse.
     await ctx.db.query(`DELETE FROM mail_log WHERE created_at < $1::timestamptz - interval '30 days'`, [now.toISOString()]);
+    await (await import('./mail-direct.js')).purgeMailQueue(ctx.db, now);
   }
   // WordPress automatic updates: looked at every quarter of an hour; each environment runs once a day at its own hour
   // (default: 04:00 UTC, after the 03:00 security scan; set in Resources).

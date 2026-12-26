@@ -13,7 +13,7 @@ import { PanelAddressSettings } from './PanelAddress';
  * updates, the modules and the licence, which have pages of their own.
  */
 const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
-  email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
+  email: { title: t('E-mail sending'), subtitle: t('Alerts and invitations of the panel, and the e-mails of your sites.'), render: () => <MailSettings /> },
   address: { title: t('Address of the panel'), subtitle: t('The domain name where you open the panel.'), render: () => <PanelAddressSettings /> },
   compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
   brand: { title: t('Brand'), subtitle: t('Name, logo and colour of the panel.'), render: () => <ExtensionSlot name="settings.brand" /> },

@@ -7,14 +7,18 @@
  *  1. for a site's mail only: the override of the server the site runs on (server page, "Customise for this server");
  *  2. the global settings (Settings > E-mail), kept in navirack_meta with the password encrypted by APP_KEY;
  *  3. SMTP_URL and MAIL_FROM of navirack.env (install.sh --smtp-url / --mail-from);
- *  4. nothing: the panel's mail is only written to the outbox (log), and the gateway defers the sites' mail.
- * The panel's own mail always uses the global relay (2, 3).
+ *  4. the server itself (services/mail-direct.ts), unless MAIL_DIRECT=off: no provider, mail goes straight to the recipients' servers. This is
+ *     the default, and it can also be chosen over a relay (2, 3) that is kept for later;
+ *  5. nothing, only when MAIL_DIRECT=off: the panel's mail is only written to the outbox (log), and the gateway defers
+ *     the sites' mail.
+ * The panel's own mail always uses the global setting (2 to 5).
  */
 import { z } from 'zod';
-import type { Queryable } from '../db/index.js';
+import type { Db, Queryable } from '../db/index.js';
 import { decryptSecret, encryptSecret, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import type { Mailer, MailMessage } from './mail.js';
+import { deliver, directChosen, directReady, directSender, directSettings, fillMessage, lastDirectCheck, openMessage, signMessage, unchooseDirect } from './mail-direct.js';
 
 export const RELAY_KEY = 'mail_relay';
 
@@ -22,7 +26,7 @@ export type RelaySecurity = 'starttls' | 'tls' | 'none';
 export interface Relay {
   host: string; port: number; security: RelaySecurity; username: string; password: string; from: string;
 }
-export type RelaySource = 'server' | 'settings' | 'env' | 'none';
+export type RelaySource = 'server' | 'settings' | 'env' | 'direct' | 'none';
 export interface RelayView {
   source: RelaySource;
   host: string; port: number; security: RelaySecurity; username: string; has_password: boolean;
@@ -99,6 +103,8 @@ async function readSaved(q: Queryable, cfg: RelayCfg, scope: RelayScope): Promis
   } catch { return null; }
 }
 
+const isSaved = async (q: Queryable, scope: RelayScope) => (await q.query(`SELECT 1 FROM navirack_meta WHERE key=$1`, [keyOf(scope)])).rows.length > 0;
+
 /**
  * The relay in force. Without serverId: the global one (the panel's own mail). With serverId: that server's
  * override when it has one, else the global one (a site's mail).
@@ -108,16 +114,35 @@ export async function resolveRelay(q: Queryable, cfg: RelayCfg, serverId?: numbe
   const hit = cache.get(ck);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit;
   let relay: Relay | null = null, source: RelaySource = 'none';
-  if (serverId) { relay = await readSaved(q, cfg, { serverId }); if (relay) source = 'server'; }
-  if (!relay) { relay = await readSaved(q, cfg, 'global'); if (relay) source = 'settings'; }
-  if (!relay && cfg.smtpUrl) {
+  // A relay that was set but cannot be read (another APP_KEY, a damaged value) is not "no relay": the mail waits for its
+  // administrator instead of leaving by a way nobody chose.
+  let unreadable = false;
+  if (serverId) { relay = await readSaved(q, cfg, { serverId }); if (relay) source = 'server'; else unreadable = await isSaved(q, { serverId }); }
+  const off = process.env.MAIL_DIRECT === 'off', direct = !relay && !off && await directChosen(q);
+  if (!relay && !direct) { relay = await readSaved(q, cfg, 'global'); if (relay) source = 'settings'; else unreadable ||= await isSaved(q, 'global'); }
+  if (!relay && !direct && cfg.smtpUrl) {
     relay = parseSmtpUrl(cfg.smtpUrl, cfg.mailFrom || defaultFrom(cfg.publicUrl));
-    if (relay) source = 'env';
+    if (relay) source = 'env'; else unreadable = true;
   }
+  if (!relay && !off && (direct || !unreadable)) source = 'direct';
   if (relay && !relay.from) relay.from = defaultFrom(cfg.publicUrl);
   const out = { at: Date.now(), relay, source };
   cache.set(ck, out);
   return out;
+}
+
+/** The relay kept aside while the server sends by itself, so that the panel can offer to go back to it. */
+export async function savedRelay(q: Queryable, cfg: RelayCfg): Promise<RelayView | null> {
+  const relay = await readSaved(q, cfg, 'global');
+  if (relay) return relayView({ relay, source: 'settings' });
+  const env = cfg.smtpUrl ? parseSmtpUrl(cfg.smtpUrl, cfg.mailFrom || defaultFrom(cfg.publicUrl)) : null;
+  return env ? relayView({ relay: env, source: 'env' }) : null;
+}
+
+/** False when nothing the panel sends would arrive: no way out, or port 25 closed. */
+export async function canSendMail(q: Queryable, cfg: RelayCfg): Promise<boolean> {
+  const { relay, source } = await resolveRelay(q, cfg);
+  return !!relay || (source === 'direct' && (await directReady(q, cfg)).ok);
 }
 
 /** The override saved for one server, if any (null: the server follows the global settings). */
@@ -140,12 +165,13 @@ export async function saveRelay(q: Queryable, cfg: RelayCfg, input: unknown, sco
   const from = b.from_address !== undefined ? joinFrom(b.from_name ?? '', b.from_address) : b.from ?? '';
   if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(splitFrom(from).address)) throw new HttpError(422, t('The sender address must be an e-mail address, e.g. Navirack <no-reply@example.com>'));
   // A password left empty keeps the one saved here, or the one of the relay it starts from (same server).
-  const current = (await readSaved(q, cfg, scope)) ?? (await resolveRelay(q, cfg)).relay;
+  const current = (await readSaved(q, cfg, scope)) ?? (await readSaved(q, cfg, 'global')) ?? (await resolveRelay(q, cfg)).relay;
   const password = b.password ? b.password : current && current.host === b.host && current.username === b.username ? current.password : '';
   if (b.username && !password) throw new HttpError(422, t('Give the password (or API key) of the relay'));
   const relay: Relay = { host: b.host, port: b.port, security: b.security, username: b.username, password, from };
   await q.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
     [keyOf(scope), JSON.stringify({ ...relay, password: password ? encryptSecret(cfg.appKey, password) : '' })]);
+  if (scope === 'global') await unchooseDirect(q);
   forgetRelayCache();
   return relay;
 }
@@ -182,21 +208,51 @@ export async function transportFor(r: Relay): Promise<Transport> {
 
 /**
  * The panel's mailer: the relay in force at the time of sending, so that a change made in the panel applies
- * without a restart. Without a relay, mail is kept in `sent` (and stays visible in the outbox) as before.
+ * without a restart. Without a relay, the server delivers it itself through its queue. While port 25 is closed the send
+ * fails, so that the outbox tries again; without any way out, it is kept in `sent` and stays visible in the outbox.
  */
 export class RelayMailer implements Mailer {
   sent: MailMessage[] = [];
-  constructor(private q: Queryable, private cfg: RelayCfg) {}
+  constructor(private q: Db, private cfg: RelayCfg) {}
   async send(m: MailMessage) {
-    const { relay } = await resolveRelay(this.q, this.cfg);
+    const { relay, source } = await resolveRelay(this.q, this.cfg);
+    const ready = !relay && source === 'direct' ? await directReady(this.q, this.cfg) : null;
+    if (ready?.reason === 'port') throw new Error(t('Port 25 is closed by the hosting provider: no e-mail leaves (Settings > E-mail)'));
+    if (ready?.ok) {
+      const from = directSender(this.cfg, await directSettings(this.q))!;
+      const raw = await compose({ from: { name: from.name, address: from.address }, to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) });
+      const id = await openMessage(this.q, { sender: from.address, signAs: from.domain, recipients: [m.to], secure: true, expiresAt: m.expiresAt });
+      await fillMessage(this.q, this.cfg, id, raw);
+      return;
+    }
     if (!relay) { this.sent.push(m); if (this.sent.length > 50) this.sent.shift(); return; }
     await (await transportFor(relay)).sendMail({ from: relay.from, to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) });
   }
 }
 
-/** Sends a test e-mail through the relay in force; the error of the provider is given back as it is. */
+/** The whole message as it travels (headers and content). */
+async function compose(message: object): Promise<Buffer> {
+  const nm = await import('nodemailer');
+  const r = await nm.default.createTransport({ streamTransport: true, buffer: true, newline: 'windows' } as object).sendMail(message) as unknown as { message: Buffer };
+  return r.message;
+}
+
+/** The test when the server sends by itself: delivered at once, not queued, to give the answer of the recipient's server. */
+async function sendDirectTest(q: Queryable, cfg: RelayCfg, to: string): Promise<{ ok: true; from: string; host: string } | { ok: false; error: string }> {
+  const s = await directSettings(q), from = directSender(cfg, s);
+  if (!from) return { ok: false, error: t('Give the panel a domain name first, or fill in the sender address') };
+  const raw = await compose({ from: { name: from.name, address: from.address }, to, subject: t('Navirack test e-mail'),
+    text: t('Hello,\n\nThis e-mail confirms that your server sends mail by itself, without an external provider. The panel\'s alerts and the sites\' e-mails (WordPress forms…) leave the same way.\n') });
+  const m = await signMessage(q, cfg, raw, { sender: from.address, signAs: from.domain, clientId: null });
+  const [r] = await deliver({ domain: to.split('@').pop()!.toLowerCase(), sender: from.address, to: [to], content: { size: m.size, eightBit: m.eightBit, open: async function* () { yield* m.parts; } },
+    helo: s.helo || (await lastDirectCheck(q))?.helo || from.domain, secure: true });
+  return r.status === 'sent' ? { ok: true, from: from.address, host: r.server ?? '' } : { ok: false, error: r.error ?? '' };
+}
+
+/** Sends a test e-mail the way mail leaves now; the error of the provider (or of the recipient's server) is given back as it is. */
 export async function sendTestMail(q: Queryable, cfg: RelayCfg, to: string, serverId?: number): Promise<{ ok: true; from: string; host: string } | { ok: false; error: string }> {
-  const { relay } = await resolveRelay(q, cfg, serverId);
+  const { relay, source } = await resolveRelay(q, cfg, serverId);
+  if (source === 'direct') return sendDirectTest(q, cfg, to);
   if (!relay) return { ok: false, error: t('No relay configured') };
   try {
     const nm = await import('nodemailer');

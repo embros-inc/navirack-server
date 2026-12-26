@@ -11,6 +11,7 @@ import { assertStrongPassword, hashPassword, LOGIN_LIMIT, reserveAttempt, sessio
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
 import { targetSpec } from '../services/backups.js';
+import { moveSigningKeys } from '../services/mail-direct.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -226,6 +227,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const removed = await db.tx(async (q) => {
       const r = await q.query(`DELETE FROM site_permissions WHERE site_id=$1 RETURNING user_id`, [site.id]);
       await q.query(`UPDATE sites SET client_id=$2 WHERE id=$1`, [site.id, target.id]);
+      await moveSigningKeys(q, site.id, site.client_id, target.id);
       const details = { site: site.name, from: site.client_name, to: target.name, collaborator_access_removed: r.rows.length };
       await audit(q, { ...auditFor(a, req.ip), clientId: site.client_id, action: 'site.transferred_out', details });
       await audit(q, { ...auditFor(a, req.ip), clientId: target.id, action: 'site.transferred_in', details });

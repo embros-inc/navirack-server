@@ -8,8 +8,23 @@ import { t } from '../i18n';
 const ITEMS: Record<string, { title: string; text: string; to: string; action: string }> = {
   smtp: {
     title: t('E-mail sending is not set up'),
-    text: t('Without an SMTP relay, no notification goes out: alerts, invitations and lost passwords.'),
+    text: t('No notification goes out: alerts, invitations and lost passwords.'),
     to: '/settings/email', action: t('Set up e-mail sending'),
+  },
+  mail_port: {
+    title: t('This server cannot send e-mail'),
+    text: t('Your hosting provider blocks it (port 25). Ask them to open it, or use an SMTP provider.'),
+    to: '/settings/email', action: t('See the two solutions'),
+  },
+  mail_sender: {
+    title: t('The panel has no e-mail address to send from'),
+    text: t('Alerts, invitations and lost passwords do not leave yet.'),
+    to: '/settings/email', action: t('Choose the address'),
+  },
+  mail_dns: {
+    title: t('Your e-mails may land in spam'),
+    text: t('A few records to add to your domain prove that they come from you.'),
+    to: '/settings/email', action: t('See the records'),
   },
 };
 
