@@ -12,6 +12,7 @@ add_action('template_redirect', function () {
     add_action('wp_footer', function () { echo 'AVANT'; });
     add_action('shutdown', function () { $h = ''; while (ob_get_level()) { $h = ob_get_clean() . $h; } echo str_replace('AVANT', 'APRES', $h); }, 0);
   }
+  if ($p === 't-ip') { status_header(200); echo $_SERVER['REMOTE_ADDR']; exit; }
   if ($p === 't-big') {
     status_header(200); ini_set('memory_limit', '128M'); header('Content-Type: application/octet-stream');
     for ($i = 0; $i < 150; $i++) { echo str_repeat('x', 1048576); }
