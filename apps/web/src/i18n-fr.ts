@@ -1234,6 +1234,7 @@ export const fr: Record<string, string> = {
   "Done.": "Terminé.",
   "In {d}.": "En {d}.",
   "If something is wrong in the coming days, the previous version can be put back from this page.": "En cas de problème dans les jours qui viennent, la version précédente peut être remise depuis cette page.",
+  "Navirack has been updated. Reload the page to see the new version: finish what you are typing first.": "Navirack a été mis à jour. Rechargez la page pour voir la nouvelle version ; terminez d'abord ce que vous êtes en train de saisir.",
   "Reload the page": "Recharger la page",
   "The run stopped without finishing (server restarted or process stopped).": "L'exécution s'est arrêtée sans finir (serveur redémarré ou processus arrêté).",
   "The update failed.": "La mise à jour a échoué.",
