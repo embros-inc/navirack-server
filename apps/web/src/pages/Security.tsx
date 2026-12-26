@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link } from 'react-router';
+import { useState, type ReactNode } from 'react';
+import { Link, Navigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
@@ -12,7 +12,22 @@ const PRIO: Record<string, string> = {
 };
 export const Prio = ({ p }: { p: string }) => <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${PRIO[p]}`}>{p}</span>;
 
+/** Security of the platform, one subject per page (menu: areas.tsx). A customer only has the alerts of their sites. */
 export function SecurityPage() {
+  const { page } = useParams();
+  const me = useMe();
+  if (!page) return <SecurityAlerts />;
+  if (!isStaff(me)) return <Navigate to="/security" replace />;
+  const view = (title: string, subtitle: string, content: ReactNode) => <><PageHeader title={title} subtitle={subtitle} />{content}</>;
+  switch (page) {
+    case 'sensitive-files': return view(t('Sensitive files'), t('Files that visitors should never be able to open.'), <SensitiveFilesDefault superadmin={me.role === 'superadmin'} />);
+    case 'blocked': return view(t('Blocked addresses'), t('Who is kept out of the servers, and why.'), <Intrusions />);
+    case 'ssh': return view(t('SSH access'), t('Logins and attempts on the main server.'), <HostAccess />);
+    default: return <Navigate to="/security" replace />;
+  }
+}
+
+function SecurityAlerts() {
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), refetchInterval: 10_000 });
@@ -26,15 +41,12 @@ export function SecurityPage() {
   for (const f of q.data.findings) groups.set(f.ref, [...(groups.get(f.ref) ?? []), f]);
   return (
     <>
-      <PageHeader title={t('Security')} subtitle={t('Open flaws and suspicious files, across all sites.')} actions={isStaff(me) && <button className="btn-ghost" disabled={feed.isPending} onClick={() => feed.mutate()}>{t('Update the vulnerability database')}</button>} />
-      <div className="mb-6 grid grid-cols-4 gap-3">
+      <PageHeader title={isStaff(me) ? t('Alerts') : t('Security')} subtitle={t('Open flaws and suspicious files, across all sites.')} actions={isStaff(me) && <button className="btn-ghost" disabled={feed.isPending} onClick={() => feed.mutate()}>{t('Update the vulnerability database')}</button>} />
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {['P0', 'P1', 'P2', 'P3'].map((p) => (
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
       </div>
-      {isStaff(me) && <SensitiveFilesDefault superadmin={me?.role === 'superadmin'} />}
-      {isStaff(me) && <Intrusions />}
-      {isStaff(me) && <HostAccess />}
       {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
         <div className="space-y-3">
           {[...groups.entries()].map(([ref, list]) => (
@@ -85,7 +97,6 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
         <p className="text-sm text-stone-600">Dernière analyse : {q.data.lastScan ? fmtDate(q.data.lastScan) : 'jamais'}. Une analyse complète a lieu chaque nuit.</p>
         <button className="btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>Analyser maintenant</button>
       </div>
-      <SensitiveFiles envId={envId} canEdit={can('settings')} />
       <section>
         <h3 className="mb-2 text-sm font-semibold">Alertes ouvertes</h3>
         {open.length === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
@@ -139,6 +150,12 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
       {closed.length > 0 && <p className="text-xs text-stone-500">{closed.length} alerte(s) résolue(s) dans l'historique.</p>}
     </div>
   );
+}
+
+/** The files a site never serves. */
+export function EnvironmentProtection({ envId }: { envId: number }) {
+  const can = useCan();
+  return <SensitiveFiles envId={envId} canEdit={can('settings')} />;
 }
 
 export function CompliancePage() {

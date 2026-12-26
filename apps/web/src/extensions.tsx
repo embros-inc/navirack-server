@@ -5,14 +5,14 @@
  * string is ever evaluated and a strict Content-Security-Policy (script-src 'self') keeps working.
  */
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { matchPath, useLocation } from 'react-router';
+import { matchPath, Route, Routes, useLocation } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Building2, CreditCard, Globe, KeyRound, Palette, Plug, Store, Users, type LucideIcon } from 'lucide-react';
 import { get } from './api';
 import { webExtensionHost, WEB_EXTENSION_API_VERSION, type SlotName, type WebExtension } from './extension-host';
 import { t } from './i18n';
 
-export interface ExtensionNav { path: string; label: string; icon: string | null; section: 'main' | 'admin' }
+export interface ExtensionNav { path: string; label: string; icon: string | null; section: 'main' | 'admin'; group?: string | null }
 interface ExtensionInfo { name: string; title: string; version: string; features: string[]; nav: ExtensionNav[]; web: { module: string; styles: string[] } | null }
 export interface ExtensionsAnswer { extensions: ExtensionInfo[]; licence?: { state: string; message: string | null; module_present?: boolean } }
 
@@ -76,13 +76,21 @@ export function ExtensionSlot({ name, ...props }: { name: SlotName } & Record<st
   return <>{modules.map((m, i) => { const C = m.slots?.[name]; return C ? <C key={i} {...props} /> : null; })}</>;
 }
 
+/** True when a loaded module fills this place: a page made only of it is then worth a menu entry. */
+export function useHasSlot(name: SlotName): boolean {
+  return useExtensions().modules.some((m) => !!m.slots?.[name]);
+}
+
 /** Page of a module matching the current path, else `fallback` (shown once the modules are known). */
 export function ExtensionPage({ fallback }: { fallback: ReactNode }) {
   const { modules, ready } = useExtensions();
   const loc = useLocation();
   for (const m of modules) {
     for (const r of m.routes ?? []) {
-      if (matchPath({ path: r.path, end: true }, loc.pathname)) { const C = r.component; return <C />; }
+      if (matchPath({ path: r.path, end: true }, loc.pathname)) {
+        // Its own <Routes>, so that useParams() gives the page the parameters of its path ("/reseller/:id").
+        const C = r.component; return <Routes><Route path={r.path} element={<C />} /></Routes>;
+      }
     }
   }
   if (!ready) return null;

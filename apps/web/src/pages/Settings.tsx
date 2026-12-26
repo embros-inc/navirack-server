@@ -1,34 +1,33 @@
-import { Link2, Mail } from 'lucide-react';
-import { Navigate, NavLink, useParams } from 'react-router';
+import type { ReactNode } from 'react';
+import { Navigate, useParams } from 'react-router';
 import { PageHeader } from '../components/ui';
+import { ExtensionSlot } from '../extensions';
 import { t } from '../i18n';
+import { useMe } from '../me';
+import { ComplianceSetting } from './Clients';
 import { MailSettings } from './MailRelay';
 import { PanelAddressSettings } from './PanelAddress';
 
-/** Platform-wide settings, one section per entry of the side list (more sections join it over time). */
-const SECTIONS = [
-  { id: 'email', label: t('E-mail'), icon: Mail, render: () => <MailSettings /> },
-  { id: 'address', label: t('Address'), icon: Link2, render: () => <PanelAddressSettings /> },
-];
+/**
+ * Platform-wide settings, one page per subject; the menu of the area (areas.tsx) lists them with the themes, the
+ * updates, the modules and the licence, which have pages of their own.
+ */
+const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
+  email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
+  address: { title: t('Address of the panel'), subtitle: t('The domain name where you open the panel.'), render: () => <PanelAddressSettings /> },
+  compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
+  brand: { title: t('Brand'), subtitle: t('Name, logo and colour of the panel.'), render: () => <ExtensionSlot name="settings.brand" /> },
+};
 
 export function SettingsPage() {
-  const { section } = useParams();
-  const current = SECTIONS.find((s) => s.id === section);
-  if (!current) return <Navigate to={`/settings/${SECTIONS[0].id}`} replace />;
+  const { section = '' } = useParams();
+  const me = useMe();
+  const page = Object.hasOwn(PAGES, section) ? PAGES[section] : undefined;
+  if (!page || (page.superadmin && me.role !== 'superadmin')) return <Navigate to="/settings/email" replace />;
   return (
     <>
-      <PageHeader title={t('Settings')} subtitle={t('Defaults for the whole platform. A server can override some of them from its own page.')} />
-      <div className="grid gap-6 md:grid-cols-[12rem_minmax(0,1fr)]">
-        <nav aria-label={t('Settings')} className="flex gap-1 md:flex-col">
-          {SECTIONS.map((s) => (
-            <NavLink key={s.id} to={`/settings/${s.id}`}
-              className={({ isActive }) => `flex items-center gap-2 rounded-md px-3 py-2 text-sm ${isActive ? 'bg-brand-50 font-medium text-brand-800' : 'text-stone-700 hover:bg-stone-100'}`}>
-              <s.icon className="h-4 w-4" aria-hidden="true" />{s.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="min-w-0">{current.render()}</div>
-      </div>
+      <PageHeader title={page.title} subtitle={page.subtitle} />
+      {page.render()}
     </>
   );
 }

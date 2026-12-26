@@ -1,14 +1,16 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { BadgeCheck, Bot, HardDrive, KeyRound, Network, ExternalLink, Puzzle, Blocks, DatabaseBackup, Flag, Megaphone, Webhook, Globe, Layers, LayoutDashboard, LogOut, Mail, Menu, Monitor, Moon, Package, Palette, Sun, Scale, ScrollText, Search, Server, Settings, ShieldCheck, Sparkles, UserCog, Users, X } from 'lucide-react';
+import { Menu, Search, Sparkles, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
-import { Avatar } from './components/Avatar';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
+import { AccountMenu, AreaButton, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
+import { Topbar, TopbarProvider } from './components/Topbar';
+import { settingsArea, useArea } from './areas';
 import { TodoBanner } from './components/TodoBanner';
 import '@fontsource/bai-jamjuree/600.css';
 import '@fontsource-variable/gantari/wght.css';
 import '@fontsource-variable/azeret-mono/wght.css';
-import { MeCtx, hasFeature, isStaff, type Me } from './me';
+import { MeCtx, isStaff, type Me } from './me';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { QueryClientProvider, useMutation, useQuery } from '@tanstack/react-query';
@@ -17,8 +19,8 @@ import { ApiError, connectLive, disconnectLive, get, post, queryClient, setSessi
 import { Loading, ToastProvider } from './components/ui';
 import { LoginPage } from './pages/Login';
 import { BrandLogo, useBranding } from './components/Brand';
-import { bootTheme, storedMode, useAppearance, useSetAppearance, type Mode } from './theme';
-import { ExtensionPage, ExtensionsProvider, NAV_ICONS, useExtensionNav, useExtensions } from './extensions';
+import { bootTheme, useAppearance } from './theme';
+import { ExtensionPage, ExtensionsProvider, useExtensionNav, useExtensions, useHasSlot } from './extensions';
 import { t } from './i18n';
 // Pages are loaded on demand: the login screen and the shell do not pay for every page's code.
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType<any>>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
@@ -33,6 +35,7 @@ const AuditPage = page(() => import('./pages/Audit'), 'AuditPage');
 const ProfilePage = page(() => import('./pages/Profile'), 'ProfilePage');
 const ApiTokensPage = page(() => import('./pages/ApiTokens'), 'ApiTokensPage');
 const AiAccessPage = page(() => import('./pages/AiAccess'), 'AiAccessPage');
+const AiActivityPage = page(() => import('./pages/AiAccess'), 'AiActivityPage');
 const SecurityPage = page(() => import('./pages/Security'), 'SecurityPage');
 const CompliancePage = page(() => import('./pages/Security'), 'CompliancePage');
 const AbusePage = page(() => import('./pages/Security'), 'AbusePage');
@@ -81,8 +84,7 @@ function VersionLine({ version, behind, latest, canUpdate }: { version: string; 
 }
 
 
-const ICON = 'h-4 w-4 shrink-0';
-function Shell({ me, children }: { me: Me; children: ReactNode }) {
+function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot: (el: HTMLElement | null) => void }) {
   const loc = useLocation();
   const brand = useBranding();
   const [open, setOpen] = useState(false);
@@ -96,7 +98,6 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
   useLiveInvalidation();
   useEffect(() => { connectLive(); return () => disconnectLive(); }, []);
-  const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
   const stopImp = useMutation({ mutationFn: () => post<{ redirect?: string }>('/auth/stop-impersonation'), onSuccess: (r) => { queryClient.clear(); window.location.href = r?.redirect ?? '/clients'; } });
   const modMenu = useQuery({ queryKey: ['modules-menu'], queryFn: () => get('/modules/menu'), enabled: isStaff(me), staleTime: 60_000 });
   const sec = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), staleTime: 60_000 });
@@ -104,81 +105,30 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const extMain = useExtensionNav('main');
   const extAdmin = useExtensionNav('admin');
   const lic = useExtensions().answer?.licence;
-  const extLink = (n: { path: string; label: string; icon: string | null }) => { const I = (n.icon && NAV_ICONS[n.icon]) || Puzzle; return <NavLink key={n.path} to={n.path} className={link}><I className={ICON} />{n.label}</NavLink>; };
+  const brandShown = useHasSlot('settings.brand');
   const urgent = sec.data ? (sec.data.byPriority.P0 ?? 0) + (sec.data.byPriority.P1 ?? 0) : 0;
-  const link = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${isActive ? 'bg-brand-600 font-semibold text-brand-ink' : 'text-shell-muted hover:bg-white/8 hover:text-shell-ink'}`;
-  const links = [
-    (isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'webhooks') && ['/integrations', t('Integrations'), Webhook],
-    hasFeature(me, 'api_tokens') && ['/api-tokens', t('API tokens'), KeyRound],
-    hasFeature(me, 'ai_agents') && ['/ai-access', t('AI agents (MCP)'), Bot],
-  ].filter(Boolean) as [string, string, typeof Bot][];
+  const groups = buildNav({
+    me, urgent, updatesBehind: upd.data?.behind ?? 0, extMain, moduleLinks: modMenu.data ?? [],
+  });
+  const settingsInputs = {
+    updatesBehind: upd.data?.behind ?? 0, extAdmin, brandShown,
+    licenceShown: !!lic && (lic.state !== 'none' || !!lic.module_present),
+  };
+  const { area, loading: areaLoading } = useArea(me, { ...settingsInputs, urgent });
   const sidebar = (
-    <div className="flex h-full flex-col overflow-y-auto bg-shell px-3 py-4 text-shell-ink">
-      <div className="mb-6 flex items-center gap-2.5 px-2">
-        <div className="min-w-0 flex-1">
+    <div className="flex h-full flex-col bg-shell text-shell-ink">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 pt-4 [scrollbar-width:thin]">
+        <div className="mb-5 px-2">
           <BrandLogo b={brand} onDark className="h-7" />
-          <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? 'Administration' : me.client?.name}</div>
+          <div className="mt-1.5 truncate text-xs text-shell-muted">{isStaff(me) ? t('Administration') : me.client?.name}</div>
           {isStaff(me) && upd.data && <VersionLine version={upd.data.version} behind={upd.data.behind} latest={upd.data.latest} canUpdate={me.role === 'superadmin'} />}
         </div>
-        <div className="hidden lg:block"><NotificationBell /></div>
+        <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/6 px-3 py-2 text-sm text-shell-muted ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/10 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+          <Search className="h-4 w-4" /><span className="flex-1 text-left">{t('Search…')}</span><kbd className="rounded bg-white/10 px-1.5 text-[11px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
+        </button>
+        {area ? <AreaNav area={area} /> : areaLoading ? <AreaNavLoading /> : <SideNav groups={groups} />}
       </div>
-      <button onClick={() => { setOpen(false); setPalette(true); }} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-white/6 px-3 py-2 text-sm text-shell-muted ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/10 hover:text-shell-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
-        <Search className="h-4 w-4" /><span className="flex-1 text-left">{t('Search…')}</span><kbd className="rounded bg-white/10 px-1.5 text-[11px]">{isMac ? '⌘' : 'Ctrl'} K</kbd>
-      </button>
-      <nav className="space-y-0.5">
-        <NavLink to="/" end className={link}><LayoutDashboard className={ICON} />{t('Dashboard')}</NavLink>
-        <NavLink to="/sites" className={link}><Globe className={ICON} />Sites</NavLink>
-        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'wordpress') && <NavLink to="/wordpress" className={link}><Blocks className={ICON} />WordPress</NavLink>}
-        {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'mailboxes') && <NavLink to="/mail" className={link}><Mail className={ICON} />Messagerie</NavLink>}
- {(isStaff(me) || me.clientRole === 'owner') && hasFeature(me, 'dns') && <NavLink to="/dns" className={link}><Network className={ICON} />DNS</NavLink>}
-        <NavLink to="/security" className={link}><ShieldCheck className={ICON} /><span className="flex-1">{t('Security')}</span>{urgent > 0 && <span className="rounded-sm bg-red-100 px-1.5 text-[11px] font-semibold text-red-800">{urgent}</span>}</NavLink>
-        {!isStaff(me) && me.clientRole === 'owner' && <NavLink to={`/clients/${me.clientId}`} className={link}><Users className={ICON} />{t('My team')}</NavLink>}
-        {extMain.map(extLink)}
-      </nav>
-      {links.length > 0 && (
-        <>
-          <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">{t('API and integrations')}</div>
-          <nav className="space-y-0.5">{links.map(([to, label, I]) => <NavLink key={to} to={to} className={link}><I className={ICON} />{label}</NavLink>)}</nav>
-        </>
-      )}
-      {isStaff(me) && (
-        <>
-          <div className="mb-1 mt-6 px-3 text-[13px] font-semibold text-shell-muted">Administration</div>
-          <nav className="space-y-0.5">
-            <NavLink to="/servers" className={link}><HardDrive className={ICON} />{t('Servers')}</NavLink>
-            <NavLink to="/backups" className={link}><DatabaseBackup className={ICON} />Sauvegardes</NavLink>
-            <NavLink to="/announcements" className={link}><Megaphone className={ICON} />Annonces</NavLink>
-            <NavLink to="/clients" className={link}><Users className={ICON} />{t('Customers')}</NavLink>
-            <NavLink to="/plans" className={link}><Package className={ICON} />Forfaits</NavLink>
-            <NavLink to="/catalog" className={link}><Layers className={ICON} />Catalogue</NavLink>
-            {me.compliance && <NavLink to="/compliance" className={link}><Scale className={ICON} />{t('Compliance')}</NavLink>}
-            {me.compliance && <NavLink to="/abuse" className={link}><Flag className={ICON} />Signalements</NavLink>}
-            <NavLink to="/audit" className={link}><ScrollText className={ICON} />Journal d'audit</NavLink>
-            <NavLink to="/updates" className={link}><Sparkles className={ICON} /><span className="flex-1">{t('Updates')}</span>{(upd.data?.behind ?? 0) > 0 && <span className="rounded-sm bg-brand-600 px-1.5 text-[11px] font-semibold text-brand-ink" title={t('{n} new change(s) available', { n: upd.data!.behind })}>{upd.data!.behind}</span>}</NavLink>
-            <NavLink to="/modules" className={link}><Puzzle className={ICON} />Modules</NavLink>
-            {me.role === 'superadmin' && <NavLink to="/themes" className={link}><Palette className={ICON} />{t('Themes')}</NavLink>}
-            <NavLink to="/settings" className={link}><Settings className={ICON} />{t('Settings')}</NavLink>
-            {extAdmin.map(extLink)}
-            {lic && (lic.state !== 'none' || lic.module_present) && <NavLink to="/licence" className={link}><BadgeCheck className={ICON} />{t('Licence')}</NavLink>}
-            {modMenu.data?.map((m: any) => <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className={link({ isActive: false })}><ExternalLink className={ICON} />{m.label}</a>)}
-          </nav>
-        </>
-      )}
-      <div className="mt-auto rounded-lg bg-white/6 p-2.5 ring-1 ring-shell-line">
-        <div className="flex items-center gap-2.5">
-          <Avatar name={me.name} email={me.email} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium">{me.name}</div>
-            <div className="truncate text-xs text-shell-muted">{me.email}</div>
-          </div>
-        </div>
-        <div className="mt-2 flex gap-1">
-          <NavLink to="/profile" className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink"><UserCog className="h-3.5 w-3.5" />Mon profil</NavLink>
-          <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-xs text-shell-muted hover:bg-white/10 hover:text-shell-ink" onClick={() => logout.mutate()}><LogOut className="h-3.5 w-3.5" />{t('Sign out')}</button>
-          <ModeButton />
-        </div>
-      </div>
+      <div className="border-t border-shell-line px-3 py-2.5"><AccountMenu me={me} /></div>
     </div>
   );
   return (
@@ -201,8 +151,9 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
           </div>
         </div>
       )}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} groups={groups} area={area} settings={isStaff(me) ? settingsArea(me, settingsInputs) : null} />
       <main className="min-w-0 flex-1">
+        <Topbar groups={groups} area={area} setSlot={setSlot} />
         <AnnouncementBanner />
         <TodoBanner />
         {lic?.message && ['grace', 'restricted', 'invalid'].includes(lic.state) && (
@@ -214,25 +165,9 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>{t('Back to my account')}</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8"><Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
+        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8">{area && !me.require2fa && <AreaButton area={area} onOpen={() => setOpen(true)} />}<Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
       </main>
     </div>
-  );
-}
-
-const MODES: { m: Mode; label: string; Icon: typeof Sun }[] = [{ m: 'light', label: 'clair', Icon: Sun }, { m: 'dark', label: 'sombre', Icon: Moon }, { m: 'system', label: t('the system one'), Icon: Monitor }];
-/** Light, dark, system, in turn. The full choice (and the themes) is in the profile page. */
-function ModeButton() {
-  const ap = useAppearance();
-  const set = useSetAppearance();
-  const mode = ap.data?.mode ?? storedMode();
-  const i = MODES.findIndex((x) => x.m === mode);
-  const { Icon, label } = MODES[i < 0 ? 0 : i];
-  const next = MODES[(i + 1) % MODES.length];
-  return (
-    <button className="grid w-8 shrink-0 place-items-center rounded-md py-1 text-shell-muted hover:bg-white/10 hover:text-shell-ink" title={t('{label} mode. Switch to {label2} mode', { label, label2: next.label })} aria-label={t('{label} mode. Switch to {label2} mode', { label, label2: next.label })} onClick={() => set.mutate({ mode: next.m })}>
-      <Icon className="h-3.5 w-3.5" />
-    </button>
   );
 }
 
@@ -276,14 +211,15 @@ function App() {
           {/* While signing in again the page stays mounted (nothing typed is lost) but is out of reach: no focus, no clicks. */}
           <div inert={relogin} className="contents">
           <ExtensionsProvider>
-          <Shell me={meQ.data}>
+          <TopbarProvider>{(setSlot) => (
+          <Shell me={meQ.data} setSlot={setSlot}>
             <Routes>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/sites" element={<SitesPage />} />
               <Route path="/sites/:id" element={<SitePage />} />
               <Route path="/environments/:id/*" element={<EnvironmentPage />} />
               <Route path="/clients" element={<StaffOnly><ClientsPage /></StaffOnly>} />
-              <Route path="/clients/:id" element={<ClientPage />} />
+              <Route path="/clients/:id/:tab?" element={<ClientPage />} />
               <Route path="/catalog" element={<StaffOnly><CatalogPage /></StaffOnly>} />
               <Route path="/plans" element={<StaffOnly><PlansPage /></StaffOnly>} />
               <Route path="/server" element={<StaffOnly><LegacyServerRedirect /></StaffOnly>} />
@@ -294,16 +230,17 @@ function App() {
               <Route path="/profile/:tab?" element={<ProfilePage />} />
               <Route path="/api-tokens" element={<ApiTokensPage />} />
               <Route path="/ai-access" element={<AiAccessPage />} />
+              <Route path="/ai-activity" element={<AiActivityPage />} />
               <Route path="/licence" element={<StaffOnly><LicencePage /></StaffOnly>} />
               <Route path="/servers" element={<StaffOnly><ServersPage /></StaffOnly>} />
-              <Route path="/servers/:id" element={<StaffOnly><ServerPage /></StaffOnly>} />
+              <Route path="/servers/:id/:page?" element={<StaffOnly><ServerPage /></StaffOnly>} />
               <Route path="/dns" element={<DnsPage />} />
               <Route path="/dns/:id" element={<DnsZonePage />} />
               <Route path="/modules" element={<StaffOnly><ModulesPage /></StaffOnly>} />
               <Route path="/updates" element={<StaffOnly><UpdatesPage /></StaffOnly>} />
               <Route path="/themes" element={<StaffOnly><ThemesPage /></StaffOnly>} />
               <Route path="/settings/:section?" element={<StaffOnly><SettingsPage /></StaffOnly>} />
-              <Route path="/security" element={<SecurityPage />} />
+              <Route path="/security/:page?" element={<SecurityPage />} />
               <Route path="/mail" element={<MailDomainsPage />} />
               <Route path="/wordpress" element={<WordPressFleetPage />} />
               <Route path="/mail/:id" element={<MailDomainPage />} />
@@ -312,6 +249,7 @@ function App() {
               <Route path="*" element={<ExtensionPage fallback={<div className="card p-8 text-center text-sm text-stone-600">Page introuvable. <a className="text-brand-700 underline" href="/">{t('Back to the dashboard')}</a></div>} />} />
             </Routes>
           </Shell>
+          )}</TopbarProvider>
           </ExtensionsProvider>
           </div>
         </MeCtx.Provider>

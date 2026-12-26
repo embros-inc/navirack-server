@@ -138,7 +138,7 @@ describe('notification channels', () => {
     const mails = (await ctx.db.query(`SELECT to_address, subject, body FROM mail_outbox WHERE template='site.notification' ORDER BY id`)).rows;
     expect(mails.map((m: any) => m.to_address)).toEqual(['alerte@atelier.test', 'tech@atelier.test']);
     expect(mails[0].subject).toContain('Site injoignable');
-    expect(mails[0].body).toContain('onglet Surveillance');
+    expect(mails[0].body).toContain('page Disponibilité et alertes');
     const m = (await owner.call('GET', `/api/environments/${env.id}/monitoring`)).body;
     expect(m.channels.every((c: any) => c.last_status === 'ok')).toBe(true);
   });
