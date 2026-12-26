@@ -47,7 +47,7 @@ describe('resource settings', () => {
     expect((await owner.call('GET', '/api/server/resources')).status).toBe(403);
     expect((await owner.call('PUT', '/api/server/resources', { uptimeMin: 10 })).status).toBe(403);
 
-    const bad = await admin.call('PUT', '/api/server/resources', { uptimeMin: 0, nope: 1 });
+    const bad = await admin.call('PUT', '/api/server/resources', { uptimeMin: -1, nope: 1 });
     expect(bad.status).toBe(422);
     expect(bad.body.details.map((d: any) => d.path).sort()).toEqual(['nope', 'uptimeMin']);
 

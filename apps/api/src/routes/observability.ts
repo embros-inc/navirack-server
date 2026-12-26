@@ -40,15 +40,21 @@ export function registerObservability(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/environments/:id/uptime', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    const interval_min = env.uptime_interval_min ?? (await getResources(db)).uptimeMin;
+    // Each check stands for the time until the next one, two intervals at most: failures are looked at more often than
+    // successes, and a pause in the monitoring counts for nothing.
     const stats = async (interval: string) => (await db.query(
-      `SELECT count(*)::int AS n, count(*) FILTER (WHERE ok)::int AS up, round(avg(ms) FILTER (WHERE ok))::int AS avg_ms
-         FROM uptime_checks WHERE environment_id=$1 AND at > now() - $2::interval`, [env.id, interval])).rows[0];
+      `SELECT sum(secs) AS n, sum(secs) FILTER (WHERE ok) AS up, round(avg(ms) FILTER (WHERE ok))::int AS avg_ms,
+              round(avg(dns_ms) FILTER (WHERE ok))::int AS dns, round(avg(connect_ms) FILTER (WHERE ok))::int AS connect,
+              round(avg(tls_ms) FILTER (WHERE ok))::int AS tls, round(avg(wait_ms) FILTER (WHERE ok))::int AS wait
+         FROM (SELECT *, GREATEST(1, LEAST($3::int * 120, extract(epoch FROM COALESCE(lead(at) OVER (ORDER BY at), at + make_interval(secs => 60)) - at)))::float8 AS secs
+                 FROM uptime_checks WHERE environment_id=$1 AND at > now() - $2::interval) x`, [env.id, interval, interval_min || 1440])).rows[0];
     const [d1, d7] = [await stats('24 hours'), await stats('7 days')];
-    const pct = (s: any) => (s.n ? Math.round((s.up / s.n) * 10000) / 100 : null);
+    const pct = (s: any) => (s.n ? Math.round(((s.up ?? 0) / s.n) * 10000) / 100 : null);
     const history = (await db.query(`SELECT at, ok, status, ms, error FROM uptime_checks WHERE environment_id=$1 AND at > now() - interval '24 hours' ORDER BY at`, [env.id])).rows;
     const incidents = (await db.query(`SELECT at, error FROM uptime_checks WHERE environment_id=$1 AND NOT ok ORDER BY at DESC LIMIT 10`, [env.id])).rows;
-    const interval_min = env.uptime_interval_min ?? (await getResources(db)).uptimeMin;
-    return { state: env.uptime_state, uptime24h: pct(d1), uptime7d: pct(d7), avg_ms: d1.avg_ms, last: history.at(-1) ?? null, history, incidents, interval_min };
+    const steps = d1.wait == null ? null : { dns: d1.dns, connect: d1.connect, tls: d1.tls, wait: d1.wait };
+    return { state: env.uptime_state, uptime24h: pct(d1), uptime7d: pct(d7), avg_ms: d1.avg_ms, steps, last: history.at(-1) ?? null, history, incidents, interval_min };
   });
 
   app.get('/api/uptime/down', async (req) => {

@@ -97,6 +97,7 @@ describe('outgoing requests (SSRF)', () => {
       srv = http.createServer((req, res) => {
         seen.push({ host: req.headers.host, url: req.url });
         if (req.url === '/redirect') { res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' }); res.end(); return; }
+        if (req.url === '/wait') { setTimeout(() => res.end('late'), 150); return; }
         if (req.url === '/big') { res.writeHead(200); res.end(Buffer.alloc(3_000_000, 97)); return; }
         res.writeHead(200, { 'content-type': 'text/plain' }); res.end('pong');
       });
@@ -118,6 +119,18 @@ describe('outgoing requests (SSRF)', () => {
       const before = seen.length;
       await expect(egressFetch(`http://rebind.test:${port}/ping`, { scope: 'customer', httpsOnly: false, resolver: r })).rejects.toBeInstanceOf(EgressRefused);
       expect(seen.length).toBe(before);
+    });
+
+    it('says where the time went: name, connection, then the wait for the first byte', async () => {
+      setEgressPolicy(egressSchema.parse({ allowNetworks: ['127.0.0.1/32'] }));
+      const slowName: Resolver = async () => { await new Promise((ok) => setTimeout(ok, 80)); return [{ address: '127.0.0.1', family: 4 }]; };
+      let x: any;
+      await egressFetch(`http://slow.test:${port}/wait`, { scope: 'customer', httpsOnly: false, resolver: slowName, onTimings: (t) => { x = t; } });
+      expect(x.dns).toBeGreaterThanOrEqual(75);
+      expect(x.connect).toBeLessThan(75);
+      expect(x.tls).toBe(0);
+      expect(x.wait).toBeGreaterThanOrEqual(145);
+      defaults();
     });
 
     it('never follows a redirect and cuts a body that is too large', async () => {
