@@ -3,6 +3,7 @@
  * client plan changes, and deletion of environments and sites (with a final backup first).
  */
 import { auditChanges } from '../lib/audit-diff.js';
+import { assertNoPrivateService, unplugServices } from './service-instances.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -172,6 +173,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
         && !(await db.query(`SELECT 1 FROM deployments WHERE environment_id=$1 AND status='succeeded' LIMIT 1`, [env.id])).rows.length;
       if (!empty) throw new HttpError(409, t('Final backup failed, deletion cancelled: {value}', { value: (e as Error).message }));
     }
+    await unplugServices(ctx, env.id, env.slug);
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
@@ -197,6 +199,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (b.confirm !== env.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: env.name }));
     const count = Number((await db.query(`SELECT count(*)::int AS n FROM environments WHERE site_id=$1`, [env.site_id])).rows[0].n);
     if (count <= 1) throw new HttpError(422, t('Last environment of the site: delete the site'));
+    await assertNoPrivateService(ctx, [env.id]);
     await reserveForDeletion([env.id], a.id, t('An operation is running on this environment'));
     const snapshot = await destroyEnvironment(a, env, req.ip).catch(async (e) => { await releaseDeletion([env.id], e); throw e; });
     return { ok: true, finalSnapshot: snapshot, siteId: env.site_id };
@@ -227,6 +230,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== site.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: site.name }));
     const envs = (await db.query(`SELECT e.*, s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.site_id=$1`, [site.id])).rows;
+    await assertNoPrivateService(ctx, envs.map((e) => e.id as number));
     const snapshots: string[] = [];
     const ids = envs.map((e) => e.id as number);
     await reserveForDeletion(ids, a.id, t('An operation is running on this site'));

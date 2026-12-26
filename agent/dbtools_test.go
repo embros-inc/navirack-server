@@ -12,10 +12,9 @@ import (
 
 func TestDbToolStartRunsIsolatedContainer(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
-	t.Setenv("AGENT_PANEL_NETWORK", "navirack")
 	fr.docker = func(c Cmd) (Result, bool) {
-		if c.Args[0] == "inspect" {
-			return Result{ExitCode: 1}, true // no container yet
+		if c.Args[0] == "inspect" || (c.Args[0] == "network" && c.Args[1] == "inspect") {
+			return Result{ExitCode: 1}, true // no container, no network yet
 		}
 		return Result{}, c.Args[0] == "run" || c.Args[0] == "network"
 	}
@@ -25,17 +24,19 @@ func TestDbToolStartRunsIsolatedContainer(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	var run, connect []string
+	var networks []string
 	for _, c := range fr.calls {
 		if c.Name == "docker" && c.Args[0] == "run" {
 			run = c.Args
 		}
 		if c.Name == "docker" && c.Args[0] == "network" {
 			connect = c.Args
+			networks = append(networks, strings.Join(c.Args, " "))
 		}
 	}
 	line := strings.Join(run, " ")
-	for _, want := range []string{"--name navirack-dbtool-adminer", "--network navirack", "--cap-drop ALL", "no-new-privileges",
-		"--label navirack.managed=true", "--label navirack.dbtool.key=" + dbToolKeyHash(key), "--memory 96m", "adminer:6.3.2"} {
+	for _, want := range []string{"--name navirack-dbtool-adminer", "--network navirack-dbtools", "--cap-drop ALL", "no-new-privileges",
+		"--label navirack.managed=true", "--label navirack.dbtool.key=" + dbToolHash("adminer", key), "--memory 768m", "adminer:6.3.2"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("run args miss %q: %s", want, line)
 		}
@@ -46,8 +47,12 @@ func TestDbToolStartRunsIsolatedContainer(t *testing.T) {
 	if strings.Join(connect, " ") != "network connect navirack-edge navirack-dbtool-adminer" {
 		t.Fatal(connect)
 	}
+	all := strings.Join(networks, "\n")
+	if !strings.Contains(all, "network create --internal --label navirack.managed=true navirack-dbtools") || !strings.Contains(all, "network connect navirack-dbtools "+a.cfg.PanelContainer) {
+		t.Fatal("the tools have a network of their own, shared with the panel only:", all)
+	}
 	env, _ := os.ReadFile(filepath.Join(a.cfg.DataDir, "dbtools", "adminer.env"))
-	if !strings.Contains(string(env), "NAVIRACK_DBADMIN_KEY="+key) {
+	if !strings.Contains(string(env), "NAVIRACK_DBADMIN_KEY="+key) || !strings.Contains(string(env), "PHP_CLI_SERVER_WORKERS=16") {
 		t.Fatal(string(env))
 	}
 	if _, err := os.Stat(filepath.Join(a.cfg.DataDir, "dbtools", "adminer", "navirack.php")); err != nil {
@@ -66,7 +71,10 @@ func TestDbToolKeepsRunningContainerAndRefusesForeign(t *testing.T) {
 	key := strings.Repeat("a", 40)
 	fr.docker = func(c Cmd) (Result, bool) {
 		if c.Args[0] == "inspect" {
-			return Result{Stdout: []byte("true|" + dbToolKeyHash(key) + "|running\n")}, true
+			return Result{Stdout: []byte("true|" + dbToolHash("phpmyadmin", key) + "|running\n")}, true
+		}
+		if c.Args[0] == "network" && c.Args[1] == "inspect" {
+			return Result{Stdout: []byte("true|" + a.cfg.PanelContainer + " navirack-dbtool-phpmyadmin \n")}, true
 		}
 		return Result{}, false
 	}
@@ -100,11 +108,11 @@ func TestRealDbTools(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	exec.Command("docker", "network", "create", "navirack-it-panel").Run()
+	exec.Command("docker", "run", "-d", "--rm", "--name", "navirack-it-panel", "--entrypoint", "sleep", "curlimages/curl:8.11.1", "600").Run()
+	defer exec.Command("docker", "rm", "-f", "navirack-it-panel").Run()
 	exec.Command("docker", "network", "create", "navirack-it-edge").Run()
-	t.Setenv("AGENT_PANEL_NETWORK", "navirack-it-panel")
 	t.Setenv("AGENT_EDGE_NETWORK", "navirack-it-edge")
-	a := &Agent{cfg: &Config{DataDir: t.TempDir(), Engine: loadEngineConfig()}, run: execRunner{}}
+	a := &Agent{cfg: &Config{DataDir: t.TempDir(), PanelContainer: "navirack-it-panel", Engine: loadEngineConfig()}, run: execRunner{}}
 	key := strings.Repeat("z", 48)
 	for _, tool := range []string{"adminer", "phpmyadmin"} {
 		r, err := a.dbToolStart(tool, key)
@@ -115,13 +123,13 @@ func TestRealDbTools(t *testing.T) {
 			t.Fatal(tool, "published ports:", ports)
 		}
 		nets := sh("inspect", "-f", `{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`, r.Host)
-		if !strings.Contains(nets, "navirack-it-panel") || !strings.Contains(nets, "navirack-it-edge") {
+		if !strings.Contains(nets, "navirack-dbtools") || !strings.Contains(nets, "navirack-it-edge") {
 			t.Fatal(tool, nets)
 		}
 		url := "http://" + r.Host + ":" + strconv.Itoa(r.Port) + "/"
 		var code string
 		for i := 0; i < 30; i++ {
-			out, _ := exec.Command("docker", "run", "--rm", "--network", "navirack-it-panel", "curlimages/curl:8.11.1", "-s", "-o", "/dev/null", "-w", "%{http_code}", url).Output()
+			out, _ := exec.Command("docker", "exec", "navirack-it-panel", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", url).Output()
 			if code = string(out); code != "" && code != "000" {
 				break
 			}

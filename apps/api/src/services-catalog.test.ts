@@ -238,6 +238,28 @@ describe('services from the panel', () => {
     for (const k of keys) expect(vars[k]).toBeUndefined();
   });
 
+  it('refuses to delete a site that still has a private service, and unplugs the shared ones when it goes', async () => {
+    const s = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Closing', runtime_pack: 'php', mode: 'files' });
+    const env = s.body.environment.id;
+    const own = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Own cache', connect_environment_id: env });
+    expect(own.status).toBe(200);
+    await waitRunning(owner, own.body.id);
+    const shared = await owner.call('POST', '/api/services', { catalog_id: 'mailpit', scope: 'client', name: 'Shared tool' });
+    await waitRunning(owner, shared.body.id);
+    expect((await owner.call('POST', `/api/services/${shared.body.id}/connections`, { environment_id: env, redeploy: false })).status).toBe(200);
+    const settled = async () => { for (let i = 0; i < 100; i++) { if (!(await ctx.db.query(`SELECT 1 FROM deployments WHERE environment_id=$1 AND status IN ('queued','running')`, [env])).rows.length) return; await new Promise((r) => setTimeout(r, 50)); } };
+    await settled();
+    const refused = await owner.call('DELETE', `/api/sites/${s.body.site.id}`, { confirm: 'Closing' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain('Own cache');
+    expect((await owner.call('DELETE', `/api/services/${own.body.id}`, { confirm: 'Own cache' })).status).toBe(200);
+    await settled();
+    expect((await owner.call('DELETE', `/api/sites/${s.body.site.id}`, { confirm: 'Closing' })).status).toBe(200);
+    // The shared service stays, no longer attached to the site that went.
+    expect(agent.services.get(shared.body.slug)!.spec.connections ?? []).toEqual([]);
+    expect((await owner.call('GET', `/api/services/${shared.body.id}`)).body.connections).toEqual([]);
+  });
+
   it('lets only the team open a service to the whole server; clients connect to it without seeing its secrets', async () => {
     expect((await owner.call('POST', '/api/services', { catalog_id: 'clamav', scope: 'server' })).status).toBe(403);
     const r = await admin.call('POST', '/api/services', { catalog_id: 'mailpit', scope: 'server' });
