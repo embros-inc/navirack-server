@@ -20,8 +20,10 @@ type=volume,src=navirack_vol_boutique,dst=/usr/share/nginx/html
 navirack_net_boutique
 --network-alias
 site
---cpus
-0.25
+--cpu-period
+500000
+--cpu-quota
+125000
 --memory
 128m
 --memory-swap

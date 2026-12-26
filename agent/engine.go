@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -535,8 +536,9 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 			}
 			out = append(out, m)
 		}
-		return strings.Join(append(out, svc+"-retry"), ",")
+		return strings.Join(append(out, svc+"-compress", svc+"-retry"), ",")
 	}
+	l["traefik.http.middlewares."+svc+"-compress.compress.includedcontenttypes"] = strings.Join(compressTypes, ",")
 	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
 	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
@@ -604,9 +606,15 @@ func capArgs(rootUser bool) []string {
 	return append(args, "--security-opt", "no-new-privileges")
 }
 
+// cpuPeriodUs: the window over which a container's CPU allowance is counted. "--cpus" counts it over 100 ms: with half a
+// core, a page needing 100 ms of CPU ran for 50 ms, was frozen for 50 ms, and so on, on an otherwise idle server. Over
+// 500 ms the average limit is the same, but a page view runs at full speed.
+const cpuPeriodUs = 500_000
+
 func limitArgs(cpu float64, memMb, pids int) []string {
 	m := strconv.Itoa(memMb) + "m"
-	return []string{"--cpus", strconv.FormatFloat(cpu, 'f', -1, 64), "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
+	quota := strconv.FormatInt(int64(math.Round(cpu*cpuPeriodUs)), 10)
+	return []string{"--cpu-period", strconv.Itoa(cpuPeriodUs), "--cpu-quota", quota, "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
 }
 
 // siteCreateArgs: `docker create` of a site container. No port published (the proxy reaches it on
