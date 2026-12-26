@@ -13,7 +13,6 @@ import { open } from 'node:fs/promises';
 import { pipeline } from 'node:stream';
 import type { Readable } from 'node:stream';
 import { createGunzip, gunzip } from 'node:zlib';
-import { extract } from 'tar-stream';
 import type { FolderInfo } from './mailstore.js';
 import { t } from './i18n.js';
 
@@ -105,7 +104,7 @@ export async function walkCpanelArchive(path: string, onEntry: (e: WalkedEntry) 
   if (!gz && head.subarray(257, 262).toString('latin1') !== 'ustar') throw new Error(t('Unknown archive format: a cPanel backup is a .tar.gz file'));
   const src = createReadStream(path, { highWaterMark: 256 * 1024 });
   if (onBytes) src.on('data', (c) => onBytes(c.length));
-  const tar = extract();
+  const tar = (await import('tar-stream')).extract();
   let failure: Error | null = null;
   const failed = (e: Error | null | undefined) => { if (e) failure ??= e; };
   if (gz) pipeline(src, createGunzip(), tar, failed); else pipeline(src, tar, failed);

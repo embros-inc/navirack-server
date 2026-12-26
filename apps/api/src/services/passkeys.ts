@@ -3,13 +3,13 @@
  * Challenges are kept server-side (webauthn_challenges), live 5 minutes and are deleted when used.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import {
-  generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
-  type AuthenticationResponseJSON, type RegistrationResponseJSON,
-} from '@simplewebauthn/server';
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import type { Queryable } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
+
+/** Loaded with the first passkey: the certificate parsers it brings weigh more than any other module of the panel. */
+const webauthn = () => import('@simplewebauthn/server');
 
 export interface RelyingParty { id: string; origin: string; name: string; appKey: Buffer }
 export type ChallengePurpose = 'register' | 'login' | 'second_factor';
@@ -53,7 +53,7 @@ async function takeChallenge(q: Queryable, clientDataJSON: unknown, purpose: Cha
 export async function registrationOptions(q: Queryable, rp: RelyingParty, user: { id: number; email: string; name: string }) {
   const existing = (await q.query(`SELECT credential_id, transports FROM passkeys WHERE user_id=$1`, [user.id])).rows;
   if (existing.length >= MAX_PASSKEYS_PER_USER) throw new HttpError(422, t('{MAX_PASSKEYS_PER_USER} passkeys at most', { MAX_PASSKEYS_PER_USER }));
-  const options = await generateRegistrationOptions({
+  const options = await (await webauthn()).generateRegistrationOptions({
     rpName: rp.name, rpID: rp.id, userName: user.email, userDisplayName: user.name, userID: userHandle(rp, user.id),
     attestationType: 'none', supportedAlgorithmIDs: ALGORITHMS, timeout: CHALLENGE_TTL_SECONDS * 1000,
     excludeCredentials: existing.map((c) => ({ id: c.credential_id, transports: c.transports ?? [] })),
@@ -68,7 +68,7 @@ export async function registerPasskey(q: Queryable, rp: RelyingParty, userId: nu
   const expectedChallenge = await takeChallenge(q, response?.response?.clientDataJSON, 'register', userId);
   let v;
   try {
-    v = await verifyRegistrationResponse({ response, expectedChallenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: false, supportedAlgorithmIDs: ALGORITHMS });
+    v = await (await webauthn()).verifyRegistrationResponse({ response, expectedChallenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: false, supportedAlgorithmIDs: ALGORITHMS });
   } catch (e) { throw new HttpError(422, t('Passkey refused: {value}', { value: (e as Error).message })); }
   if (!v.verified) throw new HttpError(422, t('Passkey refused'));
   const info = v.registrationInfo;
@@ -83,7 +83,7 @@ export async function registerPasskey(q: Queryable, rp: RelyingParty, userId: nu
 
 /** Options for a passkey sign-in without an address (discoverable credentials). */
 export async function loginOptions(q: Queryable, rp: RelyingParty) {
-  const options = await generateAuthenticationOptions({ rpID: rp.id, userVerification: 'required', timeout: CHALLENGE_TTL_SECONDS * 1000 });
+  const options = await (await webauthn()).generateAuthenticationOptions({ rpID: rp.id, userVerification: 'required', timeout: CHALLENGE_TTL_SECONDS * 1000 });
   await storeChallenge(q, options.challenge, 'login', null);
   return options;
 }
@@ -91,7 +91,7 @@ export async function loginOptions(q: Queryable, rp: RelyingParty) {
 /** Options for a passkey used as second factor, once the first factor is verified (lists the user's credentials). */
 export async function secondFactorOptions(q: Queryable, rp: RelyingParty, userId: number) {
   const creds = (await q.query(`SELECT credential_id, transports FROM passkeys WHERE user_id=$1`, [userId])).rows;
-  const options = await generateAuthenticationOptions({
+  const options = await (await webauthn()).generateAuthenticationOptions({
     rpID: rp.id, userVerification: 'preferred', timeout: CHALLENGE_TTL_SECONDS * 1000,
     allowCredentials: creds.map((c) => ({ id: c.credential_id, transports: c.transports ?? [] })),
   });
@@ -117,7 +117,7 @@ export async function verifyPasskey(q: Queryable, rp: RelyingParty, response: Au
   }
   let v;
   try {
-    v = await verifyAuthenticationResponse({
+    v = await (await webauthn()).verifyAuthenticationResponse({
       response, expectedChallenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: purpose === 'login',
       credential: { id: pk.credential_id, publicKey: new Uint8Array(Buffer.from(pk.public_key, 'base64url')), counter: Number(pk.counter), transports: pk.transports ?? [] },
     });

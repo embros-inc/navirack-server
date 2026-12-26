@@ -233,7 +233,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/services/import/compose', async (req) => {
     me(req);
     const b = z.object({ compose: z.string().min(1).max(256 * 1024) }).parse(req.body);
-    try { return importCompose(b.compose); } catch (e) { throw new HttpError(422, (e as Error).message); }
+    try { return await importCompose(b.compose); } catch (e) { throw new HttpError(422, (e as Error).message); }
   });
 
   // ---- instances
