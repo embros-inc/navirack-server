@@ -521,7 +521,8 @@ describe('small parts', () => {
   });
   it('messages of PHP: line ends, long lines, date, identifier, blind copies', () => {
     const m = prepareMessage(Buffer.from(`From: a@b.ci\nBcc: x@y.ci,\n z@y.ci\nSubject: s\n\n${'a'.repeat(2500)}\nfin`), 'a@b.ci'), out = `${m.head}\r\n${m.body.toString('latin1')}`;
-    expect(out).not.toMatch(/bcc|z@y\.ci/i);
+    // The header itself: the random identifier may well contain "bcc".
+    expect(out).not.toMatch(/^bcc:|[xz]@y\.ci/im);
     expect(out).toMatch(/\r\nDate: .*\+0000\r\nMessage-ID: <[^>]+@b\.ci>\r\n\r\n/);
     expect(Math.max(...out.split('\r\n').map((l) => l.length))).toBeLessThanOrEqual(998);
     expect(out.replace(/\r\n/g, '')).not.toContain('\n');
