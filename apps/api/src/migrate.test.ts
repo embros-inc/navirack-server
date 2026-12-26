@@ -24,6 +24,10 @@ describe('migrations and recovery', () => {
     expect(kinds).toContain('manual');
     for (const k of kinds) await db.query(`INSERT INTO environment_certs (environment_id, kind, domains, cert_pem, key_enc, fingerprint, not_after) VALUES ($1,$2,'[]','c','k','f',now())`, [env, k]);
     await expect(migrate(db)).resolves.toMatchObject({ to: SCHEMA_VERSION });
+    // Back from 1.2.0, where a pasted certificate had to be marked as a Cloudflare one: that one only is put right.
+    await db.query(`UPDATE environment_certs SET provider_ref = CASE kind WHEN 'manual' THEN 'pasted' ELSE 'cf-1' END, kind = CASE kind WHEN 'manual' THEN 'cloudflare_origin' ELSE kind END`);
+    await migrate(db);
+    expect((await db.query(`SELECT kind, provider_ref FROM environment_certs ORDER BY id`)).rows).toEqual(kinds.map((k) => ({ kind: k, provider_ref: k === 'manual' ? null : 'cf-1' })));
     await db.close();
   });
 
