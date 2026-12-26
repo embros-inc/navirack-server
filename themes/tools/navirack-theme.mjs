@@ -1047,7 +1047,15 @@ var fr = {
   "phpMyAdmin and Adminer": "phpMyAdmin et Adminer",
   "Not found": "Introuvable",
   "Access denied": "Acc\xE8s refus\xE9",
-  "No database manager was added to this site.": "Aucun gestionnaire de base de donn\xE9es n'a \xE9t\xE9 ajout\xE9 \xE0 ce site."
+  "No database manager was added to this site.": "Aucun gestionnaire de base de donn\xE9es n'a \xE9t\xE9 ajout\xE9 \xE0 ce site.",
+  "Proxy memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de l'entr\xE9e web : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
+  "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entr\xE9e web : entre 0,1 et ceux du serveur ({max})",
+  "Database memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de la base de donn\xE9es : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
+  "This server's agent is too old for this page: update it first": "L'agent de ce serveur est trop ancien pour cette page : mettez-le d'abord \xE0 jour",
+  "upload time must be between 1 minute and 7 days": "L'envoi le plus long doit \xEAtre compris entre 1 minute et 7 jours",
+  "connections per address must be at least 20, or no limit": "Il faut au moins 20 connexions par adresse, ou aucune limite",
+  "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
+  "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e"
 };
 
 // apps/api/src/lib/i18n.ts

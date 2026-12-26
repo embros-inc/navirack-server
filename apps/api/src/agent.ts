@@ -166,6 +166,9 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
 
   // Database managers (lib/db-tools.ts), on the panel's own host.
   /** Starts the container of an instance ("site-<id>", "client-<id>", "server") with this key (kept when it already
@@ -222,6 +225,7 @@ export interface IntrusionDecision { id: string; ip: string; scenario: string; o
 
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
@@ -752,6 +756,9 @@ export class FakeAgent implements Agent {
   dbToolPullError: string | null = null;
   async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
   async dbToolRemove(tool: string) { for (const k of [...this.dbToolRunning.keys()]) if (k.split(':')[0] === tool) this.dbToolRunning.delete(k); this.dbToolPulled.delete(tool); }
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

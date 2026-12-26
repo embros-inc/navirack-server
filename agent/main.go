@@ -181,9 +181,15 @@ func main() {
 		os.Exit(gitDialMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	showVersion := flag.Bool("version", false, "print the version")
+	proxyLimits := flag.Bool("proxy-limits", false, "print the proxy's docker options for this server (used by proxy/run.sh)")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
+		return
+	}
+	if *proxyLimits {
+		a := &Agent{cfg: &Config{DataDir: env("NAVIRACK_DATA", "/var/lib/navirack")}, run: execRunner{}}
+		fmt.Println(proxyLimitArgs(a.loadCapacity().resolve(a.capacityHost())))
 		return
 	}
 	cfg, err := loadConfig()
@@ -197,6 +203,7 @@ func main() {
 	go a.keepGrantsTight()
 	go a.watchContainers(nil)
 	go a.watchCertificates(nil)
+	go a.watchCapacity(nil)
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
