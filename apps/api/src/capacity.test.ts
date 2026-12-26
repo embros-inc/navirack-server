@@ -1,3 +1,4 @@
+import { CLOUDFLARE_RANGES } from './lib/client-ip.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './server.js';
 import { seed } from './seed.js';
@@ -61,14 +62,26 @@ describe('page cache of WordPress', () => {
   it('is off unless chosen, and on for a new WordPress site', () => {
     expect(defaults(php(), plan)['wordpress.page_cache']).toBe(false);
     expect(php().presets!.wordpress!.settings['wordpress.page_cache']).toBe(true);
-    for (const v of ['apache', 'fpm', 'ols']) expect(site(v).dockerfile).not.toContain('auto_prepend_file');
+    for (const v of ['apache', 'fpm', 'ols']) expect(site(v).dockerfile).not.toContain('page_cache');
   });
   it('comes with its script in the same image', () => {
     for (const v of ['apache', 'fpm', 'ols']) {
       const a = site(v, { 'wordpress.page_cache': true, 'wordpress.page_cache_minutes': 30 });
       expect(a.dockerfile).toContain('navirack.page_cache_minutes = 30\\n');
       expect(a.dockerfile.indexOf('COPY navirack/')).toBeLessThan(a.dockerfile.indexOf('auto_prepend_file'));
-      expect(a.files!.find((f) => f.path === 'navirack/cache/page-cache.php')!.content).toContain('final class NavirackPageCache');
+      expect(a.files!.find((f) => f.path === 'navirack/prepend/page-cache.php')!.content).toContain('final class NavirackPageCache');
+    }
+  });
+});
+
+describe("the visitor's address behind Cloudflare", () => {
+  it('is worked out in every PHP image, from the same ranges as the panel', () => {
+    const php = ctx.packs.get('php')!;
+    for (const v of ['apache', 'fpm', 'ols']) {
+      const a = buildArtifacts(php, { cpu_limit: 1, memory_mb: 1024, php_memory_max: '512M' } as PlanLimits, { runtime_branch: '8.4', runtime_variant: v, version_policy: 'auto_patch', settings: {}, env_vars: {} } as any);
+      expect(a.dockerfile).toContain('auto_prepend_file = /usr/local/navirack/prepend/prepend.php\\n');
+      const src = a.files!.find((f) => f.path === 'navirack/prepend/prepend.php')!.content;
+      expect([...src.matchAll(/'([0-9a-f.:]+\/\d+)'/g)].map((m) => m[1])).toEqual(CLOUDFLARE_RANGES);
     }
   });
 });

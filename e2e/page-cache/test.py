@@ -1,4 +1,4 @@
-"""Page cache of WordPress (packs/php/images/cache/page-cache.php) against a real site: what is personal is never kept.
+"""Page cache of WordPress (packs/php/images/prepend/page-cache.php) against a real site: what is personal is never kept.
 Usage: python3 e2e/page-cache/test.py <address of the site container> [its name]
 The site: http://pc.test, WordPress with WooCommerce, permalinks /%postname%/, administrator boss / Essai-pc-2026, product 10
 (« Tasse », stock managed), post 11 « secret » (password x1, text CONTENU-PROTEGE), post 12 « article », posts t-cookie,
