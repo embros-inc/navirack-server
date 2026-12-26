@@ -33,7 +33,9 @@ export interface Pack {
   detect: { files: string[]; version_from?: string[] };
   ecosystem: string;
   /** PHP: extensions offered by the catalogue. Only the ones an environment enables are installed in its image. */
-  extensions?: { installed: string[]; default_enabled: string[]; essential?: string[]; admin_only?: string[] };
+  extensions?: { installed: string[]; default_enabled: string[]; essential?: string[]; admin_only?: string[];
+    /** Release installed instead of the newest one, up to a PHP branch included. */
+    pinned?: Record<string, { version: string; up_to: string }> };
   /** Package manager of the images (system packages and tools chosen per site). */
   system?: { pkg: 'apt' | 'apk' };
   /** Optional tools a site can add to its image (Composer, Node.js, ffmpeg…): only the chosen ones are installed. */
@@ -442,6 +444,15 @@ function choiceHash(parts: unknown): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8);
 }
 
+/** Name given to install-php-extensions: « redis », or « redis-6.3.0 » when the catalogue keeps a release for this PHP branch. */
+function pinnedExtension(pack: Pack, branch: string, ext: string): string {
+  const pin = pack.extensions?.pinned?.[ext];
+  if (!pin) return ext;
+  const [major, minor] = branch.split('.').map(Number) as [number, number];
+  const [maxMajor, maxMinor] = pin.up_to.split('.').map(Number) as [number, number];
+  return major < maxMajor || (major === maxMajor && minor <= maxMinor) ? `${ext}-${pin.version}` : ext;
+}
+
 export function buildArtifacts(
   pack: Pack, plan: PlanLimits, env: { runtime_branch: string; runtime_variant: string; version_policy: string; pinned_patch: string | null; settings: Record<string, unknown>; env_vars: Record<string, string> },
 ): Artifacts {
@@ -548,7 +559,7 @@ export function buildArtifacts(
   const vars: Record<string, unknown> = {
     ...toolVars, patch, branch: branch.branch, branch_nodot: branch.branch.replace('.', ''), ols_version: '1.8.5',
     php_extensions_install: exts.length
-      ? `COPY --from=ghcr.io/mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/\nRUN install-php-extensions ${exts.join(' ')} \\\n    && for e in ${exts.join(' ')}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done`
+      ? `COPY --from=ghcr.io/mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/\nRUN install-php-extensions ${exts.map((e) => pinnedExtension(pack, branch.branch, e)).join(' ')} \\\n    && for e in ${exts.join(' ')}; do rm -f /usr/local/etc/php/conf.d/docker-php-ext-$e.ini; done`
       : '# No PHP extension enabled beyond those built into PHP',
     lsphp_packages: lsphpPackages(branch.branch.replace('.', ''), exts),
   };

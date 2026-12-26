@@ -35,6 +35,10 @@ export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
 
+/** The account of a site on the database server: it reaches that site's database only. */
+export interface DatabaseAccount { user: string; password: string }
+export interface SiteDatabase extends DatabaseAccount { name: string }
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
@@ -42,7 +46,7 @@ export interface Agent {
   /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
   /** Puts files and databases back. `create`: also makes the volume when it does not exist (lost server rebuilt on a new one). */
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, create?: boolean): Promise<void>;
+  restore(envSlug: string, snapshotRef: string, database: SiteDatabase | null, target?: TargetSpec | null, create?: boolean): Promise<void>;
   /** Restore test: restores the snapshot aside (never over the site), checks every file and the dump, imports it into a scratch database. */
   verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null): Promise<VerifyResult>;
   /** `restic check --read-data-subset=<subset>%` of a destination (null: the server's own repository). */
@@ -97,8 +101,10 @@ export interface Agent {
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
-  /** Imports a SQL file (plain or gzip) into the environment database. */
-  importDatabase(dbName: string, data: Buffer): Promise<void>;
+  /** Gives the site's account the views, triggers, routines and events of its database that belong to another one. Returns how many. */
+  claimDatabase(database: SiteDatabase): Promise<number>;
+  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -338,7 +344,7 @@ export class FakeAgent implements Agent {
   restoredRefs: string[] = [];
   /** Sites whose files do not exist on the server (lost server): a restore with `create` brings them back. */
   lost = new Set<string>();
-  async restore(envSlug: string, snapshotRef: string, _dbName?: string | null, _target?: TargetSpec | null, create = false) {
+  async restore(envSlug: string, snapshotRef: string, _database?: SiteDatabase | null, _target?: TargetSpec | null, create = false) {
     if (this.lost.has(envSlug)) { if (!create) throw new Error(`volume of ${envSlug} not found`); this.lost.delete(envSlug); }
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
     this.restoredRefs.push(snapshotRef);
@@ -502,7 +508,12 @@ export class FakeAgent implements Agent {
     return { output, closed: s.closed && !output, code: 0 };
   }
   async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
-  async importDatabase(dbName: string, data: Buffer) {
+  claimed: string[] = [];
+  async claimDatabase(database: SiteDatabase) { this.claimed.push(database.name); return 0; }
+  /** Account of the last import. */
+  importedAs: DatabaseAccount | null = null;
+  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) {
+    this.importedAs = account;
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);

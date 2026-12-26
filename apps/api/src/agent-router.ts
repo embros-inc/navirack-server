@@ -15,7 +15,7 @@ const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepai
   'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'installApp', 'importSite', 'siteProgress', 'restorePath', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
-const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase']);
+const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'claimDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
 

@@ -85,18 +85,18 @@ func TestBackupRestoreSitePostgres(t *testing.T) {
 		t.Fatalf("an unreadable PostgreSQL dump must fail the test: %v", err)
 	}
 	broken, steps = false, nil
-	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", false, nil); err != nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(steps, " "); got != "start check DROP CREATE stop" || restored != "PGDMP-v1" {
 		t.Fatalf("restore: %s, content %q", got, restored)
 	}
 	steps, broken = nil, true
-	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil || strings.Contains(strings.Join(steps, " "), "DROP") {
+	if err := a.restore("boutique", snap.SnapshotRef, "", "", "", false, nil); err == nil || strings.Contains(strings.Join(steps, " "), "DROP") {
 		t.Fatalf("an unreadable dump must leave the database as it was: %v %v", err, steps)
 	}
 	broken, present = false, false
-	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
+	if err := a.restore("boutique", snap.SnapshotRef, "", "", "", false, nil); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
 		t.Fatalf("a site without its PostgreSQL database must say so: %v", err)
 	}
 }

@@ -175,10 +175,10 @@ func TestRestoreCreatesTheMissingVolume(t *testing.T) {
 		}
 		return Result{}, false
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "", "", "", false, nil); err == nil {
 		t.Fatal("a plain restore must not create a site")
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "", true, nil); err != nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "", "", "", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := os.ReadFile(filepath.Join(vol, "index.php"))

@@ -421,7 +421,7 @@ func (a *Agent) importSite(slug string, s importSpec) (importReport, error) {
 		if err != nil {
 			return rep, err
 		}
-		err = a.importStream(s.DB.Name, a.progress.file(slug, "database", f))
+		err = a.importAs(s.DB.Name, s.DB.User, s.DB.Password, a.progress.file(slug, "database", f))
 		f.Close()
 		if err != nil {
 			return rep, fmt.Errorf("database import: %w", err)

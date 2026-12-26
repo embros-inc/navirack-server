@@ -362,9 +362,17 @@ func sameFileSystem(a, b string) bool {
 // restore puts the snapshot back in place of the current files (and database), on the same or a
 // new server: files are restored aside first, then swapped in. With create, the volume is made when it does not exist
 // (a lost server rebuilt on a new one: the site has not been deployed there yet).
-func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error {
+func (a *Agent) restore(slug, ref, dbName, dbUser, dbPassword string, create bool, t *Target) error {
 	if !regexpHex.MatchString(ref) {
 		return errors.New("invalid snapshot reference")
+	}
+	if dbName != "" && dbPassword == "" {
+		return errNoAccount // before anything is emptied
+	}
+	if dbName != "" {
+		if err := a.signIn(dbName, dbUser, dbPassword); err != nil {
+			return err
+		}
 	}
 	if create {
 		if err := checkSlug(slug); err != nil {
@@ -439,7 +447,7 @@ func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error 
 				return err
 			}
 		}
-		if err := a.importStream(dbName, a.progress.file(slug, "database", f)); err != nil {
+		if err := a.importAs(dbName, dbUser, dbPassword, a.progress.file(slug, "database", f)); err != nil {
 			return err
 		}
 	}

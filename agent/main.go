@@ -196,6 +196,7 @@ func main() {
 	a.recoverStart()
 	a.startRename()
 	go a.startMetadataGuard()
+	go a.keepGrantsTight()
 	go a.watchContainers(nil)
 	go a.watchCertificates(nil)
 	if cfg.PanelURL != "" {

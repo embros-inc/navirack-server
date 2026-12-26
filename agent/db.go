@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -37,7 +36,7 @@ func (a *Agent) createDatabase(name, user, password string) error {
 	}
 	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"+
 		"CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY %s;\nALTER USER '%s'@'%%' IDENTIFIED BY %s;\n"+
-		"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n", name, user, sqlString(password), user, sqlString(password), name, user)
+		"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n", name, user, sqlString(password), user, sqlString(password), grantName(name), user)
 	return a.mariadb(sql, "")
 }
 
@@ -89,29 +88,6 @@ func (a *Agent) dumpDatabase(dbName string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// importStream feeds SQL (plain or gzip) into a database.
-func (a *Agent) importStream(dbName string, r io.Reader) error {
-	if !identRe.MatchString(dbName) {
-		return errors.New("invalid database name")
-	}
-	br := bufio.NewReader(r)
-	if head, _ := br.Peek(2); len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
-		zr, err := gzip.NewReader(br)
-		if err != nil {
-			return err
-		}
-		defer zr.Close()
-		r = zr
-	} else {
-		r = br
-	}
-	_, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", dbName},
-		Stdin: r, Timeout: 3 * time.Hour})
-	return err
-}
-
-func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
-
 // recreateDatabase empties a database by dropping and creating it again with the same character set and collation.
 // The site user's grants are kept (MariaDB keeps database-level privileges when the database is dropped).
 func (a *Agent) recreateDatabase(name string) error {
@@ -151,3 +127,5 @@ func dumpIsComplete(f *os.File) (bool, error) {
 	_, err = f.Seek(0, io.SeekStart)
 	return bytes.Contains(tail, dumpCompleted), err
 }
+
+func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
