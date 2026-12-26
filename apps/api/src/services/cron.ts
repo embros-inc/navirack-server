@@ -66,7 +66,7 @@ export async function runDueJobs(ctx: Ctx, now = new Date(), opts: { await?: boo
                         FROM cron_jobs j WHERE j.id=r.job_id AND r.status='running' AND r.started_at < $1::timestamptz - make_interval(secs => j.timeout_s + 120)`, [now.toISOString(), t('Interrupted (server restart).')]);
   const candidates = (await ctx.db.query(
     `SELECT j.id, j.schedule, j.next_run_at FROM cron_jobs j JOIN environments e ON e.id=j.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-      WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;
+      WHERE j.enabled AND j.next_run_at <= $1 AND c.status='active' AND COALESCE(e.moved->>'state','') NOT IN ('closing','relay') ORDER BY j.next_run_at LIMIT 50`, [now.toISOString()])).rows;
   // Each due job is claimed by moving its next run forward only if nobody did it first: when several panel
   // processes share the database, a job still runs once.
   const due: { id: number }[] = [];

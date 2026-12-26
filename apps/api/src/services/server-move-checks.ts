@@ -18,7 +18,7 @@ export const passwordHash = z.string().max(500).refine((h) => {
 });
 
 const hour = z.number().int().min(0).max(23);
-const envColumns: Record<string, z.ZodType> = {
+export const envColumns: Record<string, z.ZodType> = {
   version_policy: z.enum(['track', 'pin']), pinned_patch: z.string().regex(/^[0-9A-Za-z.+-]{1,40}$/), git_repo: gitRepoSchema,
   git_branch: z.string().regex(/^(?!-)[^\s~^:?*[\\\0]{1,200}$/), webhook_secret: z.string().regex(/^[A-Za-z0-9_-]{16,200}$/),
   backup_hour: hour, backup_hours: z.array(hour).max(24), backup_keep_last: z.number().int().min(1).max(1000), web_rules: webRulesSchema,

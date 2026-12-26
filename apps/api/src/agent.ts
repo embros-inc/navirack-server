@@ -207,6 +207,8 @@ export interface Agent {
   /** Old server: starts an export of the database (no dump given), says where it is at, or removes it (action drop). */
   moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }): Promise<MoveDump>;
   /** New server: the site's volume, then its files and database, taken from the old one; not done: to be called again. */
+  /** Old server: the certificates its proxy obtained for these domains, keys included (sent on sealed). */
+  moveCerts(envSlug: string, domains: string[], taken: string[]): Promise<SiteCertInput[]>;
   moveVolume(envSlug: string): Promise<void>;
   movePull(envSlug: string, from: MoveFrom): Promise<MovePull>;
   moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }): Promise<{ done: boolean; dump: string; bytes: number }>;
@@ -702,6 +704,8 @@ export class FakeAgent implements Agent {
   onMovePull: ((envSlug: string, from: MoveFrom) => Partial<MovePull>) | null = null;
   async moveStream(envSlug: string, method: MoveStream, move: MoveAnswer) { this.moves.push({ method, env: envSlug, args: move }); return Readable.from([Buffer.from(`${method} ${envSlug}`)]); }
   async moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) { this.moves.push({ method: 'moveDump', env: envSlug, args: o }); return { id: o.dump || 'a'.repeat(32), state: 'ready' as const, size: 10, hash: 'h' }; }
+  proxyCerts: SiteCertInput[] = [];
+  async moveCerts(envSlug: string, domains: string[]) { this.moves.push({ method: 'moveCerts', env: envSlug, args: domains }); return this.proxyCerts.map((c) => ({ ...c, domains: c.domains.filter((d) => domains.includes(d)) })).filter((c) => c.domains.length); }
   async moveVolume(envSlug: string) { this.moves.push({ method: 'moveVolume', env: envSlug, args: null }); this.vol(envSlug); }
   async movePull(envSlug: string, from: MoveFrom) {
     this.moves.push({ method: 'movePull', env: envSlug, args: from });

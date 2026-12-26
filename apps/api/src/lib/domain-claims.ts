@@ -62,6 +62,14 @@ export async function domainsInUse(q: Queryable, publicUrl: string, domains: str
   return new Set([...list.filter((d) => reserved.has(d)), ...rows.map((r: { domain: string }) => r.domain)]);
 }
 
+/** Every name served here by something else than this environment. */
+export async function domainsOfOthers(q: Queryable, publicUrl: string, environmentId: number): Promise<string[]> {
+  const rows = (await q.query(
+    `SELECT lower(d) AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1
+     UNION SELECT lower(domain) FROM service_instances WHERE status <> 'removed' AND domain IS NOT NULL`, [environmentId])).rows;
+  return [...new Set([...reservedHosts(publicUrl), ...rows.map((r: { domain: string }) => r.domain)])];
+}
+
 export interface DomainConflict { domain: string; reason: 'reserved' | 'shared'; environments: number[]; services: number[] }
 
 /**

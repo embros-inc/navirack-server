@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -169,12 +170,15 @@ func (a *Agent) syncMaintenance(slug string, m *maintenanceSpec) error {
 	page := filepath.Join(pages, slug+".html")
 	if m == nil {
 		// Leaving maintenance never fails a deployment or a route change: a page server left running is harmless.
-		_ = os.Remove(page)
-		if left, _ := filepath.Glob(filepath.Join(pages, "*.html")); len(left) == 0 {
-			_ = a.stopMaintenanceServer()
+		if st, err := os.Stat(page); err == nil && maintenanceGrace > 0 {
+			time.AfterFunc(maintenanceGrace, func() { a.endMaintenance(page, st.ModTime()) })
+		} else {
+			a.endMaintenance(page, time.Time{})
 		}
 		return nil
 	}
+	maintenanceMu.Lock()
+	defer maintenanceMu.Unlock()
 	tmp := page + ".tmp"
 	if err := os.WriteFile(tmp, maintenancePage(m), 0o644); err != nil {
 		return err
@@ -184,6 +188,27 @@ func (a *Agent) syncMaintenance(slug string, m *maintenanceSpec) error {
 		return err
 	}
 	return a.ensureMaintenanceServer()
+}
+
+// maintenanceGrace: the proxy reads its routes again within two seconds. Until then it still sends visitors to the page,
+// which must be there.
+var (
+	maintenanceGrace = 10 * time.Second
+	maintenanceMu    sync.Mutex
+)
+
+// endMaintenance removes a page, unless the site went back to maintenance since (written is then older than the page),
+// and the page server with the last one.
+func (a *Agent) endMaintenance(page string, written time.Time) {
+	maintenanceMu.Lock()
+	defer maintenanceMu.Unlock()
+	if st, err := os.Stat(page); err == nil && !written.IsZero() && !st.ModTime().Equal(written) {
+		return
+	}
+	_ = os.Remove(page)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(page), "*.html")); len(left) == 0 {
+		_ = a.stopMaintenanceServer()
+	}
 }
 
 func (a *Agent) ensureMaintenanceServer() error {

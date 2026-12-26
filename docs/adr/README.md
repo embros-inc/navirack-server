@@ -27,3 +27,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0020](0020-mail-backups.md) | Mail backups, apart from the sites: one per mailbox, restores that only add | Accepted (schema 63) |
 | [0021](0021-leaving-a-cpanel-account.md) | Leaving a cPanel account: mail from a full backup | Accepted (schema 62) |
 | [0023](0023-moving-between-two-navirack-servers.md) | Moving sites between two Navirack servers: a code, sealed messages, copies that resume | Accepted (schema 67) |
+| [0024](0024-switching-a-site-to-another-server.md) | Switching a copied site: last copy, relay by the old server, way back | Accepted (schema 68) |

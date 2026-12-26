@@ -11,6 +11,7 @@ import { verifyTerminalKey } from '../services/terminal.js';
 import { fingerprint, generateSshKeyPair } from '../lib/sshkeys.js';
 import { accountUsername, requireFeature } from './api.js';
 import { t } from '../lib/i18n.js';
+import { awayMessage, isAway } from '../lib/moved.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -142,7 +143,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
   /** Shared credential check for both gateways. Returns the account + environment, or null. */
   async function authenticate(username: string, cred: { password?: string; publicKey?: string }, protocol: string, ip: string | null, port: number | null) {
     const row = (await db.query(
-      `SELECT a.*, e.slug AS env_slug, e.status AS env_status, e.runtime_branch, e.runtime_variant, e.orchestrator_ref, e.env_vars,
+      `SELECT a.*, e.moved, e.slug AS env_slug, e.status AS env_status, e.runtime_branch, e.runtime_variant, e.orchestrator_ref, e.env_vars,
               s.runtime_pack, s.mode, s.client_id, c.status AS client_status, p.memory_mb, p.cpu_limit, COALESCE(sv.is_local, true) AS on_local
          FROM access_accounts a JOIN environments e ON e.id=a.environment_id JOIN sites s ON s.id=e.site_id
          JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id LEFT JOIN servers sv ON sv.id=e.server_id WHERE a.username=$1`, [username])).rows[0];
@@ -157,6 +158,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     if (!row) { await record(false, 'compte inconnu'); await recordFailure(db, source, ip, 1, 'unknown account'); return null; }
     const deny = async (reason: string) => { await record(false, reason); await recordFailure(db, source, ip, 1, reason); return null; };
     if (row.status !== 'active' || row.client_status !== 'active') return deny(t('account or customer suspended'));
+    if (isAway(row.moved)) { await record(false, awayMessage(row.moved)); return null; }
     if (row.expires_at && new Date(row.expires_at) < new Date()) return deny(t('account expired'));
     if (row.locked_until && new Date(row.locked_until) > new Date()) return deny(t('account locked (too many failures)'));
     if (row.allowed_ips.length && (!ip || !row.allowed_ips.includes(ip))) return deny(t('IP address not allowed'));
