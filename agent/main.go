@@ -216,6 +216,7 @@ func main() {
 	go a.watchCertificates(nil)
 	go a.watchCapacity(nil)
 	go a.watchDNS(nil)
+	go a.repairCrowdSec()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {
