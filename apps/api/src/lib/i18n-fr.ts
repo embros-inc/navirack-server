@@ -1063,6 +1063,7 @@ export const fr: Record<string, string> = {
   "this host cannot be resolved": "ce nom de domaine ne mène à aucune adresse",
   "response too large": "réponse trop volumineuse",
   "this host is refused by the platform": "cet hôte est refusé par la plateforme",
+  "this host is not in the list of allowed hosts": "cet hôte n'est pas dans la liste des hôtes autorisés",
   "addresses with a user name or password are refused": "les adresses contenant un nom d'utilisateur ou un mot de passe sont refusées",
   "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
   "the connection failed": "la connexion a échoué",

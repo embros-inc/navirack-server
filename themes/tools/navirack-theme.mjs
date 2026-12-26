@@ -1065,6 +1065,7 @@ var fr = {
   "this host cannot be resolved": "ce nom de domaine ne m\xE8ne \xE0 aucune adresse",
   "response too large": "r\xE9ponse trop volumineuse",
   "this host is refused by the platform": "cet h\xF4te est refus\xE9 par la plateforme",
+  "this host is not in the list of allowed hosts": "cet h\xF4te n'est pas dans la liste des h\xF4tes autoris\xE9s",
   "addresses with a user name or password are refused": "les adresses contenant un nom d'utilisateur ou un mot de passe sont refus\xE9es",
   "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
   "the connection failed": "la connexion a \xE9chou\xE9",
