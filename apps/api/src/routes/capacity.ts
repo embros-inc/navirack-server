@@ -20,11 +20,12 @@ const AGENT_TEXT: [RegExp, string, string[]][] = [
   [/^database memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Database memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
   [/^connection table nearly full: (\d+) of (\d+)$/, 'The table of connections is nearly full ({count} of {size}): raise "Connections followed by the server" before the sites stop answering', ['count', 'size']],
   [/^tracked connections must be between (\d+) and (\d+) .*$/, 'The connections followed by the server must be between {min} and {max}, a third of its memory', ['min', 'max']],
+  [/^Coolify's proxy cuts uploads longer than 60 seconds$/, "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under “command”, then restart the proxy: {line}", ['line']],
 ];
 export function capacityText(msg: string): string {
   for (const [re, key, names] of AGENT_TEXT) {
     const m = re.exec(msg);
-    if (m) return t(key, Object.fromEntries(names.map((n, i) => [n, m[i + 1]])));
+    if (m) return t(key, Object.fromEntries(names.map((n, i) => [n, n === 'line' ? "- '--entrypoints.https.transport.respondingTimeouts.readTimeout=30m'" : m[i + 1]])));
   }
   return t(msg);
 }
