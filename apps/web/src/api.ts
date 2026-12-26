@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { QueryClient, useQueryClient } from '@tanstack/react-query';
+import { noteServedUi } from './served-ui';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public details?: any) { super(message); }
@@ -12,6 +13,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  noteServedUi(res);
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   // Session expired or revoked: ask to sign in again over the current page, so what was being typed stays there.
@@ -48,7 +50,10 @@ export function connectLive() {
   source = new EventSource('/api/events');
   const dispatch = (ev: MessageEvent) => { const e = JSON.parse(ev.data); listeners.forEach((l) => l(e)); };
   for (const t of ['environment.updated', 'deployment.updated', 'deployment.log', 'backup.updated', 'access.session']) source.addEventListener(t, dispatch);
-  source.onerror = () => { /* the browser reconnects automatically */ };
+  // The browser reconnects by itself. Back after a cut, the panel may have been updated: ask which interface it serves.
+  let cut = false;
+  source.onerror = () => { cut = true; };
+  source.onopen = () => { if (cut) { cut = false; fetch('/healthz').then(noteServedUi, () => undefined); } };
 }
 export function disconnectLive() { source?.close(); source = null; }
 

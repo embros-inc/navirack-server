@@ -32,6 +32,7 @@ import { registerCerts } from './routes/certs.js';
 import { CloudflareDns, detectPublicIp, FakeDns, PowerDns } from './lib/dns.js';
 import { publicResolver } from './routes/domains.js';
 import { fakeAcme } from './lib/acme-fake.js';
+import { STALE_PAGE_SCRIPT, uiEntry } from './lib/web-ui.js';
 
 const demoCf = new FakeDns('cloudflare', ['boulangerie-kouadio.ci', 'garage-bamba.ci']);
 /** Demo: Let's Encrypt simulated in-process, validating the TXT records written in the simulated Cloudflare zones. */
@@ -181,7 +182,12 @@ export async function buildApp(opts: BuildOptions = {}) {
   const hsts = cfg.publicUrl.startsWith('https://');
   // First hook: req.ip is read by everything after it (limits, audit).
   app.addHook('onRequest', async (req) => { clientIp.rewrite(req.raw); });
+  // Entry file of the web interface in place: an open page compares it with its own to know it has been updated.
+  const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  const servedUi = uiEntry(web);
   app.addHook('onSend', async (_req, reply, payload) => {
+    const ui = servedUi();
+    if (ui) reply.header('x-navirack-ui', ui);
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');
     reply.header('x-frame-options', 'SAMEORIGIN');
@@ -256,7 +262,6 @@ export async function buildApp(opts: BuildOptions = {}) {
   await applyCatalogOverrides(ctx);
 
   // Serve the built web UI (single-page app) when present.
-  const web = resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
   if (existsSync(web)) {
     // wildcard: files are looked up on each request, so a rebuilt UI is served without restart.
     await app.register(fstatic, {
@@ -266,6 +271,8 @@ export async function buildApp(opts: BuildOptions = {}) {
     app.setNotFoundHandler((req, reply) => {
       const path = req.url.split('?')[0];
       if (path.startsWith('/api/') || path.startsWith('/hooks/')) return reply.code(404).send({ error: 'Introuvable' });
+      // Page code of a former version, asked by a page opened before an update: reload that page instead of leaving it blank.
+      if (/^\/assets\/[\w.-]+\.js$/.test(path)) return reply.header('cache-control', 'no-store').type('text/javascript; charset=utf-8').send(STALE_PAGE_SCRIPT);
       // A missing asset must be a 404, never the HTML page (avoids MIME errors after a deploy).
       if (path.startsWith('/assets/') || /\.[a-z0-9]{2,5}$/i.test(path)) return reply.code(404).send('Not found');
       return reply.header('cache-control', 'no-cache').sendFile('index.html');

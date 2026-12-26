@@ -1,7 +1,7 @@
 {
   "name": "navirack",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Navirack — shared-hosting control plane for Docker servers (native engine; Coolify optional)",
   "workspaces": ["apps/*"],
   "scripts": {
