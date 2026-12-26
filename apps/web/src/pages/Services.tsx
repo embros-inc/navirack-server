@@ -355,7 +355,7 @@ export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'c
         {web && (
           <div><label className="label" htmlFor="ins-domain">{web.domain === 'required' ? t('Domain') : t('Domain (optional)')}</label>
             <input id="ins-domain" className="input" placeholder="app.example.com" required={web.domain === 'required'} value={domain} onChange={(e) => setDomain(e.target.value)} />
-            <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}</p></div>
+            <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}{domain && ` ${t('With a domain, the other sites of the server can also reach this container, on all its ports. Keep it protected by a password.')}`}</p></div>
         )}
         {[...asked, ...(showMore ? more : [])].map((v) => (
           <div key={v.key}><label className="label" htmlFor={`ins-v-${v.key}`}>{v.label}{v.required ? '' : ` (${t('optional')})`}</label>

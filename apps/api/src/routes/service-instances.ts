@@ -107,7 +107,14 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
         if (mine && status === 'running') await redeployPending(row);
         return { ...row, status, last_error: err };
       }
-    } catch { /* the agent is unreachable: keep the last known status */ }
+    } catch (e) {
+      // The server was rebuilt since: that installation is gone. Otherwise the agent is unreachable, and the last known status is kept.
+      if (/unknown job/.test((e as Error).message)) {
+        const err = t('The installation was interrupted: redeploy the service');
+        await db.query(`UPDATE service_instances SET status='failed', last_error=$2, updated_at=now() WHERE id=$1 AND status='deploying' AND last_job=$3`, [row.id, err, row.last_job]);
+        return { ...row, status: 'failed', last_error: err };
+      }
+    }
     return row;
   }
 
@@ -129,6 +136,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
       WHERE (c.status <> 'active' AND i.status IN ('running','failed')) OR (c.status='active' AND i.suspended)`)).rows;
     for (const r of move) {
       const stop = r.client_status !== 'active';
+      if (!(await reserve(db, r))) continue;
       try {
         if (stop) {
           await ctx.agent.engineSvcAction(r.slug, 'stop');
@@ -137,7 +145,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
           await turnOn(r, 'start');
           await db.query(`UPDATE service_instances SET suspended=FALSE WHERE id=$1`, [r.id]);
         }
-      } catch { /* tried again in a minute */ }
+      } catch { await release(r); /* tried again in a minute */ }
     }
   };
 
@@ -158,7 +166,18 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   };
 
   /**
-   * Starts or restarts it. Its containers keep the address they were created with: they are created again when it
+   * One change of a service at a time: whoever gets it from its known status to "deploying" goes on, the others are
+   * refused. Two of them together could leave its containers on one address and the record on another. The new address
+   * is written in the same step. release puts everything back when the agent refused.
+   */
+  async function reserve(q: Queryable, row: any, domain: string | null = row.domain): Promise<boolean> {
+    return (await q.query(`UPDATE service_instances SET status='deploying', last_job=NULL, domain=$3, updated_at=now() WHERE id=$1 AND status=$2 AND domain IS NOT DISTINCT FROM $4 RETURNING id`, [row.id, row.status, domain, row.domain])).rows.length > 0;
+  }
+  const release = (row: any) => db.query(`UPDATE service_instances SET status=$2, last_job=$3, domain=$4, updated_at=now() WHERE id=$1 AND status='deploying' AND last_job IS NULL`, [row.id, row.status, row.last_job, row.domain]);
+  const busy = () => new HttpError(409, t('Wait for the end of the installation'));
+
+  /**
+   * Starts or restarts a reserved service. Its containers keep the address they were created with: they are created again when it
    * changed since, when the last installation failed, or when they are not there (server rebuilt from a backup).
    */
   async function turnOn(row: any, action: 'start' | 'restart') {
@@ -493,15 +512,13 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const row = await refresh(await load(a, id.parse((req.params as any).id), true));
     const b = z.object({ action: z.enum(['start', 'stop', 'restart', 'redeploy']) }).parse(req.body);
-    if (row.status === 'deploying') throw new HttpError(409, t('Wait for the end of the installation'));
-    if (b.action !== 'stop') {
-      if (row.client_id && (await db.query(`SELECT status FROM clients WHERE id=$1`, [row.client_id])).rows[0].status !== 'active') throw new HttpError(409, t('This client is suspended: no new service'));
-      // Counted as running from now on: another start at the same moment sees it.
-      await db.tx(async (q) => {
-        await assertWithinPlan(q, a, row.client_id, row.template, row.id);
-        await q.query(`UPDATE service_instances SET status='running' WHERE id=$1 AND status='stopped'`, [row.id]);
-      });
-    }
+    if (row.status === 'deploying') throw busy();
+    if (b.action !== 'stop' && row.client_id && (await db.query(`SELECT status FROM clients WHERE id=$1`, [row.client_id])).rows[0].status !== 'active') throw new HttpError(409, t('This client is suspended: no new service'));
+    // Reserved in the same step as the plan is checked: another start at the same moment counts it.
+    await db.tx(async (q) => {
+      if (b.action !== 'stop') await assertWithinPlan(q, a, row.client_id, row.template, row.id);
+      if (!(await reserve(q, row))) throw busy();
+    });
     try {
       if (b.action === 'redeploy') await apply(row, row.template, values(row));
       else if (b.action === 'stop') {
@@ -509,7 +526,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
         await db.query(`UPDATE service_instances SET status='stopped', updated_at=now() WHERE id=$1`, [row.id]);
       } else await turnOn(row, b.action);
     } catch (e) {
-      if (row.status === 'stopped') await db.query(`UPDATE service_instances SET status='stopped' WHERE id=$1 AND status='running'`, [row.id]);
+      await release(row);
       throw engineError(e);
     }
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: `service_instance.${b.action}`, details: { slug: row.slug } });
@@ -532,16 +549,19 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const row = await refresh(await load(a, id.parse((req.params as any).id), true));
     const tpl = row.template as ServiceTemplate;
     const b = z.object({ domain: z.string().max(253).nullable() }).parse(req.body);
-    if (row.status === 'deploying') throw new HttpError(409, t('Wait for the end of the installation'));
+    if (row.status === 'deploying') throw busy();
     const domain = b.domain ? normalizeDomain(b.domain) : null;
     if (domain && !tpl.web) throw new HttpError(422, t('This service has no web interface: it cannot have a domain'));
     if (!domain && tpl.web?.domain === 'required') throw new HttpError(422, t('This service needs a domain'));
     if (domain) await checkDomain(domain, row.id);
-    await db.query(`UPDATE service_instances SET domain=$2, updated_at=now() WHERE id=$1`, [row.id, domain]);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.domain', details: { slug: row.slug, domain } });
     // The address can be inside the service's own variables ({{url}}): the containers are recreated.
     // A stopped one takes it at its next start (turnOn); its former address stays its own until then.
-    if (row.status !== 'stopped') { try { await apply({ ...row, domain }, tpl, values(row)); } catch (e) { throw engineError(e); } }
+    if (!(await reserve(db, row, domain))) throw busy();
+    try {
+      if (row.status === 'stopped') await release({ ...row, domain });
+      else await apply({ ...row, domain }, tpl, values(row));
+    } catch (e) { await release(row); throw engineError(e); }
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.domain', details: { slug: row.slug, domain } });
     return { ok: true, domain };
   });
 
@@ -659,10 +679,12 @@ export async function assertNoSharedService(ctx: Ctx, siteId: number) {
   const names = (await ctx.db.query(`SELECT DISTINCT i.name FROM service_connections sc JOIN service_instances i ON i.id=sc.instance_id JOIN environments e ON e.id=sc.environment_id WHERE e.site_id=$1 AND i.scope <> 'environment' ORDER BY i.name`, [siteId])).rows.map((r: any) => r.name);
   if (names.length) throw new HttpError(409, t('This site is connected to shared services ({names}): disconnect it first', { names: names.join(', ') }));
 }
-export async function unplugServices(ctx: Ctx, envId: number, envSlug: string) {
+/** Returns how many there were: each one may have created the network of a site never deployed. */
+export async function unplugServices(ctx: Ctx, envId: number, envSlug: string): Promise<number> {
   const rows = (await ctx.db.query(`SELECT sc.alias, i.slug, i.template FROM service_connections sc JOIN service_instances i ON i.id=sc.instance_id WHERE sc.environment_id=$1`, [envId])).rows;
   for (const r of rows as { alias: string; slug: string; template: ServiceTemplate }[]) {
     const container = r.template.provides?.container ?? r.template.web?.container ?? r.template.containers.at(-1)!.name;
     try { await ctx.agent.engineSvcConnect(r.slug, { envSlug, container, alias: r.alias }, false); } catch { /* already gone */ }
   }
+  return rows.length;
 }

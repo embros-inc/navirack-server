@@ -400,6 +400,32 @@ describe('services from the panel', () => {
     expect((await take('third.atelier.test')).status).toBe(409);
   });
 
+  it('one change of a service at a time: the containers and the record always agree on the address', async () => {
+    const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Twice', domain: 'zero.atelier.test' })).body.id;
+    const { slug } = await waitRunning(owner, sid);
+    const real = agent.engineSvcApply.bind(agent);
+    // The first one to reach the server is slowed down there.
+    let first = true;
+    agent.engineSvcApply = async (s, spec) => { if (first) { first = false; await new Promise((r) => setTimeout(r, 100)); } return real(s, spec); };
+    try {
+      const r = await Promise.all(['one', 'two', 'three'].map((d) => owner.call('PUT', `/api/services/${sid}/domain`, { domain: `${d}.atelier.test` })));
+      expect(r.map((x) => x.status).sort()).toEqual([200, 409, 409]);
+      const done = await waitRunning(owner, sid);
+      expect(agent.services.get(slug)!.spec.web!.domains).toEqual([done.domain]);
+      // Refused by the server: everything is as before, and can be tried again.
+      agent.engineSvcApply = async () => { throw new Error('unreachable'); };
+      expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'four.atelier.test' })).status).toBe(502);
+      expect((await owner.call('GET', `/api/services/${sid}`)).body).toMatchObject({ status: 'running', domain: done.domain });
+    } finally { agent.engineSvcApply = real; }
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'stop' })).status).toBe(200);
+    const starts = await Promise.all([1, 2].map(() => owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })));
+    expect(starts.map((x) => x.status)).toContain(200);
+    expect((await waitRunning(owner, sid)).status).toBe('running');
+    // The server was rebuilt: it does not know that installation any more.
+    await ctx.db.query(`UPDATE service_instances SET status='deploying', last_job='j0-gone' WHERE id=$1`, [sid]);
+    expect((await waitRunning(owner, sid)).status).toBe('failed');
+  });
+
   it('a variable changed by hand stays when the service is disconnected', async () => {
     const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Mine', connect_environment_id: envId });
     const key = r.body.connection.variables.find((k: string) => k.endsWith('REDIS_HOST'));
