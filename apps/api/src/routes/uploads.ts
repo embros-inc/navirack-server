@@ -12,6 +12,7 @@ import { t } from '../lib/i18n.js';
 import { uploadError } from '../services/agent-text.js';
 import { dropUpload, PIECE_BYTES, setReceived, startUpload, uploadOf, type SiteUpload, type UploadPurpose } from '../services/uploads.js';
 import { assertDatabaseImport } from '../services/db-import.js';
+import { assertNotMoving } from '../services/server-move.js';
 import { assertImportable } from './imports.js';
 
 const id = z.coerce.number().int().positive();
@@ -49,6 +50,7 @@ export function registerUploads(app: FastifyInstance, ctx: Ctx) {
       throw new HttpError(422, b.purpose === 'sql' ? t('this file is larger than the disk space of the plan: choose a larger plan') : t('this file is larger than the disk space of the plan: leave the mailboxes and the old backups out of it, or choose a larger plan'));
     }
     await assertNoImport(ctx, env.id);
+    await assertNotMoving(db, env.id);
     return shownUpload(await startUpload(ctx, env, a.id, b));
   });
 

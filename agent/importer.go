@@ -475,8 +475,8 @@ func locateSite(dir string) (located, error) {
 		config = filepath.Join(l.webroot, "wp-config.php")
 	}
 	if b, err := readFileNoFollow(config); err == nil {
-		if m := prefixDefRe.FindSubmatch(b); m != nil {
-			l.prefix = string(m[1])
+		if p := tablePrefix(b); p != "" {
+			l.prefix = p
 		}
 		if m := dbNameDefRe.FindSubmatch(b); m != nil {
 			l.dbName = string(m[1])
@@ -940,7 +940,12 @@ func (a *Agent) loadDump(slug string, r *readyImport) error {
 		return err
 	}
 	// Long enough for a slow disk, but a file made to last cannot hold the server's queue of heavy work.
-	return a.importWithin(30*time.Minute+atLeast(r.dumpBytes, 256<<10), db.Name, db.User, db.Password, &watchedReader{r: f, total: fi.Size(), read: read})
+	return a.importWithin(loadLimit(r.dumpBytes), db.Name, db.User, db.Password, &watchedReader{r: f, total: fi.Size(), read: read})
+}
+
+// loadLimit is how long an export of this size may run. The one of a large database may need hours, never a small one.
+func loadLimit(size int64) time.Duration {
+	return 30*time.Minute + min(atLeast(size, 1<<20), 12*time.Hour)
 }
 
 // atLeast is the time that so many bytes take at this speed.

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClosedSite(t *testing.T) {
@@ -95,5 +96,35 @@ func TestInspectDatabase(t *testing.T) {
 	_ = os.WriteFile(cut, []byte("-- MariaDB dump 10.19\n"+table("wp_")), 0o600)
 	if _, err := a.inspectDatabase("s", vol, cut, dbLoad{Replace: true}); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Errorf("cut file: %v", err)
+	}
+	// Larger than the plan, small as it may be once compressed.
+	if _, err := a.inspectDatabase("s", vol, file(table("wp_")), dbLoad{Replace: true, MaxBytes: 50}); err != errDumpOverPlan {
+		t.Errorf("over the plan: %v", err)
+	}
+	if _, err := a.inspectDatabase("s", vol, file(table("wp_")), dbLoad{Replace: true, MaxBytes: 1 << 20}); err != nil {
+		t.Errorf("within the plan: %v", err)
+	}
+}
+
+func TestTablePrefix(t *testing.T) {
+	for config, want := range map[string]string{
+		"<?php\n$table_prefix = 'wp_';\n":                                                "wp_",
+		"<?php\n// $table_prefix = 'old_';\n$table_prefix = 'new_';\n":                   "new_",
+		"<?php\n#$table_prefix = 'old_';\n * $table_prefix = 'x_';\n":                    "",
+		"<?php $table_prefix  =  \"a_\"; // was b_\n":                                    "a_",
+		"<?php\n/* $table_prefix = 'old_'; */\n  $table_prefix = 'in_'; // the prefix\n": "in_",
+	} {
+		if got := tablePrefix([]byte(config)); got != want {
+			t.Errorf("%q: %q, want %q", config, got, want)
+		}
+	}
+}
+
+func TestLoadLimit(t *testing.T) {
+	if d := loadLimit(10 << 20); d > 31*time.Minute {
+		t.Fatal(d)
+	}
+	if d := loadLimit(1 << 50); d > 13*time.Hour {
+		t.Fatal(d)
 	}
 }

@@ -180,6 +180,15 @@ describe('native engine in the panel (isolation, flow, several servers)', () => 
     expect((await call('POST', `/api/deployments/${first.id}/rollback`)).status).toBe(409);
   });
 
+  it('a site never deployed still leaves the server when it is deleted: its volume and its services are there', async () => {
+    const site = (await call('POST', '/api/sites', { client_id: (await ctx.db.query(`SELECT id FROM clients LIMIT 1`)).rows[0].id, name: 'À moitié copié', runtime_pack: 'php', mode: 'files' })).body;
+    await ctx.db.query(`UPDATE operations SET status='cancelled' WHERE environment_id=$1`, [site.environment.id]);
+    const calls: string[] = [], act = agent.engineAction;
+    agent.engineAction = async function (slug: string, what: any) { calls.push(`${slug} ${what}`); return act.call(agent, slug, what); };
+    try { expect((await call('DELETE', `/api/sites/${site.site.id}`, { confirm: 'À moitié copié' })).status).toBe(200); } finally { agent.engineAction = act; }
+    expect(calls).toEqual([`${site.environment.slug} remove`]);
+  });
+
   it('one-click Redis: container on the environment\'s private network, REDIS_URL points at it', async () => {
     const r = await call('POST', `/api/environments/${envId}/services`, { kind: 'redis' });
     expect(r.status).toBe(200);

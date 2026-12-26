@@ -212,6 +212,7 @@ async function describeSite(ctx: Ctx, env: any) {
     plan: { id: plan.id, ...pick(plan, PLAN_COLUMNS) },
     client: { id: client.id, name: client.name, slug: client.slug, status: client.status, disabled_features: client.disabled_features, mail_backup_hours: client.mail_backup_hours, mail_backup_off: client.mail_backup_off },
     users: await all(`SELECT u.id, u.email, u.name, u.password_hash, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, u.all_sites_permissions, u.mail_access,
+                             EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id=u.id) AS passkeys,
                              (SELECT permissions FROM site_permissions p WHERE p.user_id=u.id AND p.site_id=$2) AS permissions
                         FROM users u WHERE u.client_id=$1 AND u.role='client' AND NOT u.is_service ORDER BY u.id`, [client.id, env.site_id]),
     site: { id: env.site_id, name: env.site_name, slug: env.site_slug, runtime_pack: env.runtime_pack, mode: env.mode },
@@ -392,6 +393,18 @@ export async function startMove(ctx: Ctx, a: Actor, id: number, envs: number[]) 
   return { queued };
 }
 
+/** Work that would write in a site a transfer is still bringing: the next turn of the copy would undo it, or mix both. */
+export async function assertNotMoving(q: Queryable, ...envIds: number[]) {
+  if ((await q.query(`SELECT 1 FROM move_items WHERE environment_id = ANY($1::int[]) AND status IN ('queued','running','waiting','switching')`, [envIds])).rows.length) {
+    throw new HttpError(409, t('This site is being transferred from another server: wait for the end of the copy, or stop it first'));
+  }
+}
+
+/** The sites of a private customer are not the team's to change, wherever the copy comes from. */
+async function assertTeamMay(q: Queryable, clientId: number) {
+  if ((await q.query(`SELECT 1 FROM clients WHERE id=$1 AND private`, [clientId])).rows.length) throw new Error(t('This customer is private on this server: only they can bring sites here'));
+}
+
 export const queueItem = (q: Queryable, item: { id: number; environment_id: number | null }, by: number | null, waitMin = 0, kind = item.environment_id ? 'move-copy' : 'move-prepare') =>
   q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by, not_before) VALUES ($1,$2,$3,$4, now() + make_interval(mins => $5))`,
     [item.environment_id, kind, JSON.stringify({ itemId: item.id }), by, waitMin]);
@@ -424,7 +437,7 @@ const siteShape = z.object({
   plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
   client: z.object({ id: z.number().int(), name: text, slug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
   users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
-    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable() })).max(5000),
+    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
   site: z.object({ id: z.number().int(), name: text, slug, runtime_pack: z.string().regex(/^[a-z0-9-]{1,40}$/), mode: text }),
   env: z.looseObject({ id: z.number().int(), name: z.string().regex(/^[a-z][a-z0-9-]{0,19}$/), slug, settings: jsonObject, env_vars: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(100_000)), stopped: z.boolean(),
     runtime_branch: text, runtime_variant: text, build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).nullable(),
@@ -600,6 +613,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       // Copied by an earlier import: what it held back, and what it had to rename, still stand.
       await q.query(`UPDATE move_items i SET environment_id=$2, held=COALESCE(p.held, i.held), report=i.report || jsonb_build_object('notes', COALESCE(p.report->'notes', '[]'::jsonb))
                        FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT held, report FROM move_items WHERE environment_id=$2 AND id <> $1 AND held ? 'trial' ORDER BY id DESC LIMIT 1) p ON TRUE WHERE i.id=$1`, [item.id, before]);
+      await assertTeamMay(q, (await q.query(`SELECT s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$1`, [before])).rows[0].client_id);
       return before;
     }
 
@@ -624,6 +638,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
         [d.client.name, s, planId, d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off])).rows[0].id;
       await remember('client', d.client.id, clientId!);
     }
+    await assertTeamMay(q, clientId!);
     const client = (await q.query(`SELECT * FROM clients WHERE id=$1`, [clientId])).rows[0];
     const plan = (await q.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
 
@@ -633,6 +648,8 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       for (let n = 2; (await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [clientId, s])).rows.length; n++) s = `${d.site.slug.slice(0, 70)}-${n}`;
       siteId = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING id`, [clientId, d.site.name, s, d.site.runtime_pack, d.site.mode])).rows[0].id;
       await remember('site', d.site.id, siteId!);
+      const count = Number((await q.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [clientId])).rows[0].n);
+      if (plan.max_sites != null && count > plan.max_sites) notes.push(t('“{name}” now has {count} sites here, more than the {max} of its plan', { name: client.name, count, max: plan.max_sites }));
     }
     const site = (await q.query(`SELECT * FROM sites WHERE id=$1`, [siteId])).rows[0];
 
@@ -645,6 +662,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
                               VALUES ($1,$2,$3,'client',$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
           [u.email, u.name, u.password_hash, clientId, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, JSON.stringify(u.all_sites_permissions), u.mail_access])).rows[0].id;
         await remember('user', u.id, uid!);
+        if (u.passkeys) notes.push(t('{email} signed in with a passkey: it only works on the former address, a new one has to be added here', { email: u.email }));
       }
       if (u.permissions?.length) await q.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [uid, siteId, JSON.stringify(u.permissions)]);
     }
@@ -722,6 +740,7 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
   await ctx.db.query(`UPDATE move_items SET status='running', error=NULL WHERE id=$1`, [item.id]);
   try {
     if (await inService(ctx.db, env)) throw new Error(alreadyLive());
+    await assertTeamMay(ctx.db, env.client_id);
     if (await copyTurn(ctx, env, item, op)) return;
     const again = (await ctx.db.query(`UPDATE move_items SET tries=0 WHERE id=$1 AND status='running' RETURNING id, environment_id`, [item.id])).rows[0];
     if (again) await queueItem(ctx.db, again, op.requested_by);
@@ -732,6 +751,8 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
   }
 }
+
+export const suspended = async (q: Queryable, clientId: number) => (await q.query(`SELECT 1 FROM clients WHERE id=$1 AND status <> 'active'`, [clientId])).rows.length > 0;
 
 /** True once the site is copied and answers (or the copy was stopped). ownNames: the last copy, the site then answers on its own domains. */
 export async function copyTurn(ctx: Ctx, env: any, item: any, op: any, ownNames?: boolean): Promise<boolean> {
@@ -794,6 +815,12 @@ export async function copyTurn(ctx: Ctx, env: any, item: any, op: any, ownNames?
       throw new Error(t('Everything was copied, but the site could not start (deploy #{number}): correct the cause, then start the copy again', { number: dep.number }));
     }
     await db.query(`UPDATE move_items SET held = held - 'deploy' WHERE id=$1`, [item.id]);
+    // The sites of a suspended customer stay off here too.
+    if (ownNames === undefined && await suspended(db, env.client_id)) {
+      const ref = (await db.query(`SELECT orchestrator_ref FROM environments WHERE id=$1`, [env.id])).rows[0].orchestrator_ref;
+      await ctx.orch.stop(ref);
+      await db.query(`UPDATE environments SET status='stopped' WHERE id=$1`, [env.id]);
+    }
   }
   if (ownNames !== undefined) return true; // the switch goes on (server-switch.ts)
   await db.query(`UPDATE move_items SET status='copied', copied_at=now(), state='{}', error=NULL, tries=0 WHERE id=$1 AND status='running'`, [item.id]);

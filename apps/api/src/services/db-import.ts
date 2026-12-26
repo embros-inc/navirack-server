@@ -9,7 +9,7 @@ import { audit, HttpError } from '../lib/core.js';
 import { getResources } from '../lib/resources.js';
 import { t } from '../lib/i18n.js';
 import { followSite, reportPhase } from './op-progress.js';
-import { markWriting, putBack, runBackup } from './operations.js';
+import { markWriting, putBack, requestedByStaff, runBackup } from './operations.js';
 import { agentText } from './agent-text.js';
 import { siteDatabase } from './site-database.js';
 import { dropUpload } from './uploads.js';
@@ -29,9 +29,11 @@ export async function runDatabaseImport(ctx: Ctx, env: any, op: { id: number; pa
   const keep = (part: Partial<DatabaseImportPayload>) => ctx.db.query(`UPDATE operations SET payload = payload || $2::jsonb WHERE id=$1`, [op.id, JSON.stringify(part)]);
   const name = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name as string | undefined;
   const account = await siteDatabase(ctx, name);
+  // The host itself may go over a plan; a customer may not.
+  const maxBytes = await requestedByStaff(ctx, by) ? undefined : env.disk_mb * 1048576;
   if (!name || !account) throw new Error(t('This environment has no database'));
   const main = (env.domains as string[]).find((d) => !d.endsWith('.localhost')) ?? env.domains[0];
-  const load = { uploadId: p.uploadId, replace: p.replace, addresses: p.addresses && !!main, prefix: p.prefix ?? '', url: main ? `https://${main}` : '', db: { host: databaseHostOf(env), ...account } };
+  const load = { uploadId: p.uploadId, replace: p.replace, addresses: p.addresses && !!main, prefix: p.prefix ?? '', url: main ? `https://${main}` : '', maxBytes, db: { host: databaseHostOf(env), ...account } };
   try {
     // A file that will not do is refused here: nothing was changed, there is nothing to put back.
     await reportPhase(ctx.db, op.id, 'check');
@@ -48,14 +50,15 @@ export async function runDatabaseImport(ctx: Ctx, env: any, op: { id: number; pa
     let report: DatabaseLoadReport;
     try {
       await reportPhase(ctx.db, op.id, 'load');
-      report = await followSite(ctx, op.id, env.slug, ctx.agent.loadDatabase(env.slug, load));
+      // The account is read again: a password changed during the check or the backup is the one that counts.
+      report = await followSite(ctx, op.id, env.slug, ctx.agent.loadDatabase(env.slug, { ...load, db: { ...load.db, ...(await siteDatabase(ctx, name))! } }));
     } catch (e) {
       const pending = await putBack(ctx, env, pre.id, name);
       throw new Error(t('Import failed, database put back in its previous state: {value}', { value: agentText((e as Error).message) }) + pending);
     }
     await keep({ report });
     // Kept when the import fails, so that nothing has to be sent again.
-    await dropUpload(ctx, env.slug, { id: p.uploadId });
+    await dropUpload(ctx, env.slug, { id: p.uploadId }).catch((e) => console.error(`${env.slug}: file sent for the import not removed`, e));
     await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'database.imported', details: { file: p.filename, bytes: p.size, tables: report.tables, safetyBackupId: pre.id } });
   } catch (e) {
     (e as Error).message = agentText((e as Error).message);

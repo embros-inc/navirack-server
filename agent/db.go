@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,8 +27,31 @@ func (a *Agent) mariadb(sql string, db string) error {
 	if db != "" {
 		args = append(args, db)
 	}
-	_, err := a.must(Cmd{Name: "docker", Args: args, Stdin: strings.NewReader(sql), Timeout: 2 * time.Minute})
+	_, err := a.must(Cmd{Name: "docker", Args: args, Stdin: strings.NewReader(shortWait + sql), Timeout: 2 * time.Minute})
 	return err
+}
+
+// shortWait: the server goes on with a statement after its client was stopped. One that waits for a table in use must give
+// up well before that, or it would run later, when nobody expects it any more (a DROP DATABASE on the site put back since).
+const shortWait = "SET lock_wait_timeout=20;\n"
+
+// freeDatabase ends the connections that use a database about to be dropped: an export being downloaded would hold it for
+// as long as it lasts.
+func (a *Agent) freeDatabase(name string) error {
+	ids, err := a.ask(fmt.Sprintf("SELECT ID FROM information_schema.PROCESSLIST WHERE DB=%s AND ID<>CONNECTION_ID()", sqlString(name)))
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+			continue
+		}
+		// Gone meanwhile (1094): what was wanted.
+		if err := a.mariadb("KILL "+id+";\n", ""); err != nil && sqlErrorCode(err) != "1094" {
+			return err
+		}
+	}
+	return nil
 }
 
 // siteDatabaseNames refuses what cannot be a site's: MariaDB's own databases and accounts.
@@ -58,6 +82,9 @@ func (a *Agent) createDatabase(name, user, password string) error {
 
 func (a *Agent) dropDatabase(name, user string) error {
 	if err := siteDatabaseNames(name, user); err != nil {
+		return err
+	}
+	if err := a.freeDatabase(name); err != nil {
 		return err
 	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nDROP USER IF EXISTS '%s'@'%%';\n", name, user), "")
@@ -125,6 +152,9 @@ func (a *Agent) recreateDatabase(name string) error {
 	charset, collation := "utf8mb4", "utf8mb4_unicode_ci"
 	if f := strings.Fields(string(out)); len(f) == 2 && identRe.MatchString(f[0]) && identRe.MatchString(f[1]) {
 		charset, collation = f[0], f[1]
+	}
+	if err := a.freeDatabase(name); err != nil {
+		return err
 	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET %s COLLATE %s;\n", name, name, charset, collation), "")
 }

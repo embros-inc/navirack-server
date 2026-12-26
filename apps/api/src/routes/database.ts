@@ -94,6 +94,7 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     scope.post('/api/environments/:id/database/import', { bodyLimit: Math.ceil(MAX_INLINE_BYTES * 1.4) + 4096 }, async (req) => {
       const a = me(req);
       const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'database');
+      if (env.client_status !== 'active') throw new HttpError(423, t('Client suspended: its sites cannot be changed'));
       const name = await dbOf(env.id);
       const streamed = typeof (req.body as Readable | undefined)?.pipe === 'function';
       const b = z.object({ filename: z.string().max(255), confirm: z.string().optional() }).parse(streamed ? req.query : req.body);

@@ -228,7 +228,7 @@ export class HostAgent implements Agent {
   }
   moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }) { return this.call<{ config: string }>('moveSettle', { envSlug, move: o }); }
   siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
-  uploadStart(envSlug: string, uploadId: string, size: number) { return this.call<void>('uploadStart', { envSlug, uploadId, size }, 60_000); }
+  uploadStart(envSlug: string, uploadId: string, size: number, purpose?: string) { return this.call<void>('uploadStart', { envSlug, uploadId, size, purpose }, 60_000); }
   uploadPiece(envSlug: string, uploadId: string, offset: number, data: Buffer) { return this.call<number>('uploadPiece', { envSlug, uploadId, offset, data: data.toString('base64') }, 120_000); }
   uploadDrop(envSlug: string, uploadId: string) { return this.call<void>('uploadDrop', { envSlug, uploadId }, 60_000); }
   importSite(envSlug: string, spec: ImportSpec) { return this.call<ImportReport>('importSite', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }

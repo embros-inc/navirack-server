@@ -217,6 +217,24 @@ describe('moving sites between two Navirack servers', () => {
     expect((await row()).status).toBe('copied');
   });
 
+  it('lets nothing else write in the site between two turns of its copy', async () => {
+    const { db } = fresh.ctx;
+    const env = (await db.query(`SELECT environment_id FROM move_items WHERE move_id=$1`, [moveId])).rows[0].environment_id;
+    const backup = (await db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref) VALUES ($1,'manual','succeeded','abcdef12') RETURNING id`, [env])).rows[0].id;
+    const tries = () => Promise.all([
+      fresh.admin('POST', `/api/backups/${backup}/restore`, { confirm: 'production' }),
+      fresh.admin('POST', `/api/environments/${env}/uploads`, { purpose: 'sql', filename: 'a.sql', size: 10, modified: 1 }),
+      fresh.admin('POST', `/api/environments/${env}/database/reset-password`),
+    ]);
+    await db.query(`UPDATE move_items SET status='waiting' WHERE environment_id=$1`, [env]);
+    const said = await tries();
+    await db.query(`UPDATE move_items SET status='copied' WHERE environment_id=$1`, [env]);
+    expect(said.map((r) => r.status)).toEqual([409, 409, 409]);
+    expect((await db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND status='queued'`, [env])).rows).toEqual([]);
+    expect((await tries())[1].status).toBe(200);
+    await db.query(`UPDATE operations SET status='cancelled' WHERE status='queued'`);
+  });
+
   it('does not take the provisional address of the old server for a name of the site', async () => {
     const { slug, domains } = (await old.ctx.db.query(`SELECT slug, domains FROM environments WHERE id=$1`, [envId])).rows[0];
     await old.ctx.db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [envId, JSON.stringify([`${slug}.preview.localhost`, 'boutique.ci'])]);
@@ -314,6 +332,25 @@ describe('moving sites between two Navirack servers', () => {
       expect((await third.ctx.db.query(`SELECT status, environment_id FROM move_items`)).rows[0]).toMatchObject({ status: 'copied', environment_id: expect.any(Number) });
     } finally {
       await q.query(`UPDATE databases SET name=$2, username=$3 WHERE environment_id=$1`, [envId, db0.name, db0.username]);
+      await third.app.close(); await third.ctx.db.close();
+    }
+  }, 60_000);
+
+  it('keeps the sites of a suspended customer off, and those of a private one out', async () => {
+    const third = await panel();
+    try {
+      await old.ctx.db.query(`UPDATE clients SET status='suspended' WHERE id=$1`, [clientId]);
+      const id = (await third.admin('POST', '/api/server-moves', { code: (await newCode()).code })).body.id;
+      const again = async () => { await third.admin('POST', `/api/server-moves/${id}/start`, { sites: [envId] }); await third.drain(); return (await third.admin('GET', `/api/server-moves/${id}`)).body.items[0]; };
+      const item = await again();
+      expect(item).toMatchObject({ status: 'copied', error: null });
+      const env = (await third.ctx.db.query(`SELECT status, orchestrator_ref FROM environments WHERE id=$1`, [item.environment_id])).rows[0];
+      expect(env.status).toBe('stopped');
+      expect(await third.orch.status(env.orchestrator_ref)).toBe('stopped');
+      await third.ctx.db.query(`UPDATE clients SET private=TRUE`);
+      expect(await again()).toMatchObject({ status: 'failed', error: expect.stringContaining('privé') });
+    } finally {
+      await old.ctx.db.query(`UPDATE clients SET status='active' WHERE id=$1`, [clientId]);
       await third.app.close(); await third.ctx.db.close();
     }
   }, 60_000);
