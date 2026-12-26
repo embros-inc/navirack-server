@@ -1,3 +1,4 @@
+import { DbManagerCard } from './DbTools';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
@@ -193,7 +194,8 @@ function DatabasePage({ env }: { env: any }) {
   const [secret, setSecret] = useState<any>(null);
   const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-3xl space-y-4">
+      {can('database') && <DbManagerCard envId={env.id} />}
       <div className="card p-4">
           <h3 className="mb-3 text-sm font-semibold">{t('Database')}</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-sm">
