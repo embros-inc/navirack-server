@@ -1712,4 +1712,5 @@ export const fr: Record<string, string> = {
   "You can leave this page: the work goes on, and the top bar leads back here.": "Vous pouvez quitter cette page : le travail continue, et la barre du haut ramène ici.",
   "Waiting for its turn": "En attente de son tour",
   "Progress": "Avancement",
+  "The follow-up comes back here by itself. Your sites stay online.": "Le suivi reprend ici tout seul. Vos sites restent en ligne.",
 };

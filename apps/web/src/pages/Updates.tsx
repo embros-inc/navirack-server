@@ -10,9 +10,10 @@ import { useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowRight, Check, Tag, CircleAlert, Copy, Download, ExternalLink, GitBranch, History as HistoryIcon, Loader2, RefreshCw, RotateCcw, Sparkles, WifiOff, X } from 'lucide-react';
 import { ApiError, get, post, queryClient } from '../api';
-import { ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
+import { ErrorBox, Loading, Modal, PageHeader, Status, useToast, ProgressLine } from '../components/ui';
 import { useMe } from '../me';
 import { reloadAfterUpdate, reloadPanel } from '../fresh';
+import { useActivity } from '../components/Topbar';
 import { t } from '../i18n';
 
 type StepState = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
@@ -278,6 +279,8 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
   const toast = useToast();
   const running = !run || run.state === 'running';
   const now = useNow(running || lost !== null);
+  // Opened while the panel restarts: what the top bar knew of the run is shown until the panel answers again.
+  const known = useActivity().data?.active.find((i) => i.type === 'panel' && i.target === id)?.progress;
 
   useEffect(() => {
     let stop = false, timer: ReturnType<typeof setTimeout>;
@@ -304,6 +307,12 @@ export function RunPanel({ id, admin, onClose, onDone, bare }: { id: string; adm
   useEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight; }, [log, follow]);
 
   if (error) return <div className="mb-6"><ErrorBox error={error} /></div>;
+  if (!run && (known || lost !== null)) return (
+    <div data-update-run={id} className="card mb-6 space-y-3 p-5 text-sm">
+      {known && <ProgressLine p={known} className="pr-8" />}
+      {lost !== null && <p role="status" className="flex items-start gap-2 pr-8"><Loader2 aria-hidden className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-brand-700 motion-reduce:animate-none" /><span><b>{t('The panel is restarting.')}</b> {t('The follow-up comes back here by itself. Your sites stay online.')}</span></p>}
+    </div>
+  );
   if (!run) return <div className="card mb-6 p-5"><Loading /></div>;
   const end = run.finishedAt ?? now;
   const total = Math.max(0, end - run.startedAt);
