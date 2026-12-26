@@ -1,0 +1,73 @@
+/**
+ * Moving sites between two Navirack servers (services/server-move.ts): the pages of both sides, reserved for a super
+ * administrator in the panel, and the one address the other server calls.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor, Ctx } from '../app-context.js';
+import { requireSuperadmin } from '../app-context.js';
+import { HttpError } from '../lib/core.js';
+import { t } from '../lib/i18n.js';
+import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
+import { rpFor } from '../services/passkeys.js';
+import { answerMove, cancelItem, closeMove, createMoveCode, describeMove, listMoveCodes, listMoves, liveCode, MOVE_HEADER, openMove, refreshMove, revokeMoveCode, startMove } from '../services/server-move.js';
+
+const id = z.coerce.number().int().positive();
+
+/** A person signed in to the panel as super administrator: never a token, never while acting as someone else. */
+function owner(req: FastifyRequest): Actor {
+  const a = req.actor;
+  if (!a) throw new HttpError(401, t('Not signed in'));
+  requireSuperadmin(a);
+  if (a.token || a.service || a.impersonatorId) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+  return a;
+}
+
+export function registerServerMoves(app: FastifyInstance, ctx: Ctx) {
+  const { db } = ctx;
+
+  // ---------------------------------------------------------------- old server
+  app.get('/api/server-moves/codes', async (req) => { owner(req); return listMoveCodes(ctx); });
+
+  // The code opens every site of this server: its creation asks for the second factor again.
+  app.post('/api/server-moves/codes', async (req) => {
+    const a = owner(req);
+    const b = z.object({ code: z.string().max(12).optional(), passkey: z.any().optional() }).parse(req.body ?? {});
+    const user = (await db.query(`SELECT * FROM users WHERE id=$1`, [a.id])).rows[0];
+    // Six digits are not to be guessed from a stolen session: a failure keeps its reservation.
+    const attempt = b.code || b.passkey ? await reserveAttempt(db, [{ kind: 'move_code', key: String(a.id), max: 5 }], 15 * 60, t('Too many attempts: try again in a few minutes')) : null;
+    // 422, not 401: a missing factor is not a lost session.
+    const factor = await checkSecondFactor(db, rpFor(ctx.cfg), user, { code: b.code, passkey: b.passkey }, req.ip)
+      .catch((e) => { throw e instanceof HttpError && e.status === 401 ? new HttpError(422, e.message, e.details) : e; });
+    if (!factor) throw new HttpError(409, t('Add a passkey or two-factor authentication to your profile first: a transfer code opens every site of this server'));
+    await attempt?.release();
+    return createMoveCode(ctx, a);
+  });
+
+  app.delete('/api/server-moves/codes/:id', async (req) => revokeMoveCode(ctx, owner(req), id.parse((req.params as any).id)));
+
+  // ---------------------------------------------------------------- new server
+  app.get('/api/server-moves', async (req) => { owner(req); return listMoves(ctx); });
+  app.post('/api/server-moves', async (req) => openMove(ctx, owner(req), z.object({ code: z.string().min(20).max(5000) }).parse(req.body).code));
+  app.get('/api/server-moves/:id', async (req) => { owner(req); return describeMove(ctx, id.parse((req.params as any).id)); });
+  app.post('/api/server-moves/:id/refresh', async (req) => { owner(req); return refreshMove(ctx, id.parse((req.params as any).id)); });
+  app.post('/api/server-moves/:id/start', async (req) => {
+    const a = owner(req);
+    return startMove(ctx, a, id.parse((req.params as any).id), z.object({ sites: z.array(id).min(1).max(5000) }).parse(req.body).sites);
+  });
+  app.post('/api/server-moves/:id/items/:item/cancel', async (req) => cancelItem(ctx, owner(req), id.parse((req.params as any).id), id.parse((req.params as any).item)));
+  app.post('/api/server-moves/:id/close', async (req) => closeMove(ctx, owner(req), id.parse((req.params as any).id)));
+
+  // ---------------------------------------------------------------- the other server
+  // Outside /api: no session and no token there, only sealed messages. The code is looked up before the body is read.
+  app.register(async (scope) => {
+    scope.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: 2 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+    const codes = new WeakMap<object, any>();
+    scope.addHook('onRequest', async (req) => { codes.set(req, await liveCode(ctx, req.headers[MOVE_HEADER])); });
+    scope.post('/transfer/v1/call', async (req, reply) => {
+      if (!Buffer.isBuffer(req.body)) throw new HttpError(422, t('Invalid data'));
+      const answer = await answerMove(ctx, codes.get(req), req.body, req.ip);
+      return reply.header('content-type', 'application/octet-stream').header('cache-control', 'no-store, no-transform').send(answer);
+    });
+  });
+}

@@ -4,7 +4,8 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
+import { AgentUnreachable } from './agent.js';
+import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
@@ -31,7 +32,8 @@ export function dnsSummary(h: HostInfo | null): { ok: boolean; detail: string } 
 
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
 /** Opens the bytes of a streamable call; null when the agent is too old to stream (the caller falls back to a plain call). */
-export type StreamTransport = (method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>) => Promise<Readable | null>;
+export type StreamMethod = 'fsRead' | 'dumpDatabase' | MoveStream;
+export type StreamTransport = (method: StreamMethod, args: Record<string, unknown>) => Promise<Readable | null>;
 
 /** Runs a call whose data is a file of the panel; false when the agent is too old to take it (the caller falls back). */
 export type UploadTransport = (method: 'fsWrite' | 'importDatabase', args: Record<string, unknown>, file: SpooledFile, timeoutMs: number) => Promise<boolean>;
@@ -46,7 +48,7 @@ export class HostAgent implements Agent {
   static over(transport: AgentTransport, streams?: StreamTransport, uploads?: UploadTransport): HostAgent { const h = new HostAgent('', '', transport, streams, uploads); (h as { name: string }).name = 'remote'; return h; }
 
   /** Streamed call: the local socket's /v1/stream, or the remote transport. Null: the agent predates streams. */
-  private stream(method: 'fsRead' | 'dumpDatabase', args: Record<string, unknown>): Promise<Readable | null> {
+  private stream(method: StreamMethod, args: Record<string, unknown>): Promise<Readable | null> {
     if (this.transport) return this.streams ? this.streams(method, args) : Promise.resolve(null);
     const body = JSON.stringify({ method, args });
     return new Promise((resolve, reject) => {
@@ -70,7 +72,7 @@ export class HostAgent implements Agent {
       });
       req.setTimeout(120_000, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
       req.on('response', () => req.setTimeout(0));
-      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.on('error', (e) => reject(new AgentUnreachable(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
   }
@@ -128,7 +130,7 @@ export class HostAgent implements Agent {
         });
       });
       req.setTimeout(timeoutMs, () => req.destroy(new Error(t('agent: timed out ({method})', { method }))));
-      req.on('error', (e) => reject(new Error(`agent injoignable (${this.socketPath}) : ${e.message}`)));
+      req.on('error', (e) => reject(new AgentUnreachable(`agent injoignable (${this.socketPath}) : ${e.message}`)));
       req.end(body);
     });
   }
@@ -209,6 +211,20 @@ export class HostAgent implements Agent {
   wpConfigApply(envSlug: string, changes: WpConfigChange[]) { return this.call<WpConfigEntry[]>('wpConfigApply', { envSlug, changes }, 600_000); }
   wpConfigShuffleSalts(envSlug: string) { return this.call<void>('wpConfigShuffleSalts', { envSlug }, 180_000); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
+  async moveStream(envSlug: string, method: MoveStream, move: MoveAnswer) {
+    const s = await this.stream(method, { envSlug, move });
+    if (!s) throw new Error(t('Update the agent of this server first: it is too old for a transfer'));
+    return s;
+  }
+  moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) {
+    return this.call<MoveDump>('moveDump', { envSlug, dbName: o.dbName ?? '', kind: o.kind, action: o.action, move: { dump: o.dump } }, 60_000);
+  }
+  async moveVolume(envSlug: string) { await this.call('moveVolume', { envSlug }, 60_000); }
+  movePull(envSlug: string, from: MoveFrom) { return this.call<MovePull>('movePull', { envSlug, move: from }); }
+  moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }) {
+    return this.call<{ done: boolean; dump: string; bytes: number }>('moveDatabase', { envSlug, kind, dbName: db?.name ?? '', dbUser: db?.user ?? '', dbPassword: db?.password ?? '', move: from }, 12 * 3600_000);
+  }
+  moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }) { return this.call<{ config: string }>('moveSettle', { envSlug, move: o }); }
   siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
   importSite(envSlug: string, spec: ImportSpec) {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);

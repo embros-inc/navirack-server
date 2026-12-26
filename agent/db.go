@@ -30,9 +30,25 @@ func (a *Agent) mariadb(sql string, db string) error {
 	return err
 }
 
-func (a *Agent) createDatabase(name, user, password string) error {
+// siteDatabaseNames refuses what cannot be a site's: MariaDB's own databases and accounts.
+func siteDatabaseNames(name, user string) error {
 	if !identRe.MatchString(name) || !identRe.MatchString(user) {
 		return errors.New("invalid database or user name")
+	}
+	switch strings.ToLower(name) {
+	case "mysql", "sys", "information_schema", "performance_schema":
+		return errors.New("invalid database or user name")
+	}
+	switch strings.ToLower(user) {
+	case "root", "mysql", "mariadb", "healthcheck", "public":
+		return errors.New("invalid database or user name")
+	}
+	return nil
+}
+
+func (a *Agent) createDatabase(name, user, password string) error {
+	if err := siteDatabaseNames(name, user); err != nil {
+		return err
 	}
 	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"+
 		"CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY %s;\nALTER USER '%s'@'%%' IDENTIFIED BY %s;\n"+
@@ -41,8 +57,8 @@ func (a *Agent) createDatabase(name, user, password string) error {
 }
 
 func (a *Agent) dropDatabase(name, user string) error {
-	if !identRe.MatchString(name) || !identRe.MatchString(user) {
-		return errors.New("invalid database or user name")
+	if err := siteDatabaseNames(name, user); err != nil {
+		return err
 	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nDROP USER IF EXISTS '%s'@'%%';\n", name, user), "")
 }
@@ -56,8 +72,15 @@ func (a *Agent) dumpToFile(dbName, file string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
-		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: f, Timeout: 3 * time.Hour})
+	return a.dumpTo(dbName, f)
+}
+
+func (a *Agent) dumpTo(dbName string, w io.Writer) error {
+	if !identRe.MatchString(dbName) {
+		return errors.New("invalid database name")
+	}
+	_, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB,
+		"mariadb-dump", "-uroot", "--single-transaction", "--quick", "--routines", "--triggers", "--events", dbName}, Stdout: w, Timeout: 3 * time.Hour})
 	return err
 }
 
@@ -91,8 +114,8 @@ func (a *Agent) dumpDatabase(dbName string) ([]byte, error) {
 // recreateDatabase empties a database by dropping and creating it again with the same character set and collation.
 // The site user's grants are kept (MariaDB keeps database-level privileges when the database is dropped).
 func (a *Agent) recreateDatabase(name string) error {
-	if !identRe.MatchString(name) {
-		return errors.New("invalid database name")
+	if err := siteDatabaseNames(name, "site"); err != nil {
+		return err
 	}
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"exec", "-i", "-e", "MYSQL_PWD=" + a.cfg.MariaDBRootPW, a.cfg.MariaDB, "mariadb", "-uroot", "-N", "-B"},
 		Stdin: strings.NewReader(fmt.Sprintf("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s;\n", sqlString(name))), Timeout: time.Minute})

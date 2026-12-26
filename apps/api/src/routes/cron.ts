@@ -13,7 +13,7 @@ const id = z.coerce.number().int().positive();
 export const MAX_JOBS = 20;
 export const MIN_INTERVAL_MIN = 5;
 
-const jobBody = z.object({
+export const jobBody = z.object({
   name: z.string().trim().min(2).max(80),
   schedule: z.string().trim().max(100),
   command: z.string().trim().min(1).max(2000).refine((c) => !/[\0\r]/.test(c), t('Forbidden characters')),
@@ -21,7 +21,7 @@ const jobBody = z.object({
   timeout_s: z.number().int().min(10).max(3600).default(300),
 });
 
-function checkSchedule(expr: string) {
+export function checkSchedule(expr: string) {
   try { parseCron(expr); } catch (e) { throw new HttpError(422, `Planification invalide : ${(e as Error).message}`, { schedule: (e as Error).message }); }
   if (minIntervalMinutes(expr) < MIN_INTERVAL_MIN) throw new HttpError(422, t('Minimum interval: {MIN_INTERVAL_MIN} minutes (shared hosting)', { MIN_INTERVAL_MIN }), { schedule: t('every {MIN_INTERVAL_MIN} minutes at most', { MIN_INTERVAL_MIN }) });
 }

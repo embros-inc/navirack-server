@@ -19,7 +19,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'move-prepare' | 'move-copy';
 
 export async function enqueue(q: Queryable, envId: number, kind: OpKind, payload: Record<string, unknown>, by: number | null) {
   const { rows } = await q.query(
@@ -67,7 +67,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
 /** Advisory lock key serialising the claim of operations across lanes and panel processes. */
 const CLAIM_LOCK = 7_301_029;
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy']);
 
 
 /** The server that builds an environment, with its limits. */
@@ -112,6 +112,7 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
+                       AND NOT (x.kind IN ('move-prepare','move-copy') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
                      ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}
@@ -181,6 +182,7 @@ async function runOperation(ctx: Ctx, op: any) {
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
     // Security tools have a lane of their own: an install does not wait for a long server scan or backup.
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
+    if (op.kind === 'move-prepare') return (await import('./server-move.js')).runMovePrepare(ctx, op);
     if (op.kind === 'docker-cleanup') { await (await import('./docker-cleanup.js')).runDockerCleanup(ctx, op); return; }
     if (op.kind === 'scan-server') {
       const sec = await import('./security.js');
@@ -210,6 +212,7 @@ async function runOperation(ctx: Ctx, op: any) {
     case 'wp-update': return runWpUpdate(ctx, env, op.id, op.payload, op.requested_by);
     case 'app-install': return runAppInstall(ctx, env, op, op.requested_by);
     case 'import': return runImport(ctx, env, op);
+    case 'move-copy': return (await import('./server-move.js')).runMoveCopy(ctx, env, op);
     case 'restore-path': return runRestorePath(ctx, env, op.id, op.payload as { backupId: number; path: string; paths?: string[] }, op.requested_by);
     case 'scan': {
       const sec = await import('./security.js');
@@ -887,6 +890,7 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
     await (await import('./mail-migration.js')).requeueStaleMigrations(ctx).catch(() => undefined);
     // Before any lane starts: whatever is "running" now was cut short by the last stop.
     await recoverInterrupted(ctx).catch((e) => console.error('recovery of interrupted operations failed', e));
+    await import('./server-move.js').then((m) => m.resumeMoves(ctx)).catch((e) => console.error('transfers not resumed', e));
     await tune();
     await Promise.all([operations('light'), operations('build'), operations('heavy'), deliveries(), scheduler(), databaseOwners()]);
   };

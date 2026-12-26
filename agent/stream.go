@@ -41,6 +41,8 @@ func (a *Agent) openStream(method string, raw json.RawMessage) (io.ReadCloser, i
 		}
 	}
 	switch method {
+	case "moveList", "moveFiles", "moveDumpRead":
+		return a.openMove(method, &x)
 	case "fsRead":
 		v, err := a.volumePath(x.EnvSlug)
 		if err != nil {

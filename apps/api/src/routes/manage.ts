@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, envFor, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound, randomPassword, sha256 } from '../lib/core.js';
+import { forgetDeleted } from '../services/server-move.js';
 import { assertStrongPassword, hashPassword, LOGIN_LIMIT, reserveAttempt, sessionCookie, verifyPassword } from '../services/auth.js';
 import { queueMail } from '../services/mail.js';
 import { enqueue } from '../services/operations.js';
@@ -177,6 +178,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
+    await forgetDeleted(db);
     await audit(db, { ...auditFor(a, ip), clientId: env.client_id, action: 'environment.deleted', details: { slug: env.slug, finalSnapshot: snapshot } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id, data: { deleted: true } });
     return snapshot;

@@ -41,7 +41,8 @@ func serveUntil(srv *http.Server, serve func() error, stop <-chan os.Signal, gra
 
 // siteWrites are the calls that replace a site's files or database, or need them to stay still. One at a time per site:
 // a panel that restarted meanwhile may ask for the next one while the agent is still at the previous one.
-var siteWrites = map[string]bool{"backup": true, "restore": true, "restorePath": true, "importSite": true, "syncEnvironment": true, "wpUpdate": true, "installApp": true}
+var siteWrites = map[string]bool{"backup": true, "restore": true, "restorePath": true, "importSite": true, "syncEnvironment": true, "wpUpdate": true, "installApp": true,
+	"movePull": true, "moveDatabase": true, "moveSettle": true}
 
 type siteLocks struct {
 	mu sync.Mutex
