@@ -1225,8 +1225,8 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			for _, l := range splitLines(string(out.Stdout) + string(out.Stderr)) {
 				j.log("  %s", l)
 			}
-			if strings.Contains(string(out.Stdout)+string(out.Stderr), "open_basedir") {
-				j.log("PHP refuse un fichier à cause de open_basedir (.user.ini ou .htaccess) : ajoutez-y :/usr/local/navirack, ou retirez cette ligne.")
+			if basedirRefused(out) {
+				j.log(basedirAdvice)
 			}
 		}
 		cleanup()
@@ -1236,15 +1236,21 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		cleanup()
 		return nil
 	}
+	// Shown to the visitor, PHP's fatal error is an answer 200: only the log says that no page works.
+	if out, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", "50", next}, Timeout: 30 * time.Second}); err == nil && basedirRefused(out) {
+		j.log(basedirAdvice)
+		cleanup()
+		return errors.New("PHP refuse de s'exécuter à cause de open_basedir")
+	}
 	j.log("Contrôle de santé : réponse HTTP reçue")
 	// Routes and stored settings: a live change made during the build (engineRoutes) wins over the
 	// domains this deployment was sent.
 	e := a.engine()
 	e.routesMu.Lock()
 	defer e.routesMu.Unlock()
-	if _, err := os.Stat(envFile); err != nil {
+	if j.cancelled() { // cancelled, or removed, while this waited
 		cleanup()
-		return errors.New("le site a été supprimé pendant son déploiement")
+		return nil
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "spec.json")); err == nil {
 		var prev runSpec
@@ -1270,6 +1276,14 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	a.pruneImages(slug, r.Image)
 	return nil
 }
+
+// basedirRefused: the site's own open_basedir keeps PHP from the script loaded before each page (packs/php).
+func basedirRefused(logs Result) bool {
+	s := string(logs.Stdout) + string(logs.Stderr)
+	return strings.Contains(s, "open_basedir") && strings.Contains(s, "/usr/local/navirack/")
+}
+
+const basedirAdvice = "PHP refuse un fichier à cause de open_basedir (.user.ini ou .htaccess du site) : ajoutez-y « :/usr/local/navirack », ou retirez cette ligne."
 
 // switchTo retires the site's current container for its "-next" one, without a request sent to the container that stops.
 func (a *Agent) switchTo(slug string, r runSpec) error {
@@ -1541,8 +1555,15 @@ func (a *Agent) engineAction(slug, action string) error {
 		_, err := a.must(Cmd{Name: "docker", Args: []string{"restart", "-t", "20", name}, Timeout: 2 * time.Minute})
 		return err
 	case "remove":
-		// After the end of a switch, which would write the routes of the removed site again.
+		// Its deployments stop, and a switch already begun ends first: it would write the routes of the removed site again.
 		e := a.engine()
+		e.mu.Lock()
+		for _, j := range e.jobs {
+			if j.Slug == slug {
+				j.cancelOnce.Do(func() { close(j.cancel) })
+			}
+		}
+		e.mu.Unlock()
 		e.routesMu.Lock()
 		defer e.routesMu.Unlock()
 		for _, n := range []string{name, name + "-next"} {

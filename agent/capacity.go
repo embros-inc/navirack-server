@@ -365,10 +365,15 @@ func (a *Agent) withoutHttp3(run, yml string, v capacityValues) error {
 }
 
 // proxyMissing: the container is not there, or was made and never started. A failure between the removal of the old one
-// and the start of the new one (run.sh) leaves every site offline. One stopped by its owner is there, "exited".
+// and the start of the new one (run.sh) leaves every site offline. One stopped by its owner is there, "exited"; so is one
+// whose port was taken before it when the server started, but Docker then keeps the reason.
 func (a *Agent) proxyMissing() bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "name=^/?" + proxyContainer + "$", "--format", "{{.State}}"}, Timeout: 20 * time.Second})
 	s := strings.TrimSpace(string(out))
+	if err == nil && s == "exited" {
+		why, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.State.Error}}", proxyContainer}, Timeout: 20 * time.Second})
+		return err == nil && strings.Contains(string(why), "address already in use")
+	}
 	return err == nil && (s == "" || s == "created")
 }
 

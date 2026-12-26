@@ -10,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 // fakeRunner answers docker commands from a script and runs real tools (restic) for the rest.
 type fakeRunner struct {
+	mu       sync.Mutex
 	calls    []Cmd
 	volume   map[string]string // volume name → host dir
 	sql      map[string]string // database → dump content
@@ -25,7 +27,9 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Run(c Cmd) (Result, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, c)
+	f.mu.Unlock()
 	if c.Name == "docker" {
 		if f.docker != nil {
 			if r, ok := f.docker(c); ok {
