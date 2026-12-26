@@ -635,6 +635,9 @@ func limitArgs(cpu float64, memMb, pids int) []string {
 func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFile string, r runSpec, rootUser bool) []string {
 	args := []string{"create", "--name", name, "--label-file", labelFile, "--env-file", envFile,
 		"--restart", "unless-stopped", "--stop-timeout", "20",
+		// The agent checks the site itself. With a check of the image's own, the proxy leaves the container out until its
+		// first result, 30 s by default: the site would be offline after each deployment and each restart.
+		"--no-healthcheck",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
@@ -1303,6 +1306,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			for _, l := range splitLines(string(out.Stdout) + string(out.Stderr)) {
 				j.log("  %s", l)
 			}
+			if strings.Contains(string(out.Stdout)+string(out.Stderr), "open_basedir") {
+				j.log("PHP refuse un fichier à cause de open_basedir (.user.ini ou .htaccess) : ajoutez-y :/usr/local/navirack, ou retirez cette ligne.")
+			}
 		}
 		cleanup()
 		return err
@@ -1317,6 +1323,10 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	e := a.engine()
 	e.routesMu.Lock()
 	defer e.routesMu.Unlock()
+	if _, err := os.Stat(envFile); err != nil {
+		cleanup()
+		return errors.New("le site a été supprimé pendant son déploiement")
+	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "spec.json")); err == nil {
 		var prev runSpec
 		if json.Unmarshal(raw, &prev) == nil && prev.RoutesAt > j.created {
@@ -1613,6 +1623,10 @@ func (a *Agent) engineAction(slug, action string) error {
 		_, err := a.must(Cmd{Name: "docker", Args: []string{"restart", "-t", "20", name}, Timeout: 2 * time.Minute})
 		return err
 	case "remove":
+		// After the end of a switch, which would write the routes of the removed site again.
+		e := a.engine()
+		e.routesMu.Lock()
+		defer e.routesMu.Unlock()
 		for _, n := range []string{name, name + "-next"} {
 			if s, _ := a.inspectContainer(n); s.Exists && s.Managed && s.Env == slug {
 				if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: 2 * time.Minute}); err != nil {

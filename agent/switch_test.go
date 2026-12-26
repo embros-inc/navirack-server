@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,5 +67,64 @@ func TestRoutesOfASwitchCutShortFollowDockerAgain(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml"))
 	if strings.Contains(string(b), "172.19.0.9") || !strings.Contains(string(b), "navirack-boutique@docker") {
 		t.Fatalf("%s", b)
+	}
+}
+
+func TestRoutesOfASwitchCutShortDoNotWaitForDocker(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	a.cfg.Engine.RoutesDir = t.TempDir()
+	r := runSpec{Image: "new", Port: 8080, Domains: []string{"boutique.ci"}}
+	os.MkdirAll(a.engineDir("boutique"), 0o700)
+	spec, _ := json.Marshal(r)
+	os.WriteFile(filepath.Join(a.engineDir("boutique"), "spec.json"), spec, 0o600)
+	r.pinnedTo = "http://172.19.0.9:8080"
+	if err := a.writeRoutes("boutique", r); err != nil {
+		t.Fatal(err)
+	}
+	fr.docker = func(Cmd) (Result, bool) {
+		return Result{ExitCode: 1, Stderr: []byte("Cannot connect to the Docker daemon")}, true
+	}
+	a.finishSwaps()
+	if b, _ := os.ReadFile(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")); strings.Contains(string(b), "172.19.0.9") {
+		t.Fatalf("still on one address:\n%s", b)
+	}
+}
+
+// Removed while its new version takes over: no route may come back for a site that is gone.
+func TestRemovedDuringTheSwitch(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	a.cfg.Engine.RoutesDir = t.TempDir()
+	d := &fakeDocker{containers: map[string]map[string]string{
+		"navirack-boutique": siteCt("old", "running"), "navirack-boutique-next": siteCt("new", "running"),
+	}}
+	var mu sync.Mutex
+	fr.docker = func(c Cmd) (Result, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if c.Args[0] == "inspect" && strings.Contains(strings.Join(c.Args, " "), ".IPAddress") {
+			return Result{Stdout: []byte("172.19.0.9\n")}, true
+		}
+		return d.handle(c)
+	}
+	e, removed := a.engine(), make(chan error, 1)
+	first := true
+	e.sleep = func(time.Duration) {
+		if first {
+			first = false
+			go func() { removed <- a.engineAction("boutique", "remove") }()
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	e.routesMu.Lock() // as at the end of a deployment
+	err := a.switchTo("boutique", runSpec{Image: "new", Port: 8080, Domains: []string{"boutique.ci"}})
+	e.routesMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if onDisk(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) || len(d.containers) != 0 {
+		t.Fatalf("left behind: %v", d.containers)
 	}
 }

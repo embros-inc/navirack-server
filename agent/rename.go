@@ -446,7 +446,7 @@ func copyLegacyWaf(dyn string) error {
 	if err != nil {
 		return nil
 	}
-	waf := strings.ReplaceAll(string(raw), legacyName+"-waf:", "navirack-waf:")
+	waf := wafFailsOpen(strings.ReplaceAll(string(raw), legacyName+"-waf:", "navirack-waf:"))
 	return writeLike(filepath.Join(dyn, "navirack-waf.yaml"), filepath.Join(dyn, legacyWafFile), waf)
 }
 

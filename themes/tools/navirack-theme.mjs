@@ -1626,7 +1626,11 @@ var fr = {
   "server \u201C{serverName}\u201D: its agent restarted during the operation": "serveur \xAB {serverName} \xBB : son agent a red\xE9marr\xE9 pendant l'op\xE9ration",
   "this file is larger than the disk space of the plan: leave the mailboxes and the old backups out of it, or choose a larger plan": "ce fichier est plus gros que l'espace disque du forfait : retirez-en les bo\xEEtes mail et les anciennes sauvegardes, ou choisissez un forfait plus grand",
   "this archive holds several WordPress sites (\u201C{a}\u201D, \u201C{b}\u201D): make an archive of one site at a time": "cette archive contient plusieurs sites WordPress (\xAB {a} \xBB, \xAB {b} \xBB) : faites une archive par site",
-  "a folder of the archive holds far too many files": "un dossier de l'archive contient beaucoup trop de fichiers"
+  "a folder of the archive holds far too many files": "un dossier de l'archive contient beaucoup trop de fichiers",
+  "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
+  "the connection failed": "la connexion a \xE9chou\xE9",
+  "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilis\xE9 par un autre programme de ce serveur (souvent un VPN). Rien n'a \xE9t\xE9 chang\xE9.",
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement."
 };
 
 // apps/api/src/lib/i18n.ts

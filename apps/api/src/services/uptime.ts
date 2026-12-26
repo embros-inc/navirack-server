@@ -24,6 +24,15 @@ export const defaultProbe: HttpProbe = async (url, timeoutMs, ownAddresses = [])
   return { status: r.status, ms, timings };
 };
 
+/** What the customer reads: never the address or the certificate of a machine of the internal network. */
+export function failureText(err: unknown): string {
+  const e = err as Error & { code?: string };
+  if (e.name === 'TimeoutError' || e.code === 'ETIMEDOUT') return t('timed out (10 s)');
+  if (e instanceof EgressRefused) return e.message;
+  if (/CERT|SELF_SIGNED|UNABLE_TO|^ERR_TLS|^ERR_SSL|^EPROTO/.test(e.code ?? '')) return t('its HTTPS certificate is not valid');
+  return t('the connection failed');
+}
+
 export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now = new Date(), defaultIntervalMin = 5) {
   // No longer watched: neither up nor down, and out of the list of sites that do not answer.
   await ctx.db.query(`UPDATE environments SET uptime_state='unknown' WHERE uptime_state<>'unknown' AND COALESCE(uptime_interval_min, $1::int) = 0`, [defaultIntervalMin]);
@@ -54,7 +63,7 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
         await ctx.db.query(`UPDATE environments SET uptime_last_check=$2, uptime_state='unknown' WHERE id=$1`, [e.id, now.toISOString()]);
         return;
       }
-      error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200);
+      error = failureText(err);
     }
     await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error, dns_ms, connect_ms, tls_ms, wait_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
       [e.id, now.toISOString(), ok, status, ms, error, ...(p ? [p.dns, p.connect, p.tls, p.wait].map(Math.round) : [null, null, null, null])]);
@@ -63,7 +72,8 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
     if (ok) next = 'up';
     else {
       const need = Math.min(5, Math.max(1, Number(e.uptime_fail_threshold) || 2));
-      const last = (await ctx.db.query(`SELECT ok FROM uptime_checks WHERE environment_id=$1 ORDER BY at DESC LIMIT $2`, [e.id, need])).rows;
+      // A failure is looked at again within minutes: an older one is from before the monitoring was turned off.
+      const last = (await ctx.db.query(`SELECT ok FROM uptime_checks WHERE environment_id=$1 AND at > $3::timestamptz - interval '1 hour' ORDER BY at DESC LIMIT $2`, [e.id, need, now.toISOString()])).rows;
       if (last.length === need && last.every((r: any) => !r.ok)) next = 'down';
     }
     if (next !== e.uptime_state) {

@@ -45,10 +45,12 @@
 /*
  * WordPress starts its due tasks during a visit, by calling its own public address: DNS, Cloudflare, the proxy, HTTPS…
  * The visitor's page does not end before that call does, or before a second has passed. The call goes straight to this
- * container instead, without waiting for the answer. Any trouble: WordPress makes its usual call.
+ * container instead, without waiting for the answer. Any trouble, or a call the site has changed (a password added to its
+ * headers): WordPress makes its usual call.
  */
 $GLOBALS['wp_filter']['pre_http_request'][10]['navirack_cron'] = ['accepted_args' => 3, 'function' => static function ($pre, $args = [], $url = '') {
-    if ($pre !== false || ($args['blocking'] ?? true) || !preg_match('#^(https?)://([^/?\s]+)((?:/[^?\s]*)?/wp-cron\.php\?doing_wp_cron=[0-9.]+)$#', (string) $url, $m)) {
+    if ($pre !== false || ($args['blocking'] ?? true) || !empty($args['headers']) || !empty($args['cookies']) || !empty($args['body'])
+        || !function_exists('stream_socket_client') || !preg_match('#^(https?)://([^/?\s]+)((?:/[^?\s]*)?/wp-cron\.php\?doing_wp_cron=[0-9.]+)$#', (string) $url, $m)) {
         return $pre;
     }
     $to = @stream_socket_client('tcp://127.0.0.1:' . ((int) getenv('PORT') ?: 8080), $no, $why, 0.2);
