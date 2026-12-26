@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -302,7 +304,61 @@ func (a *Agent) applyProxy(v capacityValues, restart bool) error {
 		return nil
 	}
 	if _, err := a.must(Cmd{Name: "sh", Args: []string{run}, Timeout: 3 * time.Minute}); err != nil {
+		if v.Http3 && a.withoutHttp3(run, yml, v) == nil {
+			return errors.New("HTTP/3 was turned off: the proxy does not start with it")
+		}
 		return fmt.Errorf("the proxy did not start again: %v", err)
+	}
+	return nil
+}
+
+// http3Published: the proxy already answers on UDP port 443.
+func (a *Agent) http3Published() bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{json .HostConfig.PortBindings}}", proxyContainer}, Timeout: 20 * time.Second})
+	return err == nil && strings.Contains(string(out), `"443/udp"`)
+}
+
+var errHttp3Port = errors.New("UDP port 443 is used by another program")
+
+// udp443Free: a VPN often holds it (OpenVPN, WireGuard). The proxy could then not start, and every site with it.
+var udp443Free = func() bool {
+	for _, addr := range []string{"0.0.0.0:443", "[::]:443"} {
+		c, err := net.ListenPacket("udp", addr)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return false
+		}
+		if err == nil {
+			_ = c.Close()
+		}
+	}
+	return true
+}
+
+// withoutHttp3 starts the proxy again with HTTP/3 off, when it does not start with it: the sites come before the option.
+// It stays off only if that was the reason.
+func (a *Agent) withoutHttp3(run, yml string, v capacityValues) error {
+	saved, err := os.ReadFile(a.capacityFile())
+	if err != nil {
+		return err
+	}
+	conf, err := os.ReadFile(yml)
+	if err != nil {
+		return err
+	}
+	s := a.loadCapacity()
+	s.Http3 = false
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(a.capacityFile(), append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	_ = os.WriteFile(yml, []byte(proxyStaticConfig(string(conf), v.UploadMinutes, false)), 0o644)
+	if _, err := a.must(Cmd{Name: "sh", Args: []string{run}, Timeout: 3 * time.Minute}); err != nil {
+		_ = writeFileAtomic(a.capacityFile(), saved, 0o600)
+		_ = os.WriteFile(yml, conf, 0o644)
+		return err
 	}
 	return nil
 }
@@ -480,6 +536,10 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 	if err := s.validate(h); err != nil {
 		return capacityStatus{}, err
 	}
+	before := a.loadCapacity()
+	if s.Http3 && a.ownProxy() && !a.http3Published() && !udp443Free() {
+		return capacityStatus{}, errHttp3Port
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return capacityStatus{}, err
@@ -488,6 +548,12 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 		return capacityStatus{}, err
 	}
 	problems := append(a.enforceCapacity(s.resolve(h), s.TrustedAddresses, false), a.applyServices(h, s.Services, false)...)
+	if before.TrackedConns != 0 && s.TrackedConns == 0 {
+		// Back to the automatic value: the one set by hand goes, even if it was larger.
+		if err := applyTracked(s.resolve(h).TrackedConns, false); err != nil {
+			problems = append(problems, err)
+		}
+	}
 	st, err := a.capacityStatus()
 	for _, p := range problems {
 		if !hasString(st.Warnings, p.Error()) {

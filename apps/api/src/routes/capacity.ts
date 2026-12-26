@@ -18,6 +18,8 @@ const AGENT_TEXT: [RegExp, string, string[]][] = [
   [/^proxy processors must be between 0\.1 and the server's processors \((\d+)\)$/, "Proxy processors: between 0.1 and those of the server ({max})", ['max']],
   [/^service memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Service memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
   [/^database memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Database memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
+  [/^UDP port 443 is used by another program$/, 'HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.', []],
+  [/^HTTP\/3 was turned off: .*$/, 'HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.', []],
   [/^connection table nearly full: (\d+) of (\d+)$/, 'The table of connections is nearly full ({count} of {size}): raise "Connections followed by the server" before the sites stop answering', ['count', 'size']],
   [/^tracked connections must be between (\d+) and (\d+) .*$/, 'The connections followed by the server must be between {min} and {max}, a third of its memory', ['min', 'max']],
   [/^Coolify's proxy cuts uploads longer than 60 seconds$/, "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under “command”, then restart the proxy: {line}", ['line']],

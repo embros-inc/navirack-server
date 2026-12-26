@@ -23,6 +23,23 @@ func congestionFiles() (sysctl, module string) {
 	return filepath.Join(etcRoot, "sysctl.d/90-navirack-network.conf"), filepath.Join(etcRoot, "modules-load.d/navirack-network.conf")
 }
 
+// congestionChosen: someone wrote the choice in the system's settings, even if it is Linux's default.
+func congestionChosen() bool {
+	conf, _ := congestionFiles()
+	files, _ := filepath.Glob(filepath.Join(etcRoot, "sysctl.d/*.conf"))
+	for _, f := range append(files, filepath.Join(etcRoot, "sysctl.conf")) {
+		b, _ := os.ReadFile(f)
+		for _, l := range strings.Split(string(b), "\n") {
+			key, _, set := strings.Cut(l, "=")
+			key = strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(key), "-"), "/", ".")
+			if set && f != conf && strings.TrimSpace(key) == "net.ipv4.tcp_congestion_control" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // applyCongestion turns BBR on, or gives the system's default back. True when the value in force changed. Another choice
 // than Linux's defaults is the administrator's: left alone.
 func applyCongestion(on bool) bool {
@@ -41,6 +58,9 @@ func applyCongestion(on bool) bool {
 		return os.WriteFile(file, []byte("cubic"), 0o644) == nil
 	}
 	if ours && now == "bbr" || now != "cubic" && now != "reno" {
+		return false
+	}
+	if congestionChosen() {
 		return false
 	}
 	available := func() bool {

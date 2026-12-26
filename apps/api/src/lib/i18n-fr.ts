@@ -1625,4 +1625,8 @@ export const fr: Record<string, string> = {
   "this file is larger than the disk space of the plan: leave the mailboxes and the old backups out of it, or choose a larger plan": "ce fichier est plus gros que l'espace disque du forfait : retirez-en les boîtes mail et les anciennes sauvegardes, ou choisissez un forfait plus grand",
   "this archive holds several WordPress sites (“{a}”, “{b}”): make an archive of one site at a time": "cette archive contient plusieurs sites WordPress (« {a} », « {b} ») : faites une archive par site",
   "a folder of the archive holds far too many files": "un dossier de l'archive contient beaucoup trop de fichiers",
+  "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
+  "the connection failed": "la connexion a échoué",
+  "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilisé par un autre programme de ce serveur (souvent un VPN). Rien n'a été changé.",
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a été éteint : l'entrée web ne démarre pas avec lui sur ce serveur. Les sites répondent normalement.",
 };
