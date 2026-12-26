@@ -4,11 +4,10 @@
  * - panel: failed password, e-mail code, two-factor code or passkey (recorded where they are audited);
  * - sftp / ssh accounts of the sites: failures seen by the panel's authentication hooks;
  * - ssh to the host: failures read from the host's log (monitoring ingestion);
- * - wordpress: failed logins (POST /wp-login.php answered 200, POST /xmlrpc.php) read by each server's agent from its
- *   proxy access log.
+ * - wordpress: failed logins (POST /wp-login.php answered 200) read by each server's agent from its proxy access log.
  *
  * A ban lasts the configured time, longer for an address banned again within 7 days (×4 each time, up to a week).
- * Addresses of the allowlist, of the servers, of Cloudflare's proxies (a ban there would cut every site behind it) and
+ * Addresses of the allowlist, private ones, those of the servers, of Cloudflare's proxies (a ban there would cut every site behind it) and
  * of a team member who signed in in the last 24 hours are never banned automatically. The panel refuses a banned
  * address at once; each server drops its traffic through an nftables set (agent/bans.go) synchronised every minute.
  */
@@ -17,7 +16,7 @@ import { z } from 'zod';
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
-import { NetworkSet, parseNetwork } from '../lib/egress.js';
+import { isPrivateAddress, NetworkSet, parseNetwork } from '../lib/egress.js';
 import { CLOUDFLARE_RANGES } from '../lib/client-ip.js';
 import { agentOfServer } from './security-tools.js';
 
@@ -89,10 +88,14 @@ export async function loadIpBans(db: Queryable) {
 }
 async function fresh(db: Queryable) { if (Date.now() - loadedAt > 15_000) await loadIpBans(db); }
 
-/** Addresses never banned automatically: the allowlist, the servers, Cloudflare's proxies. */
+/**
+ * Addresses never banned automatically: the allowlist, the servers, Cloudflare's proxies, and private ones. Docker shows
+ * every IPv6 visitor, and the sites themselves, as the gateway of a private network: a ban there would cut them all.
+ */
 export async function protectedAddress(db: Queryable, ip: string): Promise<string | null> {
   if (inList(allow, ip)) return 'allowlist';
   if (inList(cloudflare, ip)) return 'cloudflare';
+  if (isPrivateAddress(ip)) return 'private';
   if ((await db.query(`SELECT 1 FROM servers WHERE agent_ip=$1 LIMIT 1`, [ip])).rows.length) return 'server';
   return null;
 }

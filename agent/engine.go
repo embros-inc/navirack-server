@@ -539,9 +539,10 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 			}
 			out = append(out, m)
 		}
-		return strings.Join(append(out, svc+"-compress", svc+"-retry"), ",")
+		return strings.Join(append(out, svc+"-retry"), ",")
 	}
-	l["traefik.http.middlewares."+svc+"-compress.compress.includedcontenttypes"] = strings.Join(compressTypes, ",")
+	// No compression here (Navirack's own proxy has it, routes.go): Coolify's proxy may still be Traefik v2, which does
+	// not know includedcontenttypes and ignores a container altogether when one of its labels is unknown.
 	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
 	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
@@ -1189,6 +1190,26 @@ func (a *Agent) ensureVolume(name, slug string) error {
 	return err
 }
 
+// refuseRoutingLabels refuses an image that carries labels a reverse proxy obeys. A container inherits its image's
+// labels, and the proxy reads them all: an image could otherwise claim the address of another customer's site.
+func (a *Agent) refuseRoutingLabels(image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	if err := json.Unmarshal(out, &labels); err != nil {
+		return fmt.Errorf("labels of the image %s cannot be read: %v", image, err)
+	}
+	for k := range labels {
+		low := strings.ToLower(k)
+		if strings.HasPrefix(low, "traefik.") || low == "caddy" || strings.HasPrefix(low, "caddy.") || strings.HasPrefix(low, "caddy_") {
+			return fmt.Errorf("image refusée : elle porte l'étiquette de routage « %s », qui pourrait détourner l'adresse d'un autre site. Retirez-la de l'image (LABEL dans le Dockerfile)", k)
+		}
+	}
+	return nil
+}
+
 func (a *Agent) imageRunsAsRoot(image string) bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Config.User}}", image}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -1228,6 +1249,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := writePrivate(envFile, nil); err != nil {
 			return err
 		}
+	}
+	if err := a.refuseRoutingLabels(r.Image); err != nil {
+		return err
 	}
 	if err := writePrivate(labelFile, keyValueFile(siteLabels(c, slug, r))); err != nil {
 		return err

@@ -202,8 +202,9 @@ func (agg webAuthCounter) add(l string) {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
-	failed := (strings.HasSuffix(path, "/wp-login.php") && e.status == 200) || strings.HasSuffix(path, "/xmlrpc.php")
-	if !failed {
+	// xmlrpc.php answers 200 whether the sign-in worked or not, and Jetpack, the WordPress app and remote management
+	// tools live on it: the log cannot tell a failure there, so it is not counted.
+	if !strings.HasSuffix(path, "/wp-login.php") || e.status != 200 {
 		return
 	}
 	// A Cloudflare address left here (no header) is never banned by the panel: counting it is harmless.

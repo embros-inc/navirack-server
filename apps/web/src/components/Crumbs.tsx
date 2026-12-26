@@ -9,7 +9,7 @@ import { Link, useNavigate } from 'react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AppWindow, Boxes, Check, ChevronsUpDown, Globe, Layers, Plus, Search } from 'lucide-react';
 import { get } from '../api';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 import { CrumbSep, TopbarCrumbs } from './Topbar';
 import { matches } from './CommandPalette';
 import { useDebounced } from './Paged';
@@ -185,7 +185,7 @@ export function SiteTrail({ siteId, envId, resource, status }: TrailProps) {
             <li aria-hidden><CrumbSep /></li>
             <li className="min-w-0"><CrumbSwitcher label={resLabel || '…'} to={resource === 'app' ? `/environments/${env.id}` : `/services/${resource}`} icon={resource === 'app' ? AppWindow : Boxes}
               options={resOptions} current={currentRes} title={t('Resources of this environment')} strong
-              footer={<Link to={`/environments/${env.id}/services`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Add a service')}</Link>} /></li>
+              footer={!hasFeature(me, 'services') ? undefined : <Link to={`/environments/${env.id}/services`} className={footLink}><Plus aria-hidden className="h-4 w-4" />{t('Add a service')}</Link>} /></li>
           </>
         )}
         {status && <li className="shrink-0 pl-1"><CrumbState status={status} /></li>}

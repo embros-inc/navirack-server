@@ -93,6 +93,7 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // Server alerts got their own notification family together with notification_prefs.in_app: that column tells if it is
   // done (the 1.x line brought it with its schema 37, so the version alone does not say).
   const familiesSplit = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_prefs' AND column_name='in_app') AS t`)).rows[0].t;
+  const hadServices = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -104,6 +105,10 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // v32: existing plans do not include AI agents until the team turns the option on (once, on upgrade).
   if (from !== null && from < 32) {
     await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'ai_agents') WHERE NOT ('ai_agents' = ANY(disabled_features))`);
+  }
+  // Services arrive with this version: the customers of existing plans get them once the team turns the option on.
+  if (from !== null && !hadServices) {
+    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE NOT ('services' = ANY(disabled_features))`);
   }
   // v59: server alerts left the "operations" family for their own: who had turned operations off keeps both off.
   if (from !== null && !familiesSplit) {

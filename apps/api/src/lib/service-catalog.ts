@@ -142,6 +142,7 @@ export function parseManifest(raw: unknown): CatalogEntry {
   return { id, name, category, description, website, license, resale, ...sheet, ...tpl, memoryMb: memoryOf(tpl), screenshots: [] };
 }
 
+export function cpuOf(tpl: ServiceTemplate) { return tpl.containers.reduce((s, c) => s + (c.cpu ?? 1), 0); }
 export function memoryOf(tpl: ServiceTemplate) { return tpl.containers.reduce((s, c) => s + (c.memory_mb ?? 256), 0); }
 
 /** The catalogue, read once (service.json at image build, service.yaml in development). Invalid manifests are left out and reported. */

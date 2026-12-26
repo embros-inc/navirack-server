@@ -17,7 +17,7 @@ func TestMaintenanceRoutes(t *testing.T) {
 	y := string(siteRoutes(c, "boutique", r))
 	for _, want := range []string{
 		`"navirack-boutique-maintenance-http":`, `"navirack-boutique-maintenance-https":`,
-		"(Host(`boutique.ci`) || Host(`www.boutique.ci`)) && !(ClientIP(`203.0.113.7`) || ClientIP(`2001:db8::/32`))",
+		"(Host(`boutique.ci`) || Host(`www.boutique.ci`)) && !(ClientIP(`203.0.113.7`) || ((ClientIP(`173.245.48.0/20`) ||", "ClientIP(`2c0f:f248::/32`)) && Header(`Cf-Connecting-Ip`, `203.0.113.7`)) || ClientIP(`2001:db8::/32`))",
 		`"priority": "90000"`, `"service": "navirack-boutique-maintenance"`,
 		`"middlewares": ["navirack-boutique-https","navirack-boutique-maintenance-path"]`,
 		`"path": "/m/boutique"`, `{"url":"http://navirack-maintenance:8080"}`,

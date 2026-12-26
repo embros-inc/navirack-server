@@ -100,6 +100,7 @@ beforeAll(async () => {
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
+  await ctx.db.query(`UPDATE plans SET max_sites=10 WHERE id=$1`, [plan.id]); // room for every service of this file
   const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   clientId = c.body.client.id;
   await owner.login('ama@atelier.test', c.body.initialPassword);
@@ -295,6 +296,26 @@ describe('application sheets and licences (plan 2.0, lane 2C, lot 4)', () => {
     const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='settings.catalog_policy' ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(JSON.stringify(log.details)).toContain('ghost');
     await admin.call('PUT', '/api/settings/catalog-policy', { hidden: [], offered: [] });
+  });
+
+  it('stays within the plan: the feature, and the memory and processors of all the services together', async () => {
+    const plan = (await ctx.db.query(`SELECT p.* FROM plans p JOIN clients c ON c.plan_id=p.id WHERE c.id=$1`, [clientId])).rows[0];
+    const image = (memory_mb: number, cpu: number) => ({ source: 'image', name: 'Gros', template: { containers: [{ name: 'app', image: 'nginx:1', memory_mb, cpu }] } });
+    const big = await owner.call('POST', '/api/services', image(65536, 0.1));
+    expect(big.status).toBe(409);
+    expect(big.body.error).toMatch(/mémoire/);
+    const cpu = await owner.call('POST', '/api/services', image(16, 64));
+    expect(cpu.status).toBe(409);
+    expect(cpu.body.error).toMatch(/processeurs/);
+    // The team is not held to it.
+    const staff = await admin.call('POST', '/api/services', { ...image(65536, 0.1), client_id: clientId });
+    expect(staff.status).toBe(200);
+    await ctx.db.query(`DELETE FROM service_instances WHERE id=$1`, [staff.body.id ?? staff.body.service?.id]);
+    await ctx.db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE id=$1`, [plan.id]);
+    const off = await owner.call('POST', '/api/services', image(16, 0.1));
+    expect(off.status).toBe(403);
+    expect(off.body.feature ?? off.body.details?.feature).toBe('services');
+    await ctx.db.query(`UPDATE plans SET disabled_features=$2 WHERE id=$1`, [plan.id, plan.disabled_features]);
   });
 
   it('a module can hide applications from one customer (its reseller\'s choice), never from the team', async () => {

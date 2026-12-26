@@ -13,6 +13,8 @@ describe('git addresses', () => {
   it('reads HTTPS and SSH addresses, refuses anything that could reach a command line', () => {
     expect(parseGitAddress('https://github.com/agence/boutique.git')).toEqual({ protocol: 'https', host: 'github.com', port: 443, path: 'agence/boutique.git' });
     expect(parseGitAddress('git@gitlab.com:agence/sous-groupe/boutique.git')).toEqual({ protocol: 'ssh', host: 'gitlab.com', port: 22, path: 'agence/sous-groupe/boutique.git' });
+    expect(parseGitAddress('https://dev.azure.com/agence/Mon%20projet/_git/site')?.path).toBe('agence/Mon%20projet/_git/site');
+    expect(parseGitAddress('https://github.com/a/b%2e%2e/c')).toBeNull();
     expect(parseGitAddress('ssh://git@git.agence.ci:2222/boutique.git')).toEqual({ protocol: 'ssh', host: 'git.agence.ci', port: 2222, path: 'boutique.git' });
     for (const bad of ['--upload-pack=touch /tmp/x', 'file:///etc/passwd', 'http://github.com/a/b', 'git@github.com:../../etc', 'https://github.com/a/b?x=1', 'ext::sh -c id', 'git@localhost:a/b', 'https://github.com/a b']) {
       expect(parseGitAddress(bad), bad).toBeNull();

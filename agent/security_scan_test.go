@@ -47,15 +47,23 @@ func TestScanMalwareManyOneRun(t *testing.T) {
 	os.WriteFile(filepath.Join(vol2, "evil.php"), []byte("x"), 0o644)
 	fr.volume["navirack_vol_blog"] = vol2
 	cr := &clamRunner{fakeRunner: fr, clam: func(c Cmd) Result {
-		return Result{ExitCode: 1, Stdout: []byte(vol2 + "/evil.php: Php.Webshell-1 FOUND\n")}
+		// A folder of "boutique" whose name holds a line break and the path of the other site: a forged line of output.
+		names := c.Args[len(c.Args)-2:]
+		return Result{ExitCode: 1, Stdout: []byte(names[1] + "/evil.php: Php.Webshell-1 FOUND\n" + names[0] + "/a\n" + vol2 + "/index.php: Eicar FOUND\n")}
 	}}
 	a.run = cr
 	res, err := a.scanMalwareMany([]string{"boutique", "blog", "absent"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cr.scans) != 1 || !contains(cr.scans[0], vol) || !contains(cr.scans[0], vol2) {
+	if len(cr.scans) != 1 || !strings.HasSuffix(cr.scans[0][len(cr.scans[0])-2], "-boutique") || !strings.HasSuffix(cr.scans[0][len(cr.scans[0])-1], "-blog") {
 		t.Fatalf("one run over both volumes expected: %v", cr.scans)
+	}
+	if left, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "antivirus-*")); len(left) != 0 {
+		t.Fatalf("links left behind: %v", left)
+	}
+	if _, err := os.Stat(filepath.Join(vol2, "evil.php")); err != nil {
+		t.Fatal("removing the links must not touch the sites", err)
 	}
 	if len(res.Results["boutique"]) != 0 || len(res.Results["blog"]) != 1 || res.Results["blog"][0].Path != "/evil.php" {
 		t.Fatalf("%+v", res.Results)
@@ -63,6 +71,16 @@ func TestScanMalwareManyOneRun(t *testing.T) {
 	if res.Skipped["absent"] == "" {
 		t.Fatalf("a missing volume is reported, not fatal: %+v", res.Skipped)
 	}
+}
+
+// mount is the name the container gives the scanned volume (read-only).
+func mount(args []string) string {
+	for _, x := range args {
+		if p := strings.Split(x, ":"); len(p) == 3 && strings.HasPrefix(p[1], "/scan/") && p[2] == "ro" {
+			return p[1]
+		}
+	}
+	return ""
 }
 
 // Without ClamAV on the host, a throwaway container scans the volumes read-only.
@@ -78,7 +96,7 @@ func TestScanMalwareContainerFallback(t *testing.T) {
 			return Result{}, true
 		case "run":
 			run = c.Args
-			return Result{ExitCode: 1, Stdout: []byte("/scan/boutique/wp-content/uploads/x.php: Php.Webshell-1 FOUND\n")}, true
+			return Result{ExitCode: 1, Stdout: []byte(mount(c.Args) + "/wp-content/uploads/x.php: Php.Webshell-1 FOUND\n")}, true
 		}
 		return Result{}, false
 	}
@@ -86,7 +104,7 @@ func TestScanMalwareContainerFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(run, vol+":/scan/boutique:ro") || !contains(run, clamavImage) {
+	if m := mount(run); m == "" || m == "/scan/boutique" || !contains(run, clamavImage) {
 		t.Fatalf("read-only mount of the volume expected: %v", run)
 	}
 	if len(d) != 1 || d[0].Path != "/wp-content/uploads/x.php" || d[0].Sha256 == "" {
@@ -95,7 +113,7 @@ func TestScanMalwareContainerFallback(t *testing.T) {
 }
 
 func TestScanMalwareClearErrors(t *testing.T) {
-	a, fr, vol := newTestAgent(t)
+	a, fr, _ := newTestAgent(t)
 	withClamscan(t, true)
 	for _, c := range []struct {
 		r    Result
@@ -104,9 +122,13 @@ func TestScanMalwareClearErrors(t *testing.T) {
 		{Result{ExitCode: 2, Stderr: []byte("LibClamAV Error: cli_loaddbdir(): No supported database files found in /var/lib/clamav")}, "no signatures"},
 		{Result{ExitCode: -1}, "not enough memory"},
 		{Result{ExitCode: 2, Stderr: []byte("Can't open /etc/clamav/clamd.conf")}, "clamscan: Can't open"},
-		{Result{ExitCode: 2, Stderr: []byte(vol + "/broken-link: Can't access file")}, ""}, // unreadable file only: not fatal
+		{Result{ExitCode: 2, Stderr: []byte("SITE/broken-link: Can't access file")}, ""}, // unreadable file only: not fatal
 	} {
-		a.run = &clamRunner{fakeRunner: fr, clam: func(Cmd) Result { return c.r }}
+		a.run = &clamRunner{fakeRunner: fr, clam: func(run Cmd) Result {
+			r := c.r
+			r.Stderr = []byte(strings.Replace(string(r.Stderr), "SITE", run.Args[len(run.Args)-1], 1))
+			return r
+		}}
 		_, err := a.scanMalware("boutique")
 		if c.want == "" {
 			if err != nil {
