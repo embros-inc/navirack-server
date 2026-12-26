@@ -153,9 +153,44 @@ func TestDatabaseChangesWithoutRestart(t *testing.T) {
 			order = append(order, cmd.Args[0])
 			return Result{}, true
 		}
-		changed, err := a.applyDatabase(capacitySettings{DbMemoryMb: c.mem}.resolve(capacityHost{4, 16384}))
+		changed, err := a.applyDatabase(capacitySettings{DbMemoryMb: c.mem}.resolve(capacityHost{4, 16384}), false)
 		if err != nil || !changed || len(order) != 2 || order[0] != c.first {
 			t.Errorf("%d MB: changed=%v err=%v order=%v", c.mem, changed, err, order)
+		}
+	}
+}
+
+// Someone gave the database 1 GB by hand: the automatic value does not take it back.
+func TestDatabaseKeepsWhatWasGivenByHand(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	fr.docker = func(cmd Cmd) (Result, bool) {
+		line := strings.Join(cmd.Args, " ")
+		switch {
+		case strings.Contains(line, "State.Running"):
+			return Result{Stdout: []byte("true\n")}, true
+		case strings.Contains(line, "HostConfig.Memory"):
+			return Result{Stdout: []byte("1073741824\n")}, true
+		}
+		return Result{Stdout: []byte("99999\t9999\n")}, true
+	}
+	if changed, err := a.applyDatabase(capacityValues{DbMemoryMb: 512, DbPoolMb: 128, DbConnections: 150}, true); err != nil || changed {
+		t.Errorf("changed=%v err=%v", changed, err)
+	}
+}
+
+// The machine was made smaller after the choice: Docker refuses more processors than there are.
+func TestCapacityFollowsASmallerMachine(t *testing.T) {
+	if v := (capacitySettings{ProxyCpus: 8}).resolve(capacityHost{2, 4096}); v.ProxyCpus != 2 {
+		t.Error(v.ProxyCpus)
+	}
+}
+
+func TestProxyMissing(t *testing.T) {
+	for state, want := range map[string]bool{"": true, "created\n": true, "exited\n": false, "running\n": false} {
+		a, fr, _ := newTestAgent(t)
+		fr.docker = func(Cmd) (Result, bool) { return Result{Stdout: []byte(state)}, true }
+		if a.proxyMissing() != want {
+			t.Errorf("%q", state)
 		}
 	}
 }
