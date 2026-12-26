@@ -201,9 +201,9 @@ const elapsed = (from: string) => {
 /** On the pages of a site: what is under way on it, where it is at, and the way to follow it. */
 export function SiteWork({ envId }: { envId: number }) {
   const { pathname } = useLocation();
-  // A deploy is followed step by step on its own page, which does not tell why it has not started yet.
+  // A deploy and an import are followed step by step on their own page, which does not tell why it has not started yet.
   const activity = useActivity().data;
-  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !(i.kind === 'deploy' && pathname === activityHref(i) && !(i.status === 'queued' && activity?.held)));
+  const work = (activity?.active ?? []).filter((i) => i.environment_id === envId && i.type === 'operation' && !((i.kind === 'deploy' || i.kind === 'import') && pathname.startsWith(activityHref(i)) && !(i.status === 'queued' && activity?.held)));
   // The time elapsed moves on even when the answers of the server do not change.
   const [, tick] = useState(0);
   const running = work.some((i) => i.status === 'running');
