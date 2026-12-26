@@ -448,18 +448,6 @@ END $$;
 SQL
 }
 
-# Up to 1.2.0 the panel refuses to start when a site has a pasted certificate. Going back to such a version, they are
-# marked as Cloudflare ones, which it accepts and serves alike; the next version puts the mark right (db/index.ts).
-pasted_certs() {
-  cat <<'SQL'
-DO $$ BEGIN
-  IF to_regclass('public.environment_certs') IS NOT NULL THEN
-    UPDATE public.environment_certs SET kind='cloudflare_origin', provider_ref='pasted' WHERE kind='manual';
-  END IF;
-END $$;
-SQL
-}
-
 # Replaces the panel database with an export, in one transaction: on any error, nothing changes.
 # Everything in the schema is dropped first, so tables or views added by a newer version cannot block the
 # restore (a plain --clean dump only drops the objects it knows about).
