@@ -2816,5 +2816,4 @@ export const fr: Record<string, string> = {
   "{h} h {m} min": "{h} h {m} min",
   "You can leave this page: the work goes on, and the top bar leads back here.": "Vous pouvez quitter cette page : le travail continue, et la barre du haut ramène ici.",
   "Waiting for its turn": "En attente de son tour",
-  "Progress": "Avancement",
 };
