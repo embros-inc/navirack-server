@@ -1801,6 +1801,7 @@ CREATE TABLE IF NOT EXISTS move_mails (
   tries           INTEGER NOT NULL DEFAULT 0,
   box_tries       INTEGER NOT NULL DEFAULT 0,    -- looks in a row where one of its mailboxes did not go on
   asked           BOOLEAN NOT NULL DEFAULT TRUE, -- somebody asked for it, and it was not prepared since
+  starts          INTEGER NOT NULL DEFAULT 0,    -- times it was started: a step begun before the last one gives up
   first_copied_at TIMESTAMPTZ,
   last_pass_at    TIMESTAMPTZ,
   mx_since        TIMESTAMPTZ,                   -- since when incoming mail is seen to come here
@@ -1816,7 +1817,8 @@ CREATE TABLE IF NOT EXISTS move_mailboxes (
   move_mail_id INTEGER NOT NULL REFERENCES move_mails(id) ON DELETE CASCADE,
   mailbox_id   INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
   remote_id    INTEGER NOT NULL,
-  seen         TEXT,                              -- settings as last read on the old server; NULL: here before, or not yet taken by the mail server
+  seen         TEXT,                              -- settings as last read on the old server; NULL: here before
+  unsent       BOOLEAN NOT NULL DEFAULT FALSE,    -- its settings here still have to be taken by the mail server
   held_password TEXT,                             -- suspended on the old server: open here only until its first copy, then with this hash
   copied_at    TIMESTAMPTZ,
   looked_at    TIMESTAMPTZ,
@@ -1826,3 +1828,5 @@ CREATE TABLE IF NOT EXISTS move_mailboxes (
   errors       JSONB NOT NULL DEFAULT '[]',
   PRIMARY KEY (move_mail_id, mailbox_id)
 );
+ALTER TABLE move_mails ADD COLUMN IF NOT EXISTS starts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE move_mailboxes ADD COLUMN IF NOT EXISTS unsent BOOLEAN NOT NULL DEFAULT FALSE;
