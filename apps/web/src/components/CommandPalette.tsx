@@ -17,6 +17,7 @@ import { useView } from '../view';
 import { storedMode, useAppearance, useSetAppearance } from '../theme';
 import { securityArea, type Area } from '../areas';
 import type { NavGroup } from './Navigation';
+import { useDebounced } from './Paged';
 
 type Section = 'here' | 'sites' | 'results' | 'actions' | 'pages' | 'settings';
 export interface PaletteItem {
@@ -59,12 +60,6 @@ const BACKUP_TABS: [string, string, string][] = [
   ['tests', 'Restore tests', 'verify integrity'], ['platform', 'Platform backups', 'whole everything restore'],
 ];
 
-function useDebounced<T>(value: T, ms: number) {
-  const [v, setV] = useState(value);
-  useEffect(() => { const h = setTimeout(() => setV(value), ms); return () => clearTimeout(h); }, [value, ms]);
-  return v;
-}
-
 export function CommandPalette({ open, onClose, groups = [], area = null, settings = null }: { open: boolean; onClose: () => void; groups?: NavGroup[]; area?: Area | null; settings?: Area | null }) {
   const me = useMe();
   const nav = useNavigate();
@@ -79,8 +74,8 @@ export function CommandPalette({ open, onClose, groups = [], area = null, settin
     queryKey: ['search', dq], queryFn: () => get(`/search?q=${encodeURIComponent(dq)}`),
     enabled: open && dq.length >= 2, placeholderData: keepPreviousData, staleTime: 30_000,
   });
-  // A few sites to start from before anything is typed (the list is usually cached already).
-  const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites'), enabled: open, staleTime: 30_000 });
+  // A few sites to start from before anything is typed (the latest ones).
+  const sites = useQuery<{ items: any[] }>({ queryKey: ['sites', 'latest'], queryFn: () => get('/sites?limit=5'), enabled: open, staleTime: 30_000 });
   // Reset when closing (not when opening), so keys typed right after Ctrl+K are never wiped.
   useEffect(() => { if (!open) { setQ(''); setSel(0); } }, [open]);
 
@@ -117,7 +112,7 @@ export function CommandPalette({ open, onClose, groups = [], area = null, settin
   const results = useMemo<PaletteItem[]>(() => {
     const query = q.trim();
     if (!query) {
-      const start = (sites.data ?? []).slice(0, 5).map((s: any): PaletteItem => ({ id: `s${s.id}`, label: s.name, hint: s.client_name, icon: Globe, section: 'sites', to: `/sites/${s.id}` }));
+      const start = (sites.data?.items ?? []).map((s: any): PaletteItem => ({ id: `s${s.id}`, label: s.name, hint: s.client_name, icon: Globe, section: 'sites', to: `/sites/${s.id}` }));
       return [...base.filter((i) => i.section === 'here'), ...base.filter((i) => i.section === 'actions'), ...start, ...base.filter((i) => i.section === 'pages').slice(0, 8)];
     }
     const local = base.filter((i) => matches(i, query)).sort((a, b) => rank(a.label, query) - rank(b.label, query));

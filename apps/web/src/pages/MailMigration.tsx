@@ -158,7 +158,7 @@ export function MailMigrationPage() {
 
 type Choice = { on: boolean; client: number; boxes: Set<string>; forwarders: boolean; catchAll: boolean };
 function Choices({ m, onStarted }: { m: any; onStarted: () => void }) {
-  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients') });
+  const clients = useQuery({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name') });
   const here = useQuery({ queryKey: ['mail-domains'], queryFn: () => get('/mail/domains') });
   const [c, setC] = useState<Record<string, Choice>>(() => Object.fromEntries(m.analysis.domains.map((d: any) => {
     const before = m.plan?.domains?.find((x: any) => x.domain === d.domain);
