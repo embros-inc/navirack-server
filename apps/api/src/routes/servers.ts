@@ -292,6 +292,8 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     if (!s) throw notFound(t('Server'));
     if (s.is_local) throw new HttpError(422, t('The main server cannot be removed'));
     if ((await db.query(`SELECT 1 FROM environments WHERE server_id=$1 LIMIT 1`, [sid])).rows.length) throw new HttpError(409, t('Sites still run on this server'));
+    if ((await db.query(`SELECT 1 FROM service_instances WHERE server_id=$1 AND status <> 'removed' LIMIT 1`, [sid])).rows.length) throw new HttpError(409, t('Services still run on this server'));
+    await db.query(`DELETE FROM service_instances WHERE server_id=$1`, [sid]);
     await db.query(`DELETE FROM servers WHERE id=$1`, [sid]);
     ctx.hub.onServersChanged();
     await audit(db, { actorId: a.id, ip: a.ip, action: 'server.deleted', details: { name: s.name } });

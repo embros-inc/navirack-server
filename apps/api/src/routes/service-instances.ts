@@ -497,3 +497,19 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     return { ok: true };
   });
 }
+
+/**
+ * Before environments are deleted: a service private to one of them holds data that no backup of the site contains, so
+ * it is removed by hand first. The shared ones are only unplugged from the site's network, which could not go otherwise.
+ */
+export async function assertNoPrivateService(ctx: Ctx, envIds: number[]) {
+  const names = (await ctx.db.query(`SELECT name FROM service_instances WHERE environment_id = ANY($1::int[]) AND scope='environment' AND status <> 'removed' ORDER BY id`, [envIds])).rows.map((r: any) => r.name);
+  if (names.length) throw new HttpError(409, t('This site has its own services ({names}): remove them first, their data is not in the backups of the site', { names: names.join(', ') }));
+}
+export async function unplugServices(ctx: Ctx, envId: number, envSlug: string) {
+  const rows = (await ctx.db.query(`SELECT sc.alias, i.slug, i.template FROM service_connections sc JOIN service_instances i ON i.id=sc.instance_id WHERE sc.environment_id=$1`, [envId])).rows;
+  for (const r of rows as { alias: string; slug: string; template: ServiceTemplate }[]) {
+    const container = r.template.provides?.container ?? r.template.web?.container ?? r.template.containers.at(-1)!.name;
+    try { await ctx.agent.engineSvcConnect(r.slug, { envSlug, container, alias: r.alias }, false); } catch { /* already gone */ }
+  }
+}
