@@ -142,9 +142,10 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
         && !(await db.query(`SELECT 1 FROM deployments WHERE environment_id=$1 AND status='succeeded' LIMIT 1`, [env.id])).rows.length;
       if (!empty) throw new HttpError(409, t('Final backup failed, deletion cancelled: {value}', { value: (e as Error).message }));
     }
-    const services = await unplugServices(ctx, env.id, env.slug);
+    await unplugServices(ctx, env.id, env.slug);
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
-    else if (services) await ctx.agent.engineAction(env.slug, 'remove'); // never deployed: only the network its service created
+    // Never deployed: at most an empty network, created for one of its services.
+    else if (ctx.orch.name === 'native') { try { await ctx.agent.engineAction(env.slug, 'remove'); } catch { /* nothing runs in it */ } }
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
     await audit(db, { ...auditFor(a, ip), clientId: env.client_id, action: 'environment.deleted', details: { slug: env.slug, finalSnapshot: snapshot } });

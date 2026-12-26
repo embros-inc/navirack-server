@@ -499,8 +499,14 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     }
     try { await apply(row, tpl, vals); }
     catch (e) {
-      // Nothing was created: nothing is left either, the site's variables included.
       const err = engineError(e);
+      // The answer may be all that was lost, the installation going on: it is undone before the record goes, or the
+      // record stays, with its address. An agent that does not know the services has started nothing.
+      if (!/unknown method/.test((e as Error).message)) {
+        try { await ctx.agent.engineSvcAction(row.slug, 'purge'); }
+        catch { await db.query(`UPDATE service_instances SET status='failed', last_error=$2, updated_at=now() WHERE id=$1`, [row.id, err.message]); throw err; }
+      }
+      // Nothing is left, the site's variables included.
       for (const c of await connectionsOf(row.id)) await disconnect(a, row, c, false);
       await db.query(`DELETE FROM service_instances WHERE id=$1`, [row.id]);
       throw err;
@@ -573,18 +579,23 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ environment_id: id, alias: z.string().regex(ALIAS).optional(), prefix: z.string().max(30).optional(), redeploy: z.boolean().default(true) }).parse(req.body);
     const env = await envFor(db, a, b.environment_id, 'settings');
     if (row.status === 'deploying' || row.status === 'failed') throw new HttpError(409, t('The service must be installed first'));
-    return connectEnvironment(a, row, env, { alias: b.alias, prefix: b.prefix, redeploy: b.redeploy, live: true });
+    // Not while its containers are being created again: they would join the sites of the list read before.
+    if (!(await reserve(db, row))) throw busy();
+    try { return await connectEnvironment(a, row, env, { alias: b.alias, prefix: b.prefix, redeploy: b.redeploy, live: true }); }
+    finally { await release(row); }
   });
 
   app.delete('/api/services/:id/connections/:cid', async (req) => {
     const a = me(req);
-    const row = await load(a, id.parse((req.params as any).id), false);
+    const row = await refresh(await load(a, id.parse((req.params as any).id), false));
     const c = (await db.query(`SELECT sc.*, e.slug AS env_slug, si.client_id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.id=$1 AND sc.instance_id=$2`, [id.parse((req.params as any).cid), row.id])).rows[0];
     if (!c) throw notFound('Connexion');
     await envFor(db, a, c.environment_id, 'settings');
     if (!isStaff(a) && a.clientRole !== 'owner') throw forbidden();
     if (row.scope === 'environment') throw new HttpError(409, t('This service is private to this site: remove it, or share it first'));
-    return { ok: true, deploymentId: await disconnect(a, row, c, true) };
+    if (row.status === 'deploying' || !(await reserve(db, row))) throw busy();
+    try { return { ok: true, deploymentId: await disconnect(a, row, c, true) }; }
+    finally { await release(row); }
   });
 
   const knownClients = async (ids: number[]) => (await db.query(`SELECT id FROM clients WHERE id = ANY($1::int[]) ORDER BY id`, [ids])).rows.map((r: any) => r.id as number);
@@ -657,9 +668,17 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     // A private service goes with its site's variables; a shared one first needs its sites disconnected.
     if (conns.length && row.scope !== 'environment') throw new HttpError(409, t('Disconnect the sites first: they would lose their variables'));
     // Containers first (an installation under way is stopped): nothing the panel no longer knows is left running.
-    try { await ctx.agent.engineSvcAction(row.slug, 'purge'); } catch (e) { throw engineError(e); }
-    // A site that never received the variables has nothing to be redeployed for.
-    for (const c of conns) await disconnect(a, row, c, !c.pending_redeploy);
+    // Not while another request is about to ask the server for something: it would create them again afterwards.
+    if (!(await db.query(`UPDATE service_instances SET status='deploying', last_job=NULL, updated_at=now() WHERE id=$1 AND (status <> 'deploying' OR last_job IS NOT NULL) RETURNING id`, [row.id])).rows.length) throw busy();
+    try {
+      await ctx.agent.engineSvcAction(row.slug, 'purge');
+      // A site that never received the variables has nothing to be redeployed for.
+      for (const c of conns) await disconnect(a, row, c, !c.pending_redeploy);
+    } catch (e) {
+      const err = e instanceof HttpError ? e : engineError(e);
+      await db.query(`UPDATE service_instances SET status='failed', last_error=$2, updated_at=now() WHERE id=$1`, [row.id, err.message]);
+      throw err;
+    }
     await db.query(`DELETE FROM service_instances WHERE id=$1`, [row.id]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: row.client_id ?? undefined, action: 'service_instance.deleted', details: { slug: row.slug } });
     return { ok: true };
@@ -679,12 +698,10 @@ export async function assertNoSharedService(ctx: Ctx, siteId: number) {
   const names = (await ctx.db.query(`SELECT DISTINCT i.name FROM service_connections sc JOIN service_instances i ON i.id=sc.instance_id JOIN environments e ON e.id=sc.environment_id WHERE e.site_id=$1 AND i.scope <> 'environment' ORDER BY i.name`, [siteId])).rows.map((r: any) => r.name);
   if (names.length) throw new HttpError(409, t('This site is connected to shared services ({names}): disconnect it first', { names: names.join(', ') }));
 }
-/** Returns how many there were: each one may have created the network of a site never deployed. */
-export async function unplugServices(ctx: Ctx, envId: number, envSlug: string): Promise<number> {
+export async function unplugServices(ctx: Ctx, envId: number, envSlug: string) {
   const rows = (await ctx.db.query(`SELECT sc.alias, i.slug, i.template FROM service_connections sc JOIN service_instances i ON i.id=sc.instance_id WHERE sc.environment_id=$1`, [envId])).rows;
   for (const r of rows as { alias: string; slug: string; template: ServiceTemplate }[]) {
     const container = r.template.provides?.container ?? r.template.web?.container ?? r.template.containers.at(-1)!.name;
     try { await ctx.agent.engineSvcConnect(r.slug, { envSlug, container, alias: r.alias }, false); } catch { /* already gone */ }
   }
-  return rows.length;
 }

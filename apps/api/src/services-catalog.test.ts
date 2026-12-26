@@ -426,6 +426,52 @@ describe('services from the panel', () => {
     expect((await waitRunning(owner, sid)).status).toBe('failed');
   });
 
+  it('never leaves containers without a record: removal during a change, answer lost by the server, site disconnected meanwhile', async () => {
+    const real = agent.engineSvcApply.bind(agent), action = agent.engineSvcAction.bind(agent);
+    const row = async (name: string) => (await ctx.db.query(`SELECT * FROM service_instances WHERE name=$1`, [name])).rows[0];
+    try {
+      // Removed while a change of address is on its way to the server.
+      const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Racing', scope: 'client' })).body.id;
+      await waitRunning(owner, sid);
+      agent.engineSvcApply = async (s, spec) => { await new Promise((r) => setTimeout(r, 80)); return real(s, spec); };
+      const change = owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'racing.atelier.test' });
+      await new Promise((r) => setTimeout(r, 40));
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(409);
+      expect((await change).status).toBe(200);
+      agent.engineSvcApply = real;
+      // A site cannot leave while the containers are being created again with the list read before.
+      expect((await owner.call('POST', `/api/services/${sid}/connections`, { environment_id: envId })).status).toBe(409);
+      await waitRunning(owner, sid);
+      expect((await owner.call('POST', `/api/services/${sid}/connections`, { environment_id: envId })).status).toBe(200);
+      const cid = (await owner.call('GET', `/api/services/${sid}`)).body.connections[0].id;
+      expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'redeploy' })).status).toBe(200);
+      expect((await owner.call('DELETE', `/api/services/${sid}/connections/${cid}`)).status).toBe(409);
+      await waitRunning(owner, sid);
+      expect((await owner.call('DELETE', `/api/services/${sid}/connections/${cid}`)).status).toBe(200);
+      expect((await owner.call('GET', `/api/services/${sid}`)).body.status).toBe('running');
+      // A removal the server refuses can be tried again.
+      agent.engineSvcAction = async () => { throw new Error('volume in use'); };
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(502);
+      expect((await row('Racing')).status).toBe('failed');
+      agent.engineSvcAction = action;
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(200);
+
+      // The server took the installation, its answer was lost.
+      const purged: string[] = [];
+      agent.engineSvcApply = async (s, spec) => { await real(s, spec); throw new Error('timeout'); };
+      agent.engineSvcAction = async (s, x) => { if (x === 'purge') purged.push(s); return action(s, x); };
+      expect((await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Lost', domain: 'lost.atelier.test' })).status).toBe(502);
+      expect(purged.length).toBe(1);
+      expect(await row('Lost')).toBeUndefined();
+      agent.engineSvcAction = async () => { throw new Error('timeout'); };
+      expect((await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Lost', domain: 'lost.atelier.test' })).status).toBe(502);
+      expect((await row('Lost')).status).toBe('failed');
+      agent.engineSvcApply = real; agent.engineSvcAction = action;
+      expect((await other.call('POST', '/api/services', { catalog_id: 'mailpit', domain: 'lost.atelier.test' })).status).toBe(409);
+      expect((await owner.call('DELETE', `/api/services/${(await row('Lost')).id}`, { confirm: 'Lost' })).status).toBe(200);
+    } finally { agent.engineSvcApply = real; agent.engineSvcAction = action; }
+  });
+
   it('a variable changed by hand stays when the service is disconnected', async () => {
     const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Mine', connect_environment_id: envId });
     const key = r.body.connection.variables.find((k: string) => k.endsWith('REDIS_HOST'));
