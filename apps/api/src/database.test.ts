@@ -67,10 +67,24 @@ describe('database', () => {
     expect(r.status).toBe(200);
     expect(agent.dumps.get(dbName)!.toString()).toContain('wp_posts');
     const acc = (await ctx.db.query(`SELECT username, password_enc FROM databases WHERE environment_id=$1`, [prod.id])).rows[0];
-    expect(agent.importedAs).toEqual({ user: acc.username, password: decryptSecret(ctx.cfg.appKey, acc.password_enc) });
+    expect(agent.importedAs).toEqual({ name: dbName, user: acc.username, password: decryptSecret(ctx.cfg.appKey, acc.password_enc) });
     const backups = (await owner.call('GET', `/api/environments/${prod.id}/backups`)).body;
     expect(backups[0]).toMatchObject({ kind: 'pre-change', status: 'succeeded' });
     expect(backups[0].note).toContain('site.sql.gz');
+  });
+
+  it('gives back once what earlier imports left to another account', async () => {
+    const { claimDatabases } = await import('./services/site-database.js');
+    agent.claimed.length = 0;
+    const claim = agent.claimDatabase;
+    agent.claimDatabase = async () => { throw new Error('unreachable'); };
+    await claimDatabases(ctx);
+    agent.claimDatabase = claim;
+    await claimDatabases(ctx);
+    expect(agent.claimed).toContain(dbName);
+    agent.claimed.length = 0;
+    await claimDatabases(ctx);
+    expect(agent.claimed).toEqual([]);
   });
 
   it("restores the database if the import fails", async () => {

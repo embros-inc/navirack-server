@@ -36,7 +36,7 @@ func (a *Agent) createDatabase(name, user, password string) error {
 	}
 	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"+
 		"CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY %s;\nALTER USER '%s'@'%%' IDENTIFIED BY %s;\n"+
-		"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n", name, user, sqlString(password), user, sqlString(password), name, user)
+		"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%';\nFLUSH PRIVILEGES;\n", name, user, sqlString(password), user, sqlString(password), grantName(name), user)
 	return a.mariadb(sql, "")
 }
 

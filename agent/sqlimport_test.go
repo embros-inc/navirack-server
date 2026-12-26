@@ -4,20 +4,21 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
 )
 
-func filtered(t *testing.T, sql, definer string) string {
+func filtered(t *testing.T, sql string) string {
 	t.Helper()
-	b, err := io.ReadAll(newSQLFilter(strings.NewReader(sql), definer))
+	b, err := io.ReadAll(newSQLFilter(strings.NewReader(sql)))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %.80q", err, sql)
 	}
-	one, _ := io.ReadAll(newSQLFilter(iotest.OneByteReader(strings.NewReader(sql)), definer))
+	one, _ := io.ReadAll(newSQLFilter(iotest.OneByteReader(strings.NewReader(sql))))
 	if string(one) != string(b) {
-		t.Fatal("the result depends on how the bytes arrive")
+		t.Fatalf("the result depends on how the bytes arrive: %.80q", sql)
 	}
 	return string(b)
 }
@@ -26,40 +27,49 @@ func TestSQLFilter(t *testing.T) {
 	for _, line := range []string{
 		"CREATE DATABASE IF NOT EXISTS `old_wp` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;",
 		"CREATE DATABASE /*!32312 IF NOT EXISTS*/ `old_wp` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;",
-		"/*!40000 DROP DATABASE IF EXISTS `old_wp`*/;", "USE `old_wp`;", "use old_wp;",
+		"/*!40000 DROP DATABASE IF EXISTS `old_wp`*/;", "USE `old_wp`;", "use old_wp;", "CREATE DATABASE `old_wp`;USE `old_wp`;",
 		"SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '';", "SET @@SESSION.SQL_LOG_BIN= 0;", "SET @MYSQLDUMP_TEMP_LOG_BIN = @@SESSION.SQL_LOG_BIN;",
+		"SET GLOBAL max_allowed_packet=1073741824;",
 	} {
-		if got := filtered(t, "\xef\xbb\xbf"+line+"\nSELECT 1;\n", ""); got != "\nSELECT 1;\n" {
+		if got := filtered(t, "\xef\xbb\xbf"+line+"\nSELECT 1;\n"); got != "\nSELECT 1;\n" {
 			t.Errorf("%s: kept as %q", line, got)
 		}
 	}
-	// Left as they are: ordinary statements, and the inside of texts whatever they look like.
+	// Left as they are: ordinary statements, the inside of texts and the body of routines, whatever they look like.
 	for _, sql := range []string{
 		"SET NAMES utf8mb4;\nCREATE TABLE `t` (`a` text COMMENT 'it''s');\n/*!40101 SET character_set_client = utf8 */;\n",
 		"INSERT INTO t VALUES ('one\nUSE `x`;\nCREATE DEFINER=`a`@`b` VIEW');\n",
 		"INSERT INTO t VALUES ('a\\'\nUSE x;\n', \"b\nUSE x;\n\", '\\\\', '\nUSE x;\n');\n",
-		"/* it's a comment\nUSE x;\n*/ SELECT 1;\n", "/*My comment, it's\nUSE x;\n*/\n",
-		"INSERT INTO t VALUES ('" + strings.Repeat("x", 600<<10) + "\nUSE x;\n');\n",
+		"INSERT INTO t VALUES ('" + strings.Repeat("x;\nUSE x;\n", 30000) + "\nUSE x;\n');\n",
+		"DELIMITER ;;\nCREATE PROCEDURE p() BEGIN\nSET @MYSQLDUMP_TEMP_LOG_BIN=';\nEND;;\nDROP TABLE x;;\nCREATE PROCEDURE q() BEGIN SELECT ';\nEND;;\nDELIMITER ;\n",
+		"DELIMITER //\nCREATE PROCEDURE p() BEGIN\nCREATE DATABASE x;\nUSE x;\nCREATE DEFINER='a\\' VIEW v AS SELECT 1; SET @a='@'%' VIEW w AS SELECT 2; SELECT '\n';\nEND //\nDELIMITER ;\n",
+		"SELECT 5--3;\nALTER TABLE `t` ENABLE KEYS;\nSET @a = 1;\nDROP TABLE IF EXISTS `t`;\n",
 	} {
-		if got := filtered(t, sql, ""); got != sql {
-			t.Errorf("changed: %.80q", got)
+		if got := filtered(t, sql); got != sql {
+			t.Errorf("changed: %.200q", got)
 		}
 	}
-	// An apostrophe in a comment opens nothing.
-	for _, c := range []string{"-- don't\n", "# don't\n", "/* don't */\n", "/*M!100000 SET x='y' */;\n"} {
-		if got := filtered(t, c+"USE x;\nSELECT 1;\n", ""); got != c+"\nSELECT 1;\n" {
+	// What a comment holds opens nothing.
+	for _, c := range []string{"-- don't;\n", "# don't\n", "/* don't; */\n", "/*'tis*/\n", "/*My comment, it's\nUSE y;\n*/\n", "/*M!100000 SET x='y' */;\n", "/**/", "--\n"} {
+		if got := filtered(t, c+"USE x;\nSELECT 1;\n"); got != c+"\nSELECT 1;\n" {
 			t.Errorf("after %q: %q", c, got)
 		}
 	}
 	for in, want := range map[string]string{
-		"/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER t BEFORE INSERT ON x": "/*!50003 CREATE*/ /*!50017 D*/ /*!50003 TRIGGER t BEFORE INSERT ON x",
-		"/*!50013 DEFINER=`o``ld`@`%` SQL SECURITY DEFINER */":                                          "/*!50013 D SQL SECURITY DEFINER */",
-		"CREATE DEFINER='a'@'localhost' PROCEDURE `p`()":                                                "CREATE D PROCEDURE `p`()",
-		"CREATE ALGORITHM=UNDEFINED DEFINER=`a`@`10.0.0.%` SQL SECURITY DEFINER VIEW `v` AS SELECT 1;":  "CREATE ALGORITHM=UNDEFINED D SQL SECURITY DEFINER VIEW `v` AS SELECT 1;",
+		"/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER t BEFORE INSERT ON x":                                   "/*!50003 CREATE*/ /*!50017 */ /*!50003 TRIGGER t BEFORE INSERT ON x",
+		"/*!50001 CREATE ALGORITHM=UNDEFINED */\n/*!50013 DEFINER=`o``ld`@`%` SQL SECURITY DEFINER */\n/*!50001 VIEW `v` AS select 1 */;": "/*!50001 CREATE ALGORITHM=UNDEFINED */\n/*!50013  SQL SECURITY DEFINER */\n/*!50001 VIEW `v` AS select 1 */;",
+		"CREATE DEFINER='a'@'localhost' PROCEDURE `p`()":                                                                                  "CREATE  PROCEDURE `p`()",
+		"CREATE\n  DEFINER = CURRENT_USER() PROCEDURE p()":                                                                                "CREATE\n   PROCEDURE p()",
+		"CREATE ALGORITHM=UNDEFINED DEFINER=`a`@`10.0.0.%` SQL SECURITY DEFINER VIEW `v` AS SELECT 1;":                                    "CREATE ALGORITHM=UNDEFINED  SQL SECURITY DEFINER VIEW `v` AS SELECT 1;",
+		"ALTER DATABASE `old` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ;":                                                                "ALTER DATABASE  CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ;",
+		"SET sql_mode='NO_BACKSLASH_ESCAPES';\nSELECT '\\';\nUSE x;\nSELECT 1;":                                                           "SET sql_mode='NO_BACKSLASH_ESCAPES';\nSELECT '\\';\n\nSELECT 1;",
 	} {
-		if got := filtered(t, in, "D"); got != want {
+		if got := filtered(t, in); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
 		}
+	}
+	if _, err := io.ReadAll(newSQLFilter(strings.NewReader("USE `a`;\nSELECT 1;\nUSE a;\nUSE b;\n"))); err != errManyDatabases {
+		t.Error("several databases accepted")
 	}
 }
 
@@ -69,58 +79,91 @@ func TestImportAccountReal(t *testing.T) {
 	if ct == "" {
 		t.Skip("needs a MariaDB container")
 	}
-	a := &Agent{cfg: &Config{MariaDB: ct, MariaDBRootPW: "rootpw"}, run: execRunner{}}
+	a := &Agent{cfg: &Config{MariaDB: ct, MariaDBRootPW: "rootpw", DataDir: t.TempDir()}, run: execRunner{}}
+	os.MkdirAll(filepath.Join(a.cfg.DataDir, "agent"), 0o700)
 	ask := func(sql string) string {
 		out, _ := exec.Command("docker", "exec", "-e", "MYSQL_PWD=rootpw", ct, "mariadb", "-uroot", "-N", "-B", "-e", sql).CombinedOutput()
 		return strings.TrimSpace(string(out))
 	}
-	for _, n := range []string{"imp_one", "imp_two"} {
+	load := func(name, sql string) error { return a.importAs(name, name, "pw-"+name, strings.NewReader(sql)) }
+	names := []string{"imp_1_one", "imp_2_two", "impx1xone"}
+	for _, n := range names {
 		if err := a.createDatabase(n, n, "pw-"+n); err != nil {
 			t.Fatal(err)
 		}
 		defer a.dropDatabase(n, n)
 	}
-	ask("CREATE TABLE imp_two.other (x INT)")
+	one := names[0]
+	ask("CREATE TABLE imp_2_two.other (x INT); CREATE TABLE impx1xone.other (x INT)")
 	good := "CREATE DATABASE `old`;\nUSE `old`;\nDROP TABLE IF EXISTS t;\nCREATE TABLE t (id INT PRIMARY KEY, b BLOB) COLLATE=utf8mb4_0900_ai_ci;\nINSERT INTO t VALUES (1,'a\r\nb');\n" +
 		"DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`gone`@`localhost`*/ /*!50003 TRIGGER tr BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.id = NEW.id; END */;;\nDELIMITER ;\n" +
-		"CREATE ALGORITHM=UNDEFINED DEFINER=`gone`@`localhost` SQL SECURITY DEFINER VIEW v AS SELECT id FROM t;\n"
-	if err := a.importAs("imp_one", "imp_one", "pw-imp_one", strings.NewReader(good)); err != nil {
+		"CREATE ALGORITHM=UNDEFINED DEFINER=`gone`@`localhost` SQL SECURITY DEFINER VIEW v AS SELECT id FROM t;\nALTER DATABASE `old` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ;\n"
+	if err := load(one, good); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask("SELECT HEX(b) FROM imp_one.t"); got != "610D0A62" {
+	if got := ask("SELECT HEX(b) FROM imp_1_one.t"); got != "610D0A62" {
 		t.Fatal("bytes changed: " + got)
 	}
-	owners := "SELECT CONCAT(DEFINER,' ',(SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='imp_one')) FROM information_schema.VIEWS WHERE TABLE_SCHEMA='imp_one'"
-	if got := ask(owners); got != "imp_one@% imp_one@%" {
-		t.Fatal(got)
+	mine := func(what string) {
+		t.Helper()
+		if n, err := a.foreignObjects(one, one); err != nil || n != 0 {
+			t.Fatalf("%s: %d objects of another account, %v", what, n, err)
+		}
 	}
-	for _, bad := range []string{"CREATE TABLE stolen AS SELECT * FROM imp_two.other;\n", "DROP TABLE imp_two.other;\n", "USE imp_two; DROP TABLE other;\n"} {
-		if err := a.importAs("imp_one", "imp_one", "pw-imp_one", strings.NewReader(bad)); err == nil {
+	mine("import")
+	for _, bad := range []string{"CREATE TABLE copy AS SELECT * FROM imp_2_two.other;\n", "DROP TABLE imp_2_two.other;\n", "DROP TABLE impx1xone.other;\n"} {
+		if err := load(one, bad); err == nil {
 			t.Errorf("accepted: %s", bad)
 		}
 	}
-	if got := ask("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='imp_two'"); got != "1" {
-		t.Fatal("the other database was touched")
+	// Rights given by an earlier version: the "_" of the name stood for any character.
+	ask("GRANT ALL PRIVILEGES ON `imp_1_one`.* TO 'imp_1_one'@'%'")
+	if err := load(one, "INSERT INTO impx1xone.other VALUES (1);\n"); err != nil {
+		t.Fatalf("the earlier grant was expected to reach it: %v", err)
 	}
-	// A dump of our own put back by the administrator: same content, same owners.
-	ask("CREATE DEFINER=root@localhost PROCEDURE imp_one.p() SELECT 1")
-	f, _ := os.CreateTemp(t.TempDir(), "dump")
-	f.Close()
-	if err := a.dumpToFile("imp_one", f.Name()); err != nil {
+	for i, want := range []int{1, 0} {
+		if n, err := a.tightenGrants(); err != nil || n != want {
+			t.Fatalf("pass %d: %d, %v", i, n, err)
+		}
+	}
+	if err := load(one, "INSERT INTO impx1xone.other VALUES (1);\n"); err == nil {
+		t.Fatal("the account still reaches another database")
+	}
+	if err := load(one, "INSERT INTO t VALUES (2,'');\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.recreateDatabase("imp_one"); err != nil {
-		t.Fatal(err)
+	// Objects of the administrator, left by an import of an earlier version.
+	ask("USE imp_1_one; CREATE DEFINER=root@localhost PROCEDURE p() SELECT 1; CREATE DEFINER=root@localhost VIEW `-v 2` AS SELECT 1; " +
+		"CREATE DEFINER=root@localhost TRIGGER tr2 AFTER INSERT ON t FOR EACH ROW SET @x=1; CREATE DEFINER=root@localhost EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1")
+	if n, err := a.claimDatabase(one, one, "pw-"+one); err != nil || n != 4 {
+		t.Fatalf("%d, %v", n, err)
 	}
-	b, _ := os.Open(f.Name())
-	defer b.Close()
-	if err := a.importStream("imp_one", b); err != nil {
-		t.Fatal(err)
-	}
-	if got := ask(owners); got != "imp_one@% imp_one@%" {
+	mine("claim")
+	if got := ask("SELECT CONCAT((SELECT COUNT(*) FROM imp_1_one.t),' ',(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='imp_1_one'))"); got != "2 2 2 1 1" {
 		t.Fatal(got)
 	}
-	if got := ask("SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='imp_one'"); got != "imp_one@%" {
+	// A dump of our own put back, after the site changed the password of its account, then in a throw-away database.
+	if err := load(one, "DELIMITER //\nCREATE PROCEDURE odd() BEGIN\nSET @MYSQLDUMP_TEMP_LOG_BIN=';\nEND;;\nCREATE TABLE imp_2_two.bad (x INT);;\nCREATE PROCEDURE q() BEGIN SELECT ';\nEND //\n"); err != nil {
+		t.Fatal(err)
+	}
+	dump := filepath.Join(a.cfg.DataDir, "dump.sql")
+	if err := a.dumpToFile(one, dump); err != nil {
+		t.Fatal(err)
+	}
+	ask("SET PASSWORD FOR 'imp_1_one'@'%' = PASSWORD('changed')")
+	if err := a.recreateDatabase(one); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.Open(dump)
+	defer f.Close()
+	if err := a.importAs(one, one, "pw-"+one, f); err != nil {
+		t.Fatal(err)
+	}
+	mine("restore")
+	if n, err := a.importScratch(dump); err != nil || n != 1 {
+		t.Fatalf("restore test: %d tables, %v", n, err)
+	}
+	if got := ask("SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='imp_2_two')*100 + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='imp_1_one')*10 + (SELECT COUNT(*) FROM mysql.global_priv WHERE User LIKE 'nv\\_scratch%')"); got != "120" {
 		t.Fatal(got)
 	}
 }

@@ -75,6 +75,7 @@ describe('signed calls', () => {
 describe('streamed transfers', () => {
   it('an agent without the stream feature gets no ticket: the caller falls back to a plain call', async () => {
     ctx.hub.setFeatures(serverId, undefined);
+    await expect(ctx.hub.call(serverId, 'VPS', 'importDatabase', {}, 1000)).rejects.toThrow('VPS');
     expect(await ctx.hub.openStream(serverId, 'VPS 2', 'fsRead', { envSlug: 'x', path: '/a' })).toBeNull();
   });
 
