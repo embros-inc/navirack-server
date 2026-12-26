@@ -8,7 +8,7 @@ import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources.js';
-import { HostAgent } from '../agent-host.js';
+import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
 import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
@@ -45,6 +45,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const agentState = ctx.agent instanceof HostAgent
       ? await ctx.agent.health().then((h) => ({ ok: true, detail: `navirack-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
       : { ok: true, detail: t('simulation (agent not installed)') };
+    const dns = ctx.agent instanceof HostAgent ? dnsSummary(await ctx.agent.hostInfo().catch(() => null)) : null;
     const mem = process.memoryUsage();
     return {
       host: { hostname: os.hostname(), cpus: os.cpus().length, load: os.loadavg().map((x) => Math.round(x * 100) / 100), mem_total_mb: Math.round(os.totalmem() / 1048576),
@@ -55,6 +56,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       services: [
         { name: t('Deploy engine'), driver: ctx.orch.name, ...orch },
         { name: 'Agent serveur', driver: ctx.agent.name, ...agentState },
+        ...(dns ? [{ name: t('DNS servers'), driver: 'dns', ...dns }] : []),
         { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
         relay.relay
           ? { name: t('Panel e-mail sending'), driver: 'smtp', ok: Number(outbox.failed) === 0, detail: t('{host} · {failed} failure(s)', { host: relay.relay.host, failed: outbox.failed }) }

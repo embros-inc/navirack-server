@@ -26,12 +26,13 @@ func validDeployCommand(cmd string) error {
 
 // releaseCreateArgs: `docker create` of the one-off release container: like the site container, without its routing
 // labels, network alias or restart policy, and with the command instead of the image's own.
-func releaseCreateArgs(slug, name, image, volume, envFile string, r runSpec, rootUser bool, cmd string) []string {
+func releaseCreateArgs(c EngineConfig, slug, name, image, volume, envFile string, r runSpec, rootUser bool, cmd string) []string {
 	args := []string{"create", "--name", name, "--env-file", envFile,
 		"--label", labelManaged + "=true", "--label", labelEnv + "=" + slug, "--label", labelRole + "=release",
 		"--restart", "no", "--log-opt", "max-size=5m", "--log-opt", "max-file=1",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--entrypoint", "sh"}
+	args = append(args, dnsArgs(c.DNS)...)
 	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image, "-c", cmd)
@@ -47,7 +48,7 @@ func (a *Agent) runRelease(j *job, slug, volume, envFile string, r runSpec) erro
 	_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute})
 	defer func() { _, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}) }()
 	j.log("Commande de mise en production : %s", r.ReleaseCommand)
-	if _, err := a.must(Cmd{Name: "docker", Args: releaseCreateArgs(slug, name, r.Image, volume, envFile, r, a.imageRunsAsRoot(r.Image), r.ReleaseCommand), Timeout: 2 * time.Minute}); err != nil {
+	if _, err := a.must(Cmd{Name: "docker", Args: releaseCreateArgs(c, slug, name, r.Image, volume, envFile, r, a.imageRunsAsRoot(r.Image), r.ReleaseCommand), Timeout: 2 * time.Minute}); err != nil {
 		return err
 	}
 	for _, n := range extraNetworks(c) {
