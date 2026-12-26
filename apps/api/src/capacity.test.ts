@@ -77,6 +77,8 @@ describe('processes of a PHP site follow its plan', () => {
     expect(file(site(plan(4, 8192), 'ols'), 'httpd_config.conf')).toContain('PHP_LSAPI_CHILDREN=128');
     // A value kept from a larger plan is capped by the present one.
     expect(file(site(plan(0.5, 512), 'fpm', { 'runtime.workers': 500 }), 'zz-navirack.conf')).toContain('pm.max_children = 32');
+    // PHP-FPM does not start with more spare processes than processes (smallest plan).
+    expect(file(site(plan(0.25, 128), 'fpm'), 'zz-navirack.conf')).toMatch(/max_children = 2\n[\s\S]*max_spare_servers = 2\n/);
     for (const v of ['apache', 'fpm', 'ols']) { const a = site(plan(1, 1024), v); expect(a.dockerfile + (a.files ?? []).map((f: any) => f.content).join('')).not.toContain('{{'); }
   });
 });
