@@ -207,7 +207,7 @@ DROP VIEW IF EXISTS recent; CREATE TABLE IF NOT EXISTS added_after (id INT); INS
 	}
 
 	// 1. Files only.
-	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, nil, restoreOpts{Scope: "files"}))
+	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, drillDB, "pw", nil, restoreOpts{Scope: "files"}))
 	if d := diffPrints(origFiles, filesPrint(t, vol)); len(d) > 0 {
 		t.Fatalf("files only: files differ from the backup: %v", d)
 	}
@@ -216,7 +216,7 @@ DROP VIEW IF EXISTS recent; CREATE TABLE IF NOT EXISTS added_after (id INT); INS
 	}
 
 	// 2. One table.
-	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, nil, restoreOpts{Scope: "database", Tables: []string{"options"}}))
+	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, drillDB, "pw", nil, restoreOpts{Scope: "database", Tables: []string{"options"}}))
 	now := dbPrint(t, ctr, pw)
 	if now["sum:options"] != origDB["sum:options"] {
 		t.Fatalf("one table: options not restored: %s vs %s", now["sum:options"], origDB["sum:options"])
@@ -227,7 +227,7 @@ DROP VIEW IF EXISTS recent; CREATE TABLE IF NOT EXISTS added_after (id INT); INS
 
 	// 3. Everything, after a new damage.
 	damage()
-	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, nil, restoreOpts{Scope: "all"}))
+	must(a.restoreScoped(slug, snap.SnapshotRef, drillDB, drillDB, "pw", nil, restoreOpts{Scope: "all"}))
 	if d := diffPrints(origFiles, filesPrint(t, vol)); len(d) > 0 {
 		t.Fatalf("full restore: files differ: %v", d)
 	}

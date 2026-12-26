@@ -50,7 +50,9 @@ func (f *fakeRunner) Run(c Cmd) (Result, error) {
 			if f.imported == nil {
 				f.imported = map[string]string{}
 			}
-			f.imported[a[len(a)-1]] += string(b)
+			if string(b) != "DO 0;\n" { // only asks whether the account can sign in
+				f.imported[a[len(a)-1]] += string(b)
+			}
 			return Result{}, nil
 		case a[0] == "exec" && contains(a, "pg_dump"):
 			io.WriteString(c.Stdout, f.pgDump)
@@ -153,7 +155,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(vol, "index.php"), []byte("<?php echo 'piraté';"), 0o644)
 	os.WriteFile(filepath.Join(vol, "shell.php"), []byte("<?php system($_GET['c']);"), 0o644)
-	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", nil); err != nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(vol, "index.php"))
@@ -174,7 +176,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	if snap, err = a.backup("boutique", "navirack_boutique", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", nil); err != nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(fr.imported["-uroot"], "DROP DATABASE IF EXISTS `navirack_boutique`") {
@@ -183,7 +185,7 @@ func TestBackupRestoreForgetWithRestic(t *testing.T) {
 	if err := a.forget([]string{snap.SnapshotRef}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "", nil); err == nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "", "", "", false, nil); err == nil {
 		t.Fatal("forgotten snapshot must be gone")
 	}
 }
