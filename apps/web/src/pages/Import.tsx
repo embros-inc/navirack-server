@@ -14,8 +14,8 @@ export function ImportTab({ envId, envName }: { envId: number; envName: string }
   const list = useQuery({ queryKey: ['env', envId, 'imports'], queryFn: () => get(`/environments/${envId}/imports`),
     refetchInterval: (q) => (q.state.data ?? []).some((i: any) => i.status === 'queued' || i.status === 'running') ? 3000 : false });
   // Archives already uploaded by SFTP into /import.
-  const found = useQuery({ queryKey: ['env', envId, 'files', '/import'], retry: false,
-    queryFn: () => get(`/environments/${envId}/files?path=${encodeURIComponent('/import')}`).catch((e) => { if (e instanceof ApiError && e.status === 404) return []; throw e; }) });
+  const found = useQuery({ queryKey: ['env', envId, 'import-archives'], retry: false,
+    queryFn: () => get(`/environments/${envId}/files?path=${encodeURIComponent('/import')}`).then((r: any) => r.entries).catch((e) => { if (e instanceof ApiError && e.status === 404) return []; throw e; }) });
   const archives = (found.data ?? []).filter((f: any) => f.type === 'file' && ARCHIVE.test(f.name));
   const [source, setSource] = useState('');
   const [confirm, setConfirm] = useState('');
