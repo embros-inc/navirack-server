@@ -396,20 +396,29 @@ func sameFileSystem(a, b string) bool {
 }
 
 // restore puts the snapshot back in place of the current files (and database), on the same or a
-// new server: files are restored aside first, then swapped in.
-func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
-	return a.restoreScoped(slug, ref, dbName, t, restoreOpts{})
+// new server: files are restored aside first, then swapped in. With create, the volume is made when it does not exist
+// (a lost server rebuilt on a new one: the site has not been deployed there yet).
+func (a *Agent) restore(slug, ref, dbName, dbUser, dbPassword string, create bool, t *Target) error {
+	return a.restoreScoped(slug, ref, dbName, dbUser, dbPassword, t, restoreOpts{Create: create})
 }
 
 // restoreScoped is restore limited to the files, the database or some of its tables. Only the part
 // asked for is read from the backup (restic --include), so a database restore does not download the files.
-func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts) error {
+func (a *Agent) restoreScoped(slug, ref, dbName, dbUser, dbPassword string, t *Target, o restoreOpts) error {
 	if !regexpHex.MatchString(ref) {
 		return errors.New("invalid snapshot reference")
 	}
 	o, err := o.normalized()
 	if err != nil {
 		return err
+	}
+	if o.Scope != scopeFiles && dbName != "" {
+		if dbPassword == "" {
+			return errNoAccount // before anything is emptied
+		}
+		if err := a.signIn(dbName, dbUser, dbPassword); err != nil {
+			return err
+		}
 	}
 	if o.Create {
 		if err := checkSlug(slug); err != nil {
@@ -518,12 +527,13 @@ func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts
 				return err
 			}
 			pr, pw := io.Pipe()
+			defer pr.Close()
 			go func() { pw.CloseWithError(filterDumpTables(f, pw, o.Tables)) }()
 			r = pr
 		} else {
 			r = a.progress.file(slug, "database", f)
 		}
-		if err := a.importStream(dbName, r); err != nil {
+		if err := a.importAs(dbName, dbUser, dbPassword, r); err != nil {
 			return err
 		}
 	}

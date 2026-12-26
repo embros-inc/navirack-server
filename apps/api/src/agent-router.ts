@@ -18,7 +18,7 @@ const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepai
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
 const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcConnect']);
-const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase']);
+const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'claimDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }
 

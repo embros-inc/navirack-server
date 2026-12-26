@@ -7,6 +7,7 @@ import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import { looksLikeSql } from './routes/database.js';
+import { decryptSecret } from './lib/core.js';
 
 const agent = new FakeAgent();
 let app: any, ctx: any;
@@ -65,9 +66,25 @@ describe('database', () => {
     const r = await owner.call('POST', `/api/environments/${prod.id}/database/import`, { dataBase64: b64(gzipSync(sql)), filename: 'site.sql.gz', confirm: 'production' });
     expect(r.status).toBe(200);
     expect(agent.dumps.get(dbName)!.toString()).toContain('wp_posts');
+    const acc = (await ctx.db.query(`SELECT username, password_enc FROM databases WHERE environment_id=$1`, [prod.id])).rows[0];
+    expect(agent.importedAs).toEqual({ name: dbName, user: acc.username, password: decryptSecret(ctx.cfg.appKey, acc.password_enc) });
     const backups = (await owner.call('GET', `/api/environments/${prod.id}/backups`)).body;
     expect(backups[0]).toMatchObject({ kind: 'pre-change', status: 'succeeded' });
     expect(backups[0].note).toContain('site.sql.gz');
+  });
+
+  it('gives back once what earlier imports left to another account', async () => {
+    const { claimDatabases } = await import('./services/site-database.js');
+    agent.claimed.length = 0;
+    const claim = agent.claimDatabase;
+    agent.claimDatabase = async () => { throw new Error('unreachable'); };
+    expect((await claimDatabases(ctx)).left).toBeGreaterThan(0);
+    agent.claimDatabase = claim;
+    expect((await claimDatabases(ctx)).left).toBe(0);
+    expect(agent.claimed).toContain(dbName);
+    agent.claimed.length = 0;
+    await claimDatabases(ctx);
+    expect(agent.claimed).toEqual([]);
   });
 
   it("restores the database if the import fails", async () => {

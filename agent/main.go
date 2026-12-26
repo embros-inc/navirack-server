@@ -214,6 +214,7 @@ func main() {
 	a.startRename()
 	go a.startFirewall()
 	go a.startMetadataGuard()
+	go a.keepGrantsTight()
 	go a.watchContainers(nil)
 	go a.watchCertificates(nil)
 	go a.watchCapacity(nil)

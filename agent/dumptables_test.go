@@ -81,7 +81,7 @@ func TestScopedRestoreWithRestic(t *testing.T) {
 	os.WriteFile(filepath.Join(vol, "index.php"), []byte("changed"), 0o644)
 
 	// Database only: files untouched, whole dump imported.
-	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", nil, restoreOpts{Scope: "database"}); err != nil {
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", nil, restoreOpts{Scope: "database"}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(vol, "index.php")); string(b) != "changed" {
@@ -93,7 +93,7 @@ func TestScopedRestoreWithRestic(t *testing.T) {
 
 	// Some tables: only their sections reach the database.
 	fr.imported = nil
-	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", nil, restoreOpts{Scope: "database", Tables: []string{"wp_options"}}); err != nil {
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", nil, restoreOpts{Scope: "database", Tables: []string{"wp_options"}}); err != nil {
 		t.Fatal(err)
 	}
 	got := fr.imported["navirack_boutique"]
@@ -102,13 +102,13 @@ func TestScopedRestoreWithRestic(t *testing.T) {
 	}
 	// A table that is not in the backup: refused before anything is imported.
 	fr.imported = nil
-	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", nil, restoreOpts{Scope: "database", Tables: []string{"wp_users"}}); err == nil || fr.imported != nil {
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", nil, restoreOpts{Scope: "database", Tables: []string{"wp_users"}}); err == nil || fr.imported != nil {
 		t.Fatalf("missing table must be refused before import: %v", err)
 	}
 
 	// Files only: database untouched.
 	fr.imported = nil
-	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", nil, restoreOpts{Scope: "files"}); err != nil {
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "navirack_boutique", "navirack_boutique", "pw", nil, restoreOpts{Scope: "files"}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(vol, "index.php")); string(b) != "<?php echo 'v1';" {
