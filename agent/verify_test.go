@@ -25,7 +25,7 @@ func TestVerifyBackupWithRestic(t *testing.T) {
 		if c.Stdin != nil && contains(c.Args, "mariadb") && !contains(c.Args, "mariadb-dump") {
 			b := make([]byte, 256)
 			n, _ := c.Stdin.Read(b)
-			s := string(b[:n])
+			s := strings.TrimPrefix(string(b[:n]), shortWait)
 			if strings.HasPrefix(s, "CREATE DATABASE `navirack_verify_") {
 				created = strings.Fields(s)[2]
 				return Result{}, true

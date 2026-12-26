@@ -241,6 +241,11 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { endExpiredMaintenance } = await import('./maintenance.js');
     if (await endExpiredMaintenance(ctx, now)) ran.push('maintenance-end');
   }
+  // Sites given to another server: opened again when it says nothing more; brought from one: settled once the DNS has moved.
+  if (await due(ctx.db, 'moved-sites', 30 * min, now)) {
+    const sw = await import('./server-switch.js');
+    if (await sw.reopenAbandoned(ctx, now) + await sw.settleSwitched(ctx, now)) ran.push('moved-sites');
+  }
   // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
   if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
     ran.push('panel-backup');
@@ -264,6 +269,8 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   if (ctx.dbToolsIdle && await due(ctx.db, 'db-tools-idle', min, now)) {
     if ((await ctx.dbToolsIdle(now)).length) ran.push('db-tools-idle');
   }
+  if (ctx.servicesTick && await due(ctx.db, 'services-tick', min, now)) await slow('services-tick', () => ctx.servicesTick!());
+  if (ctx.servicesDisk && await due(ctx.db, 'services-disk', 60 * min, now)) await slow('services-disk', () => ctx.servicesDisk!(now));
   // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');

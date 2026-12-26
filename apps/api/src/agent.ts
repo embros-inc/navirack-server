@@ -199,7 +199,7 @@ export interface Agent {
   importForget(envSlug: string): Promise<void>;
   /** Files sent in pieces to the site's server, out of its web root; "upload:<id>" then names them as a source. A piece
    *  that does not follow the last one is not written: the size returned says where to go on from. */
-  uploadStart(envSlug: string, id: string, size: number): Promise<void>;
+  uploadStart(envSlug: string, id: string, size: number, purpose?: string): Promise<void>;
   uploadPiece(envSlug: string, id: string, offset: number, data: Buffer): Promise<number>;
   uploadDrop(envSlug: string, id: string): Promise<void>;
   /** Old server: files or export of a site, sealed for the new server. */
@@ -207,6 +207,8 @@ export interface Agent {
   /** Old server: starts an export of the database (no dump given), says where it is at, or removes it (action drop). */
   moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }): Promise<MoveDump>;
   /** New server: the site's volume, then its files and database, taken from the old one; not done: to be called again. */
+  /** Old server: the certificates its proxy obtained for these domains, keys included (sent on sealed). */
+  moveCerts(envSlug: string, domains: string[], taken: string[]): Promise<SiteCertInput[]>;
   moveVolume(envSlug: string): Promise<void>;
   movePull(envSlug: string, from: MoveFrom): Promise<MovePull>;
   moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }): Promise<{ done: boolean; dump: string; bytes: number }>;
@@ -269,6 +271,8 @@ export interface Agent {
   engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge'): Promise<void>;
   engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]>;
   engineSvcLogs(svcSlug: string, container: string, lines: number): Promise<string>;
+  /** Megabytes held by its volumes. */
+  engineSvcDisk(svcSlug: string): Promise<number>;
   /** Joins (connect=true) or leaves a site's private network under an alias. */
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
 
@@ -334,7 +338,7 @@ export interface SiteCert { domains: string[]; issuer: string; notAfter: string;
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
-export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; db: SiteDatabase & { host: string } }
+export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; /** What the database may take; absent: no other limit than the disk. */ maxBytes?: number; db: SiteDatabase & { host: string } }
 /** prefix: the one the site will use, '' when a person has to choose among `prefixes`. */
 export interface DatabaseCheck { bytes: number; wordpress: boolean; prefixes: string[]; prefix: string }
 export interface DatabaseLoadReport extends DatabaseCheck { tables: number; formerPrefix?: string; oldUrl?: string; replacements: number; sqlFile?: string }
@@ -702,6 +706,8 @@ export class FakeAgent implements Agent {
   onMovePull: ((envSlug: string, from: MoveFrom) => Partial<MovePull>) | null = null;
   async moveStream(envSlug: string, method: MoveStream, move: MoveAnswer) { this.moves.push({ method, env: envSlug, args: move }); return Readable.from([Buffer.from(`${method} ${envSlug}`)]); }
   async moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) { this.moves.push({ method: 'moveDump', env: envSlug, args: o }); return { id: o.dump || 'a'.repeat(32), state: 'ready' as const, size: 10, hash: 'h' }; }
+  proxyCerts: SiteCertInput[] = [];
+  async moveCerts(envSlug: string, domains: string[]) { this.moves.push({ method: 'moveCerts', env: envSlug, args: domains }); return this.proxyCerts.map((c) => ({ ...c, domains: c.domains.filter((d) => domains.includes(d)) })).filter((c) => c.domains.length); }
   async moveVolume(envSlug: string) { this.moves.push({ method: 'moveVolume', env: envSlug, args: null }); this.vol(envSlug); }
   async movePull(envSlug: string, from: MoveFrom) {
     this.moves.push({ method: 'movePull', env: envSlug, args: from });
@@ -993,6 +999,8 @@ export class FakeAgent implements Agent {
     if (!s?.spec.containers.some((c) => c.name === container)) throw new Error(`container ${container} of the service not found`);
     return `${new Date().toISOString()} ${container} started\n${new Date().toISOString()} ${container} listening\n`;
   }
+  svcDisk = new Map<string, number>();
+  async engineSvcDisk(svcSlug: string) { return this.svcDisk.get(svcSlug) ?? 1; }
   async engineSvcConnect(svcSlug: string, c: SvcConnectionSpec, connect: boolean) {
     // The real agent refuses a site never deployed (no private network); the simulation accepts any site.
     const set = this.svcConnections.get(svcSlug) ?? new Set<string>();

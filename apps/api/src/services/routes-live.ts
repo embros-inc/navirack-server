@@ -2,7 +2,9 @@
  * Proxy routes of an environment: the middlewares built from its web rules and the server settings, and their
  * live application (native engine: no restart, no rebuild).
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { Ctx } from '../app-context.js';
+import { t } from '../lib/i18n.js';
 import { traefikMiddlewares, webRulesSchema, type Middlewares, type WebRules } from '../lib/webrules.js';
 
 const META_SENSITIVE = 'sensitive_files_block';
@@ -22,16 +24,29 @@ export async function isWordPress(ctx: Pick<Ctx, 'db'>, envId: number): Promise<
 
 /** Middlewares of an environment (domains and rules default to the stored ones). */
 export async function envMiddlewares(ctx: Ctx, env: any, domains: string[] = env.domains ?? [], rules: WebRules = webRulesSchema.parse(env.web_rules ?? {})): Promise<Middlewares> {
-  return traefikMiddlewares(env.slug, domains, rules, env.name, {
+  const out = traefikMiddlewares(env.slug, domains, rules, env.name, {
     wordpress: await isWordPress(ctx, env.id), wafAvailable: ctx.cfg.wafAvailable, sensitiveDefault: await sensitiveDefault(ctx),
   });
+  // Moving between two servers (services/server-switch.ts): read again, the callers may hold an older row.
+  const moved = (await ctx.db.query(`SELECT moved FROM environments WHERE id=$1`, [env.id])).rows[0]?.moved;
+  if (moved?.reopening) return out;
+  if (moved?.state === 'closing' || (moved?.state === 'relay' && !moved.to)) out.maintenance = { title: '', message: t('This site is moving to a new server. It will be back in a few minutes.'), allow: [], lang: 'fr' };
+  if (moved?.state === 'relay' && moved.to) out.relay = { to: moved.to, certs: moved.certs ?? [], token: moved.token ?? '' };
+  // The old server applies the list of allowed addresses it knew: one changed here since is not known there, so its visitors are refused.
+  if (moved?.state === 'here' && moved.from?.length && moved.token) out.relayFrom = { from: moved.from, token: moved.token, allowed: isDeepStrictEqual(rules.ip_allow, moved.allow ?? []) };
+  return out;
 }
 
 /** Hands the routes to the proxy at once when the engine can (true); false: a redeployment applies them. */
 export async function applyLive(ctx: Ctx, env: any, domains: string[] = env.domains ?? [], rules?: WebRules): Promise<boolean> {
   if (!env.orchestrator_ref || !ctx.orch.updateRoutes) return false;
-  const mw = await envMiddlewares(ctx, env, domains, rules);
-  try { return await ctx.orch.updateRoutes(env.orchestrator_ref, env.slug, domains, mw); } catch { return false; } // the redeployment still applies them
+  try { return await applyRoutes(ctx, env, domains, rules); } catch { return false; } // the redeployment still applies them
+}
+
+/** The same, for a caller that must know when it failed: false only when this proxy cannot take live routes. */
+export async function applyRoutes(ctx: Ctx, env: any, domains: string[] = env.domains ?? [], rules?: WebRules): Promise<boolean> {
+  if (!env.orchestrator_ref || !ctx.orch.updateRoutes) return false;
+  return ctx.orch.updateRoutes(env.orchestrator_ref, env.slug, domains, await envMiddlewares(ctx, env, domains, rules));
 }
 
 /** After a server setting changed: re-applies the routes of every deployed environment. Returns how many were

@@ -13,8 +13,12 @@ package main
 // agent touches nothing else.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -182,6 +186,7 @@ func (s *svcSpec) validate(c EngineConfig) error {
 // svcLabels: ownership, then (web container with domains) one HTTP router redirecting to HTTPS and one HTTPS router.
 func svcLabels(c EngineConfig, slug string, k svcContainer, web *svcWeb) map[string]string {
 	l := map[string]string{labelManaged: "true", labelSvc: slug, labelSvcContainer: k.Name, labelRole: "service", "managed-by": "navirack"}
+	blankComposeLabels(l)
 	if web == nil || web.Container != k.Name || len(web.Domains) == 0 || c.ProxyMode == "none" {
 		l["traefik.enable"] = "false"
 		return l
@@ -270,8 +275,144 @@ func (a *Agent) svcEnsureNetwork(slug string) error {
 		}
 		return nil
 	}
-	_, err := a.must(Cmd{Name: "docker", Args: []string{"network", "create", "--label", labelManaged + "=true", "--label", labelSvc + "=" + slug, n}, Timeout: 30 * time.Second})
+	args := []string{"network", "create", "--label", labelManaged + "=true", "--label", labelSvc + "=" + slug}
+	if s := a.svcSubnet(); s != "" {
+		args = append(args, "--subnet", s)
+	}
+	_, err := a.must(Cmd{Name: "docker", Args: append(args, n), Timeout: 30 * time.Second})
 	return err
+}
+
+// svcSubnet picks a small free range (14 addresses) for the network of a service. Docker's own choice takes a large one
+// out of about thirty for the whole server, which the sites need. "": nothing free there, Docker chooses.
+// AGENT_SVC_NETWORKS changes the range they are taken from.
+func (a *Agent) svcSubnet() string {
+	pool, err := netip.ParsePrefix(os.Getenv("AGENT_SVC_NETWORKS"))
+	if err != nil || !pool.Addr().Is4() || pool.Bits() > 28 {
+		pool = netip.MustParsePrefix("10.213.0.0/16")
+	}
+	var used []netip.Prefix
+	ids, err := a.must(Cmd{Name: "docker", Args: []string{"network", "ls", "-q"}, Timeout: 20 * time.Second})
+	if err != nil {
+		return ""
+	}
+	if l := strings.Fields(string(ids)); len(l) > 0 {
+		out, err := a.must(Cmd{Name: "docker", Args: append([]string{"network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"}, l...), Timeout: 30 * time.Second})
+		if err != nil {
+			return ""
+		}
+		for _, f := range strings.Fields(string(out)) {
+			if p, err := netip.ParsePrefix(f); err == nil {
+				used = append(used, p)
+			}
+		}
+	}
+	routes, _ := os.ReadFile("/proc/net/route") // the server's own networks and VPNs
+	return freeSubnet(pool, append(used, parseRoutes(string(routes))...))
+}
+
+// freeSubnet: the first /28 of the pool that touches none of the used ranges.
+func freeSubnet(pool netip.Prefix, used []netip.Prefix) string {
+	pool = pool.Masked()
+	for ip := pool.Addr(); ip.IsValid() && pool.Contains(ip); {
+		p := netip.PrefixFrom(ip, 28)
+		free := true
+		for _, u := range used {
+			if u.Overlaps(p) {
+				free = false
+				break
+			}
+		}
+		if free {
+			return p.String()
+		}
+		for i := 0; i < 16; i++ {
+			ip = ip.Next()
+		}
+	}
+	return ""
+}
+
+// parseRoutes reads /proc/net/route (destination and mask in little-endian hexadecimal), without the default route.
+func parseRoutes(s string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, l := range strings.Split(s, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 8 {
+			continue
+		}
+		d, err1 := hex.DecodeString(f[1])
+		m, err2 := hex.DecodeString(f[7])
+		if err1 != nil || err2 != nil || len(d) != 4 || len(m) != 4 {
+			continue
+		}
+		bits := 0
+		for _, b := range m {
+			for ; b != 0; b &= b - 1 {
+				bits++
+			}
+		}
+		if bits > 0 {
+			out = append(out, netip.PrefixFrom(netip.AddrFrom4([4]byte{d[3], d[2], d[1], d[0]}), bits).Masked())
+		}
+	}
+	return out
+}
+
+// svcImageVolumes: the data folders the image declares and the template does not name. Without a name, Docker would
+// keep them in volumes nobody finds again after the next update.
+func (a *Agent) svcImageVolumes(k *svcContainer) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Volumes}}", k.Image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	var declared map[string]struct{}
+	_ = json.Unmarshal(out, &declared)
+	paths := []string{}
+	for p := range declared {
+		paths = append(paths, path.Clean(p))
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		named := !strings.HasPrefix(p, "/") || p == "/" || strings.ContainsAny(p, ",:\x00\n")
+		for _, v := range k.Volumes {
+			named = named || v.Path == p
+		}
+		if !named {
+			h := sha256.Sum256([]byte(k.Name + p))
+			k.Volumes = append(k.Volumes, svcVolume{Name: "image-" + hex.EncodeToString(h[:6]), Path: p})
+		}
+	}
+	return nil
+}
+
+// svcSettle cancels the installation under way, if any, and waits for its end: an action on containers it is still
+// creating would leave some of them behind.
+func (a *Agent) svcSettle(slug string) error {
+	e := a.engine()
+	busy := func() (l []*job) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, j := range e.jobs {
+			if j.Slug != slug {
+				continue
+			}
+			if s := j.view().Status; s == "queued" || s == "running" {
+				l = append(l, j)
+			}
+		}
+		return l
+	}
+	for _, j := range busy() {
+		j.cancelOnce.Do(func() { close(j.cancel) })
+	}
+	for i := 0; i < 600; i++ {
+		if len(busy()) == 0 {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("l'installation en cours ne s'arrête pas : réessayez dans une minute")
 }
 
 func (a *Agent) svcEnsureVolume(slug, vol string) error {
@@ -289,8 +430,13 @@ func (a *Agent) svcEnsureVolume(slug, vol string) error {
 // svcConnect joins (or leaves) a site's private network. The network must be the one Navirack created for that site.
 func (a *Agent) svcConnect(slug string, x svcConnection, connect bool) error {
 	net := privateNetwork(x.EnvSlug)
-	if connect && a.labelValue("network", net, labelEnv) != x.EnvSlug {
-		return fmt.Errorf("the site %s has no private network yet: deploy it once first", x.EnvSlug)
+	if connect { // a site not deployed yet gets its network now: its first deployment finds it
+		if err := a.ensureNetwork(net, x.EnvSlug, false); err != nil {
+			return err
+		}
+		if a.labelValue("network", net, labelEnv) != x.EnvSlug {
+			return fmt.Errorf("isolation: network %s was not created by Navirack for this site", net)
+		}
 	}
 	name := svcContainerName(slug, x.Container)
 	if exists, owned, _ := a.svcOwned(name, slug); !exists || !owned {
@@ -332,7 +478,7 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 		}
 	}
 	id := newJobID()
-	return a.startJob(slug, id, "", func(j *job) error {
+	return a.startJobOn(a.engine().svcSlot, slug, id, "", func(j *job) error {
 		for _, k := range s.Containers {
 			j.log("Téléchargement de l'image %s…", k.Image)
 			lw := &lineWriter{j: j}
@@ -347,8 +493,13 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 			if res.ExitCode != 0 {
 				return fmt.Errorf("impossible de télécharger %s (code %d)", k.Image, res.ExitCode)
 			}
-			if err := a.refuseRoutingLabels("", k.Image); err != nil {
+			// The labels of an image are the container's too: the proxy would obey them (any domain, the panel's included).
+			bad, err := a.reservedLabels(slug, k.Image)
+			if err != nil {
 				return err
+			}
+			if len(bad) > 0 {
+				return fmt.Errorf("l'image %s utilise des étiquettes réservées au serveur (%s) : elle ne peut pas être installée ici", k.Image, strings.Join(bad, ", "))
 			}
 		}
 		if err := a.svcEnsureNetwork(slug); err != nil {
@@ -356,6 +507,12 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 		}
 		dir := a.svcDir(slug)
 		for _, k := range s.Containers {
+			if j.cancelled() {
+				return nil
+			}
+			if err := a.svcImageVolumes(&k); err != nil {
+				return err
+			}
 			for _, v := range k.Volumes {
 				if err := a.svcEnsureVolume(slug, v.Name); err != nil {
 					return err
@@ -388,14 +545,19 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 				}
 			}
 		}
+		var unplugged error
 		for _, x := range s.Connections {
 			if err := a.svcConnect(slug, x, true); err != nil {
-				j.log("Connexion au site %s impossible : %v", x.EnvSlug, err)
+				unplugged = fmt.Errorf("connexion au site %s impossible : %v", x.EnvSlug, err)
+				j.log("%v", unplugged)
 			} else {
 				j.log("Connecté au site %s sous le nom %s.", x.EnvSlug, x.Alias)
 			}
 		}
-		return a.svcWaitRunning(j, slug, s)
+		if err := a.svcWaitRunning(j, slug, s); err != nil {
+			return err
+		}
+		return unplugged // said, or the site would wait for a service it cannot reach
 	}), nil
 }
 
@@ -444,15 +606,15 @@ func (a *Agent) svcWaitRunning(j *job, slug string, s svcSpec) error {
 }
 
 // svcContainers lists the containers of a service (label filters only): name -> container name.
-func (a *Agent) svcContainers(slug string) []string {
+func (a *Agent) svcContainers(slug string) ([]string, error) {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelSvc + "=" + slug,
 		"--format", "{{.Names}}"}, Timeout: 20 * time.Second})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	names := strings.Fields(string(out))
 	sort.Strings(names)
-	return names
+	return names, nil
 }
 
 // engineSvcAction: start, stop, restart, remove (containers only, data kept) or purge (containers, volumes, network).
@@ -460,7 +622,18 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 	if err := checkSvcSlug(slug); err != nil {
 		return err
 	}
-	names := a.svcContainers(slug)
+	if action != "start" {
+		if err := a.svcSettle(slug); err != nil {
+			return err
+		}
+	}
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 && (action == "start" || action == "restart") {
+		return errors.New("le service n'a plus de conteneur : redéployez-le")
+	}
 	switch action {
 	case "start":
 		for _, n := range names {
@@ -484,22 +657,35 @@ func (a *Agent) engineSvcAction(slug, action string) error {
 		}
 		return nil
 	case "remove", "purge":
+		images := map[string]bool{}
 		for _, n := range names {
-			if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: 2 * time.Minute}); err != nil {
+			if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f", "{{.Config.Image}}", n}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 {
+				images[strings.TrimSpace(string(r.Stdout))] = true
+			}
+			if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", "-v", n}, Timeout: 2 * time.Minute}); err != nil {
 				return err
 			}
 		}
+		for i := range images { // kept by Docker when something else still uses it
+			if i != "" {
+				_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"image", "rm", i}, Timeout: 2 * time.Minute})
+			}
+		}
 		if action == "purge" {
-			if out, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "ls", "-q", "--filter", "label=" + labelSvc + "=" + slug}, Timeout: 30 * time.Second}); err == nil {
+			// Whatever stays is an error: the panel then keeps the service, and its removal can be tried again.
+			mine := []string{"--filter", "label=" + labelManaged + "=true", "--filter", "label=" + labelSvc + "=" + slug}
+			for _, kind := range []string{"volume", "network"} {
+				out, err := a.must(Cmd{Name: "docker", Args: append([]string{kind, "ls", "-q"}, mine...), Timeout: 30 * time.Second})
+				if err != nil {
+					return err
+				}
 				for _, v := range strings.Fields(string(out)) {
-					if a.labelOf("volume", v) == "true" {
-						_, _ = a.must(Cmd{Name: "docker", Args: []string{"volume", "rm", v}, Timeout: time.Minute})
+					if _, err := a.must(Cmd{Name: "docker", Args: []string{kind, "rm", v}, Timeout: time.Minute}); err != nil {
+						return err
 					}
 				}
 			}
-			if a.labelValue("network", svcNetwork(slug), labelSvc) == slug {
-				_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", svcNetwork(slug)}, Timeout: time.Minute})
-			}
+			_ = os.RemoveAll(a.engineDir(slug)) // the installation logs
 			return os.RemoveAll(filepath.Join(a.cfg.DataDir, "services", slug))
 		}
 		return nil
@@ -519,7 +705,11 @@ func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
 	}
 	out := []svcContainerStatus{}
 	prefix := "naviracksvc-" + slug + "-"
-	for _, n := range a.svcContainers(slug) {
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
 		st, err := a.inspectLabelled(n, labelManaged, labelSvc)
 		if err != nil || !st.Exists || !st.Managed || st.Env != slug {
 			continue
@@ -527,6 +717,42 @@ func (a *Agent) engineSvcStatus(slug string) ([]svcContainerStatus, error) {
 		out = append(out, svcContainerStatus{Name: strings.TrimPrefix(n, prefix), State: st.Status, Restarts: st.Restarts})
 	}
 	return out, nil
+}
+
+// engineSvcDisk: megabytes held by the service: its volumes, its images and what its containers wrote beside them.
+func (a *Agent) engineSvcDisk(slug string) (float64, error) {
+	if err := checkSvcSlug(slug); err != nil {
+		return 0, err
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "ls", "-q", "--filter", "label=" + labelSvc + "=" + slug}, Timeout: 30 * time.Second})
+	if err != nil {
+		return 0, err
+	}
+	total := 0.0
+	for _, v := range strings.Fields(string(out)) {
+		p, err := a.must(Cmd{Name: "docker", Args: []string{"volume", "inspect", "-f", "{{.Mountpoint}}", v}, Timeout: 20 * time.Second})
+		mp := strings.TrimSpace(string(p))
+		if err != nil || !strings.HasPrefix(mp, "/") {
+			continue
+		}
+		if du, err := a.must(Cmd{Name: "du", Args: []string{"-sb", mp}, Timeout: 2 * time.Minute, Background: true}); err == nil {
+			if f := strings.Fields(string(du)); len(f) > 0 {
+				b, _ := strconv.ParseFloat(f[0], 64)
+				total += b / 1048576
+			}
+		}
+	}
+	names, err := a.svcContainers(slug)
+	if err != nil {
+		return 0, err
+	}
+	for _, n := range names {
+		if out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-s", "-f", "{{.SizeRootFs}}", n}, Timeout: 2 * time.Minute, Background: true}); err == nil {
+			b, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+			total += b / 1048576
+		}
+	}
+	return round1(total), nil
 }
 
 // engineSvcLogs: last lines of one container of the service (stdout and stderr).

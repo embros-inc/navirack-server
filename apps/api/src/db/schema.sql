@@ -1014,8 +1014,7 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- v31: a certificate pasted by the user (with its key) for a site's domains, beside the automatic ones.
-ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
-ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual'));
+-- (constraint: v68)
 
 -- v32: AI accesses (secure AI control): a personal token made for an agent, narrowed to a
 -- risk level, permissions, clients, sites, production or not, addresses and a daily budget (lib/ai-policy.ts).
@@ -1705,3 +1704,30 @@ CREATE TABLE IF NOT EXISTS site_uploads (
 
 -- v70: the database alone, for a site already here (services/db-import.ts). The uses of an upload are checked by the panel.
 ALTER TABLE site_uploads DROP CONSTRAINT IF EXISTS site_uploads_purpose_check;
+
+-- v71: the switch of a moved site (services/server-switch.ts)
+-- Where a site is at between two servers: closing or relay on the old one (nothing runs there any more), here on the new one.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS moved JSONB;
+ALTER TABLE move_items ADD COLUMN IF NOT EXISTS switched_at TIMESTAMPTZ;
+ALTER TABLE move_items DROP CONSTRAINT IF EXISTS move_items_status_check;
+ALTER TABLE move_items ADD CONSTRAINT move_items_status_check CHECK (status IN ('queued','running','waiting','copied','failed','cancelled','switching','switched'));
+ALTER TABLE environment_certs DROP CONSTRAINT IF EXISTS environment_certs_kind_check;
+ALTER TABLE environment_certs ADD CONSTRAINT environment_certs_kind_check CHECK (kind IN ('cloudflare_origin','letsencrypt','manual','moved'));
+
+-- v72: server: only the customer accounts chosen by the hosting team (shared_clients) see it, none at first.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS shared_clients INTEGER[] NOT NULL DEFAULT '{}';
+-- Stopped with its suspended customer, started again with it.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS disk_mb INTEGER;
+-- Every address its containers may still answer on: a new one is added before they are recreated, the former ones
+-- only go once that succeeded. Nobody else can take them meanwhile.
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS held_domains TEXT[] NOT NULL DEFAULT '{}';
+-- The site is redeployed with its new variables once the service runs.
+ALTER TABLE service_connections ADD COLUMN IF NOT EXISTS pending_redeploy BOOLEAN NOT NULL DEFAULT FALSE;
+-- Fingerprint of each value written into the site: one changed by hand since is not removed with the connection.
+ALTER TABLE service_connections ADD COLUMN IF NOT EXISTS env_sums JSONB NOT NULL DEFAULT '{}';
+-- What the services a customer adds may use altogether (the hosting team is not limited).
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_max INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_cpu DOUBLE PRECISION NOT NULL DEFAULT 2;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_memory_mb INTEGER NOT NULL DEFAULT 2048;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS services_disk_mb INTEGER NOT NULL DEFAULT 10240;

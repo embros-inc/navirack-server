@@ -220,6 +220,7 @@ export class HostAgent implements Agent {
   moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) {
     return this.call<MoveDump>('moveDump', { envSlug, dbName: o.dbName ?? '', kind: o.kind, action: o.action, move: { dump: o.dump } }, 60_000);
   }
+  moveCerts(envSlug: string, domains: string[], taken: string[]) { return this.call<SiteCertInput[]>('moveCerts', { envSlug, domains, taken }, 60_000); }
   async moveVolume(envSlug: string) { await this.call('moveVolume', { envSlug }, 60_000); }
   movePull(envSlug: string, from: MoveFrom) { return this.call<MovePull>('movePull', { envSlug, move: from }); }
   moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }) {
@@ -227,7 +228,7 @@ export class HostAgent implements Agent {
   }
   moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }) { return this.call<{ config: string }>('moveSettle', { envSlug, move: o }); }
   siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
-  uploadStart(envSlug: string, uploadId: string, size: number) { return this.call<void>('uploadStart', { envSlug, uploadId, size }, 60_000); }
+  uploadStart(envSlug: string, uploadId: string, size: number, purpose?: string) { return this.call<void>('uploadStart', { envSlug, uploadId, size, purpose }, 60_000); }
   uploadPiece(envSlug: string, uploadId: string, offset: number, data: Buffer) { return this.call<number>('uploadPiece', { envSlug, uploadId, offset, data: data.toString('base64') }, 120_000); }
   uploadDrop(envSlug: string, uploadId: string) { return this.call<void>('uploadDrop', { envSlug, uploadId }, 60_000); }
   importSite(envSlug: string, spec: ImportSpec) { return this.call<ImportReport>('importSite', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
@@ -266,6 +267,7 @@ export class HostAgent implements Agent {
   engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
   engineSvcStatus(svcSlug: string) { return this.call<SvcContainerStatus[]>('engineSvcStatus', { svcSlug }, 60_000); }
   engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
+  engineSvcDisk(svcSlug: string) { return this.call<number>('engineSvcDisk', { svcSlug }, 600_000); }
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
   // The first start may download the image.
   dbToolStart(tool: string, instance: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, instance, key }, 660_000); }

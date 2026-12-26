@@ -3,6 +3,7 @@ import { buildApp } from './server.js';
 import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
+import { encryptSecret } from './lib/core.js';
 import { LogMailer } from './services/mail.js';
 import { recoverInterrupted, workOnce } from './services/operations.js';
 
@@ -120,6 +121,34 @@ describe('database import', () => {
     expect(agent.restoredRefs.length).toBe(n + 1);
     expect((await state()).imports[0]).toMatchObject({ status: 'failed' });
     expect((await state()).upload.id).toBe(id);
+  });
+
+  it('keeps the password of the database still, uses the one of the moment, and holds a customer to the plan', async () => {
+    const id = await send(wordpress('b_'));
+    const load = agent.loadDatabase, seen: any[] = [];
+    let during = 0;
+    agent.loadDatabase = async function (s, l) { seen.push(l); return load.call(agent, s, l); };
+    const check = agent.checkDatabase;
+    agent.checkDatabase = async function (s, l) {
+      during = (await call('POST', url('database/reset-password'))).status;
+      // Changed all the same by another way in the meantime: the import must not put the former one back.
+      await ctx.db.query(`UPDATE databases SET password_enc=$2 WHERE environment_id=$1`, [envId, encryptSecret(ctx.cfg.appKey, 'the-new-one')]);
+      return check.call(agent, s, l);
+    };
+    try { await start(id); await drain(); } finally { agent.loadDatabase = load; agent.checkDatabase = check; }
+    expect(during).toBe(409);
+    expect((await state()).imports[0].status).toBe('succeeded');
+    expect(seen[0].db.password).toBe('the-new-one');
+    expect(seen[0].maxBytes).toBeUndefined(); // the team may go over a plan
+    expect((await call('POST', url('database/reset-password'))).status).toBe(200);
+
+    const owner = (await ctx.db.query(`INSERT INTO users (email, name, password_hash, role, client_id) SELECT 'c@x.test','C','x','client', id FROM clients LIMIT 1 RETURNING id`)).rows[0].id;
+    await start(await send(wordpress('b_')));
+    await ctx.db.query(`UPDATE operations SET requested_by=$1 WHERE status='queued' AND kind='db-import'`, [owner]);
+    let max: unknown;
+    agent.checkDatabase = async function (s, l) { max = l.maxBytes; return check.call(agent, s, l); };
+    try { await drain(); } finally { agent.checkDatabase = check; }
+    expect(max).toBeGreaterThan(0);
   });
 
   it('is kept to people who may touch the database, and to their own site', async () => {

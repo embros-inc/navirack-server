@@ -41,7 +41,7 @@ export async function scheduleBackups(ctx: Ctx, now: Date, enqueue: (q: Queryabl
   const { rows } = await ctx.db.query(
     `SELECT e.id, e.backup_target_id, e.backup_hours, e.backup_hour, p.backups_per_day_max
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id
-      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off
+      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off AND COALESCE(e.moved->>'state','') NOT IN ('closing','relay')
         AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.kind='scheduled' AND b.created_at >= $1)`, [hourStart.toISOString()]);
   const due = rows.filter((e: any) => hoursOf(e, policy, e.backups_per_day_max).includes(now.getUTCHours()));
   for (const r of due) {
@@ -206,7 +206,7 @@ export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]>
   if (!(await getBackupPolicy(ctx.db, now)).enabled) return [];
   const late = (await ctx.db.query(
     `SELECT e.slug FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off AND e.created_at < $1::timestamptz - interval '48 hours'
+      WHERE c.status='active' AND e.orchestrator_ref IS NOT NULL AND NOT e.backup_off AND COALESCE(e.moved->>'state','') NOT IN ('closing','relay') AND e.created_at < $1::timestamptz - interval '48 hours'
         AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND b.status='succeeded' AND b.kind <> 'evidence' AND b.finished_at > $1::timestamptz - interval '48 hours')
       ORDER BY e.slug`, [now.toISOString()])).rows.map((r: any) => r.slug as string);
   const { getPanelBackupSchedule } = await import('./panel-backup.js');

@@ -1,8 +1,9 @@
 import type { MailServer } from './mailserver.js';
 import type { Db, Queryable } from './db/index.js';
 import type { Config, EventBus } from './lib/core.js';
-import { forbidden, notFound } from './lib/core.js';
+import { forbidden, HttpError, notFound } from './lib/core.js';
 import { t } from './lib/i18n.js';
+import { awayMessage, isAway } from './lib/moved.js';
 import type { Pack, PlanLimits } from './packs.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { Mailer } from './services/mail.js';
@@ -35,6 +36,10 @@ export interface Ctx {
   terminalTarget?: { host: string; port: number; fingerprint?: string } | null;
   /** Ends idle database manager sessions and removes unused tool containers (routes/db-tools.ts); called by the scheduler. */
   dbToolsIdle?: (now?: Date) => Promise<string[]>;
+  /** Follows the installations under way, stops and starts the services with their customer (routes/service-instances.ts); called by the scheduler. */
+  servicesTick?: () => Promise<void>;
+  /** Disk held by the services, and the alerts. */
+  servicesDisk?: (now?: Date) => Promise<void>;
   /** DNS providers: a Cloudflare client per account token, and the local PowerDNS when configured. */
   dns: { cloudflare(token: string): import('./lib/dns.js').DnsProvider; local: import('./lib/dns.js').DnsProvider | null; target: string | null };
   /** HTTP client for module before-hooks (tests inject one). */
@@ -125,6 +130,7 @@ export async function envFor(q: Queryable, a: Actor, envId: number, perm: Permis
   const env = rows[0];
   if (!env) throw notFound('Environnement');
   await assertSitePermission(q, a, env.site_id, env.client_id, perm);
+  if (isAway(env.moved) && !['view', 'logs', 'backups.read'].includes(perm)) throw new HttpError(409, awayMessage(env.moved));
   if (a.token?.ai?.nonProduction && env.name === 'production') throw forbidden(t('This AI access is limited to non-production environments'));
   return env;
 }

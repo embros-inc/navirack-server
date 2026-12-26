@@ -340,6 +340,8 @@ type dumpInfo struct {
 	bytes    int64    // once decompressed
 }
 
+var errNoRoom = errors.New("not enough free disk for this database (the site was not touched)")
+
 // checkDump reads an export to its end before anything is touched: it is SQL, it is whole, and it tells the prefix of
 // the WordPress tables it holds. A compressed one is not read further than room, what the disk can take.
 func checkDump(file string, room int64) (dumpInfo, error) {
@@ -357,7 +359,7 @@ func checkDump(file string, room int64) (dumpInfo, error) {
 		n, err := fill(r, buf[kept:])
 		block := buf[:kept+n]
 		if d.bytes += int64(n); d.bytes > room {
-			return d, fmt.Errorf("not enough free disk for this database (the site was not touched)")
+			return d, errNoRoom
 		}
 		if first {
 			if bytes.IndexByte(block[:min(len(block), 4096)], 0) >= 0 {

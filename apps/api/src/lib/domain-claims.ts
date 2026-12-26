@@ -46,8 +46,8 @@ export async function assertDomainsFree(q: Queryable, publicUrl: string, domains
     [except.environmentId ?? 0, list])).rows.map((r: any) => r.domain);
   if (sites.length) throw new HttpError(409, t('Already used by another site: {value}', { value: sites.join(', ') }));
   const services = (await q.query(
-    `SELECT domain FROM service_instances WHERE status <> 'removed' AND id <> $1 AND lower(domain) = ANY($2::text[])`,
-    [except.serviceId ?? 0, list])).rows.map((r: any) => r.domain);
+    `SELECT id FROM service_instances WHERE status <> 'removed' AND id <> $1 AND (lower(domain) = ANY($2::text[]) OR held_domains && $2::text[])`,
+    [except.serviceId ?? 0, list])).rows;
   if (services.length) throw new HttpError(409, t('This domain is already used by another service'));
 }
 
@@ -58,8 +58,16 @@ export async function domainsInUse(q: Queryable, publicUrl: string, domains: str
   const reserved = reservedHosts(publicUrl);
   const rows = (await q.query(
     `SELECT lower(d) AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE lower(d) = ANY($1::text[])
-     UNION SELECT lower(domain) FROM service_instances WHERE status <> 'removed' AND lower(domain) = ANY($1::text[])`, [list])).rows;
+     UNION SELECT lower(d) FROM service_instances, unnest(array_append(held_domains, domain)) d WHERE status <> 'removed' AND lower(d) = ANY($1::text[])`, [list])).rows;
   return new Set([...list.filter((d) => reserved.has(d)), ...rows.map((r: { domain: string }) => r.domain)]);
+}
+
+/** Every name served here by something else than this environment. */
+export async function domainsOfOthers(q: Queryable, publicUrl: string, environmentId: number): Promise<string[]> {
+  const rows = (await q.query(
+    `SELECT lower(d) AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE e.id <> $1
+     UNION SELECT lower(domain) FROM service_instances WHERE status <> 'removed' AND domain IS NOT NULL`, [environmentId])).rows;
+  return [...new Set([...reservedHosts(publicUrl), ...rows.map((r: { domain: string }) => r.domain)])];
 }
 
 export interface DomainConflict { domain: string; reason: 'reserved' | 'shared'; environments: number[]; services: number[] }

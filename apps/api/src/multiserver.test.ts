@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './server.js';
 import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
-import { FakeAgent } from './agent.js';
+import { AgentUnreachable, FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 
@@ -148,6 +148,11 @@ describe('plusieurs serveurs', () => {
     await expect(partial.call(1, 'vps-x', 'restore', { scope: 'all', tables: [] }, 50)).rejects.toThrow('délai dépassé');
     partial.setFeatures(1, ['partial-restore']);
     await expect(partial.call(1, 'vps-x', 'restore', { scope: 'files', tables: [] }, 50)).rejects.toThrow('délai dépassé');
+    // Said before a file is sent or a site made for nothing.
+    await expect(partial.call(1, 'vps-x', 'loadDatabase', {}, 50)).rejects.toThrow("avant d'importer");
+    await expect(partial.call(1, 'vps-x', 'moveVolume', {}, 50)).rejects.toThrow('avant un transfert');
+    partial.setFeatures(1, ['database-load', 'site-move', 'site-import']);
+    for (const m of ['loadDatabase', 'moveVolume', 'uploadStart']) await expect(partial.call(1, 'vps-x', m, { purpose: 'sql' }, 50)).rejects.toThrow('délai dépassé');
     const hub = new AgentHub(10);
     await new Promise((x) => setTimeout(x, 20));
     await expect(hub.call(1, 'vps-x', 'usage', {}, 1000)).rejects.toThrow('injoignable');
@@ -159,6 +164,7 @@ describe('plusieurs serveurs', () => {
     hub.setBoot(1, 'vps-x', 'a');
     hub.setBoot(1, 'vps-x', 'b');
     await expect(lost).rejects.toThrow('redémarré');
+    await expect(lost).rejects.toBeInstanceOf(AgentUnreachable); // a copy waits and goes on
   });
 });
 

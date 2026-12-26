@@ -3,7 +3,7 @@
  * client plan changes, and deletion of environments and sites (with a final backup first).
  */
 import { auditChanges } from '../lib/audit-diff.js';
-import { assertNoPrivateService, unplugServices } from './service-instances.js';
+import { assertNoPrivateService, assertNoSharedService, unplugServices } from './service-instances.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -176,6 +176,8 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     }
     await unplugServices(ctx, env.id, env.slug);
     if (env.orchestrator_ref) await ctx.orch.remove(env.orchestrator_ref);
+    // Never deployed (a first copy stopped halfway): its volume and its services are there all the same, under a name another site may get.
+    else if (ctx.orch.name === 'native') await ctx.agent.engineAction(env.slug, 'remove');
     if (dbRow) await ctx.agent.dropDatabase(dbRow.name, dbRow.username);
     await db.query(`DELETE FROM environments WHERE id=$1`, [env.id]);
     await forgetDeleted(db);
@@ -235,6 +237,7 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     await assertNoPrivateService(ctx, envs.map((e) => e.id as number));
     const snapshots: string[] = [];
     const ids = envs.map((e) => e.id as number);
+    await assertNoPrivateService(ctx, ids);
     await reserveForDeletion(ids, a.id, t('An operation is running on this site'));
     try {
       for (const e of envs) { const s = await destroyEnvironment(a, e, req.ip); if (s) snapshots.push(s); }
@@ -266,7 +269,9 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const mail = (await db.query(`SELECT d.domain FROM mail_domains d, environments e WHERE e.site_id=$1 AND d.client_id=$2
                                    AND (e.domains ? d.domain OR e.domains ? ('www.' || d.domain))`, [site.id, site.client_id])).rows;
     if (mail.length) throw new HttpError(409, t('The mail of {value} belongs to the previous customer: delete or recreate this mail domain first', { value: mail.map((m: any) => m.domain).join(', ') }));
+    await assertNoSharedService(ctx, site.id);
     const removed = await db.tx(async (q) => {
+      await q.query(`UPDATE service_instances SET client_id=$2 WHERE environment_id IN (SELECT id FROM environments WHERE site_id=$1)`, [site.id, target.id]);
       const r = await q.query(`DELETE FROM site_permissions WHERE site_id=$1 RETURNING user_id`, [site.id]);
       await q.query(`UPDATE sites SET client_id=$2 WHERE id=$1`, [site.id, target.id]);
       // The receiving customer's collaborators with « all sites » get it, as for a site it creates.

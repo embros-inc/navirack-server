@@ -72,6 +72,29 @@ services:
     expect(r.warnings.join(' ')).toMatch(/\.\/data/);
   });
 
+  it('reads a command as arguments, « $$ » as a dollar, and answers at once to a hostile file', async () => {
+    const r = await importCompose(`
+services:
+  a:
+    image: x:1
+    user: "0"
+    command: server --name "my shop" '$$HOME'
+    extra_hosts: ["a:1.2.3.4"]
+`);
+    expect(r.template.containers[0].command).toEqual(['server', '--name', 'my shop', '$HOME']);
+    expect(r.warnings.length).toBe(2);
+    const started = Date.now();
+    for (const bomb of ['${A:-'.repeat(60_000), '$' + 'A'.repeat(300_000), 'SERVICE_FQDN_'.repeat(20_000)]) {
+      try { await importCompose(`services:\n  a:\n    image: x:1\n    environment:\n      X: "${bomb}"\n`); } catch { /* refused is fine */ }
+    }
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('refuses a short template that would grow without end', () => {
+    const tpl: any = { containers: [{ name: 'a', image: 'x:1', env: { X: '{{V}}'.repeat(1500) } }], variables: [{ key: 'V', label: 'V' }] };
+    expect(() => buildSpec(tpl, { V: 'x'.repeat(2000) }, null, [])).toThrow();
+  });
+
   it('refuses what would give away the server', async () => {
     await expect(importCompose('services:\n  a:\n    image: x:1\n    privileged: true\n')).rejects.toThrow(/privil/i);
     await expect(importCompose('services:\n  a:\n    image: x:1\n    network_mode: host\n')).rejects.toThrow(/hôte|host/);
@@ -93,18 +116,30 @@ function actor() {
   return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
 }
 const admin = actor(), owner = actor(), other = actor();
-let clientId: number, envId: number, envSlug: string;
+let clientId: number, otherId: number, planId: number, envId: number, envSlug: string;
+async function setPlan(p: Record<string, unknown>) {
+  const { id: _i, clients: _c, max_sites_used: _m, created_at: _d, ...body } = (await admin.call('GET', '/api/plans')).body.find((x: any) => x.id === planId);
+  const r = await admin.call('PUT', `/api/plans/${planId}`, { ...body, cpu_limit: Number(body.cpu_limit), services_cpu: Number(body.services_cpu), ...p });
+  expect(r.status).toBe(200);
+}
+/** Nobody works on the queue here: what waits is dropped. */
+const idle = (env: number) => ctx.db.query(`UPDATE operations SET status='cancelled' WHERE environment_id=$1 AND status='queued'`, [env]);
+const deployments = async (env: number) => (await ctx.db.query(`SELECT count(*)::int AS n FROM deployments WHERE environment_id=$1`, [env])).rows[0].n as number;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
-  await ctx.db.query(`UPDATE plans SET max_sites=10 WHERE id=$1`, [plan.id]); // room for every service of this file
+  planId = plan.id;
+  // Off in the plans until the team turns it on.
+  expect(plan.disabled_features).toContain('services');
+  await setPlan({ disabled_features: [], services_max: 100, services_cpu: 100, services_memory_mb: 100_000, max_sites: 50 });
   const c = await admin.call('POST', '/api/clients', { name: 'Atelier', plan_id: plan.id, owner: { name: 'Ama', email: 'ama@atelier.test' } });
   clientId = c.body.client.id;
   await owner.login('ama@atelier.test', c.body.initialPassword);
   const o = await admin.call('POST', '/api/clients', { name: 'Autre', plan_id: plan.id, owner: { name: 'Kofi', email: 'kofi@autre.test' } });
+  otherId = o.body.client.id;
   await other.login('kofi@autre.test', o.body.initialPassword);
   const s = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Boutique', runtime_pack: 'php', mode: 'files' });
   envId = s.body.environment.id;
@@ -266,7 +301,17 @@ describe('services from the panel', () => {
     const r = await admin.call('POST', '/api/services', { catalog_id: 'mailpit', scope: 'server' });
     expect(r.status).toBe(200);
     await waitRunning(admin, r.body.id);
+    // Nobody sees it until the team names the accounts.
+    expect((await other.call('GET', `/api/services/${r.body.id}`)).status).toBe(404);
+    expect((await other.call('GET', '/api/services')).body.services).toEqual([]);
+    expect((await owner.call('GET', `/api/environments/${envId}/resources`)).body.available.some((x: any) => x.id === r.body.id)).toBe(false);
+    expect((await admin.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: envId, redeploy: false })).status).toBe(422);
+    expect((await owner.call('PUT', `/api/services/${r.body.id}/clients`, { client_ids: [clientId] })).status).toBe(404);
+    expect((await admin.call('PUT', `/api/services/${r.body.id}/clients`, { client_ids: [clientId, otherId] })).body.client_ids).toEqual([clientId, otherId]);
     const seen = (await other.call('GET', `/api/services/${r.body.id}`)).body;
+    expect(seen.shared_clients).toBeUndefined();
+    expect((await other.call('GET', `/api/services/${r.body.id}/job`)).status).toBe(403);
+    expect((await other.call('PUT', `/api/services/${r.body.id}/clients`, { client_ids: [otherId] })).status).toBe(403);
     expect(seen.can_manage).toBe(false);
     expect(seen.secrets).toEqual([]);
     expect((await other.call('POST', `/api/services/${r.body.id}/actions`, { action: 'stop' })).status).toBe(403);
@@ -276,6 +321,252 @@ describe('services from the panel', () => {
     // Another client sees the service but not the first client's connection.
     expect((await other.call('GET', `/api/services/${r.body.id}`)).body.connections).toEqual([]);
     expect((await admin.call('GET', `/api/services/${r.body.id}`)).body.connections.length).toBe(1);
+    // An account still connected cannot be taken off.
+    expect((await admin.call('PUT', `/api/services/${r.body.id}/clients`, { client_ids: [] })).status).toBe(409);
+  });
+
+  it('never gives two customers the same password', async () => {
+    const r = await admin.call('POST', '/api/services', { catalog_id: 'postgresql', scope: 'server', client_ids: [clientId, otherId] });
+    await waitRunning(admin, r.body.id);
+    const s = await other.call('POST', '/api/sites', { client_id: otherId, name: 'Ailleurs', runtime_pack: 'php', mode: 'files' });
+    expect((await owner.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: envId, redeploy: false })).status).toBe(200);
+    const second = await other.call('POST', `/api/services/${r.body.id}/connections`, { environment_id: s.body.environment.id, redeploy: false });
+    expect(second.status).toBe(409);
+    expect((await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [s.body.environment.id])).rows[0].env_vars.POSTGRESQL_DATABASE_URL).toBeUndefined();
+  });
+
+  it('keeps a customer within the plan, never the team; an unplanned customer keeps what is there', async () => {
+    const mine = async () => (await owner.call('GET', '/api/services')).body.services.filter((x: any) => x.client_id === clientId);
+    const n = (await mine()).length;
+    const tryOne = () => owner.call('POST', '/api/services', { catalog_id: 'valkey' });
+    await setPlan({ services_max: n });
+    expect((await tryOne()).body.error).toContain(String(n));
+    await setPlan({ services_max: 100, services_memory_mb: 64 });
+    expect((await tryOne()).status).toBe(409);
+    await setPlan({ services_memory_mb: 100_000, services_cpu: 0.1 });
+    expect((await tryOne()).status).toBe(409);
+    await setPlan({ services_cpu: 100, services_disk_mb: 256 });
+    const one = (await mine())[0];
+    agent.svcDisk.set(one.slug, 300);
+    await ctx.servicesDisk();
+    expect((await owner.call('GET', `/api/services/${one.id}`)).body.disk_mb).toBe(300);
+    expect((await tryOne()).status).toBe(409);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM mail_outbox WHERE template='services.disk_quota'`)).rows[0].n).toBeGreaterThan(0);
+    await setPlan({ disabled_features: ['services'], services_disk_mb: 10_240 });
+    expect((await tryOne()).status).toBe(403);
+    expect((await owner.call('POST', '/api/services/import/image', { image: 'nginx:1.29.4' })).status).toBe(403);
+    expect((await owner.call('GET', '/api/service-catalog')).body).toMatchObject({ planned: false });
+    expect((await mine()).length).toBe(n);
+    const byTeam = await admin.call('POST', '/api/services', { catalog_id: 'valkey', client_id: clientId });
+    expect(byTeam.status).toBe(200);
+    await waitRunning(admin, byTeam.body.id);
+    await setPlan({ disabled_features: [] });
+  });
+
+  it('a burst of requests cannot go past the plan', async () => {
+    const n = (await ctx.db.query(`SELECT count(*)::int AS n FROM service_instances WHERE client_id=$1 AND status <> 'removed'`, [clientId])).rows[0].n;
+    await setPlan({ services_max: n + 1 });
+    const r = await Promise.all(Array.from({ length: 6 }, (_, i) => owner.call('POST', '/api/services', { catalog_id: 'valkey', name: `Burst ${i}` })));
+    expect(r.filter((x) => x.status === 200).length).toBe(1);
+    expect(r.filter((x) => x.status === 409).length).toBe(5);
+    await waitRunning(owner, r.find((x) => x.status === 200)!.body.id);
+    await setPlan({ services_max: 100 });
+  });
+
+  it('keeps an address until its containers no longer answer on it', async () => {
+    const take = (domain: string) => other.call('POST', '/api/services', { catalog_id: 'mailpit', domain });
+    const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Inbox', domain: 'inbox.atelier.test' })).body.id;
+    const { slug } = await waitRunning(owner, sid);
+    const served = () => agent.services.get(slug)!.spec.web!.domains;
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'stop' })).status).toBe(200);
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'new.atelier.test' })).status).toBe(200);
+    expect((await take('inbox.atelier.test')).status).toBe(409);
+    // Started: its containers are created again with the new address, and only then is the former one free.
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })).status).toBe(200);
+    expect((await take('inbox.atelier.test')).status).toBe(409);
+    await waitRunning(owner, sid);
+    expect(served()).toEqual(['new.atelier.test']);
+    // A change that fails: the containers may still answer on the former address, or already on the new one.
+    agent.failNextSvcApply = true;
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'third.atelier.test' })).status).toBe(200);
+    expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'fourth.atelier.test' })).status).toBe(409);
+    expect((await waitRunning(owner, sid)).status).toBe('failed');
+    for (const d of ['new.atelier.test', 'third.atelier.test']) expect((await take(d)).status).toBe(409);
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })).status).toBe(200);
+    expect((await waitRunning(owner, sid)).status).toBe('running');
+    const taken = await take('inbox.atelier.test');
+    expect(taken.status).toBe(200);
+    await waitRunning(other, taken.body.id);
+    expect((await take('third.atelier.test')).status).toBe(409);
+  });
+
+  it('one change of a service at a time: the containers and the record always agree on the address', async () => {
+    const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Twice', domain: 'zero.atelier.test' })).body.id;
+    const { slug } = await waitRunning(owner, sid);
+    const real = agent.engineSvcApply.bind(agent);
+    // The first one to reach the server is slowed down there.
+    let first = true;
+    agent.engineSvcApply = async (s, spec) => { if (first) { first = false; await new Promise((r) => setTimeout(r, 100)); } return real(s, spec); };
+    try {
+      const r = await Promise.all(['one', 'two', 'three'].map((d) => owner.call('PUT', `/api/services/${sid}/domain`, { domain: `${d}.atelier.test` })));
+      expect(r.map((x) => x.status).sort()).toEqual([200, 409, 409]);
+      const done = await waitRunning(owner, sid);
+      expect(agent.services.get(slug)!.spec.web!.domains).toEqual([done.domain]);
+      // Refused by the server: everything is as before, and can be tried again.
+      agent.engineSvcApply = async () => { throw new Error('unreachable'); };
+      expect((await owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'four.atelier.test' })).status).toBe(502);
+      expect((await owner.call('GET', `/api/services/${sid}`)).body).toMatchObject({ status: 'running', domain: done.domain });
+    } finally { agent.engineSvcApply = real; }
+    expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'stop' })).status).toBe(200);
+    const starts = await Promise.all([1, 2].map(() => owner.call('POST', `/api/services/${sid}/actions`, { action: 'start' })));
+    expect(starts.map((x) => x.status)).toContain(200);
+    expect((await waitRunning(owner, sid)).status).toBe('running');
+    // The server was rebuilt: it does not know that installation any more.
+    await ctx.db.query(`UPDATE service_instances SET status='deploying', last_job='j0-gone' WHERE id=$1`, [sid]);
+    expect((await waitRunning(owner, sid)).status).toBe('failed');
+  });
+
+  it('never leaves containers without a record: removal during a change, answer lost by the server, site disconnected meanwhile', async () => {
+    const real = agent.engineSvcApply.bind(agent), action = agent.engineSvcAction.bind(agent);
+    const row = async (name: string) => (await ctx.db.query(`SELECT * FROM service_instances WHERE name=$1`, [name])).rows[0];
+    try {
+      // Removed while a change of address is on its way to the server.
+      const sid = (await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Racing', scope: 'client' })).body.id;
+      await waitRunning(owner, sid);
+      agent.engineSvcApply = async (s, spec) => { await new Promise((r) => setTimeout(r, 80)); return real(s, spec); };
+      const change = owner.call('PUT', `/api/services/${sid}/domain`, { domain: 'racing.atelier.test' });
+      await new Promise((r) => setTimeout(r, 40));
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(409);
+      expect((await change).status).toBe(200);
+      agent.engineSvcApply = real;
+      // A site cannot leave while the containers are being created again with the list read before.
+      expect((await owner.call('POST', `/api/services/${sid}/connections`, { environment_id: envId })).status).toBe(409);
+      await waitRunning(owner, sid);
+      expect((await owner.call('POST', `/api/services/${sid}/connections`, { environment_id: envId })).status).toBe(200);
+      const cid = (await owner.call('GET', `/api/services/${sid}`)).body.connections[0].id;
+      expect((await owner.call('POST', `/api/services/${sid}/actions`, { action: 'redeploy' })).status).toBe(200);
+      expect((await owner.call('DELETE', `/api/services/${sid}/connections/${cid}`)).status).toBe(409);
+      await waitRunning(owner, sid);
+      expect((await owner.call('DELETE', `/api/services/${sid}/connections/${cid}`)).status).toBe(200);
+      expect((await owner.call('GET', `/api/services/${sid}`)).body.status).toBe('running');
+      // A removal the server refuses can be tried again.
+      agent.engineSvcAction = async () => { throw new Error('volume in use'); };
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(502);
+      expect((await row('Racing')).status).toBe('failed');
+      agent.engineSvcAction = action;
+      expect((await owner.call('DELETE', `/api/services/${sid}`, { confirm: 'Racing' })).status).toBe(200);
+
+      // The server took the installation, its answer was lost.
+      const purged: string[] = [];
+      agent.engineSvcApply = async (s, spec) => { await real(s, spec); throw new Error('timeout'); };
+      agent.engineSvcAction = async (s, x) => { if (x === 'purge') purged.push(s); return action(s, x); };
+      expect((await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Lost', domain: 'lost.atelier.test' })).status).toBe(502);
+      expect(purged.length).toBe(1);
+      expect(await row('Lost')).toBeUndefined();
+      agent.engineSvcAction = async () => { throw new Error('timeout'); };
+      expect((await owner.call('POST', '/api/services', { catalog_id: 'mailpit', name: 'Lost', domain: 'lost.atelier.test' })).status).toBe(502);
+      expect((await row('Lost')).status).toBe('failed');
+      agent.engineSvcApply = real; agent.engineSvcAction = action;
+      expect((await other.call('POST', '/api/services', { catalog_id: 'mailpit', domain: 'lost.atelier.test' })).status).toBe(409);
+      expect((await owner.call('DELETE', `/api/services/${(await row('Lost')).id}`, { confirm: 'Lost' })).status).toBe(200);
+    } finally { agent.engineSvcApply = real; agent.engineSvcAction = action; }
+  });
+
+  it('a variable changed by hand stays when the service is disconnected', async () => {
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Mine', connect_environment_id: envId });
+    const key = r.body.connection.variables.find((k: string) => k.endsWith('REDIS_HOST'));
+    await waitRunning(owner, r.body.id);
+    await ctx.db.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [envId, JSON.stringify({ [key]: 'redis.elsewhere.test' })]);
+    expect((await owner.call('DELETE', `/api/services/${r.body.id}`, { confirm: 'Mine' })).status).toBe(200);
+    const vars = (await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars;
+    expect(vars[key]).toBe('redis.elsewhere.test');
+    for (const k of r.body.connection.variables) if (k !== key) expect(vars[k]).toBeUndefined();
+    await ctx.db.query(`UPDATE environments SET env_vars = env_vars - $2::text WHERE id=$1`, [envId, key]);
+  });
+
+  it('redeploys the site once the service runs, without anyone looking', async () => {
+    const before = await deployments(envId);
+    const r = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Late', connect_environment_id: envId });
+    expect(r.status).toBe(200);
+    expect(await deployments(envId)).toBe(before);
+    for (let i = 0; i < 6; i++) await ctx.servicesTick();
+    expect(await deployments(envId)).toBe(before + 1);
+    await ctx.servicesTick();
+    expect(await deployments(envId)).toBe(before + 1);
+    expect((await owner.call('DELETE', `/api/services/${r.body.id}`, { confirm: 'Late' })).status).toBe(200);
+  });
+
+  it('leaves nothing behind when the server refuses the installation', async () => {
+    const real = agent.engineSvcApply.bind(agent);
+    agent.engineSvcApply = async () => { throw new Error('unknown method engineSvcApply'); };
+    try {
+      const vars = JSON.stringify((await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars);
+      const r = await owner.call('POST', '/api/services', { catalog_id: 'meilisearch', name: 'Refused', connect_environment_id: envId });
+      expect(r.status).toBe(502);
+      expect(r.body.error).not.toMatch(/unknown method/);
+      expect(JSON.stringify((await ctx.db.query(`SELECT env_vars FROM environments WHERE id=$1`, [envId])).rows[0].env_vars)).toBe(vars);
+      expect((await ctx.db.query(`SELECT 1 FROM service_instances WHERE name='Refused'`)).rows).toEqual([]);
+    } finally { agent.engineSvcApply = real; }
+  });
+
+  it('stops the services of a suspended customer and starts them again with it, not those already off', async () => {
+    const list = async () => Object.fromEntries((await ctx.db.query(`SELECT slug, status FROM service_instances WHERE client_id=$1`, [clientId])).rows.map((x: any) => [x.slug, x.status]));
+    const running = Object.entries(await list()).filter(([, s]) => s === 'running').map(([k]) => k);
+    const off = running.pop()!;
+    const offId = (await ctx.db.query(`SELECT id FROM service_instances WHERE slug=$1`, [off])).rows[0].id;
+    expect((await owner.call('POST', `/api/services/${offId}/actions`, { action: 'stop' })).status).toBe(200);
+    expect(running.length).toBeGreaterThan(0);
+    // One marked as failed may still have its containers running.
+    await ctx.db.query(`UPDATE service_instances SET status='failed' WHERE slug=$1`, [running[0]]);
+    expect((await admin.call('POST', `/api/clients/${clientId}/status`, { status: 'suspended', reason: 'unpaid' })).status).toBe(200);
+    await ctx.servicesTick();
+    for (const s of running) expect(agent.services.get(s)!.state).toBe('exited');
+    const id0 = (await ctx.db.query(`SELECT id FROM service_instances WHERE slug=$1`, [running[0]])).rows[0].id;
+    expect((await admin.call('POST', `/api/services/${id0}/actions`, { action: 'start' })).status).toBe(409);
+    expect((await admin.call('POST', `/api/clients/${clientId}/status`, { status: 'active', reason: 'paid' })).status).toBe(200);
+    for (let i = 0; i < 6; i++) await ctx.servicesTick();
+    for (const s of running) expect(agent.services.get(s)!.state).toBe('running');
+    expect(agent.services.get(off)!.state).toBe('exited');
+  });
+
+  it('a site that changes customer takes its private services, never the shared ones', async () => {
+    const s = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Moving', runtime_pack: 'php', mode: 'files' });
+    const env = s.body.environment.id;
+    const own = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Follows', connect_environment_id: env });
+    await waitRunning(owner, own.body.id);
+    const shared = await owner.call('POST', '/api/services', { catalog_id: 'mailpit', scope: 'client', name: 'Stays' });
+    await waitRunning(owner, shared.body.id);
+    const c = await owner.call('POST', `/api/services/${shared.body.id}/connections`, { environment_id: env, redeploy: false });
+    await idle(env);
+    const move = () => admin.call('POST', `/api/sites/${s.body.site.id}/transfer`, { client_id: otherId, confirm: 'Moving' });
+    const refused = await move();
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain('Stays');
+    const cid = (await owner.call('GET', `/api/services/${shared.body.id}`)).body.connections[0].id;
+    expect(c.status).toBe(200);
+    expect((await owner.call('DELETE', `/api/services/${shared.body.id}/connections/${cid}`)).status).toBe(200);
+    await idle(env);
+    expect((await move()).status).toBe(200);
+    expect((await owner.call('GET', `/api/services/${own.body.id}`)).status).toBe(404);
+    expect((await other.call('GET', `/api/services/${own.body.id}`)).body).toMatchObject({ can_manage: true });
+  });
+
+  it('a collaborator sees the services of the sites they may open, nothing else', async () => {
+    const inv = await owner.call('POST', `/api/clients/${clientId}/users`, { name: 'Collab', email: 'collab@atelier.test', client_role: 'collaborator' });
+    expect(inv.status).toBe(200);
+    const u = (await ctx.db.query(`SELECT id FROM users WHERE email='collab@atelier.test'`)).rows[0].id;
+    const s = await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Granted', runtime_pack: 'php', mode: 'files' });
+    await ctx.db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,'["view"]')`, [u, s.body.site.id]);
+    const own = await owner.call('POST', '/api/services', { catalog_id: 'valkey', name: 'Visible', connect_environment_id: s.body.environment.id });
+    await waitRunning(owner, own.body.id);
+    const collab = actor();
+    expect((await collab.login('collab@atelier.test', inv.body.initialPassword)).status).toBe(200);
+    expect((await collab.call('GET', '/api/services')).body.services.map((x: any) => x.name)).toEqual(['Visible']);
+    const hidden = (await ctx.db.query(`SELECT id FROM service_instances WHERE client_id=$1 AND id<>$2 AND scope='client' LIMIT 1`, [clientId, own.body.id])).rows[0].id;
+    expect((await collab.call('GET', `/api/services/${hidden}`)).status).toBe(404);
+    expect((await collab.call('GET', '/api/services/targets')).status).toBe(403);
+    expect((await collab.call('GET', `/api/environments/${s.body.environment.id}/resources`)).body.available).toEqual([]);
+    expect((await collab.call('GET', `/api/services/${own.body.id}`)).body.secrets).toEqual([]);
   });
 });
 
@@ -318,26 +609,6 @@ describe('application sheets and licences (plan 2.0, lane 2C, lot 4)', () => {
     const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='settings.catalog_policy' ORDER BY id DESC LIMIT 1`)).rows[0];
     expect(JSON.stringify(log.details)).toContain('ghost');
     await admin.call('PUT', '/api/settings/catalog-policy', { hidden: [], offered: [] });
-  });
-
-  it('stays within the plan: the feature, and the memory and processors of all the services together', async () => {
-    const plan = (await ctx.db.query(`SELECT p.* FROM plans p JOIN clients c ON c.plan_id=p.id WHERE c.id=$1`, [clientId])).rows[0];
-    const image = (memory_mb: number, cpu: number) => ({ source: 'image', name: 'Gros', template: { containers: [{ name: 'app', image: 'nginx:1', memory_mb, cpu }] } });
-    const big = await owner.call('POST', '/api/services', image(65536, 0.1));
-    expect(big.status).toBe(409);
-    expect(big.body.error).toMatch(/mémoire/);
-    const cpu = await owner.call('POST', '/api/services', image(16, 64));
-    expect(cpu.status).toBe(409);
-    expect(cpu.body.error).toMatch(/processeurs/);
-    // The team is not held to it.
-    const staff = await admin.call('POST', '/api/services', { ...image(65536, 0.1), client_id: clientId });
-    expect(staff.status).toBe(200);
-    await ctx.db.query(`DELETE FROM service_instances WHERE id=$1`, [staff.body.id ?? staff.body.service?.id]);
-    await ctx.db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE id=$1`, [plan.id]);
-    const off = await owner.call('POST', '/api/services', image(16, 0.1));
-    expect(off.status).toBe(403);
-    expect(off.body.feature ?? off.body.details?.feature).toBe('services');
-    await ctx.db.query(`UPDATE plans SET disabled_features=$2 WHERE id=$1`, [plan.id, plan.disabled_features]);
   });
 
   it('a module can hide applications from one customer (its reseller\'s choice), never from the team', async () => {

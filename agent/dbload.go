@@ -4,10 +4,12 @@ package main
 // its wp-config.php follows when the export comes from another address or holds its tables under another prefix.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ type dbLoad struct {
 	Addresses bool   `json:"addresses"` // WordPress: the address of the export becomes the one of this site
 	Prefix    string `json:"prefix"`    // WordPress: which one, when the export holds several
 	URL       string `json:"url"`
+	MaxBytes  int64  `json:"maxBytes"` // what the database may take (the plan of the site), 0: no other limit than the disk
 	DB        siteDB `json:"db"`
 }
 
@@ -40,8 +43,11 @@ type dbLoadReport struct {
 	SQLFile      string `json:"sqlFile,omitempty"` // the one taken, when an archive held several
 }
 
+// dbStageName has a dot, which the name of a site never has: the working folder of another site is not taken for it.
+func dbStageName(slug string) string { return "database." + slug }
+
 func (a *Agent) dbStage(slug string) string {
-	return filepath.Join(a.cfg.DataDir, "agent", "staging", "database-"+slug)
+	return filepath.Join(a.cfg.DataDir, "agent", "staging", dbStageName(slug))
 }
 
 // databaseFile is the export of an upload, taken out of its archive when it was sent in one.
@@ -59,7 +65,7 @@ func (a *Agent) databaseFile(slug string, l dbLoad) (string, dbLoadReport, error
 	} else if free, err := freeBytes(a.cfg.DataDir); err == nil && free < fi.Size()*2+importReserve {
 		return "", rep, errors.New("not enough free disk to import (the site was not touched)")
 	}
-	stage, err := a.stagingDir("database-" + slug)
+	stage, err := a.stagingDir(dbStageName(slug))
 	if err != nil {
 		return "", rep, err
 	}
@@ -76,10 +82,15 @@ func (a *Agent) databaseFile(slug string, l dbLoad) (string, dbLoadReport, error
 	return file, rep, nil
 }
 
+var commentRe = regexp.MustCompile(`^\s*(//|#|/?\*)`)
+
 // tablePrefix is the prefix written in a wp-config.php; "" when it is not written plainly.
 func tablePrefix(config []byte) string {
-	if m := prefixDefRe.FindSubmatch(config); m != nil {
-		return string(m[1])
+	for _, line := range bytes.Split(config, []byte("\n")) {
+		// A line kept as a comment says nothing of the site.
+		if m := prefixDefRe.FindSubmatchIndex(line); m != nil && !commentRe.Match(line[:m[0]]) {
+			return string(line[m[2]:m[3]])
+		}
 	}
 	return ""
 }
@@ -97,12 +108,39 @@ func (a *Agent) checkDatabase(slug string, l dbLoad) (dbCheck, error) {
 	if err != nil {
 		return c, err
 	}
-	return a.inspectDatabase(slug, vol, file, l)
+	if c, err = a.inspectDatabase(slug, vol, file, l); err != nil {
+		return c, err
+	}
+	return c, a.siteUp(slug, l, c)
 }
+
+// siteUp: the addresses are replaced from the container of the site. Said before anything is saved or emptied.
+func (a *Agent) siteUp(slug string, l dbLoad, c dbCheck) error {
+	if !l.Addresses || !c.WordPress || c.Prefix == "" {
+		return nil
+	}
+	if _, err := a.container(slug); err != nil {
+		if strings.HasPrefix(err.Error(), "no running container") {
+			return errors.New("the site is stopped: start it, then import again")
+		}
+		return err
+	}
+	return nil
+}
+
+var errDumpOverPlan = errors.New("this database is larger than the disk space of the plan: choose a larger plan")
 
 func (a *Agent) inspectDatabase(slug, vol, file string, l dbLoad) (dbCheck, error) {
 	var c dbCheck
-	d, err := checkDump(file, a.dumpRoom())
+	room := a.dumpRoom()
+	overPlan := l.MaxBytes > 0 && l.MaxBytes < room
+	if overPlan {
+		room = l.MaxBytes
+	}
+	d, err := checkDump(file, room)
+	if errors.Is(err, errNoRoom) && overPlan {
+		return c, errDumpOverPlan
+	}
 	if err != nil {
 		return c, err
 	}
@@ -153,6 +191,9 @@ func (a *Agent) loadDatabase(slug string, l dbLoad) (dbLoadReport, error) {
 	if rep.WordPress && l.Replace && rep.Prefix == "" {
 		return rep, errors.New("the database file holds several WordPress sites: choose one")
 	}
+	if err := a.siteUp(slug, l, rep.dbCheck); err != nil {
+		return rep, err
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return rep, err
@@ -172,7 +213,7 @@ func (a *Agent) loadDatabase(slug string, l dbLoad) (dbLoadReport, error) {
 	told := a.progress.step(slug, "load")
 	r := &watchedReader{r: f, total: fi.Size(), read: func(done, total int64) { told(done, total); closed.stay() }}
 	// Long enough for a slow disk, but a file made to last cannot hold the server's queue of heavy work.
-	limit := 30*time.Minute + atLeast(rep.Bytes, 256<<10)
+	limit := loadLimit(rep.Bytes)
 	if l.Replace {
 		err = a.loadAlone(limit, l.DB.Name, l.DB.User, l.DB.Password, r)
 	} else {

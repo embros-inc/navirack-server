@@ -15,6 +15,7 @@ import { enqueue } from '../services/operations.js';
 import { uploadOf, uploadSource } from '../services/uploads.js';
 import { assertNoImport } from './uploads.js';
 import { t } from '../lib/i18n.js';
+import { assertNotMoving } from '../services/server-move.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -90,6 +91,7 @@ export function assertImportable(env: { runtime_pack: string; mode: string }) {
 /** Queues an import, after anything already queued on the environment. */
 export async function queueImport(ctx: Ctx, a: Actor, env: { id: number; client_id: number }, source: string, sent?: { label: string; dbSource?: string; uploads: string[] }) {
   const { db } = ctx;
+  await assertNotMoving(db, env.id);
   const imp = (await db.query(`INSERT INTO site_imports (environment_id, source, created_by) VALUES ($1,$2,$3) RETURNING id, source, status, created_at`,
     [env.id, sent?.label ?? displaySource(source), a.id])).rows[0];
   // The source travels encrypted (a presigned link is a credential) and is dropped from the operation once used.

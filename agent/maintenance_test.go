@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMaintenanceRoutes(t *testing.T) {
@@ -66,6 +67,9 @@ func TestMaintenancePageEscapes(t *testing.T) {
 
 func TestSyncMaintenanceStartsAndStopsThePageServer(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
+	grace := maintenanceGrace
+	maintenanceGrace = 0
+	t.Cleanup(func() { maintenanceGrace = grace })
 	running := false
 	fr.docker = func(c Cmd) (Result, bool) {
 		switch {
@@ -107,6 +111,16 @@ func TestSyncMaintenanceStartsAndStopsThePageServer(t *testing.T) {
 	}
 	if err := a.syncMaintenance("boutique", nil); err != nil || !running {
 		t.Fatal("another site is still in maintenance: the server stays")
+	}
+	// The proxy still sends visitors to the page for a moment, and a site back in maintenance meanwhile keeps it.
+	page := filepath.Join(a.maintenanceDir(), "pages", "vitrine.html")
+	maintenanceGrace = time.Hour
+	if err := a.syncMaintenance("vitrine", nil); err != nil || !running {
+		t.Fatal("the page server must stay until the proxy has its new routes")
+	}
+	maintenanceGrace = 0
+	if a.endMaintenance(page, time.Unix(1, 0)); !running {
+		t.Fatal("the page was written again: it stays")
 	}
 	if err := a.syncMaintenance("vitrine", nil); err != nil || running {
 		t.Fatal("last site out of maintenance: the server is removed")

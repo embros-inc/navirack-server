@@ -13,11 +13,11 @@ import { PRIMARY_SERVER_JOIN } from './lib/placement.js';
 
 const BY_ENV = new Set(['backup', 'restore', 'wpInventory', 'wpUpdate', 'wpRepairCore', 'scanMalware', 'quarantine', 'restoreQuarantined', 'healthCheck',
   'fsList', 'fsRead', 'fsReadStream', 'fsWrite', 'fsWriteFile', 'fsMkdir', 'fsRename', 'fsDelete', 'fsStat', 'exec', 'wpSearchReplace', 'usage', 'logs', 'wpAvailableUpdates',
-  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'siteProgress', 'importCheck', 'importForget', 'checkDatabase', 'loadDatabase', 'uploadStart', 'uploadPiece', 'uploadDrop', 'moveStream', 'moveDump', 'moveVolume', 'movePull', 'moveDatabase', 'moveSettle', 'restorePath', 'snapshotTables', 'verifyBackup',
+  'wpMaintenance', 'wpSetPluginActive', 'wpAdmins', 'wpSetPassword', 'wpConfigList', 'wpConfigApply', 'wpConfigShuffleSalts', 'installApp', 'importSite', 'siteProgress', 'importCheck', 'importForget', 'checkDatabase', 'loadDatabase', 'uploadStart', 'uploadPiece', 'uploadDrop', 'moveStream', 'moveCerts', 'moveDump', 'moveVolume', 'movePull', 'moveDatabase', 'moveSettle', 'restorePath', 'snapshotTables', 'verifyBackup',
   // Native engine: each environment's containers live on its server.
   'engineDeploy', 'engineRollback', 'engineJob', 'engineCancel', 'engineAction', 'engineStatus', 'engineRoutes', 'engineCert', 'engineCertInfo', 'engineDbCreate', 'engineDbRemove']);
 // Services: their containers live on the server recorded on the instance.
-const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcConnect']);
+const BY_SVC = new Set(['engineSvcApply', 'engineSvcJob', 'engineSvcAction', 'engineSvcStatus', 'engineSvcLogs', 'engineSvcDisk', 'engineSvcConnect']);
 const BY_DB = new Set(['createDatabase', 'dropDatabase', 'dumpDatabase', 'dumpDatabaseStream', 'importDatabase', 'importDatabaseFile', 'claimDatabase']);
 
 interface Remote { id: number; name: string; is_local: boolean }

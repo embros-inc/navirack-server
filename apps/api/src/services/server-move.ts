@@ -11,6 +11,7 @@
  * would act on the outside world (domains, e-mails, scheduled tasks, notifications) is held until the switch.
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
@@ -23,12 +24,14 @@ import { newDatabaseHost, SHARED_DATABASE_HOST, STABLE_DATABASE_HOST } from '../
 import { egressFetch } from '../lib/egress.js';
 import { t } from '../lib/i18n.js';
 import { placeEnvironment, setPrimaryPlacement } from '../lib/placement.js';
+import { isAway } from '../lib/moved.js';
 import { open, seal, SealError } from '../lib/seal.js';
 import { branchViews, validateSettings } from '../packs.js';
 import { planOf } from '../app-context.js';
 import { provisionalAddress } from './deploy-extras.js';
+import { answerSwitch, assertCodeIdle, switchRequest } from './server-switch.js';
 import { followSite, reportPhase } from './op-progress.js';
-import { checkChannel, checkedColumns, checkedList, checkJob, movedAccount, movedChannel, movedForge, movedGit, movedJob, movedRegistry, ourDatabaseName, ourDatabaseUser, passwordHash } from './server-move-checks.js';
+import { checkChannel, checkedColumns, envColumns, checkedList, checkJob, movedAccount, movedChannel, movedForge, movedGit, movedJob, movedRegistry, ourDatabaseName, ourDatabaseUser, passwordHash } from './server-move-checks.js';
 
 /** Version of the exchange between the two servers; an older or newer one is refused with a clear message. */
 export const MOVE_PROTOCOL = 1;
@@ -86,6 +89,7 @@ export async function listMoveCodes(ctx: Ctx) {
 }
 
 export async function revokeMoveCode(ctx: Ctx, a: Actor, id: number) {
+  await assertCodeIdle(ctx.db, id);
   const r = (await ctx.db.query(`UPDATE move_codes SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING id`, [id])).rows[0];
   if (r) await audit(ctx.db, { actorId: a.id, ip: a.ip, action: 'move.code_revoked', details: { code: id } });
   return { ok: true };
@@ -104,11 +108,11 @@ export async function liveCode(ctx: Ctx, codeId: unknown): Promise<any> {
 }
 
 const request = z.object({
-  op: z.enum(['hello', 'inventory', 'site', 'list', 'files', 'dump', 'dumpRead']),
+  op: z.enum(['hello', 'inventory', 'site', 'list', 'files', 'dump', 'dumpRead', 'close', 'certs', 'relay', 'reopen']),
   nonce: z.string().regex(/^[a-f0-9]{32}$/), peer: z.string().regex(/^[A-Za-z0-9_-]{32,64}$/),
   env: z.number().int().nonnegative().optional(), name: z.string().max(200).optional(),
   items: z.array(z.object({ p: z.string().max(12_000), o: z.number().int().nonnegative().optional(), n: z.number().int().nonnegative().optional(), s: z.number().int().nonnegative(), m: z.string().regex(/^-?\d{1,19}$/), w: z.boolean().optional() })).max(2000).optional(),
-  kind: z.enum(['mariadb', 'postgresql']).optional(), action: z.enum(['', 'drop']).optional(), dump: z.string().regex(/^([a-f0-9]{32})?$/).optional(), offset: z.number().int().nonnegative().optional(),
+  kind: z.enum(['mariadb', 'postgresql']).optional(), action: z.enum(['', 'drop']).optional(), dump: z.string().regex(/^([a-f0-9]{32})?$/).optional(), offset: z.number().int().nonnegative().optional(), ...switchRequest,
 });
 
 /** Answers one sealed request of the new server: a sealed document, or the sealed bytes of the agent as they come. */
@@ -134,7 +138,7 @@ export async function answerMove(ctx: Ctx, code: any, body: Buffer, ip: string):
     return doc({ protocol: MOVE_PROTOCOL, id: await installationId(ctx.db), version: APP_VERSION, name: new URL(ctx.cfg.publicUrl).hostname });
   }
   if (b.op === 'inventory') return doc(await inventory(ctx));
-  const env = await movableEnv(ctx, b.env ?? 0);
+  const env = await movableEnv(ctx, b.env ?? 0, b.op === 'reopen');
   if (b.op === 'site') {
     await audit(ctx.db, { ip, clientId: env.client_id, environmentId: env.id, action: 'move.site_read', details: { code: code.id } });
     return doc(await describeSite(ctx, env));
@@ -145,22 +149,23 @@ export async function answerMove(ctx: Ctx, code: any, body: Buffer, ip: string):
     if (kind === 'mariadb' && !name) throw new HttpError(422, t('This site has no database'));
     return doc(await ctx.agent.moveDump(env.slug, { dbName: name, kind, action: b.action ?? '', dump: b.dump ?? '' }));
   }
+  if (b.op === 'close' || b.op === 'certs' || b.op === 'relay' || b.op === 'reopen') return doc(await answerSwitch(ctx, code, env, b, ip));
   const method: MoveStream = b.op === 'list' ? 'moveList' : b.op === 'files' ? 'moveFiles' : 'moveDumpRead';
   return ctx.agent.moveStream(env.slug, method, { key: key.toString('base64'), context, dump: b.dump, offset: b.offset, items: b.items });
 }
 
 /** The names a site is known by: the provisional address an environment gets here is not one, the new server gives its own. */
-async function ownDomains(ctx: Ctx, env: { slug: string; client_id: number; domains: string[] }): Promise<string[]> {
+export async function ownDomains(ctx: Ctx, env: { slug: string; client_id: number; domains: string[] }): Promise<string[]> {
   const given = await provisionalAddress(ctx.db, env.slug, env.client_id);
   return env.domains.filter((d) => d !== given && !d.endsWith('.preview.localhost'));
 }
 
 /** An environment a new server may take: the sites of private customers are not the team's to move. */
-async function movableEnv(ctx: Ctx, envId: number) {
+async function movableEnv(ctx: Ctx, envId: number, back = false) {
   const env = (await ctx.db.query(
     `SELECT e.*, s.client_id, s.runtime_pack, s.mode, s.name AS site_name, s.slug AS site_slug, c.private
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.id=$1`, [envId])).rows[0];
-  if (!env || env.private) throw new HttpError(404, t('This site is no longer on the old server'));
+  if (!env || (env.private && !back)) throw new HttpError(404, t('This site is no longer on the old server'));
   return env;
 }
 
@@ -207,10 +212,11 @@ async function describeSite(ctx: Ctx, env: any) {
     plan: { id: plan.id, ...pick(plan, PLAN_COLUMNS) },
     client: { id: client.id, name: client.name, slug: client.slug, status: client.status, disabled_features: client.disabled_features, mail_backup_hours: client.mail_backup_hours, mail_backup_off: client.mail_backup_off },
     users: await all(`SELECT u.id, u.email, u.name, u.password_hash, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, u.all_sites_permissions, u.mail_access,
+                             EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id=u.id) AS passkeys,
                              (SELECT permissions FROM site_permissions p WHERE p.user_id=u.id AND p.site_id=$2) AS permissions
                         FROM users u WHERE u.client_id=$1 AND u.role='client' AND NOT u.is_service ORDER BY u.id`, [client.id, env.site_id]),
     site: { id: env.site_id, name: env.site_name, slug: env.site_slug, runtime_pack: env.runtime_pack, mode: env.mode },
-    env: { id: env.id, name: env.name, slug: env.slug, ...pick(env, ENV_COLUMNS), env_vars: env.env_vars ?? {}, stopped: env.status === 'stopped', deployed: last },
+    env: { id: env.id, name: env.name, slug: env.slug, ...pick(env, ENV_COLUMNS), env_vars: env.env_vars ?? {}, stopped: (isAway(env.moved) ? env.moved.was : env.status) === 'stopped', deployed: last },
     held: { domains: await ownDomains(ctx, env), sleep_after_min: env.sleep_after_min, wp_auto_update: env.wp_auto_update, backup_off: env.backup_off,
       mail_mode: (await all(`SELECT mode FROM mail_accounts WHERE environment_id=$1`))[0]?.mode ?? 'deliver' },
     database: (await all(`SELECT engine, name, username, password_enc FROM databases WHERE environment_id=$1`)).map((d) => ({ engine: d.engine, name: d.name, username: d.username, password: plain(d.password_enc) }))[0] ?? null,
@@ -226,13 +232,13 @@ async function describeSite(ctx: Ctx, env: any) {
 
 // ---------------------------------------------------------------- new server: asking
 
-interface Link { url: string; id: string; key: Buffer; peer: string }
+export interface Link { url: string; id: string; key: Buffer; peer: string }
 
 /** The old server could not be reached, or was busy: worth asking again later. */
 export class Unreachable extends Error {}
 
 /** One sealed question and its answer, opened. */
-async function ask(link: Link, op: string, args: Record<string, unknown> = {}): Promise<any> {
+export async function ask(link: Link, op: string, args: Record<string, unknown> = {}): Promise<any> {
   const nonce = randomBytes(16).toString('hex');
   let res: Response;
   try {
@@ -280,7 +286,7 @@ export async function openMove(ctx: Ctx, a: Actor, codeText: string) {
 }
 const asHttp = (e: unknown): never => { throw e instanceof Unreachable ? new HttpError(502, e.message) : e; };
 
-function linkOf(ctx: Ctx, m: any): Link {
+export function linkOf(ctx: Ctx, m: any): Link {
   if (!m.secret_enc || !m.peer_enc) throw new HttpError(409, t('This transfer is closed: create a new code on the old server'));
   return { url: m.url, id: m.code_id, key: Buffer.from(decryptSecret(ctx.cfg.appKey, m.secret_enc), 'base64'), peer: decryptSecret(ctx.cfg.appKey, m.peer_enc) };
 }
@@ -314,10 +320,10 @@ function blockerOf(ctx: Ctx, s: Pick<Inventory['sites'][number], 'runtime_pack' 
   return null;
 }
 
-const ALREADY_LIVE = t('Already in service on this server: copying again would erase what changed since');
+export const alreadyLive = () => t('Already in service on this server: copying again would erase what changed since');
 
 /** A copy that answers on a name of its own, not only on the trial address it was given: visitors may be there. */
-async function inService(q: Queryable, env: { id: number; slug: string; client_id: number; domains: string[] }): Promise<boolean> {
+export async function inService(q: Queryable, env: { id: number; slug: string; client_id: number; domains: string[] }): Promise<boolean> {
   const trials = (await q.query(`SELECT held->>'trial' AS trial FROM move_items WHERE environment_id=$1`, [env.id])).rows.map((r: any) => r.trial);
   const given = await provisionalAddress(q, env.slug, env.client_id);
   return env.domains.some((d) => d !== given && !trials.includes(d) && !d.endsWith('.preview.localhost'));
@@ -338,7 +344,7 @@ export async function describeMove(ctx: Ctx, id: number) {
   const { shownPhase } = await import('./op-progress.js');
   const items = (await ctx.db.query(
     `SELECT i.*, e.status AS env_status, e.domains AS env_domains,
-            (SELECT o.payload->'progress' FROM operations o WHERE o.environment_id=i.environment_id AND o.kind='move-copy' AND o.status='running' ORDER BY o.id DESC LIMIT 1) AS progress
+            (SELECT o.payload->'progress' FROM operations o WHERE o.environment_id=i.environment_id AND o.kind IN ('move-copy','move-switch') AND o.status='running' ORDER BY o.id DESC LIMIT 1) AS progress
        FROM move_items i LEFT JOIN environments e ON e.id=i.environment_id WHERE i.move_id=$1 ORDER BY i.id`, [id])).rows;
   const taken = await domainsInUse(ctx.db, ctx.cfg.publicUrl, inv.sites.flatMap((s) => s.domains));
   const already = new Map((await ctx.db.query(`SELECT l.remote_id, l.local_id FROM move_links l JOIN environments e ON e.id=l.local_id WHERE l.source=$1 AND l.kind='environment'`, [m.source])).rows.map((r: any) => [r.remote_id, r.local_id]));
@@ -346,15 +352,15 @@ export async function describeMove(ctx: Ctx, id: number) {
   return {
     id: m.id, name: m.name, url: m.url, version: m.version, created_at: m.created_at, inventory_at: m.inventory_at, closed_at: m.closed_at, others: inv.others,
     clients: inv.clients.filter((c) => !c.reseller || inv.sites.some((s) => s.client_id === c.id)),
-    sites: inv.sites.map((s) => ({ ...s, type: typeOf(ctx, s), blocker: blockerOf(ctx, s) ?? (live.has(s.id) ? ALREADY_LIVE : null), taken_domains: live.has(s.id) ? [] : s.domains.filter((d) => taken.has(d.toLowerCase())), here: already.get(s.id) ?? null })),
+    sites: inv.sites.map((s) => ({ ...s, type: typeOf(ctx, s), blocker: blockerOf(ctx, s) ?? (live.has(s.id) ? alreadyLive() : null), taken_domains: live.has(s.id) ? [] : s.domains.filter((d) => taken.has(d.toLowerCase())), here: already.get(s.id) ?? null })),
     items: items.map((i: any) => ({ id: i.id, remote_env: i.remote_env, label: i.label, environment_id: i.environment_id, status: i.status, error: i.error, report: i.report, domains: i.held.domains ?? [],
-      trial: i.env_domains?.[0] ?? null, copied_at: i.copied_at, progress: shownPhase('move-copy', i.progress) })),
+      trial: i.env_domains?.[0] ?? null, copied_at: i.copied_at, switched_at: i.switched_at, back: i.state.back === true, progress: shownPhase(i.status === 'switching' ? 'move-switch' : 'move-copy', i.progress) })),
   };
 }
 
 export async function listMoves(ctx: Ctx) {
   return (await ctx.db.query(`SELECT m.id, m.name, m.url, m.created_at, m.closed_at, (SELECT count(*)::int FROM move_items i WHERE i.move_id=m.id) AS items,
-                                     (SELECT count(*)::int FROM move_items i WHERE i.move_id=m.id AND i.status='copied') AS copied,
+                                     (SELECT count(*)::int FROM move_items i WHERE i.move_id=m.id AND i.status IN ('copied','switched')) AS copied,
                                      (SELECT count(*)::int FROM move_items i WHERE i.move_id=m.id AND i.status='failed') AS failed
                                 FROM moves m ORDER BY m.id DESC LIMIT 50`)).rows;
 }
@@ -387,9 +393,21 @@ export async function startMove(ctx: Ctx, a: Actor, id: number, envs: number[]) 
   return { queued };
 }
 
-const queueItem = (q: Queryable, item: { id: number; environment_id: number | null }, by: number | null, waitMin = 0) =>
+/** Work that would write in a site a transfer is still bringing: the next turn of the copy would undo it, or mix both. */
+export async function assertNotMoving(q: Queryable, ...envIds: number[]) {
+  if ((await q.query(`SELECT 1 FROM move_items WHERE environment_id = ANY($1::int[]) AND status IN ('queued','running','waiting','switching')`, [envIds])).rows.length) {
+    throw new HttpError(409, t('This site is being transferred from another server: wait for the end of the copy, or stop it first'));
+  }
+}
+
+/** The sites of a private customer are not the team's to change, wherever the copy comes from. */
+async function assertTeamMay(q: Queryable, clientId: number) {
+  if ((await q.query(`SELECT 1 FROM clients WHERE id=$1 AND private`, [clientId])).rows.length) throw new Error(t('This customer is private on this server: only they can bring sites here'));
+}
+
+export const queueItem = (q: Queryable, item: { id: number; environment_id: number | null }, by: number | null, waitMin = 0, kind = item.environment_id ? 'move-copy' : 'move-prepare') =>
   q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by, not_before) VALUES ($1,$2,$3,$4, now() + make_interval(mins => $5))`,
-    [item.environment_id, item.environment_id ? 'move-copy' : 'move-prepare', JSON.stringify({ itemId: item.id }), by, waitMin]);
+    [item.environment_id, kind, JSON.stringify({ itemId: item.id }), by, waitMin]);
 
 export async function cancelItem(ctx: Ctx, a: Actor, moveId: number, itemId: number) {
   const r = (await ctx.db.query(`UPDATE move_items SET status='cancelled', error=NULL WHERE id=$1 AND move_id=$2 AND status IN ('queued','running','waiting') RETURNING id, label`, [itemId, moveId])).rows[0];
@@ -402,7 +420,7 @@ export async function cancelItem(ctx: Ctx, a: Actor, moveId: number, itemId: num
 /** Forgets the secret of the code. What was copied stays. */
 export async function closeMove(ctx: Ctx, a: Actor, id: number) {
   await moveRow(ctx.db, id);
-  if ((await ctx.db.query(`SELECT 1 FROM move_items WHERE move_id=$1 AND status IN ('queued','running','waiting')`, [id])).rows.length) throw new HttpError(409, t('Copies are still under way: wait for them, or stop them first'));
+  if ((await ctx.db.query(`SELECT 1 FROM move_items WHERE move_id=$1 AND status IN ('queued','running','waiting','switching')`, [id])).rows.length) throw new HttpError(409, t('Copies are still under way: wait for them, or stop them first'));
   await ctx.db.query(`UPDATE moves SET secret_enc=NULL, peer_enc=NULL, closed_at=COALESCE(closed_at, now()) WHERE id=$1`, [id]);
   await audit(ctx.db, { actorId: a.id, ip: a.ip, action: 'move.closed', details: { move: id } });
   return { ok: true };
@@ -419,7 +437,7 @@ const siteShape = z.object({
   plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
   client: z.object({ id: z.number().int(), name: text, slug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
   users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
-    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable() })).max(5000),
+    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
   site: z.object({ id: z.number().int(), name: text, slug, runtime_pack: z.string().regex(/^[a-z0-9-]{1,40}$/), mode: text }),
   env: z.looseObject({ id: z.number().int(), name: z.string().regex(/^[a-z][a-z0-9-]{0,19}$/), slug, settings: jsonObject, env_vars: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(100_000)), stopped: z.boolean(),
     runtime_branch: text, runtime_variant: text, build_mode: z.enum(['pack', 'dockerfile', 'image', 'inline']).nullable(),
@@ -433,10 +451,10 @@ const siteShape = z.object({
 });
 type SiteDoc = z.infer<typeof siteShape>;
 
-const itemRow = async (q: Queryable, id: number) => (await q.query(`SELECT i.*, m.source, m.url, m.code_id, m.secret_enc, m.peer_enc, m.name AS server FROM move_items i JOIN moves m ON m.id=i.move_id WHERE i.id=$1`, [id])).rows[0];
+export const itemRow = async (q: Queryable, id: number) => (await q.query(`SELECT i.*, m.source, m.url, m.code_id, m.secret_enc, m.peer_enc, m.name AS server FROM move_items i JOIN moves m ON m.id=i.move_id WHERE i.id=$1`, [id])).rows[0];
 
 /** What the agents say in English about what the person can act on, in the words of the panel. */
-function inWords(m: string): string {
+export function inWords(m: string): string {
   const room = /not enough free disk space (on this server|to export the database) \((\d+) MB needed, (\d+) MB free\)/.exec(m);
   if (room) {
     return room[1] === 'on this server' ? t('Not enough free disk space on this server: {needed} MB needed, {free} MB free', { needed: room[2], free: room[3] })
@@ -472,32 +490,111 @@ export async function runMovePrepare(ctx: Ctx, op: any) {
   } catch (e) { await setback(ctx, item, e, op.requested_by); }
 }
 
-async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): Promise<number> {
+/** The parts of a description that are checked piece by piece: what this server takes, and what it leaves out. */
+async function checkedParts(ctx: Ctx, d: SiteDoc) {
   const pack = ctx.packs.get(d.site.runtime_pack);
   if (!pack) throw new Error(t('This server does not know the technology “{name}”: update it first', { name: d.site.runtime_pack }));
   // Asked again: the list shown first may be older than this description.
   const stop = blockerOf(ctx, { ...d.env, runtime_pack: d.site.runtime_pack });
   if (stop) throw new Error(stop);
-  const refusedSettings: string[] = [], settings: Record<string, unknown> = {};
+  const refused: string[] = [], left: string[] = [], settings: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(d.env.settings)) {
     // One setting this version no longer takes must not keep the site from coming.
-    try { Object.assign(settings, validateSettings(pack, planOf(d.plan as any), 'superadmin', { [k]: v })); } catch { refusedSettings.push(k); }
+    try { Object.assign(settings, validateSettings(pack, planOf(d.plan as any), 'superadmin', { [k]: v })); } catch { refused.push(k); }
   }
-  const { serverLoads } = await import('../routes/servers.js');
-  const loads = await serverLoads(ctx);
-  const { accountUsername } = await import('../routes/api.js');
-  const { ensureMailAccount } = await import('../routes/mail.js');
-  const notes: string[] = [], left: string[] = [];
   const columns = checkedColumns(d.env, ENV_COLUMNS.filter((c) => !['settings', 'runtime_branch', 'runtime_variant', 'build_mode'].includes(c)));
-  refusedSettings.push(...columns.refused);
+  refused.push(...columns.refused);
   const accounts = await checkedList(d.accounts, movedAccount, (n) => left.push(n));
   const cronJobs = await checkedList(d.cron, movedJob, (n) => left.push(n), checkJob);
   const alerts = await checkedList(d.notifications, movedChannel, (n) => left.push(n), checkChannel);
+  return { settings, columns: columns.values as Record<string, any>, accounts, cronJobs, alerts, refused, left };
+}
+type Parts = Awaited<ReturnType<typeof checkedParts>>;
+const leftOut = ({ left, refused }: Pick<Parts, 'left' | 'refused'>) => [
+  ...(left.length ? [t('Not valid on this server, to be made again by hand: {names}', { names: left.join(', ') })] : []),
+  ...(refused.length ? [t('Settings this server does not take, left at their default: {names}', { names: refused.join(', ') })] : [])];
+
+/** Tells whether these parts changed on the old server since they were last read. */
+const seenOf = (d: SiteDoc) => ({ accounts: sha256(JSON.stringify(d.accounts)), cron: sha256(JSON.stringify(d.cron)), notifications: sha256(JSON.stringify(d.notifications)) });
+
+async function putAccounts(q: Queryable, env: { id: number; slug: string }, list: Parts['accounts'], by: number | null, notes: string[]) {
+  const { accountUsername } = await import('../routes/api.js');
+  if (!list.some((x) => x.is_primary)) {
+    await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, is_primary, created_by) VALUES ($1,'sftp',$2,'Compte principal',TRUE,$3)`, [env.id, accountUsername(env.slug, env.id), by]);
+  }
+  for (const [i, x] of list.entries()) {
+    const username = (await q.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [x.username])).rows.length ? accountUsername(env.slug, env.id, x.is_primary ? '' : `${x.kind}${i + 1}`) : x.username;
+    if (username !== x.username) notes.push(t('The file account {former} is now called {now}', { former: x.username, now: username }));
+    await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, password_hash, public_keys, root_path, permission, expires_at, allowed_ips, status, is_primary, created_by)
+                   VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,'/'),COALESCE($8,'rw'),$9,$10,$11,$12,$13)`,
+      [env.id, x.kind, username, x.label, x.password_hash, JSON.stringify(x.public_keys), x.root_path, x.permission, x.expires_at, JSON.stringify(x.allowed_ips), x.status, x.is_primary, by]);
+  }
+}
+
+/** Scheduled tasks, all stopped; returns those the switch starts. */
+async function putCron(q: Queryable, envId: number, list: Parts['cronJobs'], by: number | null): Promise<number[]> {
+  const on: number[] = [];
+  for (const c of list) {
+    const r = (await q.query(`INSERT INTO cron_jobs (environment_id, name, schedule, command, enabled, timeout_s, created_by) VALUES ($1,$2,$3,$4,FALSE,$5,$6) RETURNING id`, [envId, c.name, c.schedule, c.command, c.timeout_s, by])).rows[0];
+    if (c.enabled) on.push(r.id);
+  }
+  return on;
+}
+
+/** Notification channels, all silent; returns those the switch starts. */
+async function putChannels(ctx: Ctx, q: Queryable, envId: number, list: Parts['alerts'], by: number | null): Promise<number[]> {
+  const on: number[] = [];
+  for (const n of list) {
+    const r = (await q.query(`INSERT INTO notification_channels (environment_id, kind, label, target, secret_enc, events, active, created_by) VALUES ($1,$2,$3,$4,$5,$6,FALSE,$7) RETURNING id`,
+      [envId, n.kind, n.label, n.target, n.secret ? encryptSecret(ctx.cfg.appKey, n.secret) : null, n.events, by])).rows[0];
+    if (n.active) on.push(r.id);
+  }
+  return on;
+}
+
+/** What a running container is made of: a change here needs a deployment. */
+const DEPLOYED_COLUMNS = ['git_repo', 'git_branch', 'dockerfile_path', 'app_port', 'source_image', 'inline_dockerfile', 'release_command', 'post_deploy_command'];
+
+/**
+ * Brings the settings of a copy up to date with the old server, whose site lived on since the first copy: domains,
+ * variables, versions, scheduled tasks, notifications, file accounts. held.deploy stays until the site was deployed again with them.
+ */
+async function updateFrom(ctx: Ctx, env: any, item: any, by: number | null) {
+  const parsed = siteShape.safeParse(await ask(linkOf(ctx, item), 'site', { env: item.remote_env }));
+  if (!parsed.success) throw new Error(t('The old server described this site in a way this version does not understand ({where})', { where: parsed.error.issues[0].path.join('.') }));
+  const d = parsed.data, held = item.held, parts = await checkedParts(ctx, d), notes = leftOut(parts);
+  const mine = (await ctx.db.query(`SELECT name, username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+  if (!!mine !== !!d.database || d.site.runtime_pack !== env.runtime_pack) throw new Error(t('This site changed too much on the old server since its first copy: delete the copy here, then copy it again'));
+  // Names given by this server stay; everything else follows.
+  const ours = Object.fromEntries(['DB_HOST', 'DB_NAME', 'DB_USER', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE', ...(held.services ?? []).map((s: any) => s.env_var)].filter((k) => (mine || !k.startsWith('DB_')) && k in env.env_vars).map((k) => [k, env.env_vars[k]]));
+  const vars = { ...d.env.env_vars, ...ours, ...(d.database ? { DB_PASSWORD: d.database.password } : {}) };
+  const now: Record<string, unknown> = { settings: parts.settings, env_vars: vars, runtime_branch: d.env.runtime_branch, runtime_variant: d.env.runtime_variant, build_mode: d.env.build_mode ?? 'pack',
+    ...Object.fromEntries(Object.keys(envColumns).filter((c) => d.env[c] === null).map((c) => [c, null])), ...parts.columns };
+  const deploy = ['settings', 'env_vars', 'runtime_branch', 'runtime_variant', 'build_mode', ...DEPLOYED_COLUMNS].some((c) => c in now && !isDeepStrictEqual(now[c] ?? null, env[c] ?? null))
+    || !isDeepStrictEqual(d.env.deployed, held.deployed ?? null) || d.services.some((s) => !(held.services ?? []).some((h: any) => h.kind === s.kind));
+  const seen = seenOf(d), before = held.seen ?? {};
+  await ctx.db.tx(async (q) => {
+    const cols = Object.keys(now), json = new Set(['settings', 'env_vars', 'web_rules']);
+    await q.query(`UPDATE environments SET ${cols.map((c, i) => `${c}=$${i + 2}`).join(', ')} WHERE id=$1`, [env.id, ...cols.map((c) => (json.has(c) ? JSON.stringify(now[c]) : now[c]))]);
+    if (d.database) await q.query(`UPDATE databases SET password_enc=$2 WHERE environment_id=$1`, [env.id, encryptSecret(ctx.cfg.appKey, d.database.password)]);
+    const next: Record<string, unknown> = { ...d.held, stopped: d.env.stopped, services: d.services, deployed: d.env.deployed, seen, ...(deploy ? { deploy } : {}) };
+    if (seen.cron !== before.cron) { await q.query(`DELETE FROM cron_jobs WHERE environment_id=$1`, [env.id]); next.cron = await putCron(q, env.id, parts.cronJobs, by); }
+    if (seen.notifications !== before.notifications) { await q.query(`DELETE FROM notification_channels WHERE environment_id=$1`, [env.id]); next.channels = await putChannels(ctx, q, env.id, parts.alerts, by); }
+    if (seen.accounts !== before.accounts) { await q.query(`DELETE FROM access_accounts WHERE environment_id=$1`, [env.id]); await putAccounts(q, env, parts.accounts, by, notes); }
+    await q.query(`UPDATE move_items SET held = held || $2::jsonb, report = report || jsonb_build_object('notes', COALESCE(report->'notes','[]'::jsonb) || $3::jsonb) WHERE id=$1`,
+      [item.id, JSON.stringify(next), JSON.stringify(notes.filter((n) => !(item.report.notes ?? []).includes(n)))]);
+  });
+}
+
+async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): Promise<number> {
+  const { settings, columns, accounts, cronJobs, alerts, refused, left } = await checkedParts(ctx, d);
+  const { serverLoads } = await import('../routes/servers.js');
+  const loads = await serverLoads(ctx);
+  const { ensureMailAccount } = await import('../routes/mail.js');
   const one = async <T>(x: unknown, schema: z.ZodType<T>) => (x ? (await checkedList([x], schema, (n) => left.push(n)))[0] ?? null : null);
   const git = await one(d.git, movedGit), registry = await one(d.registry, movedRegistry), forge = await one(d.forge, movedForge);
-  if (left.length) notes.push(t('Not valid on this server, to be made again by hand: {names}', { names: left.join(', ') }));
-  if (refusedSettings.length) notes.push(t('Settings this server does not take, left at their default: {names}', { names: refusedSettings.join(', ') }));
-  const held: Record<string, unknown> = { ...d.held, stopped: d.env.stopped };
+  const notes = leftOut({ left, refused });
+  const held: Record<string, unknown> = { ...d.held, stopped: d.env.stopped, deploy: true, seen: seenOf(d) };
   const envId = await ctx.db.tx(async (q) => {
     // One creation at a time: two sites of the same customer must meet.
     await q.query(`SELECT pg_advisory_xact_lock(hashtext('server-move'))`);
@@ -516,6 +613,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       // Copied by an earlier import: what it held back, and what it had to rename, still stand.
       await q.query(`UPDATE move_items i SET environment_id=$2, held=COALESCE(p.held, i.held), report=i.report || jsonb_build_object('notes', COALESCE(p.report->'notes', '[]'::jsonb))
                        FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT held, report FROM move_items WHERE environment_id=$2 AND id <> $1 AND held ? 'trial' ORDER BY id DESC LIMIT 1) p ON TRUE WHERE i.id=$1`, [item.id, before]);
+      await assertTeamMay(q, (await q.query(`SELECT s.client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$1`, [before])).rows[0].client_id);
       return before;
     }
 
@@ -540,6 +638,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
         [d.client.name, s, planId, d.client.status, d.client.disabled_features, d.client.mail_backup_hours, d.client.mail_backup_off])).rows[0].id;
       await remember('client', d.client.id, clientId!);
     }
+    await assertTeamMay(q, clientId!);
     const client = (await q.query(`SELECT * FROM clients WHERE id=$1`, [clientId])).rows[0];
     const plan = (await q.query(`SELECT * FROM plans WHERE id=$1`, [client.plan_id])).rows[0];
 
@@ -549,6 +648,8 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       for (let n = 2; (await q.query(`SELECT 1 FROM sites WHERE client_id=$1 AND slug=$2`, [clientId, s])).rows.length; n++) s = `${d.site.slug.slice(0, 70)}-${n}`;
       siteId = (await q.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,$2,$3,$4,$5) RETURNING id`, [clientId, d.site.name, s, d.site.runtime_pack, d.site.mode])).rows[0].id;
       await remember('site', d.site.id, siteId!);
+      const count = Number((await q.query(`SELECT count(*)::int AS n FROM sites WHERE client_id=$1`, [clientId])).rows[0].n);
+      if (plan.max_sites != null && count > plan.max_sites) notes.push(t('“{name}” now has {count} sites here, more than the {max} of its plan', { name: client.name, count, max: plan.max_sites }));
     }
     const site = (await q.query(`SELECT * FROM sites WHERE id=$1`, [siteId])).rows[0];
 
@@ -561,6 +662,7 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
                               VALUES ($1,$2,$3,'client',$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
           [u.email, u.name, u.password_hash, clientId, u.client_role, u.totp_secret, u.totp_confirmed, u.disabled, u.member_preset, u.all_sites, JSON.stringify(u.all_sites_permissions), u.mail_access])).rows[0].id;
         await remember('user', u.id, uid!);
+        if (u.passkeys) notes.push(t('{email} signed in with a passkey: it only works on the former address, a new one has to be added here', { email: u.email }));
       }
       if (u.permissions?.length) await q.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [uid, siteId, JSON.stringify(u.permissions)]);
     }
@@ -585,13 +687,13 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     const s = await free(`SELECT 1 FROM environments WHERE slug=$1`, d.env.slug, (n) => `${d.env.slug.slice(0, 55)}-${n}`);
 
     // Settings kept as they were; what acts on the outside waits for the switch.
-    const cols = Object.keys(columns.values);
+    const cols = Object.keys(columns);
     const json = new Set(['web_rules']);
     const { rows } = await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, build_mode, settings, domains, env_vars, status, server_id, git_credential_id, registry_credential_id, forge_connection_id, backup_off, wp_auto_update${cols.map((c) => `, ${c}`).join('')})
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'provisioning',$10,$11,$12,$13,TRUE,'none'${cols.map((_, i) => `, $${i + 14}`).join('')}) RETURNING *`,
       [siteId, d.env.name, s, d.env.runtime_branch, d.env.runtime_variant, d.env.build_mode ?? 'pack', JSON.stringify(settings), JSON.stringify([await provisionalAddress(q, s, clientId)]), JSON.stringify(d.env.env_vars), placed.serverId, gitId, regId, forgeId,
-        ...cols.map((c) => (json.has(c) ? JSON.stringify(columns.values[c]) : columns.values[c]))]);
+        ...cols.map((c) => (json.has(c) ? JSON.stringify(columns[c]) : columns[c]))]);
     const env = rows[0];
     await setPrimaryPlacement(q, env.id, placed.serverId);
     await remember('environment', d.env.id, env.id);
@@ -614,29 +716,12 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     held.services = d.services;
     held.deployed = d.env.deployed;
 
-    if (!accounts.some((x) => x.is_primary)) {
-      await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, is_primary, created_by) VALUES ($1,'sftp',$2,'Compte principal',TRUE,$3)`, [env.id, accountUsername(s, env.id), by]);
-    }
-    for (const [i, x] of accounts.entries()) {
-      const username = (await q.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [x.username])).rows.length ? accountUsername(s, env.id, x.is_primary ? '' : `${x.kind}${i + 1}`) : x.username;
-      if (username !== x.username) notes.push(t('The file account {former} is now called {now}', { former: x.username, now: username }));
-      await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, password_hash, public_keys, root_path, permission, expires_at, allowed_ips, status, is_primary, created_by)
-                     VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,'/'),COALESCE($8,'rw'),$9,$10,$11,$12,$13)`,
-        [env.id, x.kind, username, x.label, x.password_hash, JSON.stringify(x.public_keys), x.root_path, x.permission, x.expires_at, JSON.stringify(x.allowed_ips), x.status, x.is_primary, by]);
-    }
-    const cron: number[] = [], channels: number[] = [];
-    for (const c of cronJobs) {
-      const r = (await q.query(`INSERT INTO cron_jobs (environment_id, name, schedule, command, enabled, timeout_s, created_by) VALUES ($1,$2,$3,$4,FALSE,$5,$6) RETURNING id`, [env.id, c.name, c.schedule, c.command, c.timeout_s, by])).rows[0];
-      if (c.enabled) cron.push(r.id);
-    }
-    for (const n of alerts) {
-      const r = (await q.query(`INSERT INTO notification_channels (environment_id, kind, label, target, secret_enc, events, active, created_by) VALUES ($1,$2,$3,$4,$5,$6,FALSE,$7) RETURNING id`,
-        [env.id, n.kind, n.label, n.target, n.secret ? encryptSecret(ctx.cfg.appKey, n.secret) : null, n.events, by])).rows[0];
-      if (n.active) channels.push(r.id);
-    }
+    await putAccounts(q, env, accounts, by, notes);
+    const cron = await putCron(q, env.id, cronJobs, by), channels = await putChannels(ctx, q, env.id, alerts, by);
     Object.assign(held, { cron, channels, trial: env.domains[0] });
     await ensureMailAccount(q, env);
     await q.query(`UPDATE mail_accounts SET mode='capture' WHERE environment_id=$1 AND mode='deliver'`, [env.id]);
+    if (d.env.env_vars.SMTP_USER && !/^smtp-\d+-/.test(d.env.env_vars.SMTP_USER)) notes.push(t('This site sent its e-mails through a server of its own ({host}): put its SMTP variables back after the switch', { host: d.env.env_vars.SMTP_HOST ?? '?' }));
     if (d.held.domains.length > 0 && d.env.git_repo) notes.push(t('Automatic deploys: give the new webhook address to the Git host after the switch'));
     await q.query(`UPDATE move_items SET environment_id=$2, held=$3, report = report || $4::jsonb WHERE id=$1`, [item.id, env.id, JSON.stringify(held), JSON.stringify({ notes })]);
     await audit(q, { actorId: by, clientId: clientId!, environmentId: env.id, action: 'move.site_created', details: { move: item.move_id, server: item.server, site: site.name } });
@@ -654,7 +739,8 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
   if (item.environment_id !== env.id) throw new Error(t('Transfer not found'));
   await ctx.db.query(`UPDATE move_items SET status='running', error=NULL WHERE id=$1`, [item.id]);
   try {
-    if (await inService(ctx.db, env)) throw new Error(ALREADY_LIVE);
+    if (await inService(ctx.db, env)) throw new Error(alreadyLive());
+    await assertTeamMay(ctx.db, env.client_id);
     if (await copyTurn(ctx, env, item, op)) return;
     const again = (await ctx.db.query(`UPDATE move_items SET tries=0 WHERE id=$1 AND status='running' RETURNING id, environment_id`, [item.id])).rows[0];
     if (again) await queueItem(ctx.db, again, op.requested_by);
@@ -666,16 +752,26 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
   }
 }
 
-/** True once the site is copied and answers (or the copy was stopped). */
-async function copyTurn(ctx: Ctx, env: any, item: any, op: any): Promise<boolean> {
+export const suspended = async (q: Queryable, clientId: number) => (await q.query(`SELECT 1 FROM clients WHERE id=$1 AND status <> 'active'`, [clientId])).rows.length > 0;
+
+/** True once the site is copied and answers (or the copy was stopped). ownNames: the last copy, the site then answers on its own domains. */
+export async function copyTurn(ctx: Ctx, env: any, item: any, op: any, ownNames?: boolean): Promise<boolean> {
   const { db } = ctx;
   const link = linkOf(ctx, item);
   const from: MoveFrom = { key: link.key.toString('base64'), url: link.url, id: link.id, peer: link.peer, remote: item.remote_env, sliceS: SLICE_S };
-  const state: { files?: boolean; databases?: Record<string, boolean>; dump?: string } = { databases: {}, ...item.state };
+  const state: { described?: boolean; files?: boolean; databases?: Record<string, boolean>; dump?: string } = { databases: {}, ...item.state };
   const until = Date.now() + SLICE_S * 1000;
   const save = (report: Record<string, unknown> = {}) => db.query(`UPDATE move_items SET state=$2, report = report || $3::jsonb WHERE id=$1`, [item.id, JSON.stringify(state), JSON.stringify(report)]);
   const stopped = async () => (await db.query(`SELECT status FROM move_items WHERE id=$1`, [item.id])).rows[0]?.status === 'cancelled';
-  const held = item.held as { database?: { before: Record<string, string>; after: Record<string, string> }; services?: { kind: 'redis' | 'postgresql'; env_var: string }[]; deployed?: { git_ref: string | null; commit_sha: string | null } | null };
+  if (!state.described) {
+    // The site lived on since its first copy: its settings are read again before its files.
+    await updateFrom(ctx, env, item, op.requested_by);
+    state.described = true;
+    await save();
+    item = await itemRow(db, item.id);
+  }
+  env = { ...env, ...(await db.query(`SELECT * FROM environments WHERE id=$1`, [env.id])).rows[0] };
+  const held = item.held as { deploy?: boolean; database?: { before: Record<string, string>; after: Record<string, string> }; services?: { kind: 'redis' | 'postgresql'; env_var: string }[]; deployed?: { git_ref: string | null; commit_sha: string | null } | null };
 
   if (!state.files) {
     await ctx.agent.moveVolume(env.slug);
@@ -706,9 +802,9 @@ async function copyTurn(ctx: Ctx, env: any, item: any, op: any): Promise<boolean
   await reportPhase(db, op.id, 'settle');
   const pw: Record<string, string> = d ? { DB_PASSWORD: wanted[0].db!.password } : {};
   const domain = env.domains[0] as string;
-  await ctx.agent.moveSettle(env.slug, { before: { ...held.database?.before, ...pw }, after: { ...held.database?.after, ...pw }, home: domain ? `https://${domain}` : '' });
+  await ctx.agent.moveSettle(env.slug, { before: { ...held.database?.before, ...pw }, after: { ...held.database?.after, ...pw }, home: domain && !ownNames ? `https://${domain}` : '' });
 
-  if (!env.orchestrator_ref || (await ctx.orch.status(env.orchestrator_ref)) === 'unknown') {
+  if (held.deploy || !env.orchestrator_ref || (await ctx.orch.status(env.orchestrator_ref)) === 'unknown') {
     await reportPhase(db, op.id, 'deploy');
     const { createDeployment, runDeployment } = await import('./operations.js');
     const fresh = (await db.query(`SELECT env_vars FROM environments WHERE id=$1`, [env.id])).rows[0];
@@ -718,7 +814,15 @@ async function copyTurn(ctx: Ctx, env: any, item: any, op: any): Promise<boolean
     if ((await db.query(`SELECT status FROM deployments WHERE id=$1`, [dep.id])).rows[0].status !== 'succeeded') {
       throw new Error(t('Everything was copied, but the site could not start (deploy #{number}): correct the cause, then start the copy again', { number: dep.number }));
     }
+    await db.query(`UPDATE move_items SET held = held - 'deploy' WHERE id=$1`, [item.id]);
+    // The sites of a suspended customer stay off here too.
+    if (ownNames === undefined && await suspended(db, env.client_id)) {
+      const ref = (await db.query(`SELECT orchestrator_ref FROM environments WHERE id=$1`, [env.id])).rows[0].orchestrator_ref;
+      await ctx.orch.stop(ref);
+      await db.query(`UPDATE environments SET status='stopped' WHERE id=$1`, [env.id]);
+    }
   }
+  if (ownNames !== undefined) return true; // the switch goes on (server-switch.ts)
   await db.query(`UPDATE move_items SET status='copied', copied_at=now(), state='{}', error=NULL, tries=0 WHERE id=$1 AND status='running'`, [item.id]);
   await audit(db, { actorId: op.requested_by, clientId: env.client_id, environmentId: env.id, action: 'move.copied', details: { move: item.move_id, server: item.server } });
   return true;
@@ -739,18 +843,19 @@ async function addService(ctx: Ctx, env: any, s: { kind: 'redis' | 'postgresql';
 
 /** A copy whose site was deleted here meanwhile does not bring it back. */
 export const forgetDeleted = (q: Queryable) =>
-  q.query(`UPDATE move_items SET status='cancelled', error=NULL WHERE environment_id IS NULL AND held ? 'trial' AND status IN ('queued','running','waiting')`);
+  q.query(`UPDATE move_items SET status='cancelled', error=NULL WHERE environment_id IS NULL AND held ? 'trial' AND status IN ('queued','running','waiting','switching','switched')`);
 
 /** After a restart of the panel: the copies it was at go on, the files already here are kept. */
 export async function resumeMoves(ctx: Ctx): Promise<void> {
   // Cut short, not failed: they start again just below.
-  await ctx.db.query(`UPDATE operations o SET status='cancelled', error=NULL WHERE o.status='failed' AND o.kind IN ('move-prepare','move-copy') AND o.finished_at > now() - interval '1 minute'
-                        AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.status='running')`);
+  await ctx.db.query(`UPDATE operations o SET status='cancelled', error=NULL WHERE o.status='failed' AND o.kind IN ('move-prepare','move-copy','move-switch') AND o.finished_at > now() - interval '1 minute'
+                        AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.status IN ('running','switching'))`);
   await forgetDeleted(ctx.db);
   const rows = (await ctx.db.query(
-    `SELECT i.id, i.environment_id, i.created_by FROM move_items i WHERE i.status IN ('queued','running','waiting')
-        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.status IN ('queued','running') AND o.kind IN ('move-prepare','move-copy') AND (o.payload->>'itemId')::int=i.id)`)).rows;
+    `SELECT i.id, i.environment_id, i.created_by, i.status FROM move_items i WHERE i.status IN ('queued','running','waiting','switching')
+        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.status IN ('queued','running') AND o.kind IN ('move-prepare','move-copy','move-switch') AND (o.payload->>'itemId')::int=i.id)`)).rows;
   for (const r of rows) {
+    if (r.status === 'switching') { await queueItem(ctx.db, r, r.created_by, 0, 'move-switch'); continue; }
     await ctx.db.query(`UPDATE move_items SET status='queued' WHERE id=$1`, [r.id]);
     await queueItem(ctx.db, r, r.created_by);
   }

@@ -5,6 +5,7 @@ import { ArrowLeft, Box, Boxes, Plus, Server as ServerIcon, Share2, Code2, Conta
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { hasFeature, isStaff, useMe } from '../me';
+import { ServerAccounts } from './DbTools';
 import { t } from '../i18n';
 import { ServiceTrail, SiteTrail } from '../components/Crumbs';
 
@@ -52,8 +53,8 @@ function CopyButton({ value }: { value: string }) {
 // ---------- list page ----------
 export function ServicesPage() {
   const me = useMe();
-  const canInstall = isStaff(me) || (me.clientRole === 'owner' && hasFeature(me, 'services'));
   const catalog = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
+  const canInstall = (isStaff(me) || me.clientRole === 'owner') && catalog.data?.planned !== false;
   const list = useQuery({ queryKey: ['services'], queryFn: () => get('/services'), refetchInterval: (q) => (q.state.data?.services?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
   const [cat, setCat] = useState('all');
   const [search, setSearch] = useState('');
@@ -85,6 +86,8 @@ export function ServicesPage() {
         </> : null} />
 
       {!catalog.data.available && <div className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{t('Services need the Navirack engine: they are not available with this orchestrator.')}</div>}
+
+      {!catalog.data.planned && <p className="card mb-6 p-4 text-sm text-stone-600">{t('Your plan does not include adding services. Ask your host to add them.')}</p>}
 
       {installed.length > 0 && (
         <section className="mb-8" aria-labelledby="installed-h">
@@ -327,7 +330,7 @@ export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'c
               {(['client', 'server'] as const).map((k) => (
                 <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm ${scope === k ? 'border-stone-900' : 'border-stone-200'}`}>
                   <input type="radio" name="ins-scope" className="mt-1" checked={scope === k} onChange={() => setScope(k)} />
-                  <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'client' ? t('The sites of one customer') : t('Every site of the server, whatever the customer')}</span></span>
+                  <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'client' ? t('The sites of one customer') : t('The customer accounts you choose, none at first')}</span></span>
                 </label>
               ))}
             </div></fieldset>
@@ -352,7 +355,7 @@ export function InstallDialog({ spec, onClose, env, onDone }: { spec: { kind: 'c
         {web && (
           <div><label className="label" htmlFor="ins-domain">{web.domain === 'required' ? t('Domain') : t('Domain (optional)')}</label>
             <input id="ins-domain" className="input" placeholder="app.example.com" required={web.domain === 'required'} value={domain} onChange={(e) => setDomain(e.target.value)} />
-            <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}</p></div>
+            <p className="mt-1 text-xs text-stone-500">{t('Point it to the server first. HTTPS is set up by itself. Without a domain, the service stays reachable only by the connected sites.')}{domain && ` ${t('With a domain, the other sites of the server can also reach this container, on all its ports. Keep it protected by a password.')}`}</p></div>
         )}
         {[...asked, ...(showMore ? more : [])].map((v) => (
           <div key={v.key}><label className="label" htmlFor={`ins-v-${v.key}`}>{v.label}{v.required ? '' : ` (${t('optional')})`}</label>
@@ -399,12 +402,11 @@ export function ServicePage() {
   const nav = useNavigate();
   const toast = useToast();
   const q = useQuery({ queryKey: ['services', id], queryFn: () => get(`/services/${id}`), refetchInterval: (qq) => (qq.state.data?.status === 'deploying' ? 1500 : false) });
-  const job = useQuery({ queryKey: ['services', id, 'job'], queryFn: () => get(`/services/${id}/job`), enabled: !!q.data && (q.data.status === 'deploying' || q.data.status === 'failed'), refetchInterval: q.data?.status === 'deploying' ? 1500 : false });
+  const job = useQuery({ queryKey: ['services', id, 'job'], queryFn: () => get(`/services/${id}/job`), enabled: !!q.data?.can_manage && (q.data.status === 'deploying' || q.data.status === 'failed'), refetchInterval: q.data?.status === 'deploying' ? 1500 : false });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['services'] });
   const action = useMutation({ mutationFn: (a: string) => post(`/services/${id}/actions`, { action: a }), onSuccess: () => refresh(), onError: (e: any) => toast(e.message, 'error') });
   const [remove, setRemove] = useState(false);
-  const [keepData, setKeepData] = useState(false);
-  const del = useMutation({ mutationFn: () => api('DELETE', `/services/${id}`, { confirm: q.data.name, keep_data: keepData }), onSuccess: () => { refresh(); toast(t('Service removed')); nav('/services'); } });
+  const del = useMutation({ mutationFn: () => api('DELETE', `/services/${id}`, { confirm: q.data.name }), onSuccess: () => { refresh(); toast(t('Service removed')); nav('/services'); } });
   if (!q.data) return <Loading error={q.error} />;
   const s = q.data;
   const running = s.status === 'running';
@@ -418,7 +420,8 @@ export function ServicePage() {
         <Monogram name={s.name} size="lg" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2"><h1 className="text-[22px] font-semibold leading-tight md:text-[28px]">{s.name}</h1><Status value={SVC_STATUS[s.status] ?? s.status} /></div>
-          <div className="mt-0.5 text-sm text-stone-500">{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {s.server_name} · {memLabel(s.memory_mb)}</div>
+          <div className="mt-0.5 text-sm text-stone-500">{SOURCE[s.source]}{s.template_id ? ` · ${s.template_id}` : ''} · {s.server_name} · {memLabel(s.memory_mb)}{s.disk_mb != null ? ` · ${t('{size} on disk', { size: memLabel(s.disk_mb) })}` : ''}</div>
+          {s.suspended && <p className="mt-1 text-sm text-amber-800">{t('Stopped with the suspended customer: it starts again when the customer is reactivated.')}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-2"><ScopeBadge scope={s.scope} />{s.environment_label && <span className="text-xs text-stone-500">{s.environment_label}</span>}</div>
         </div>
         {s.can_manage && (
@@ -467,13 +470,13 @@ export function ServicePage() {
         <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0"><h3 className="text-sm font-semibold text-red-800">{t('Remove the service')}</h3>
-              <p className="text-sm text-stone-600">{s.connections.length && s.scope !== 'environment' ? t('Disconnect the sites first.') : s.scope === 'environment' ? t('Its variables are removed from the site, which is redeployed. The data goes too unless you keep it.') : t('The containers are removed; the data too unless you keep it.')}</p></div>
+              <p className="text-sm text-stone-600">{s.connections.length && s.scope !== 'environment' ? t('Disconnect the sites first.') : s.scope === 'environment' ? t('Its variables are removed from the site, which is redeployed. Its data is erased for good.') : t('Its containers and its data are erased for good.')}</p></div>
             <button className="btn-danger" disabled={s.connections.length > 0 && s.scope !== 'environment'} onClick={() => setRemove(true)}><Trash2 className="h-4 w-4" />{t('Remove')}</button>
           </div>
         </section>
       )}
       <ConfirmByName open={remove} onClose={() => setRemove(false)} title={t('Remove {name}', { name: s.name })} name={s.name} action={t('Remove')} pending={del.isPending} error={del.error} onConfirm={() => del.mutate()}
-        description={<label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={keepData} onChange={(e) => setKeepData(e.target.checked)} /><span>{t('Keep the data (volumes) on the server')}</span></label>} />
+        description={t('Its data is erased for good: export what matters first.')} />
     </>
   );
 }
@@ -488,6 +491,7 @@ function AccessPanel({ s }: { s: any }) {
       {editing ? (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
           <input className="input" aria-label={t('Domain')} placeholder="app.example.com" value={domain} onChange={(e) => setDomain(e.target.value)} autoFocus />
+          <p className="text-xs text-stone-500">{t('With a domain, the other sites of the server can also reach this container, on all its ports. Keep it protected by a password.')}</p>
           <ErrorBox error={m.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setEditing(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Save')}</button></div>
         </form>
@@ -528,7 +532,7 @@ function ConnectionsPanel({ s }: { s: any }) {
   const me = useMe();
   const canConnect = s.scope !== 'environment' && (s.can_manage || s.scope === 'server');
   const targets = useQuery({ queryKey: ['service-targets', s.client_id, s.server_id], queryFn: () => get(`/services/targets?${s.client_id ? `client_id=${s.client_id}&` : ''}server_id=${s.server_id}`), enabled: canConnect && adding });
-  const envs = (targets.data?.environments ?? []).filter((e: any) => e.server_id === s.server_id && !s.connections.some((c: any) => c.environment_id === e.id));
+  const envs = (targets.data?.environments ?? []).filter((e: any) => e.server_id === s.server_id && (!s.shared_clients || s.scope !== 'server' || s.shared_clients.includes(e.client_id)) && !s.connections.some((c: any) => c.environment_id === e.id));
   const ready = s.status === 'running' || s.status === 'stopped';
   const add = useMutation({
     mutationFn: () => post(`/services/${s.id}/connections`, { environment_id: envId, prefix: prefix || undefined }),
@@ -538,7 +542,7 @@ function ConnectionsPanel({ s }: { s: any }) {
   return (
     <Panel title={t('Connected sites')} actions={canConnect && !adding ? <button className="btn-ghost" disabled={!ready} title={ready ? undefined : t('Wait for the end of the installation')} onClick={() => setAdding(true)}><Link2 className="h-4 w-4" />{t('Connect a site')}</button> : null}>
       {s.scope === 'environment' && <p className="mb-2 text-sm text-stone-600">{t('Private to this site: share it to connect other sites.')}</p>}
-      {s.scope === 'server' && !isStaff(me) && <p className="mb-2 text-sm text-stone-600">{t('Provided by your host for every site of the server.')}</p>}
+      {s.scope === 'server' && !isStaff(me) && <p className="mb-2 text-sm text-stone-600">{t('Provided by your host.')}</p>}
       {s.connections.length === 0 && !adding && <p className="text-sm text-stone-600">{t('A connected site reaches the service over the private network of the server and receives its address in variables.')}</p>}
       <ul className="space-y-2">
         {s.connections.map((c: any) => (
@@ -605,6 +609,7 @@ function ScopePanel({ s }: { s: any }) {
   const me = useMe();
   const toast = useToast();
   const m = useMutation({ mutationFn: (scope: string) => api('PUT', `/services/${s.id}/scope`, { scope }), onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['services'] }); }, onError: (e: any) => toast(e.message, 'error') });
+  const accounts = useMutation({ mutationFn: (client_ids: number[]) => api('PUT', `/services/${s.id}/clients`, { client_ids }), onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['services'] }); }, onError: (e: any) => toast(e.message, 'error') });
   const options = (['environment', 'client', 'server'] as const).filter((k) => k !== 'server' || isStaff(me));
   return (
     <Panel title={t('Who can use it')}>
@@ -616,23 +621,25 @@ function ScopePanel({ s }: { s: any }) {
             <label key={k} className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-sm ${s.scope === k ? 'border-stone-900' : 'border-stone-200'} ${blocked && s.scope !== k ? 'opacity-55' : 'cursor-pointer'}`}>
               <input type="radio" className="mt-1" name={`scope-${s.id}`} checked={s.scope === k} disabled={m.isPending || (blocked && s.scope !== k)} onChange={() => m.mutate(k)} />
               <I aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" />
-              <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'environment' ? t('Only one site reaches it.') : k === 'client' ? t('Several sites of the customer can be connected.') : t('Every site of the server can be connected (hosting team only).')}</span></span>
+              <span><span className="font-semibold">{SCOPE[k]}</span><br /><span className="text-xs text-stone-500">{k === 'environment' ? t('Only one site reaches it.') : k === 'client' ? t('Several sites of the customer can be connected.') : t('The sites of the customer accounts you choose (hosting team only).')}</span></span>
             </label>
           );
         })}
       </div>
+      {s.scope === 'server' && isStaff(me) && <ServerAccounts key={s.shared_clients.join()} title={t('Accounts that can use it')} none={t('None: no customer sees it until you choose an account.')} chosen={s.shared_clients} editable busy={accounts.isPending} onSave={(ids) => accounts.mutate(ids)} />}
     </Panel>
   );
 }
 
 // ---------- the Services tab of an environment ----------
 export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canEdit: boolean }) {
-  const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['services', 'env', envId], queryFn: () => get(`/environments/${envId}/resources`), refetchInterval: (qq) => (qq.state.data?.attached?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
   const [picker, setPicker] = useState(false);
   const [install, setInstall] = useState<any>(null);
   const [importing, setImporting] = useState<'image' | 'compose' | null>(null);
+  const me = useMe();
+  const planned = isStaff(me) || hasFeature(me, 'services');
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['services'] });
   const connect = useMutation({ mutationFn: (sid: number) => post(`/services/${sid}/connections`, { environment_id: envId }), onSuccess: (r: any) => { toast(t('Site connected: {vars}. Redeployment started.', { vars: r.variables.join(', ') })); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const disconnect = useMutation({ mutationFn: ({ sid, cid }: { sid: number; cid: number }) => api('DELETE', `/services/${sid}/connections/${cid}`), onSuccess: () => { toast(t('Site disconnected, its variables removed')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
@@ -665,9 +672,9 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-4 py-3">
           <div className="min-w-0"><h2 className="text-sm font-semibold">{t('Services of this site')}</h2>
             <p className="text-sm text-stone-600">{t('A database, a cache, a search engine… added here is private to this site: only its network reaches it.')}</p></div>
-          {canEdit && hasFeature(me, 'services') && d.available_engine && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
+          {canEdit && d.available_engine && planned && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
         </div>
-        {d.attached.length === 0 && !legacy.data?.services?.length ? <div className="px-4 py-6 text-sm text-stone-500">{t('No service yet.')}</div> : (
+        {d.attached.length === 0 && !legacy.data?.services?.length ? <div className="px-4 py-6 text-sm text-stone-500">{planned ? t('No service yet.') : t('Your plan does not include adding services. Ask your host to add them.')}</div> : (
           <ul className="divide-y divide-stone-100">
             {d.attached.map((s: any) => row(s, true))}
             {(legacy.data?.services ?? []).map((l: any) => (
@@ -686,7 +693,7 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
       {d.available.length > 0 && (
         <section className="card mt-4">
           <div className="border-b border-stone-100 px-4 py-3"><h2 className="text-sm font-semibold">{t('Available to connect')}</h2>
-            <p className="text-sm text-stone-600">{t('Shared services of the customer and those your host offers to the whole server.')}</p></div>
+            <p className="text-sm text-stone-600">{t('Shared services of the customer and those your host offers.')}</p></div>
           <ul className="divide-y divide-stone-100">{d.available.map((s: any) => row(s, false))}</ul>
         </section>
       )}
