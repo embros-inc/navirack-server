@@ -170,7 +170,8 @@ export function DbManagerCard({ envId }: { envId: number }) {
             <li key={x.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
               <div className="min-w-0 flex-1 basis-64">
                 <p className="text-sm font-semibold">{x.label}</p>
-                <p className="text-sm text-stone-500">{x.description} {t('about {n} MB on disk', { n: x.sizeMb })}.</p>
+                <p className="text-sm text-stone-500">{x.description}</p>
+                <p className="mt-0.5 text-xs text-stone-500">{x.engines.join(', ')} · {t('about {n} MB on disk', { n: x.sizeMb })}</p>
                 {x.state === 'failed' && x.error && <p className="mt-1 text-xs text-red-700" role="alert">{x.error}</p>}
               </div>
               {x.state === 'installing'
