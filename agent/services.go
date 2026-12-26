@@ -231,11 +231,12 @@ func svcCapArgs(rootUser bool) []string {
 }
 
 // svcRunArgs: `docker run` of one container of a service. No published port, no host path, no privilege.
-func svcRunArgs(slug string, k svcContainer, envFile, labelFile string, rootUser bool) []string {
+func svcRunArgs(c EngineConfig, slug string, k svcContainer, envFile, labelFile string, rootUser bool) []string {
 	args := []string{"run", "-d", "--name", svcContainerName(slug, k.Name), "--label-file", labelFile, "--env-file", envFile,
 		"--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--network", svcNetwork(slug), "--network-alias", k.Name}
+	args = append(args, dnsArgs(c.DNS)...)
 	for _, v := range k.Volumes {
 		args = append(args, "--mount", "type=volume,src="+svcVolumeName(slug, v.Name)+",dst="+v.Path)
 	}
@@ -372,7 +373,7 @@ func (a *Agent) engineSvcApply(slug string, s svcSpec) (deployResult, error) {
 				return err
 			}
 			j.log("Démarrage du conteneur %s…", k.Name)
-			if _, err := a.must(Cmd{Name: "docker", Args: svcRunArgs(slug, k, envFile, labelFile, a.imageRunsAsRoot(k.Image)), Timeout: 5 * time.Minute, Background: true}); err != nil {
+			if _, err := a.must(Cmd{Name: "docker", Args: svcRunArgs(a.ecfg(), slug, k, envFile, labelFile, a.imageRunsAsRoot(k.Image)), Timeout: 5 * time.Minute, Background: true}); err != nil {
 				return err
 			}
 			if s.Web != nil && s.Web.Container == k.Name && len(s.Web.Domains) > 0 && c.ProxyMode != "none" {

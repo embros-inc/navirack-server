@@ -15,6 +15,17 @@ import type { WpConfigChange, WpConfigEntry } from './lib/wp-config.js';
 export interface HostInfo {
   hostname: string; cpus: number; load: number[]; mem_total_mb: number; mem_free_mb: number; uptime_h: number;
   disk: { total_gb: number; free_gb: number } | null;
+  /** DNS servers of the machine as last checked (agent/resolver.go); sites: the agent's own, in front of them. Absent on an older agent. */
+  dns?: { address: string; ok: boolean; ms: number; sites: boolean }[];
+}
+
+/** One line for the panel: all good, or which server is silent. null: an older agent, or nothing checked yet. */
+export function dnsSummary(h: HostInfo | null): { ok: boolean; detail: string } | null {
+  const list = h?.dns ?? [];
+  if (!list.length) return null;
+  const silent = list.filter((d) => !d.ok).map((d) => d.address);
+  if (silent.length) return { ok: false, detail: t('{servers} not answering', { servers: silent.join(', ') }) };
+  return { ok: true, detail: list.map((d) => (d.sites ? d.address : `${d.address} (${d.ms} ms)`)).join(', ') };
 }
 
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
