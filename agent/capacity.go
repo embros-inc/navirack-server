@@ -118,6 +118,9 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 	set(&v.BackupMbps, s.BackupMbps)
 	if s.ProxyCpus > 0 {
 		v.ProxyCpus = s.ProxyCpus
+		if h.CPUs > 0 { // the machine may have been given fewer since: Docker would refuse to start the proxy
+			v.ProxyCpus = min(v.ProxyCpus, float64(h.CPUs))
+		}
 	}
 	if s.DbMemoryMb != 0 {
 		v.DbMemoryMb, v.DbPoolMb, v.DbConnections = s.DbMemoryMb, dbPool(s.DbMemoryMb), dbConns(s.DbMemoryMb)
@@ -263,13 +266,21 @@ func (a *Agent) applyProxy(v capacityValues) error {
 		}
 		changed = true
 	}
-	if !changed && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
+	if !changed && !a.proxyMissing() && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
 		return nil
 	}
 	if _, err := a.must(Cmd{Name: "sh", Args: []string{run}, Timeout: 3 * time.Minute}); err != nil {
 		return fmt.Errorf("the proxy did not start again: %v", err)
 	}
 	return nil
+}
+
+// proxyMissing: the container is not there, or was made and never started. A failure between the removal of the old one
+// and the start of the new one (run.sh) leaves every site offline. One stopped by its owner is there, "exited".
+func (a *Agent) proxyMissing() bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "name=^/?" + proxyContainer + "$", "--format", "{{.State}}"}, Timeout: 20 * time.Second})
+	s := strings.TrimSpace(string(out))
+	return err == nil && (s == "" || s == "created")
 }
 
 func (a *Agent) dbRunning() bool {
@@ -297,13 +308,24 @@ func (a *Agent) dbLive() (memMb, poolMb, conns int, err error) {
 
 // applyDatabase changes the shared MariaDB while it runs: no restart, no site cut. MariaDB starts again with the values
 // of its stack file, so the watch below puts these back.
-func (a *Agent) applyDatabase(v capacityValues) (bool, error) {
+//
+// keepHigher: what someone gave it by hand stays, as long as the machine has it. Only a choice made on the Capacity page
+// takes memory back.
+func (a *Agent) applyDatabase(v capacityValues, keepHigher bool) (bool, error) {
 	if !a.dbRunning() {
 		return false, nil
 	}
 	mem, pool, conns, err := a.dbLive()
 	if err != nil {
 		return false, err
+	}
+	if keepHigher {
+		if mem == 0 {
+			return false, nil // no ceiling at all: someone's choice
+		}
+		if h := a.capacityHost(); h.MemoryMb <= 0 || mem <= h.MemoryMb {
+			v.DbMemoryMb, v.DbPoolMb, v.DbConnections = max(v.DbMemoryMb, mem), max(v.DbPoolMb, pool), max(v.DbConnections, conns)
+		}
 	}
 	if mem == v.DbMemoryMb && pool == v.DbPoolMb && conns == v.DbConnections {
 		return false, nil
@@ -422,7 +444,7 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 	if err := writeFileAtomic(a.capacityFile(), append(b, '\n'), 0o600); err != nil {
 		return capacityStatus{}, err
 	}
-	problems := append(a.enforceCapacity(s.resolve(h), s.TrustedAddresses), a.applyServices(h, s.Services)...)
+	problems := append(a.enforceCapacity(s.resolve(h), s.TrustedAddresses, false), a.applyServices(h, s.Services, false)...)
 	st, err := a.capacityStatus()
 	for _, p := range problems {
 		if !hasString(st.Warnings, p.Error()) {
@@ -432,9 +454,9 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 	return st, err
 }
 
-func (a *Agent) enforceCapacity(v capacityValues, trusted []string) []error {
+func (a *Agent) enforceCapacity(v capacityValues, trusted []string, keepHigher bool) []error {
 	var problems []error
-	if _, err := a.applyDatabase(v); err != nil {
+	if _, err := a.applyDatabase(v, keepHigher); err != nil {
 		problems = append(problems, fmt.Errorf("database: %w", err))
 	}
 	if a.ownProxy() {
@@ -452,7 +474,7 @@ func (a *Agent) enforceCapacity(v capacityValues, trusted []string) []error {
 // the machine), then every minute for what a restart loses: MariaDB's values and the limit per address.
 func (a *Agent) watchCapacity(stop <-chan struct{}) {
 	wait := 5 * time.Second
-	started, last := false, ""
+	started, wasMissing, last := false, false, ""
 	for {
 		select {
 		case <-stop:
@@ -466,14 +488,24 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 		v := s.resolve(h)
 		var problems []error
 		if !started {
-			problems = a.enforceCapacity(v, s.TrustedAddresses)
+			problems = a.enforceCapacity(v, s.TrustedAddresses, s.DbMemoryMb == 0)
 			// The proxy may still be moving to its current name: its limits then wait for the next turn.
-			started = a.cfg.Engine.ProxyMode != "navirack" || a.ownProxy()
+			started = a.cfg.Engine.ProxyMode != "navirack" || a.ownProxy() && !a.proxyMissing()
 		} else {
-			if _, err := a.applyDatabase(v); err != nil {
+			if _, err := a.applyDatabase(v, s.DbMemoryMb == 0); err != nil {
 				problems = append(problems, fmt.Errorf("database: %w", err))
 			}
-			if a.ownProxy() && v.AddressConns > 0 {
+			own := a.ownProxy()
+			if missing := own && a.proxyMissing(); missing && wasMissing {
+				log.Printf("capacity: the proxy is not there: starting it")
+				if err := a.applyProxy(v); err != nil {
+					problems = append(problems, err)
+				}
+				wasMissing = false
+			} else if wasMissing = missing; missing {
+				wait = 10 * time.Second // it may be starting again right now (navirack proxy restart)
+			}
+			if own && v.AddressConns > 0 {
 				if _, err := a.must(Cmd{Name: "nft", Args: []string{"list", "chain", "inet", capTable, "visitors"}, Timeout: 10 * time.Second}); err != nil {
 					if err := a.applyAddressLimit(v, s.TrustedAddresses); err != nil {
 						problems = append(problems, err)
@@ -481,7 +513,7 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 				}
 			}
 		}
-		problems = append(problems, a.applyServices(h, s.Services)...)
+		problems = append(problems, a.applyServices(h, s.Services, true)...)
 		capMu.Unlock()
 		msg := fmt.Sprint(problems)
 		if len(problems) > 0 && msg != last {

@@ -25,6 +25,32 @@ func TestServicesFollowTheServer(t *testing.T) {
 	}
 }
 
+// A ceiling someone raised by hand is not taken back at the start of the agent, unless the machine no longer has it.
+func TestServicesKeepWhatWasGivenByHand(t *testing.T) {
+	for _, c := range []struct {
+		live string
+		keep bool
+		want int
+	}{{"2147483648", true, 0}, {"2147483648", false, 1}, {"0", true, 0}, {"34359738368", true, 1}} {
+		a, f, _ := newTestAgent(t)
+		n := 0
+		f.docker = func(cmd Cmd) (Result, bool) {
+			switch cmd.Args[0] {
+			case "ps":
+				return Result{Stdout: []byte("p1\tnavirack-panel-1\tnavirack\tpanel\n")}, true
+			case "inspect":
+				return Result{Stdout: []byte("p1 " + c.live + "\n")}, true
+			case "update":
+				n++
+			}
+			return Result{}, true
+		}
+		if p := a.applyServices(capacityHost{4, 8192}, nil, c.keep); len(p) != 0 || n != c.want {
+			t.Errorf("%+v: %d updates, %v", c, n, p)
+		}
+	}
+}
+
 func TestApplyServices(t *testing.T) {
 	a, f, _ := newTestAgent(t)
 	mem := map[string]string{"p1": "805306368", "m1": "536870912", "b1": "2147483648"}
@@ -45,7 +71,7 @@ func TestApplyServices(t *testing.T) {
 		return Result{}, false
 	}
 	h := capacityHost{4, 8192}
-	if p := a.applyServices(h, map[string]int{"mail": 3000}); len(p) != 0 {
+	if p := a.applyServices(h, map[string]int{"mail": 3000}, true); len(p) != 0 {
 		t.Fatal(p)
 	}
 	updates := []string{}
