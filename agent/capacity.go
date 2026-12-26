@@ -32,6 +32,7 @@ type capacitySettings struct {
 	DbConnections    int      `json:"dbConnections"`
 	BackupMbps       int      `json:"backupMbps"` // upload rate of the backups
 	Http3            bool     `json:"http3"`      // HTTP/3 on UDP 443, beside HTTP/2
+	BbrOff           bool     `json:"bbrOff"`     // keep the system's own congestion control (congestion.go)
 	// Services: memory ceilings (MB) of Navirack's own services, by key (sharedServices).
 	Services map[string]int `json:"services"`
 }
@@ -47,6 +48,7 @@ type capacityValues struct {
 	DbConnections int     `json:"dbConnections"`
 	BackupMbps    int     `json:"backupMbps"`
 	Http3         bool    `json:"http3"`
+	BbrOff        bool    `json:"bbrOff"`
 }
 
 type capacityHost struct {
@@ -129,7 +131,7 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 		v.DbMemoryMb, v.DbPoolMb, v.DbConnections = s.DbMemoryMb, dbPool(s.DbMemoryMb), dbConns(s.DbMemoryMb)
 	}
 	set(&v.DbConnections, s.DbConnections)
-	v.Http3 = s.Http3
+	v.Http3, v.BbrOff = s.Http3, s.BbrOff
 	return v
 }
 
@@ -246,7 +248,7 @@ func (a *Agent) proxyInForce(v capacityValues) bool {
 }
 
 // applyProxy writes the proxy's files and restarts it (about a second) only when something really changed.
-func (a *Agent) applyProxy(v capacityValues) error {
+func (a *Agent) applyProxy(v capacityValues, restart bool) error {
 	if !a.ownProxy() {
 		return nil
 	}
@@ -278,7 +280,7 @@ func (a *Agent) applyProxy(v capacityValues) error {
 		}
 		changed = true
 	}
-	if !changed && !a.proxyMissing() && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
+	if !changed && !restart && !a.proxyMissing() && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
 		return nil
 	}
 	if _, err := a.must(Cmd{Name: "sh", Args: []string{run}, Timeout: 3 * time.Minute}); err != nil {
@@ -293,6 +295,11 @@ func (a *Agent) proxyMissing() bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "name=^/?" + proxyContainer + "$", "--format", "{{.State}}"}, Timeout: 20 * time.Second})
 	s := strings.TrimSpace(string(out))
 	return err == nil && (s == "" || s == "created")
+}
+
+func (a *Agent) proxyRunning() bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.State.Running}}", proxyContainer}, Timeout: 20 * time.Second})
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 func (a *Agent) dbRunning() bool {
@@ -473,7 +480,8 @@ func (a *Agent) enforceCapacity(v capacityValues, trusted []string, keepHigher b
 		if err := a.applyAddressLimit(v, trusted); err != nil {
 			problems = append(problems, err)
 		}
-		if err := a.applyProxy(v); err != nil {
+		// The proxy reads the system's congestion control when it starts.
+		if err := a.applyProxy(v, applyCongestion(!v.BbrOff) && a.proxyRunning()); err != nil {
 			problems = append(problems, err)
 		}
 	}
@@ -508,7 +516,7 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 			own := a.ownProxy()
 			if missing := own && a.proxyMissing(); missing && wasMissing {
 				log.Printf("capacity: the proxy is not there: starting it")
-				if err := a.applyProxy(v); err != nil {
+				if err := a.applyProxy(v, false); err != nil {
 					problems = append(problems, err)
 				}
 				wasMissing = false
