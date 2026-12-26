@@ -124,7 +124,7 @@ func TestRemovedDuringTheSwitch(t *testing.T) {
 	if err := <-removed; err != nil {
 		t.Fatal(err)
 	}
-	if onDisk(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) || len(d.containers) != 0 {
+	if fileExists(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) || len(d.containers) != 0 {
 		t.Fatalf("left behind: %v", d.containers)
 	}
 }
@@ -173,7 +173,7 @@ func TestRemovedDuringTheBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := waitJob(t, a, "boutique", res.JobID); v.Status == "succeeded" || len(d.containers) != 0 || onDisk(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) {
+	if v := waitJob(t, a, "boutique", res.JobID); v.Status == "succeeded" || len(d.containers) != 0 || fileExists(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) {
 		t.Fatalf("%s: %v", v.Status, d.containers)
 	}
 }
