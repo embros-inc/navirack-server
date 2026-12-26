@@ -30,9 +30,10 @@ type capacitySettings struct {
 	TrustedAddresses []string `json:"trustedAddresses"` // never limited: load balancer, CDN, office…
 	DbMemoryMb       int      `json:"dbMemoryMb"`
 	DbConnections    int      `json:"dbConnections"`
-	BackupMbps       int      `json:"backupMbps"` // upload rate of the backups
-	Http3            bool     `json:"http3"`      // HTTP/3 on UDP 443, beside HTTP/2
-	BbrOff           bool     `json:"bbrOff"`     // keep the system's own congestion control (congestion.go)
+	BackupMbps       int      `json:"backupMbps"`   // upload rate of the backups
+	TrackedConns     int      `json:"trackedConns"` // the kernel's table of connections (conntrack.go)
+	Http3            bool     `json:"http3"`        // HTTP/3 on UDP 443, beside HTTP/2
+	BbrOff           bool     `json:"bbrOff"`       // keep the system's own congestion control (congestion.go)
 	// Services: memory ceilings (MB) of Navirack's own services, by key (sharedServices).
 	Services map[string]int `json:"services"`
 }
@@ -47,6 +48,7 @@ type capacityValues struct {
 	DbPoolMb      int     `json:"dbPoolMb"`
 	DbConnections int     `json:"dbConnections"`
 	BackupMbps    int     `json:"backupMbps"`
+	TrackedConns  int     `json:"trackedConns"`
 	Http3         bool    `json:"http3"`
 	BbrOff        bool    `json:"bbrOff"`
 }
@@ -101,6 +103,7 @@ func autoCapacity(h capacityHost) capacityValues {
 		DbMemoryMb:    db,
 		DbPoolMb:      dbPool(db),
 		DbConnections: dbConns(db),
+		TrackedConns:  max(minTracked, mem*100), // 1/32 of the memory when the table is full
 	}
 }
 
@@ -121,6 +124,7 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 	set(&v.UploadMinutes, s.UploadMinutes)
 	set(&v.AddressConns, s.AddressConns)
 	set(&v.BackupMbps, s.BackupMbps)
+	set(&v.TrackedConns, s.TrackedConns)
 	if s.ProxyCpus > 0 {
 		v.ProxyCpus = s.ProxyCpus
 		if h.CPUs > 0 { // the machine may have been given fewer since: Docker would refuse to start the proxy
@@ -156,6 +160,8 @@ func (s capacitySettings) validate(h capacityHost) error {
 		return errors.New("database connections must be between 10 and 100000")
 	case s.BackupMbps < 0 || s.BackupMbps > 1_000_000:
 		return errors.New("backup rate must be a positive number of Mbit/s")
+	case s.TrackedConns != 0 && (s.TrackedConns < minTracked || s.TrackedConns > mem*1000):
+		return fmt.Errorf("tracked connections must be between %d and %d (a third of the memory)", minTracked, mem*1000)
 	case len(s.TrustedAddresses) > 500:
 		return errors.New("at most 500 trusted addresses")
 	}
@@ -443,6 +449,9 @@ func (a *Agent) capacityStatus() (capacityStatus, error) {
 			st.Warnings = append(st.Warnings, "nftables (nft) is not installed: the limit per address is not in force")
 		}
 	}
+	if w := trackedWarning(); w != "" {
+		st.Warnings = append(st.Warnings, w)
+	}
 	return st, nil
 }
 
@@ -475,6 +484,9 @@ func (a *Agent) enforceCapacity(v capacityValues, trusted []string, keepHigher b
 	var problems []error
 	if _, err := a.applyDatabase(v, keepHigher); err != nil {
 		problems = append(problems, fmt.Errorf("database: %w", err))
+	}
+	if err := applyTracked(v.TrackedConns, a.loadCapacity().TrackedConns == 0); err != nil {
+		problems = append(problems, err)
 	}
 	if a.ownProxy() {
 		if err := a.applyAddressLimit(v, trusted); err != nil {
@@ -512,6 +524,9 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 		} else {
 			if _, err := a.applyDatabase(v, s.DbMemoryMb == 0); err != nil {
 				problems = append(problems, fmt.Errorf("database: %w", err))
+			}
+			if err := applyTracked(v.TrackedConns, s.TrackedConns == 0); err != nil {
+				problems = append(problems, err)
 			}
 			own := a.ownProxy()
 			if missing := own && a.proxyMissing(); missing && wasMissing {
