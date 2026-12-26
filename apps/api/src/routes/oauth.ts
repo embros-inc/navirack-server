@@ -17,7 +17,7 @@ import { isStaff, type Actor, type Ctx } from '../app-context.js';
 import { audit, HttpError, sha256 } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { AI_TOKEN_PREFIX } from '../services/auth.js';
-import { assertPublicHttps } from '../services/webhooks.js';
+import { assertPublicHttps, egressFetcher } from '../services/webhooks.js';
 import { aiAccessSchema, createAiAccess } from './ai-access.js';
 
 export const REFRESH_PREFIX = 'nvk_rt_';
@@ -32,6 +32,7 @@ const PERMISSIONS_BY_LEVEL: Record<number, string[]> = {
   0: ['view', 'logs', 'backups.read'],
   1: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
   2: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
+  3: ['view', 'logs', 'backups.read', 'control', 'deploy', 'settings'],
 };
 
 type OAuthError = { error: string; error_description?: string };
@@ -62,7 +63,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
   const resourceMetadataUrl = `${issuer}/.well-known/oauth-protected-resource/api/mcp`;
   const enabled = () => cfg.aiOAuth && cfg.aiAccess;
   const registrations = new Map<string, number[]>();
-  const fetchMetadata = opts.fetchMetadata ?? fetch;
+  const fetchMetadata = opts.fetchMetadata ?? egressFetcher('customer');
 
   // ---------------------------------------------------------------- CORS for the endpoints browsers and inspectors call
   const CORS_PATHS = /^\/(\.well-known\/oauth-(protected-resource|authorization-server)(\/.*)?|oauth\/(token|register|revoke)|api\/mcp)$/;
@@ -271,7 +272,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
     const client = await check(q);
     const staff = isStaff(a);
     const sites = (await db.query(
-      staff ? `SELECT s.id, s.name, s.client_id, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id ORDER BY c.name, s.name LIMIT 500`
+      staff ? `SELECT s.id, s.name, s.client_id, c.name AS client_name FROM sites s JOIN clients c ON c.id=s.client_id WHERE NOT c.private ORDER BY c.name, s.name LIMIT 500`
         : `SELECT s.id, s.name, s.client_id FROM sites s WHERE s.client_id=$1 AND ($2 OR EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id=s.id AND sp.user_id=$3)) ORDER BY s.name`,
       staff ? [] : [a.clientId ?? 0, a.clientRole === 'owner', a.id])).rows;
     let redirectHost = q.redirect_uri!;
@@ -281,7 +282,7 @@ export function registerOAuth(app: FastifyInstance, ctx: Ctx, opts: { fetchMetad
   });
 
   const consentSchema = z.object({
-    level: z.number().int().min(0).max(2),
+    level: z.number().int().min(0).max(3),
     site_ids: z.array(z.number().int().positive()).max(500).default([]),
     client_ids: z.array(z.number().int().positive()).max(200).default([]),
     non_production: z.boolean().default(false),

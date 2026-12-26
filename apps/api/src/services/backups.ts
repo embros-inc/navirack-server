@@ -4,10 +4,11 @@
  */
 import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
-import { decryptSecret } from '../lib/core.js';
+import { decryptSecret, HttpError } from '../lib/core.js';
+import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 import { t } from '../lib/i18n.js';
 import { getBackupPolicy, hoursOf } from './backup-policy.js';
-import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
+import { z } from 'zod';
 
 /** Days during which a restore can be reverted before it is kept automatically. */
 export const DECIDE_DAYS = 7;
@@ -51,11 +52,75 @@ export async function scheduleBackups(ctx: Ctx, now: Date, enqueue: (q: Queryabl
 }
 
 /**
+ * Rotation of the backups kept on the server's own disk (no external storage, or a "Server disk" destination):
+ * the latest backup of each of the last `daily` days, of the last `weekly` weeks and of the last `monthly` months,
+ * like restic's keep-daily/weekly/monthly. The newest backup is always kept. Set on the Backups page.
+ */
+export const LOCAL_ROTATION_KEY = 'local-backup-rotation';
+export const localRotationSchema = z.object({
+  daily: z.number().int().min(1).max(90),
+  weekly: z.number().int().min(0).max(52),
+  monthly: z.number().int().min(0).max(36),
+});
+export type LocalRotation = z.infer<typeof localRotationSchema>;
+export const LOCAL_ROTATION_DEFAULTS: LocalRotation = { daily: 7, weekly: 4, monthly: 3 };
+
+export async function getLocalRotation(db: Queryable): Promise<LocalRotation> {
+  try {
+    const v = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [LOCAL_ROTATION_KEY])).rows[0]?.value;
+    const r = v ? localRotationSchema.safeParse({ ...LOCAL_ROTATION_DEFAULTS, ...JSON.parse(v) }) : null;
+    if (r?.success) return r.data;
+  } catch { /* unreadable: defaults */ }
+  return { ...LOCAL_ROTATION_DEFAULTS };
+}
+
+export async function saveLocalRotation(db: Queryable, change: unknown): Promise<LocalRotation> {
+  const r = localRotationSchema.safeParse(change);
+  if (!r.success) throw new HttpError(422, t('Invalid data'), r.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+  await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
+    [LOCAL_ROTATION_KEY, JSON.stringify(r.data)]);
+  return r.data;
+}
+
+const isoWeek = (d: Date) => {
+  const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = x.getUTCDay() || 7;
+  x.setUTCDate(x.getUTCDate() + 4 - day);
+  const y = x.getUTCFullYear();
+  return `${y}-W${Math.ceil(((x.getTime() - Date.UTC(y, 0, 1)) / 86400_000 + 1) / 7)}`;
+};
+
+/** Ids to keep among one environment's backups (any order), by the rotation rules. */
+export function rotationKeeps(list: { id: number; created_at: Date | string }[], r: LocalRotation): Set<number> {
+  const sorted = [...list].map((b) => ({ id: b.id, at: new Date(b.created_at) })).sort((a, b) => b.at.getTime() - a.at.getTime() || b.id - a.id);
+  const keep = new Set<number>();
+  if (sorted[0]) keep.add(sorted[0].id);
+  const rule = (n: number, bucket: (d: Date) => string) => {
+    const seen = new Set<string>();
+    for (const b of sorted) {
+      if (seen.size >= n) break;
+      const k = bucket(b.at);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      keep.add(b.id);
+    }
+  };
+  rule(r.daily, (d) => d.toISOString().slice(0, 10));
+  rule(r.weekly, isoWeek);
+  rule(r.monthly, (d) => d.toISOString().slice(0, 7));
+  return keep;
+}
+
+/** Scheduled backups stored on the server's disk, ruled by the rotation (environments that set no count of their own). */
+const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target_id IN (SELECT id FROM backup_targets WHERE provider='local'))
+  AND b.environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NULL)`;
+
+/**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
- * number of days; safety backups of a restore that is still to decide are kept. Expired snapshots are
- * forgotten on their destination so the space is really freed. The latest successful backup of a site never expires,
- * nor the latest one that did not fail its restore test: when the new ones fail, or stop (customer suspended, backups
- * switched off), it is the only way back.
+ * number of days, or the rotation for those stored on the server's disk; safety backups of a restore that is still to decide are kept. Expired snapshots are
+ * forgotten on their destination so the space is really freed. The latest successful backup of a site never
+ * expires, nor the latest one that did not fail its restore test: when the new ones fail, or stop (customer suspended,
+ * backups switched off), it is the only way back.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
   // A backup that an operation reads or is about to read (restore, restore drill) stays until it is done.
@@ -77,7 +142,22 @@ export async function applyRetention(ctx: Ctx, now: Date) {
     `UPDATE backups SET status='expired' WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
        AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)
        AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
+       AND id NOT IN (SELECT b.id FROM backups b WHERE ${LOCAL_SCHEDULED})
        AND NOT (id = ANY($2)) AND ${free}`, [now.toISOString(), keep]);
+  // Rotation on the server's disk.
+  const rotation = await getLocalRotation(ctx.db);
+  const local = (await ctx.db.query(`SELECT b.id, b.environment_id, b.created_at FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
+  const byEnv = new Map<number, any[]>();
+  for (const b of local) byEnv.set(b.environment_id, [...(byEnv.get(b.environment_id) ?? []), b]);
+  const drop: number[] = [];
+  for (const list of byEnv.values()) {
+    const kept = rotationKeeps(list, rotation);
+    for (const b of list) if (!kept.has(b.id) && !keep.includes(b.id)) drop.push(b.id);
+  }
+  if (drop.length) {
+    await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1)
+      AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)`, [drop]);
+  }
   const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL AND ${free} LIMIT 500`)).rows;
   const byTarget = new Map<number | null, any[]>();
   for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
@@ -112,8 +192,8 @@ export async function finalizePlatformBackups(ctx: Ctx) {
 }
 
 /**
- * Once a day, tells the team what is no longer saved although it should be: sites without a successful backup for two
- * days, and the panel. One mail for all of them; a failure is also mailed to the customer when it happens.
+ * Once a day, tells the team what is no longer saved although it should be: sites and mailboxes without a successful backup
+ * for two days, and the panel. One mail for all of them; a failure is also mailed to the customer when it happens.
  */
 export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]> {
   if (!(await getBackupPolicy(ctx.db, now)).enabled) return [];
@@ -129,6 +209,7 @@ export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]>
               EXISTS (SELECT 1 FROM platform_backups WHERE panel_ref IS NOT NULL AND finished_at > $1::timestamptz - interval '48 hours') AS fresh`, [now.toISOString()])).rows[0];
     if (p.old && !p.fresh) late.unshift(t('Panel'));
   }
+  late.push(...await (await import('./mail-backup.js')).staleMailboxes(ctx.db, now));
   if (late.length) {
     const { mailTeam } = await import('./mail.js');
     await mailTeam(ctx.db, 'backup.stale', { count: late.length, list: late.slice(0, 50).join('\n'), link: `${ctx.cfg.publicUrl}/backups` });

@@ -1,10 +1,12 @@
 import { complianceEnabled } from '../services/edition.js';
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff, requireStaff } from '../app-context.js';
+import { envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
+import { effectiveScanHours, getScanSchedule, hoursSchema, saveScanSchedule } from '../lib/scan-schedule.js';
 import { audit, HttpError, maskSecrets, notFound } from '../lib/core.js';
-import { enqueue } from '../services/operations.js';
+import { enqueue, nudgeWorker } from '../services/operations.js';
 import { matchFindings, normalizeWordfence, notifyFindings, storeVulns } from '../services/security.js';
 import { httpFetcher } from '../services/automation.js';
 import { runCompliance } from '../services/compliance.js';
@@ -38,9 +40,71 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     return { ok: true };
   });
 
+  // Server-wide antivirus scan (staff): every site of one server, or of all of them, in one ClamAV run per server.
+  app.get('/api/security/server-scan', async (req) => {
+    const a = me(req); requireStaff(a);
+    const last = (await db.query(`SELECT id, status, error, payload, created_at, finished_at FROM operations WHERE kind='scan-server' ORDER BY id DESC LIMIT 1`)).rows[0] ?? null;
+    return { last };
+  });
+  app.post('/api/security/server-scan', async (req) => {
+    const a = me(req); requireStaff(a);
+    const b = z.object({ serverId: id.nullable().optional() }).parse(req.body ?? {});
+    if ((await db.query(`SELECT 1 FROM operations WHERE kind='scan-server' AND status IN ('queued','running') LIMIT 1`)).rows.length) {
+      throw new HttpError(409, t('A server-wide scan is already queued or running'));
+    }
+    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'scan-server',$1,$2) RETURNING id`,
+      [JSON.stringify({ serverId: b.serverId ?? null }), a.id])).rows[0];
+    nudgeWorker();
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.server_scan_requested', details: { serverId: b.serverId ?? null } });
+    return { operationId: op.id };
+  });
+
+  // Scheduled antivirus scans: the platform's hours (at least one a day), set by the platform owner.
+  app.get('/api/security/scan-schedule', async (req) => {
+    const a = me(req); requireStaff(a);
+    const schedule = await getScanSchedule(db);
+    const c = (await db.query(`SELECT count(*) FILTER (WHERE scan_mode='custom')::int AS custom, count(*) FILTER (WHERE scan_mode='off')::int AS off
+                                 FROM environments WHERE orchestrator_ref IS NOT NULL AND status <> 'removed'`)).rows[0];
+    return { ...schedule, environments: { custom: c.custom, off: c.off } };
+  });
+  app.put('/api/security/scan-schedule', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const prevSchedule = await getScanSchedule(db);
+    const r = await saveScanSchedule(db, req.body ?? {});
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'security.scan_schedule_updated', details: { ...r.schedule, reenabled: r.reenabled, ...auditChanges(prevSchedule, r.schedule) } });
+    return { ...r.schedule, reenabled: r.reenabled };
+  });
+
+  // Scheduled antivirus scan of one environment: the platform's hours, its own, or off when the platform allows it.
+  const scanSettings = async (env: any, a: Actor) => {
+    const platform = await getScanSchedule(db);
+    return { mode: env.scan_mode ?? 'default', hours: env.scan_hours?.length ? env.scan_hours : platform.hours, platform_hours: platform.hours,
+      effective_hours: effectiveScanHours(env, platform), may_disable: platform.clientsMayDisable || isStaff(a) };
+  };
+  app.get('/api/environments/:id/scan-schedule', async (req) => {
+    const a = me(req);
+    return scanSettings(await envFor(db, a, id.parse((req.params as any).id), 'view'), a);
+  });
+  app.put('/api/environments/:id/scan-schedule', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as any).id), 'settings');
+    const b = z.discriminatedUnion('mode', [
+      z.object({ mode: z.literal('default') }),
+      z.object({ mode: z.literal('custom'), hours: hoursSchema }),
+      z.object({ mode: z.literal('off') }),
+    ]).parse(req.body ?? {});
+    if (b.mode === 'off' && !isStaff(a) && !(await getScanSchedule(db)).clientsMayDisable) {
+      throw new HttpError(403, t('The hosting team requires at least one scan a day for every site'));
+    }
+    const hours = b.mode === 'custom' ? b.hours : null;
+    await db.query(`UPDATE environments SET scan_mode=$2, scan_hours=$3 WHERE id=$1`, [env.id, b.mode, hours]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_schedule_updated', details: { mode: b.mode, hours, ...auditChanges({ mode: env.scan_mode ?? 'default', hours: env.scan_hours ?? null }, { mode: b.mode, hours }) } });
+    return scanSettings({ ...env, scan_mode: b.mode, scan_hours: hours }, a);
+  });
+
   app.get('/api/security', async (req) => {
     const a = me(req);
-    const scope = isStaff(a) ? '' : 'AND s.client_id = $1';
+    const scope = isStaff(a) ? 'AND NOT c.private' : 'AND s.client_id = $1';
     const params = isStaff(a) ? [] : [a.clientId];
     const findings = (await db.query(
       `SELECT f.*, e.slug AS environment, e.name AS environment_name, s.name AS site, c.name AS client
@@ -66,6 +130,8 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/environments/:id/security/scan', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'view');
+    const pending = (await db.query(`SELECT id FROM operations WHERE environment_id=$1 AND kind='scan' AND status IN ('queued','running') ORDER BY id LIMIT 1`, [env.id])).rows[0];
+    if (pending) return { operationId: pending.id, already: true };
     const op = await enqueue(db, env.id, 'scan', {}, a.id);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'security.scan_requested' });
     return { operationId: op.id };
@@ -91,7 +157,8 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/vulnerabilities/fix-all', async (req) => {
     const a = me(req); requireStaff(a);
     const { ref } = z.object({ ref: z.string() }).parse(req.body);
-    const rows = (await db.query(`SELECT id, environment_id FROM findings WHERE kind='vulnerability' AND ref=$1 AND status='open' AND fixed_version IS NOT NULL`, [ref])).rows;
+    const rows = (await db.query(`SELECT id, environment_id FROM findings f WHERE kind='vulnerability' AND ref=$1 AND status='open' AND fixed_version IS NOT NULL
+                                   AND NOT EXISTS (SELECT 1 FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.id=f.environment_id AND c.private)`, [ref])).rows;
     for (const r of rows) await enqueue(db, r.environment_id, 'security-fix', { findingId: r.id }, a.id);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'security.fix_all', details: { ref, environments: rows.length } });
     return { queued: rows.length };

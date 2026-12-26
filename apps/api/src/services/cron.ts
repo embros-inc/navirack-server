@@ -6,6 +6,7 @@
 import type { Ctx } from '../app-context.js';
 import { maskSecrets } from '../lib/core.js';
 import { nextRun } from '../lib/cron.js';
+import { primaryServerId } from '../lib/placement.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
 
@@ -25,9 +26,11 @@ export async function runJob(ctx: Ctx, jobId: number, trigger: 'schedule' | 'man
     const why: Record<string, string> = { deploying: t('Deploy in progress'), provisioning: t('Site being created'), stopped: t('Site stopped'), sleeping: 'Site en veille', suspended: 'Site suspendu', error: 'Site en erreur' };
     return skip(t('{value}: run skipped.', { value: why[job.env_status] ?? 'Site indisponible' }));
   }
+  // Runs on the environment's primary server only (the agent router sends exec there); recorded for the history.
+  const serverId = await primaryServerId(db, job.env_id);
   let run;
   try {
-    run = (await db.query(`INSERT INTO cron_runs (job_id, trigger) VALUES ($1,$2) RETURNING *`, [job.id, trigger])).rows[0];
+    run = (await db.query(`INSERT INTO cron_runs (job_id, trigger, server_id) VALUES ($1,$2,$3) RETURNING *`, [job.id, trigger, serverId])).rows[0];
   } catch {
     return skip(t('Previous run still in progress: no overlap.'));
   }

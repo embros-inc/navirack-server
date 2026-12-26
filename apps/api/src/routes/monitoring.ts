@@ -80,6 +80,7 @@ export function registerMonitoring(app: FastifyInstance, ctx: Ctx) {
   });
 
   const owned = async (req: FastifyRequest) => {
+    me(req); // signed in first: an anonymous call must not learn which channel ids exist
     const c = (await db.query(`SELECT * FROM notification_channels WHERE id=$1`, [id.parse((req.params as { id: string }).id)])).rows[0];
     if (!c) throw notFound(t('Channel'));
     const env = await envFor(db, me(req), c.environment_id, 'settings');

@@ -49,8 +49,3 @@ func TestMetadataGuardAppliedAndTurnedOff(t *testing.T) {
 		t.Fatalf("%v %q", err, got)
 	}
 }
-
-// runFunc: a Runner from a function, for tests.
-type runFunc func(Cmd) (Result, error)
-
-func (f runFunc) Run(c Cmd) (Result, error) { return f(c) }

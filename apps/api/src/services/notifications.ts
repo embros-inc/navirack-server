@@ -10,7 +10,7 @@ import type { Queryable } from '../db/index.js';
 import { decryptSecret } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { queueMail } from './mail.js';
-import { assertPublicHttps, sign } from './webhooks.js';
+import { assertPublicHttps, egressFetcher, sign } from './webhooks.js';
 
 export const CHANNEL_KINDS = ['email', 'webhook', 'slack', 'discord', 'google_sheets', 'telegram'] as const;
 export type ChannelKind = typeof CHANNEL_KINDS[number];
@@ -74,7 +74,7 @@ export function describe(event: string, details: Record<string, any>, env: { sit
 type Fetcher = typeof fetch;
 
 /** Delivers queued notifications. Returns how many were handled. */
-export async function flushNotifications(ctx: Ctx, limit = 20, fetcher: Fetcher = fetch): Promise<number> {
+export async function flushNotifications(ctx: Ctx, limit = 20, fetcher?: Fetcher): Promise<number> {
   const { rows } = await ctx.db.query(
     `WITH claimed AS (
        UPDATE notification_deliveries SET next_at = now() + interval '2 minutes'
@@ -99,7 +99,7 @@ export async function flushNotifications(ctx: Ctx, limit = 20, fetcher: Fetcher 
   return rows.length;
 }
 
-async function deliver(db: Queryable, appKey: Buffer, d: any, fetcher: Fetcher) {
+async function deliver(db: Queryable, appKey: Buffer, d: any, fetcher: Fetcher | undefined) {
   const domain = (d.domains as string[]).find((x) => !x.endsWith('.localhost')) ?? (d.domains as string[])[0] ?? null;
   const p = d.payload ?? {};
   const msg = describe(d.event, p.details ?? {}, { site: d.site, environment: d.environment, domain });
@@ -127,8 +127,9 @@ async function deliver(db: Queryable, appKey: Buffer, d: any, fetcher: Fetcher) 
       break;
     default: throw new Error(`unknown channel ${d.kind}`);
   }
+  // The Telegram address is the panel's own (api.telegram.org); the others were typed by a user.
   if (d.kind !== 'telegram') await assertPublicHttps(url);
-  const r = await fetcher(url, { method: 'POST', body, headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+  const r = await (fetcher ?? (d.kind === 'telegram' ? fetch : egressFetcher('customer')))(url, { method: 'POST', body, headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
   await r.body?.cancel();
   // Apps Script answers a POST with a redirect to its result once the script has run: that counts as delivered.
   const ok = (r.status >= 200 && r.status < 300) || (d.kind === 'google_sheets' && r.status >= 300 && r.status < 400);

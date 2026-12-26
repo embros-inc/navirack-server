@@ -9,6 +9,7 @@ import (
 // Args are the named parameters of every method (the panel's Agent interface).
 type Args struct {
 	EnvSlug     string                       `json:"envSlug"`
+	EnvSlugs    []string                     `json:"envSlugs"`
 	Name        string                       `json:"name"`
 	User        string                       `json:"user"`
 	Password    string                       `json:"password"`
@@ -45,22 +46,82 @@ type Args struct {
 	JobID       string                       `json:"jobId"`
 	Image       string                       `json:"image"`
 	Action      string                       `json:"action"`
+	Tool        string                       `json:"tool"`
 	MemoryMb    int                          `json:"memoryMb"`
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
-	Subset      int                          `json:"subset"`
-	Create      bool                         `json:"create"`
+	Key         string                       `json:"key"`
+	Firewall    fwConfig                     `json:"firewall"`
+	Capacity    capacitySettings             `json:"capacity"`
+	CallerIP    string                       `json:"callerIp"`
+	Token       string                       `json:"token"`
+	TakeOver    bool                         `json:"takeOver"`
+	SvcSlug     string                       `json:"svcSlug"`
+	Svc         svcSpec                      `json:"svc"`
+	Container   string                       `json:"container"`
+	Connection  svcConnection                `json:"connection"`
+	Connect     bool                         `json:"connect"`
+	Changes     []wpConfigChange             `json:"changes"`
+	// restore: what to put back (all, files, database) and, for the database, which tables.
+	Scope  string   `json:"scope"`
+	Tables []string `json:"tables"`
+	// checkRepository: percent of the stored data read back.
+	Subset     int `json:"subset"`
+	MinDiskPct int `json:"minDiskPct"`
+	// applyBans: the addresses to block, with their remaining seconds.
+	Bans []banEntry `json:"bans"`
+	// hostServiceAction: the systemd unit acted on (with Action).
+	Unit string `json:"unit"`
+	// BuildCacheHours: build cache younger than this is kept by dockerCleanup.
+	BuildCacheHours int `json:"buildCacheHours"`
+	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
+	GitHost string `json:"gitHost"`
+	GitPort int    `json:"gitPort"`
+	// restore: also makes the volume of a site the server does not have yet.
+	Create bool `json:"create"`
+	// mailBackup, mailRestore: the mailbox (its number and address in the panel), the messages wanted.
+	Mailbox int      `json:"mailbox"`
+	Address string   `json:"address"`
+	Hashes  []string `json:"hashes"`
 }
 
 const maxFile = 64 << 20
 
+// contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
+var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
+	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
+
 func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error) {
+	res, err := a.dispatchCall(method, raw)
+	if contentMethods[method] {
+		var x struct {
+			EnvSlug string `json:"envSlug"`
+			SyncTo  envRef `json:"syncTo"`
+		}
+		if json.Unmarshal(raw, &x) == nil {
+			a.forgetPages(x.EnvSlug)
+			a.forgetPages(x.SyncTo.Slug)
+		}
+	}
+	return res, err
+}
+
+func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, error) {
 	switch method {
 	case "termAllowed", "termOpen", "termIO", "termClose":
 		return a.hostTerm(method, raw)
 	case "panelUpdateInfo", "panelUpdateCheck", "panelUpdateStart", "panelUpdateRun":
 		return a.panelUpdate(method, raw)
+	case "siteProgress":
+		var x struct {
+			EnvSlug string `json:"envSlug"`
+		}
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %v", err)
+		}
+		return a.progress.get(x.EnvSlug), nil
 	}
 	var x Args
 	if len(raw) > 0 {
@@ -75,6 +136,7 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	}
 	if siteWrites[method] {
 		defer a.sites.lock(x.EnvSlug, x.SyncFrom.Slug, x.SyncTo.Slug)()
+		defer a.progress.end(x.EnvSlug)
 	}
 	vol := func() (string, error) { return a.volumePath(x.EnvSlug) }
 	switch method {
@@ -85,11 +147,13 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "backup":
 		return a.backup(x.EnvSlug, x.DBName, x.Target)
 	case "restore":
-		return nil, a.restore(x.EnvSlug, x.SnapshotRef, x.DBName, x.Create, x.Target)
+		return nil, a.restoreScoped(x.EnvSlug, x.SnapshotRef, x.DBName, x.Target, restoreOpts{Scope: x.Scope, Tables: x.Tables, Create: x.Create})
 	case "verifyBackup":
 		return a.verifyBackup(x.EnvSlug, x.SnapshotRef, x.Database, x.Target)
 	case "checkRepository":
 		return a.checkRepository(x.Target, x.Subset)
+	case "snapshotTables":
+		return a.snapshotTables(x.SnapshotRef, x.Target)
 	case "forget":
 		return nil, a.forget(x.Refs, x.Target)
 	case "checkTarget":
@@ -97,6 +161,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 			return nil, fmt.Errorf("target required")
 		}
 		return a.checkTarget(*x.Target), nil
+	case "mailBackup":
+		return a.mailBackup(x.Mailbox, x.Address, x.Target)
+	case "mailRestore":
+		return a.mailRestore(x.SnapshotRef, x.Hashes, x.Target)
 	case "backupPanel":
 		return a.backupPanel(x.Target)
 	case "wpInventory":
@@ -107,6 +175,12 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.wpRepairCore(x.EnvSlug)
 	case "scanMalware":
 		return a.scanMalware(x.EnvSlug)
+	case "scanMalwareMany":
+		return a.scanMalwareMany(x.EnvSlugs)
+	case "securityTools":
+		return a.securityTools()
+	case "securityToolAction":
+		return a.securityToolAction(x.Tool, x.Action)
 	case "quarantine":
 		return a.quarantine(x.EnvSlug, x.Path)
 	case "restoreQuarantined":
@@ -163,6 +237,26 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpSearchReplace(x.EnvSlug, x.From, x.To)
 	case "usage":
 		return a.usage(x.EnvSlug)
+	case "dockerCleanup":
+		return a.dockerCleanup(x.MinDiskPct, x.BuildCacheHours)
+	case "hostServices":
+		return a.hostServices()
+	case "hostServiceAction":
+		return a.hostServiceAction(x.Unit, x.Action)
+	case "validateHost":
+		return a.validateHost()
+	case "applyBans":
+		return a.applyBans(x.Bans)
+	case "webAuthFailures":
+		t, err := time.Parse(time.RFC3339, x.Since)
+		if err != nil {
+			return nil, fmt.Errorf("invalid since")
+		}
+		return a.webAuthFailures(t)
+	case "dockerVolumes":
+		return a.dockerVolumes()
+	case "dockerVolumeRemove":
+		return nil, a.dockerVolumeRemove(x.Name)
 	case "dumpDatabase":
 		return a.dumpDatabase(x.DBName)
 	case "importDatabase":
@@ -179,6 +273,12 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return a.wpAdmins(x.EnvSlug)
 	case "wpSetPassword":
 		return nil, a.wpSetPassword(x.EnvSlug, x.Login, x.Password)
+	case "wpConfigList":
+		return a.wpConfigList(x.EnvSlug)
+	case "wpConfigApply":
+		return a.wpConfigApply(x.EnvSlug, x.Changes)
+	case "wpConfigShuffleSalts":
+		return nil, a.wpConfigShuffleSalts(x.EnvSlug)
 	case "snapshotList":
 		return a.snapshotList(x.SnapshotRef, x.Path, x.Target)
 	case "restorePath":
@@ -190,6 +290,10 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return map[string]string{"version": v}, err
 	case "systemStatus":
 		return a.systemStatus()
+	case "capacityStatus":
+		return a.capacityStatus()
+	case "capacityApply":
+		return a.capacityApply(x.Capacity)
 	case "hostInfo":
 		return a.hostInfo()
 	case "intrusions":
@@ -207,6 +311,8 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "unblock":
 		return nil, a.unblock(x.DecisionID)
 	// Native engine (NativeOrchestrator).
+	case "gitHostKeys":
+		return a.gitHostKeys(x.GitHost, x.GitPort)
 	case "engineDeploy":
 		return a.engineDeploy(x.EnvSlug, x.Engine)
 	case "engineRollback":
@@ -234,6 +340,39 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 		return nil, a.engineDbRemove(x.EnvSlug, x.Kind)
 	case "engineInfo":
 		return a.engineInfo()
+	// Services (services.go).
+	case "engineSvcApply":
+		return a.engineSvcApply(x.SvcSlug, x.Svc)
+	case "engineSvcJob":
+		if err := checkSvcSlug(x.SvcSlug); err != nil {
+			return nil, err
+		}
+		return a.engineJob(x.SvcSlug, x.JobID)
+	case "engineSvcAction":
+		return nil, a.engineSvcAction(x.SvcSlug, x.Action)
+	case "engineSvcStatus":
+		return a.engineSvcStatus(x.SvcSlug)
+	case "engineSvcLogs":
+		return a.engineSvcLogs(x.SvcSlug, x.Container, x.Lines)
+	case "engineSvcConnect":
+		return nil, a.engineSvcConnect(x.SvcSlug, x.Connection, x.Connect)
+	case "dbToolStart":
+		return a.dbToolStart(x.Tool, x.Key)
+	case "dbToolStop":
+		return nil, a.dbToolStop(x.Tool)
+	case "dbToolPull":
+		return nil, a.dbToolPull(x.Tool)
+	case "dbToolRemove":
+		return nil, a.dbToolRemove(x.Tool)
+	// Host firewall (firewall.go).
+	case "firewallStatus":
+		return a.firewallStatus()
+	case "firewallApply":
+		return a.firewallApply(x.Firewall, x.CallerIP, x.TimeoutS, x.TakeOver)
+	case "firewallConfirm":
+		return nil, a.firewallConfirm(x.Token)
+	case "firewallRollback":
+		return nil, a.firewallRollback()
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }

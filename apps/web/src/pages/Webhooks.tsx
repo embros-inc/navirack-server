@@ -7,7 +7,7 @@ import { t } from '../i18n';
 
 const PRESETS: [string, string][] = [['*', t('All events')], ['site', 'Sites'], ['deployment', t('Deploys')], ['backup', 'Sauvegardes'], ['security', t('Security')], ['wordpress', 'WordPress'], ['environment', 'Environnements']];
 
-export function WebhooksPage() {
+export function WebhooksPage({ embedded = false }: { embedded?: boolean }) {
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['webhooks'], queryFn: () => get('/webhooks') });
@@ -23,7 +23,7 @@ export function WebhooksPage() {
   if (!q.data) return <Loading error={q.error} />;
   return (
     <>
-      <PageHeader title={t('Integrations')} subtitle={isStaff(me) ? t('Platform webhooks: every event of every customer.') : t('Receive the events of your sites in your own tool (Slack, n8n, Zapier, script…).')} />
+      {!embedded && <PageHeader title={t('Integrations')} subtitle={isStaff(me) ? t('Platform webhooks: every event of every customer.') : t('Receive the events of your sites in your own tool (Slack, n8n, Zapier, script…).')} />}
       <form className="card mb-4 max-w-3xl space-y-3 p-4" onSubmit={(e) => { e.preventDefault(); setCreated(null); create.mutate(); }}>
         <div><label className="label" htmlFor="wh-url">{t('Receiving address')}</label><input id="wh-url" className="input" type="url" placeholder="https://exemple.ci/webhooks/navirack" value={url} onChange={(e) => setUrl(e.target.value)} required /></div>
         <div><div className="label">{t('Events')}</div><div className="flex flex-wrap gap-2">{PRESETS.map(([k, label]) => (

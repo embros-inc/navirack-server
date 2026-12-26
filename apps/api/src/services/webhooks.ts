@@ -6,16 +6,30 @@
 import { createHmac } from 'node:crypto';
 import type { Ctx } from '../app-context.js';
 import { decryptSecret } from '../lib/core.js';
-// The SSRF guard (private-address detection and the HTTPS check) lives in lib/ssrf.ts, shared with
-// the Git-deployment and archive-import guards; re-exported here for the existing callers.
-import { assertPublicHttps, isPrivateAddress } from '../lib/ssrf.js';
-export { assertPublicHttps, isPrivateAddress };
+import { checkTarget, egressFetch, type EgressScope } from '../lib/egress.js';
 
 const BACKOFF_S = [60, 300, 1800, 7200, 21600];
 
+export { isPrivateAddress } from '../lib/egress.js';
+
+/**
+ * Refuses an address the panel must not reach (allowed network targets, lib/egress.ts): not HTTPS, a host refused or
+ * outside the allowed list, or one resolving to a private or local address that the platform did not allow.
+ */
+export async function assertPublicHttps(url: string, scope: EgressScope = 'customer') {
+  await checkTarget(url, { scope, httpsOnly: scope === 'customer' });
+}
+
+/** A fetch() limited to allowed targets and connected to the address that was checked. */
+export const egressFetcher = (scope: EgressScope): typeof fetch => (async (input: any, init: any = {}) => {
+  const headers = init.headers instanceof Headers ? Object.fromEntries(init.headers.entries()) : (init.headers ?? {});
+  // The team's own hooks keep http:// (internal tools); a customer's must use https://.
+  return egressFetch(String(input), { method: init.method, headers, body: init.body, signal: init.signal, scope, httpsOnly: scope === 'customer', timeoutMs: 10_000 });
+}) as typeof fetch;
+
 export const sign = (secret: string, body: string) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 
-export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch = fetch): Promise<number> {
+export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher?: typeof fetch): Promise<number> {
   const { rows } = await ctx.db.query(
     // Claimed by pushing next_at forward (a lease): another panel process skips them, and a crash retries them later.
     `WITH claimed AS (
@@ -28,8 +42,10 @@ export async function flushWebhooks(ctx: Ctx, limit = 20, fetcher: typeof fetch 
     const body = JSON.stringify(d.payload);
     let status: number | null = null, error: string | null = null;
     try {
-      if (d.client_id) await assertPublicHttps(d.url);
-      const r = await fetcher(d.url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(10_000),
+      // A customer's webhook only reaches allowed targets; the team's may also reach the networks the platform allows.
+      const scope: EgressScope = d.client_id ? 'customer' : 'team';
+      if (fetcher) await assertPublicHttps(d.url, scope);
+      const r = await (fetcher ?? egressFetcher(scope))(d.url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(10_000),
         headers: { 'content-type': 'application/json', 'user-agent': 'Navirack-webhook/1.0', 'x-navirack-event': d.event, 'x-navirack-delivery': String(d.id), 'x-navirack-signature': sign(decryptSecret(ctx.cfg.appKey, d.secret_enc), body) } });
       await r.body?.cancel();
       status = r.status;

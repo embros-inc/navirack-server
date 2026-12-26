@@ -1,4 +1,5 @@
 /** Server dashboard for staff: host resources, panel internals (database, queue, outbox, scheduler) and connected services. */
+import { auditChanges } from '../lib/audit-diff.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,11 +8,12 @@ import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { APP_VERSION, SCHEMA_VERSION } from '../db/index.js';
 import { audit, HttpError } from '../lib/core.js';
 import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources.js';
-import { HostAgent } from '../agent-host.js';
+import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
 import { clearRelay, RELAY_PRESETS, relayView, resolveRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
 import { z } from 'zod';
+import { getHealthThresholds, HEALTH_KEY, healthChecks, healthSchema } from '../services/monitoring.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const startedAt = Date.now();
@@ -43,6 +45,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const agentState = ctx.agent instanceof HostAgent
       ? await ctx.agent.health().then((h) => ({ ok: true, detail: `navirack-agent ${h.version}` })).catch((e: Error) => ({ ok: false, detail: e.message }))
       : { ok: true, detail: t('simulation (agent not installed)') };
+    const dns = ctx.agent instanceof HostAgent ? dnsSummary(await ctx.agent.hostInfo().catch(() => null)) : null;
     const mem = process.memoryUsage();
     return {
       host: { hostname: os.hostname(), cpus: os.cpus().length, load: os.loadavg().map((x) => Math.round(x * 100) / 100), mem_total_mb: Math.round(os.totalmem() / 1048576),
@@ -53,6 +56,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
       services: [
         { name: t('Deploy engine'), driver: ctx.orch.name, ...orch },
         { name: 'Agent serveur', driver: ctx.agent.name, ...agentState },
+        ...(dns ? [{ name: t('DNS servers'), driver: 'dns', ...dns }] : []),
         { name: t('Mail server'), driver: ctx.mailServer.name, ...mail },
         relay.relay
           ? { name: t('Panel e-mail sending'), driver: 'smtp', ok: Number(outbox.failed) === 0, detail: t('{host} · {failed} failure(s)', { host: relay.relay.host, failed: outbox.failed }) }
@@ -72,8 +76,24 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const before = await getResources(db);
     const settings = await saveResources(db, req.body);
     const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => (before as any)[k] !== v));
-    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: changed });
+    if (Object.keys(changed).length) await audit(db, { actorId: a.id, ip: a.ip, action: 'server.resources_updated', details: { ...changed, ...auditChanges(before, settings) } });
     return { settings, defaults: RESOURCE_DEFAULTS };
+  });
+  // Health monitor: each check against its threshold (with the disk trend), and the thresholds themselves.
+  app.get('/api/server/health', async (req) => {
+    requireStaff(me(req));
+    const thresholds = await getHealthThresholds(db);
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
+  });
+  app.put('/api/server/health', async (req) => {
+    const a = me(req); requireSuperadmin(a);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // zod fills the defaults of missing keys: keep only the keys sent, so a partial change leaves the others alone.
+    const b = Object.fromEntries(Object.entries(healthSchema.partial().strict().parse(body)).filter(([k]) => k in body));
+    const thresholds = { ...(await getHealthThresholds(db)), ...b };
+    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [HEALTH_KEY, JSON.stringify(thresholds)]);
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'server.health_thresholds_updated', details: b });
+    return { thresholds, checks: await healthChecks(ctx, new Date(), thresholds) };
   });
   // E-mail: the global SMTP relay (Settings > E-mail), used by the panel and by every server's sites...
   // What the owner still has to do before the panel is complete: shown on every page until it is done.
@@ -87,8 +107,10 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/settings/mail', async (req) => { requireStaff(me(req)); return globalView(); });
   app.put('/api/settings/mail', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    const prevRelay = relayView(await resolveRelay(db, ctx.cfg));
     const r = await saveRelay(db, ctx.cfg, req.body);
-    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from } });
+    await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_updated', details: { host: r.host, port: r.port, security: r.security, username: r.username, from: r.from,
+      ...auditChanges(prevRelay, { ...prevRelay, host: r.host, port: r.port, security: r.security, username: r.username, from: r.from }, ['host', 'port', 'security', 'username', 'from']) } });
     return globalView();
   });
   app.delete('/api/settings/mail', async (req) => {

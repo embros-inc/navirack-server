@@ -1,0 +1,53 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: evolution-api
+name: Evolution API
+category: automation
+description: API WhatsApp multi-instances, reliée à Chatwoot, Typebot ou n8n.
+website: https://doc.evolution-api.com
+license: Apache-2.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: API_KEY
+  generate: password
+  label: Clé d'API
+  show: true
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_USER: evolution
+    POSTGRES_DB: evolution
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: evoapicloud/evolution-api:v2.3.8
+  env:
+    SERVER_URL: '{{url}}'
+    AUTHENTICATION_API_KEY: '{{API_KEY}}'
+    DATABASE_ENABLED: 'true'
+    DATABASE_PROVIDER: postgresql
+    DATABASE_CONNECTION_URI: postgresql://evolution:{{DB_PASSWORD}}@db:5432/evolution?schema=public
+    CACHE_REDIS_ENABLED: 'false'
+    CACHE_LOCAL_ENABLED: 'true'
+  volumes:
+  - name: instances
+    path: /evolution/instances
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 8080
+  domain: required
+provides:
+  container: app
+  port: 8080
+  variables:
+    EVOLUTION_API_URL: http://{{host}}:8080
+    EVOLUTION_API_KEY: '{{API_KEY}}'
+notes: 'Gestionnaire : {{url}}/manager, avec la clé d''API affichée.'

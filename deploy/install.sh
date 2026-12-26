@@ -361,11 +361,18 @@ write_proxy_config() {
   case "$ACME_EMAIL" in *[!A-Za-z0-9._%+@-]*) die "--acme-email invalide : $ACME_EMAIL" ;; esac
   cat > "$NAVIRACK_DATA/proxy/traefik.yml" <<EOT
 # Managed by Navirack (install.sh, navirack proxy). Static configuration of navirack-proxy. [P-1] checked against Traefik v3 documentation only.
+# readTimeout covers the whole request, body included: Traefik's 60 s would cut (502) any upload longer than a minute.
 entryPoints:
   web:
     address: ":80"
+    transport:
+      respondingTimeouts:
+        readTimeout: 30m
   websecure:
     address: ":443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 30m
 providers:
   docker:
     exposedByDefault: false
@@ -387,7 +394,15 @@ api:
 ping: {}
 log:
   level: WARN
-accessLog: {}
+# JSON with the CF-Connecting-IP header: behind Cloudflare the agent bans the visitor, not Cloudflare (agent/bans.go).
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Cf-Connecting-Ip: keep
 $(cat "$NAVIRACK_DATA/proxy/plugins.yml")
 EOT
 }
@@ -461,6 +476,8 @@ http:
 EOT
 }
 # navirack-proxy: read-only root, no capability but binding 80/443, Docker socket read-only (the proxy only, never a site).
+# Its limits come from the agent (agent/capacity.go): worked out from this server's memory, or set by its owner in the
+# panel. The fixed ones only serve while the agent is not installed yet.
 # The exact start command is kept in $NAVIRACK_DATA/proxy/run.sh, reused by "navirack proxy start|restart" and "navirack waf-setup".
 start_proxy() {
   write_proxy_config
@@ -468,6 +485,7 @@ start_proxy() {
 #!/bin/sh
 # Managed by Navirack (install.sh): (re)starts Navirack's reverse proxy. Only a navirack-proxy created by Navirack is ever replaced.
 set -eu
+LIMITS=\$(NAVIRACK_DATA='$NAVIRACK_DATA' '$NAVIRACK_AGENT_BIN' -proxy-limits 2>/dev/null) || LIMITS='--memory 512m --memory-swap 512m -e GOMEMLIMIT=400MiB --pids-limit 1024'
 if docker inspect navirack-proxy >/dev/null 2>&1; then
   [ "\$(docker inspect -f '{{index .Config.Labels "navirack.role"}}' navirack-proxy)" = proxy ] || { echo "navirack-proxy existe sans avoir été créé par Navirack : non touché" >&2; exit 1; }
   docker rm -f navirack-proxy >/dev/null
@@ -475,7 +493,7 @@ fi
 docker run -d --name navirack-proxy --restart unless-stopped \\
   --label navirack.managed=true --label navirack.role=proxy --label managed-by=navirack \\
   --network "$EDGE_NET" -p 80:80 -p 443:443 \\
-  --memory 160m --memory-swap 160m --cpus 1 --pids-limit 256 \\
+  \$LIMITS \\
   --read-only --tmpfs /tmp:size=16m --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \\
   --log-opt max-size=20m --log-opt max-file=5 \\
   -v /var/run/docker.sock:/var/run/docker.sock:ro \\
@@ -829,11 +847,10 @@ if [ -n "${NAVIRACK_CLOUD_URL:-}" ] || [ -n "${NAVIRACK_CLOUD_TOKEN:-}" ]; then
   ok "Panneau relié à Navirack Cloud ($NAVIRACK_CLOUD_URL)"
 fi
 
-# Mail tools (export / import / Sieve) use a Stalwart master account; webmail link shown in the panel.
+# Work space of the mail jobs; webmail link shown in the panel.
 if [ "$WITH_MAIL" = 1 ]; then
   mkdir -p "$NAVIRACK_DATA/mail-work" "$NAVIRACK_DATA/webmail"
   { chown 1000:1000 "$NAVIRACK_DATA/mail-work" && chmod 700 "$NAVIRACK_DATA/mail-work"; } 2>/dev/null || true   # the panel runs as "node" (uid 1000) in its image
-  grep -q '^STALWART_MASTER_USER=' "$NAVIRACK_HOME/navirack.env" || echo "STALWART_MASTER_USER=navirack-master" >> "$NAVIRACK_HOME/navirack.env"
   if [ "$WITH_WEBMAIL" = 1 ] && ! grep -q '^MAIL_WEBMAIL_URL=' "$NAVIRACK_HOME/navirack.env"; then echo "MAIL_WEBMAIL_URL=https://webmail.$MAIL_HOSTNAME" >> "$NAVIRACK_HOME/navirack.env"; fi
 fi
 
@@ -945,6 +962,7 @@ if [ -f "$NAVIRACK_DATA/postgres/PG_VERSION" ]; then
     ok "Base du panneau reprise sous son nouveau nom (navirack)."
   fi
 fi
+[ "$WITH_MAIL" = 1 ] && "$NAVIRACK_BIN" mail-dirs
 long_run "Démarrage des conteneurs" dc up -d || true
 say "    Attente de la réponse du panneau (jusqu'à 5 min)…"
 i=0; until curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
@@ -957,14 +975,8 @@ ok "Panneau en ligne : $health"
 if [ "$PROXY_MODE" = navirack ]; then write_panel_route "$DOMAIN"; write_webmail_route; start_proxy; fi
 if [ "$WITH_WEBMAIL" = 1 ] && [ "$PROXY_MODE" = none ]; then warn "Webmail : aucun proxy géré ; publiez 127.0.0.1:${WEBMAIL_PORT:-8092} avec votre propre proxy (webmail.$MAIL_HOSTNAME)."; fi
 
-# ------------------------------------------------------------------ mail: read-only role for Stalwart
-if [ "$WITH_MAIL" = 1 ]; then
-  mkdir -p "$NAVIRACK_DATA/stalwart"
-  ro=$(sed -n 's/^MAIL_RO_PASSWORD=//p' "$NAVIRACK_DATA/secrets.env")
-  dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -v ro_password="$ro" -U navirack -d navirack < "$NAVIRACK_HOME/mail-directory.sql" >/dev/null \
-    || die "création du rôle de lecture pour la messagerie impossible"
-  ok "Messagerie : rôle navirack_mail_ro créé (lecture des boîtes uniquement)."
-fi
+# ------------------------------------------------------------------ mail: Stalwart linked to the panel
+if [ "$WITH_MAIL" = 1 ]; then "$NAVIRACK_BIN" mail-setup || warn "messagerie à relier plus tard : navirack mail-setup"; fi
 
 # ------------------------------------------------------------------ first administrator (first install only)
 [ "$EXISTING" = 0 ] && step "Premier administrateur"
@@ -1051,15 +1063,7 @@ elif [ "$AGENT_OK" != 1 ]; then
 fi
 [ "$ENGINE" = native ] && [ "$PROXY_MODE" = none ] && warn "  Aucun proxy sur 80/443 : les sites tournent mais ne sont pas publiés (« navirack proxy start » une fois les ports libres)."
 if [ "$WITH_MAIL" = 1 ]; then
-  say "  Messagerie   : $MAIL_HOSTNAME — annuaire SQL de Stalwart (administration locale : http://127.0.0.1:8091) :"
-  say "     base PostgreSQL « navirack » sur l'hôte « postgres », utilisateur navirack_mail_ro (mot de passe : MAIL_RO_PASSWORD dans $NAVIRACK_DATA/secrets.env)"
-  say '     queryLogin        : SELECT name, secret, description, type FROM navirack_mail_accounts WHERE name = $1 AND active = true'
-  say '     queryRecipient    : SELECT a.name FROM navirack_mail_accounts a WHERE a.active = true AND (a.name = $1 OR a.name IN (SELECT e.name FROM navirack_mail_emails e WHERE e.address = $1))'
-  say '     queryMemberOf     : SELECT member_of FROM navirack_mail_group_members WHERE name = $1'
-  say '     queryEmailAliases : SELECT address FROM navirack_mail_emails WHERE name = $1'
-  say "     puis renseignez STALWART_URL et STALWART_TOKEN dans $NAVIRACK_HOME/navirack.env et « navirack restart »."
-  say "     Export, import, répondeur et filtres : créez dans Stalwart le compte navirack-master avec la permission"
-  say "     « impersonate » (sans double authentification), mot de passe STALWART_MASTER_PASSWORD de $NAVIRACK_DATA/secrets.env."
+  say "  Messagerie   : $MAIL_HOSTNAME, reliée au panneau (domaines et boîtes : page Messagerie)."
   [ "$WITH_WEBMAIL" = 1 ] && say "     Webmail : https://webmail.$MAIL_HOSTNAME (enregistrement DNS A vers ce serveur ; domaine par défaut de SnappyMail : IMAP stalwart:993, SMTP stalwart:465)."
 fi
 if grep -q '^SMTP_URL=.' "$NAVIRACK_HOME/navirack.env"; then

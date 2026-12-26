@@ -6,6 +6,8 @@
  */
 export interface WpComponent { type: 'core' | 'plugin' | 'theme'; slug: string; version: string; active: boolean; premium?: boolean }
 export interface Detection { path: string; signature: string; sha256: string }
+/** One antivirus run over several environments of a server: detections by environment slug, and those not scanned. */
+export interface ManyScan { results: Record<string, Detection[]>; skipped: Record<string, string> }
 export interface FileEntry { name: string; type: 'file' | 'dir'; size: number; mtime: string }
 
 /** Panel self-update, run on the host by navirack-agent (agent/update.go): the "navirack update|rollback" command, outside
@@ -30,10 +32,27 @@ export interface PanelUpdateCheck {
 }
 export interface PanelUpdateRunDetail { run: PanelUpdateRun; log: string; offset: number; size: number }
 
-export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string; fromUrl: string; toUrl: string }
+/** Services (agent/services.go): containers on their own private network navirack_svc_<slug>, named volumes only. */
+export interface SvcContainerSpec { name: string; image: string; env: Record<string, string>; command: string[]; volumes: { name: string; path: string }[]; memoryMb: number; cpu: number }
+export interface SvcConnectionSpec { envSlug: string; container: string; alias: string }
+export interface SvcSpec { containers: SvcContainerSpec[]; web: { container: string; port: number; domains: string[] } | null; connections: SvcConnectionSpec[] }
+export interface SvcContainerStatus { name: string; state: string; restarts: number }
 
+/** What a restore puts back (see agent/backup.go restoreOpts). */
+export type RestoreScope = 'all' | 'files' | 'database';
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
+export type RestoreOpts = { scope?: RestoreScope; tables?: string[]; create?: boolean };
+/** One container of an environment, as docker stats measures it (network and block I/O in MiB since start). */
+export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
+export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
+export interface DockerCleanup { skipped: boolean; diskPctBefore: number; diskPctAfter: number; reclaimedMb: number; steps: string[] }
+export interface HostService { unit: string; description: string; active: string; sub: string; enabled: string; protected: boolean }
+export type HostServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
+export interface ValidationCheck { id: string; status: 'ok' | 'warn' | 'fail'; detail: string }
+export interface WebAuthFailure { ip: string; count: number; host: string; last: string }
+export interface ManagedVolume { name: string; env: string; role: string; inUse: boolean; created: string }
+export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string; fromUrl: string; toUrl: string }
 
 export interface Agent {
   readonly name: string;
@@ -41,12 +60,14 @@ export interface Agent {
   dropDatabase(name: string, user: string): Promise<void>;
   /** [P-1] `restic -r <repo> backup` of the volume + database dump (tags: navirack, env=<slug>). Target null: server default. */
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
-  /** Puts files and databases back. `create`: also makes the volume when it does not exist (lost server rebuilt on a new one). */
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, create?: boolean): Promise<void>;
-  /** Restore test: restores the snapshot aside (never over the site), checks every file and the dump, imports it into a scratch database. */
+  /** Restore drill: restores the backup aside (the site is not touched), checks it, optionally imports its dump into a scratch database. */
   verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null): Promise<VerifyResult>;
-  /** `restic check --read-data-subset=<subset>%` of a destination (null: the server's own repository). */
+  /** `restic check` of a destination, reading `subset` percent of its data. */
   checkRepository(target: TargetSpec | null, subset: number): Promise<{ ok: boolean; detail: string; durationMs?: number }>;
+  /** Puts a backup back: everything, the files only, or the database only (optionally some of its tables). */
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, opts?: RestoreOpts): Promise<void>;
+  /** Tables of the database dump kept in a backup (empty when it holds no database). */
+  snapshotTables(envSlug: string, snapshotRef: string, target?: TargetSpec | null): Promise<string[]>;
   /** [P-1] `restic -r <repo> forget <ids> --prune`: frees the space of expired snapshots. */
   forget(snapshotRefs: string[], target?: TargetSpec | null): Promise<void>;
   /** One directory of a backup (direct children): `restic ls --json <ref> <dir>`. */
@@ -58,6 +79,10 @@ export interface Agent {
   /** [P-1] Panel: `pg_dump -Fc` of the panel database and $NAVIRACK_DATA/secrets.env, as one restic snapshot tagged navirack-panel
    *  (files navirack.dump and secrets.env) — what `navirack restore-platform` needs to rebuild a lost server. */
   backupPanel(target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number }>;
+  /** Snapshot of the panel's copy of one mailbox: mail-work/backups/<archive>/ (manifest.json, messages/). */
+  mailBackup(archive: number, address: string, target?: TargetSpec | null): Promise<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>;
+  /** Brings messages of such a snapshot back into a new folder of mail-work (its relative path), to be deleted by the caller. */
+  mailRestore(snapshotRef: string, hashes: string[], target?: TargetSpec | null): Promise<{ dir: string }>;
   /** `wp core version`, `wp plugin list`, `wp theme list` in a tool container on the environment volume. */
   wpInventory(envSlug: string): Promise<WpComponent[]>;
   /** `wp plugin|theme update <slug> --version=<v>` (or `install --force` for a same-version reinstall). */
@@ -66,6 +91,8 @@ export interface Agent {
   wpRepairCore(envSlug: string): Promise<void>;
   /** ClamAV + Linux Malware Detect + YARA rules on the volume (read-only). */
   scanMalware(envSlug: string): Promise<Detection[]>;
+  /** Scans the environments (all on the same server) in one ClamAV run: the signatures are loaded once. */
+  scanMalwareMany(envSlugs: string[]): Promise<ManyScan>;
   /** Moves a file out of the served tree into encrypted quarantine storage; returns its storage reference. */
   quarantine(envSlug: string, path: string): Promise<string>;
   restoreQuarantined(envSlug: string, storageRef: string, path: string): Promise<void>;
@@ -89,8 +116,24 @@ export interface Agent {
   syncEnvironment(from: { slug: string; db: string | null }, to: { slug: string; db: string | null }, what: { files: boolean; database: boolean }, access?: SyncAccess): Promise<void>;
   /** `wp search-replace <from> <to> --all-tables --precise` on the target (serialized-data safe). Returns the number of replacements. */
   wpSearchReplace(envSlug: string, from: string, to: string): Promise<number>;
-  /** Live container usage (docker stats) and volume size (du). CPU in % of one core. */
-  usage(envSlug: string): Promise<{ cpuPct: number; memMb: number; diskMb: number }>;
+  /** Live container usage (docker stats) and volume size (du). CPU in % of one core; network in MiB since start. */
+  usage(envSlug: string): Promise<EnvUsage>;
+  /** Frees Docker disk space (dangling images, old build cache, leftover tool containers) when the disk is at least minDiskPct full. */
+  dockerCleanup(minDiskPct: number, buildCacheHours: number): Promise<DockerCleanup>;
+  /** Volumes Navirack created, with their environment and whether a container mounts them. */
+  dockerVolumes(): Promise<ManagedVolume[]>;
+  /** Removes one Navirack volume no container mounts. */
+  dockerVolumeRemove(name: string): Promise<void>;
+  /** Failed web logins (WordPress) per address since a time, from the proxy's access log. */
+  webAuthFailures(since: Date): Promise<WebAuthFailure[]>;
+  /** Replaces the server's banned addresses (nftables set, each with its seconds left; 0 = until lifted). */
+  applyBans(bans: { ip: string; seconds: number }[]): Promise<{ applied: boolean; count: number; reason?: string }>;
+  /** systemd services of the host that matter to Navirack (listed units only). */
+  hostServices(): Promise<HostService[]>;
+  /** start, stop, restart, enable or disable a listed unit (Docker, SSH and the agent are never stopped or disabled). */
+  hostServiceAction(unit: string, action: HostServiceAction): Promise<HostService>;
+  /** What a Navirack server needs, checked on the server itself. */
+  validateHost(): Promise<ValidationCheck[]>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
   /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
@@ -98,7 +141,7 @@ export interface Agent {
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Imports a SQL file (plain or gzip) into the environment database. */
-  importDatabase(dbName: string, data: Buffer): Promise<void>;
+  importDatabase(dbName: string, data: Buffer, envSlug?: string): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -110,6 +153,12 @@ export interface Agent {
   wpAdmins(envSlug: string): Promise<{ login: string; email: string }[]>;
   /** WP-CLI: `wp user update <login> --user_pass=<password> --skip-email`. */
   wpSetPassword(envSlug: string, login: string, password: string): Promise<void>;
+  /** WP-CLI: `wp config list` — constants and variables of wp-config.php; secrets come without their value. */
+  wpConfigList(envSlug: string): Promise<WpConfigEntry[]>;
+  /** WP-CLI: `wp config set|delete` for each change, all or nothing (the file is put back if WordPress can no longer read it). */
+  wpConfigApply(envSlug: string, changes: WpConfigChange[]): Promise<WpConfigEntry[]>;
+  /** WP-CLI: `wp config shuffle-salts` (new keys: everyone is signed out). */
+  wpConfigShuffleSalts(envSlug: string): Promise<void>;
   /** [P-1] One-click install into the empty web root, as the site user, with WP-CLI:
    *  `wp core download --locale=<locale>` · `wp config create --dbhost --dbname --dbuser --dbpass --dbprefix=<random>` ·
    *  `wp core install --url --title --admin_user --admin_password --admin_email --skip-email`.
@@ -118,12 +167,20 @@ export interface Agent {
   /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
    *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
+  /** Where the long call under way on a site is at (backup, restore, import); phase '' when there is none. */
+  siteProgress(envSlug: string): Promise<{ phase: string; percent: number | null }>;
   /** [P-1] Host system state, read on the host (not in the panel container):
    *  /etc/os-release, `uname -r`; Debian/Ubuntu: `apt list --upgradable` (security = origin *-security),
    *  /var/run/reboot-required, /etc/apt/apt.conf.d/20auto-upgrades; Red Hat: `dnf check-update`,
    *  `dnf updateinfo list --security`, `needs-restarting -r`, `systemctl is-enabled dnf-automatic.timer`.
    *  null when no host agent is connected. */
   systemStatus(): Promise<SystemStatus | null>;
+  /** SSH host keys of a Git server (ssh-keyscan on the host), checked and stored with a deploy key. */
+  gitHostKeys(host: string, port: number): Promise<string[]>;
+  /** Security tools of the host (ClamAV, CrowdSec and its firewall bouncer, fail2ban, automatic security updates). */
+  securityTools(): Promise<SecurityTool[]>;
+  /** Installs, removes, switches on or off one of them (package manager on the host: minutes). */
+  securityToolAction(tool: SecurityToolId, action: SecurityToolAction): Promise<{ tool: SecurityTool; log: string }>;
   /** [P-1] Intrusion prevention (CrowdSec on the host, reading Traefik and SSH logs):
    *  `cscli decisions list -o json` / `cscli decisions delete --id <id>`. null when not installed. */
   intrusions(): Promise<IntrusionDecision[] | null>;
@@ -160,6 +217,33 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** Services: pulls the images, then (re)creates every container in the background; volumes are kept. */
+  engineSvcApply(svcSlug: string, spec: SvcSpec): Promise<{ jobId: string }>;
+  engineSvcJob(svcSlug: string, jobId: string): Promise<EngineJob>;
+  /** remove: containers only (data kept); purge: containers, volumes and network. */
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge'): Promise<void>;
+  engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]>;
+  engineSvcLogs(svcSlug: string, container: string, lines: number): Promise<string>;
+  /** Joins (connect=true) or leaves a site's private network under an alias. */
+  engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
+
+  // Database managers (lib/db-tools.ts), on the panel's own host.
+  /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
+  dbToolStart(tool: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
+  dbToolStop(tool: string): Promise<void>;
+  /** Installs a tool: downloads its image (only the tools the hosting team chose). */
+  dbToolPull(tool: string): Promise<void>;
+  /** Uninstalls a tool: removes its container and its image. */
+  dbToolRemove(tool: string): Promise<void>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
+  // Host firewall of the server (agent/firewall.go): nftables table inet navirack, change rolled back unless confirmed.
+  firewallStatus(): Promise<FirewallStatus>;
+  /** Applies the rules for timeoutS seconds (30-900); firewallConfirm with the returned token keeps them. Turning off applies at once. */
+  firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean): Promise<FirewallApplyResult>;
+  firewallConfirm(token: string): Promise<void>;
+  firewallRollback(): Promise<void>;
 
   // Panel self-update (local host only).
   /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
@@ -178,7 +262,13 @@ export interface EngineSpec {
   projectDockerfile?: string;
   /** Absolute path: copied to that path in the image; relative path (navirack/…): written into the build context. */
   files: { path: string; content: string }[];
-  git: { repo: string; ref: string } | null;
+  /** sshKey/knownHosts: deploy key of a private repository over SSH (never logged; host keys always checked). */
+  git: { repo: string; ref: string; sshKey?: string; knownHosts?: string } | null;
+  /** Deploy commands: see agent/hooks.go. */
+  releaseCommand?: string;
+  postDeployCommand?: string;
+  /** Private registries the build pulls from (written to a private Docker configuration for this build only). */
+  registries?: { host: string; username: string; password: string }[];
   /** Written to a 0600 env file by the agent, never put on a command line. */
   env: Record<string, string>;
   domains: string[];
@@ -187,7 +277,7 @@ export interface EngineSpec {
   port: number;
   volumePath?: string;
   healthPath?: string;
-  middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
+  middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: { title: string; message: string; allow: string[]; lang: string } };
   sleepAfterMin: number;
   runtimeTag: string;
 }
@@ -203,9 +293,14 @@ export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'inva
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
 
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeFirewall, type FirewallApplyResult, type FirewallConfig, type FirewallStatus } from './lib/firewall.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
+import { WP_LOCKED, wpConfigProblem, wpConfigSecret, type WpConfigChange, type WpConfigEntry, type WpConfigKind } from './lib/wp-config.js';
 
 export interface SystemStatus {
   os: string; kernel: string; updates: number; security_updates: number;
@@ -255,6 +350,13 @@ class MemoryVolume {
   }
   subtree(p: string) { return [...this.nodes.keys()].filter((k) => k === p || k.startsWith(`${p}/`)); }
 }
+
+export const SECURITY_TOOLS = ['clamav', 'crowdsec', 'crowdsec-firewall-bouncer', 'fail2ban', 'security-updates'] as const;
+export type SecurityToolId = typeof SECURITY_TOOLS[number];
+export type SecurityToolAction = 'install' | 'uninstall' | 'enable' | 'disable';
+export interface SecurityTool { id: SecurityToolId; installed: boolean; active: boolean; version: string; detail: string; requires?: string }
+
+const mailWork = () => process.env.MAIL_WORK_DIR ?? joinPath(tmpdir(), 'navirack-mail');
 
 export class FakeAgent implements Agent {
   readonly name = 'fake';
@@ -333,14 +435,59 @@ export class FakeAgent implements Agent {
     this.snapshots.set(ref, '__panel__');
     return { snapshotRef: ref, sizeBytes: 2_000_000 };
   }
+  /** Contents of the mailbox snapshots, by reference (files of the panel's copy, relative path → bytes). */
+  mailSnapshots = new Map<string, Map<string, Buffer>>();
+  mailRestores: { ref: string; hashes: string[] }[] = [];
+  async mailBackup(archive: number, address: string) {
+    if (this.failNextBackup) { this.failNextBackup = false; throw new Error(t('backup repository unreachable')); }
+    const { readdir, readFile } = await import('node:fs/promises');
+    const join = joinPath;
+    const root = join(mailWork(), 'backups', String(archive));
+    const files = new Map<string, Buffer>();
+    for (const e of await readdir(root, { recursive: true, withFileTypes: true })) {
+      if (!e.isFile()) continue;
+      const path = join(e.parentPath, e.name);
+      files.set(path.slice(root.length + 1), await readFile(path));
+    }
+    const ref = `snap-mail-${address}-${this.snapshots.size}`;
+    this.snapshots.set(ref, '__mail__');
+    this.mailSnapshots.set(ref, files);
+    return { snapshotRef: ref, sizeBytes: [...files.values()].reduce((n, b) => n + b.length, 0), addedBytes: 1000 };
+  }
+  async mailRestore(ref: string, hashes: string[]) {
+    const files = this.mailSnapshots.get(ref);
+    if (!files || !this.snapshots.has(ref)) throw new Error(t('snapshot not found'));
+    this.mailRestores.push({ ref, hashes });
+    const { mkdir, mkdtemp, writeFile } = await import('node:fs/promises');
+    const { dirname } = await import('node:path');
+    const join = joinPath;
+    await mkdir(mailWork(), { recursive: true });
+    const dir = await mkdtemp(join(mailWork(), 'restore-'));
+    for (const [name, data] of files) {
+      if (hashes.length && !hashes.some((h) => name.endsWith(`/${h}.eml.gz`))) continue;
+      await mkdir(dirname(join(dir, name)), { recursive: true });
+      await writeFile(join(dir, name), data);
+    }
+    return { dir: dir.slice(mailWork().length + 1) };
+  }
   restoredRefs: string[] = [];
   /** Sites whose files do not exist on the server (lost server): a restore with `create` brings them back. */
   lost = new Set<string>();
-  async restore(envSlug: string, snapshotRef: string, _dbName?: string | null, _target?: TargetSpec | null, create = false) {
-    if (this.lost.has(envSlug)) { if (!create) throw new Error(`volume of ${envSlug} not found`); this.lost.delete(envSlug); }
+  scopedRestores: { env: string; ref: string; scope: RestoreScope; tables: string[] }[] = [];
+  snapshotTableNames = ['wp_options', 'wp_postmeta', 'wp_posts', 'wp_users'];
+  async restore(envSlug: string, snapshotRef: string, _db?: string | null, _t?: TargetSpec | null, opts?: RestoreOpts) {
+    if (this.lost.has(envSlug)) { if (!opts?.create) throw new Error(`volume of ${envSlug} not found`); this.lost.delete(envSlug); }
     if (this.snapshots.get(snapshotRef) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    const tables = opts?.tables ?? [];
+    const missing = tables.filter((x) => !this.snapshotTableNames.includes(x));
+    if (missing.length) throw new Error(`not in this backup: ${missing.join(', ')}`);
     this.restoredRefs.push(snapshotRef);
     this.broken.delete(envSlug);
+    this.scopedRestores.push({ env: envSlug, ref: snapshotRef, scope: opts?.scope ?? 'all', tables });
+  }
+  async snapshotTables(envSlug: string, ref: string) {
+    if (this.snapshots.get(ref) !== envSlug) throw new Error(t('snapshot not found for this environment'));
+    return [...this.snapshotTableNames];
   }
   async wpInventory(envSlug: string) { this.demoWp(envSlug); return this.inventory.get(envSlug) ?? []; }
   async wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) {
@@ -369,7 +516,57 @@ export class FakeAgent implements Agent {
   }
   async wpAdmins(envSlug: string) { return this.inventory.has(envSlug) ? [{ login: 'admin', email: `admin@${envSlug}.test` }] : []; }
   async wpSetPassword(envSlug: string, login: string, password: string) { this.passwords.set(`${envSlug}:${login}`, password); }
+  wpConfigs = new Map<string, Map<string, { value: unknown; type: WpConfigKind }>>();
+  saltShuffles: string[] = [];
+  private wpConfigOf(envSlug: string) {
+    let m = this.wpConfigs.get(envSlug);
+    if (!m) {
+      m = new Map<string, { value: unknown; type: WpConfigKind }>([['table_prefix', { value: 'wp_', type: 'variable' }]]);
+      for (const [k, v] of [['DB_NAME', `wp_${envSlug}`.slice(0, 30)], ['DB_USER', `wp_${envSlug}`.slice(0, 30)], ['DB_PASSWORD', 'demo'], ['DB_HOST', 'navirack-mariadb'], ['DB_CHARSET', 'utf8mb4'], ['DB_COLLATE', ''],
+        ['AUTH_KEY', 'k'], ['SECURE_AUTH_KEY', 'k'], ['LOGGED_IN_KEY', 'k'], ['NONCE_KEY', 'k'], ['AUTH_SALT', 's'], ['SECURE_AUTH_SALT', 's'], ['LOGGED_IN_SALT', 's'], ['NONCE_SALT', 's'], ['WP_DEBUG', false]] as [string, unknown][]) m.set(k, { value: v, type: 'constant' });
+      this.wpConfigs.set(envSlug, m);
+    }
+    return m;
+  }
+  async wpConfigList(envSlug: string): Promise<WpConfigEntry[]> {
+    if (!this.inventory.has(envSlug) && !this.vol(envSlug).get('/wp-config.php')) throw new Error('wp-config.php not found at the root of the site');
+    return [...this.wpConfigOf(envSlug)].map(([name, e]) => ({ name, type: e.type, ...(wpConfigSecret(name) ? { value: null, secret: true } : { value: e.value }), ...(WP_LOCKED.has(name) ? { locked: true } : {}) }));
+  }
+  async wpConfigApply(envSlug: string, changes: WpConfigChange[]) {
+    const m = this.wpConfigOf(envSlug);
+    for (const c of changes) { const p = wpConfigProblem(c); if (p) throw new Error(p); }
+    const parse = (c: WpConfigChange): unknown => {
+      if (!c.raw) return c.value;
+      if (c.value === 'true' || c.value === 'false') return c.value === 'true';
+      if (c.value === 'null') return null;
+      if (/^-?\d+(\.\d+)?$/.test(c.value)) return Number(c.value);
+      if (/[+\-*/&|^~]\s*$/.test(c.value)) throw new Error('WordPress could not read wp-config.php after the change, the previous file was put back');
+      return c.value;
+    };
+    const next = new Map(m);
+    for (const c of changes) { if (c.remove) next.delete(c.name); else next.set(c.name, { value: parse(c), type: c.type }); }
+    this.wpConfigs.set(envSlug, next);
+    return this.wpConfigList(envSlug);
+  }
+  async wpConfigShuffleSalts(envSlug: string) { this.saltShuffles.push(envSlug); }
   system: SystemStatus | null = null;
+  tools = new Map<string, SecurityTool>(SECURITY_TOOLS.map((id) => [id, { id, installed: false, active: false, version: '', detail: '', ...(id === 'crowdsec-firewall-bouncer' ? { requires: 'crowdsec' } : {}) }]));
+  toolActions: string[] = [];
+  async securityTools() { return [...this.tools.values()].map((x) => ({ ...x })); }
+  async securityToolAction(tool: SecurityToolId, action: SecurityToolAction) {
+    this.toolActions.push(`${tool}:${action}`);
+    const x = this.tools.get(tool);
+    if (!x) throw new Error(`unknown security tool "${tool}"`);
+    if (action === 'install' && x.requires && !this.tools.get(x.requires)?.installed) throw new Error('install CrowdSec first: the firewall bouncer applies its decisions');
+    if ((action === 'enable' || action === 'disable') && !x.installed) throw new Error(`${tool} is not installed on this server`);
+    if (action === 'install') Object.assign(x, { installed: true, active: true, version: '1.0' });
+    if (action === 'uninstall') Object.assign(x, { installed: false, active: false, version: '' });
+    if (action === 'enable' || action === 'disable') x.active = action === 'enable';
+    return { tool: { ...x }, log: 'ok' };
+  }
+  /** Fake: one ed25519 key per host, or the keys set in gitKeys. */
+  gitKeys: Record<string, string[]> = {};
+  async gitHostKeys(host: string) { return this.gitKeys[host] ?? [`${host} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyForTestsOnly000000000000000000000`]; }
   async systemStatus() {
     if (this.system || !this.opts.demo) return this.system;
     return { os: 'Debian GNU/Linux 13 (trixie)', kernel: '6.12.0-demo', updates: 7, security_updates: 2, reboot_required: false, auto_security_updates: true, checked_at: new Date().toISOString() };
@@ -412,6 +609,8 @@ export class FakeAgent implements Agent {
     return { version };
   }
   imports: { envSlug: string; spec: ImportSpec }[] = [];
+  progress = new Map<string, { phase: string; percent: number | null }>();
+  async siteProgress(envSlug: string) { return this.progress.get(envSlug) ?? { phase: '', percent: null }; }
   async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
     this.imports.push({ envSlug, spec });
     const v = this.vol(envSlug);
@@ -435,6 +634,9 @@ export class FakeAgent implements Agent {
     this.infections.set(envSlug, (this.infections.get(envSlug) ?? []).filter((d) => !/^(wp-admin|wp-includes)\//.test(d.path)));
   }
   async scanMalware(envSlug: string) { return this.infections.get(envSlug) ?? []; }
+  async scanMalwareMany(envSlugs: string[]) {
+    return { results: Object.fromEntries(envSlugs.map((s) => [s, this.infections.get(s) ?? []])), skipped: {} };
+  }
   async quarantine(envSlug: string, path: string) {
     const ref = `q-${this.quarantined.size + 1}`;
     this.quarantined.set(ref, { env: envSlug, path });
@@ -498,7 +700,7 @@ export class FakeAgent implements Agent {
     return { output, closed: s.closed && !output, code: 0 };
   }
   async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
-  async importDatabase(dbName: string, data: Buffer) {
+  async importDatabase(dbName: string, data: Buffer, _envSlug?: string) {
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);
@@ -521,7 +723,50 @@ export class FakeAgent implements Agent {
     // Deterministic per environment so screens and tests are stable.
     let h = 0; for (const c of envSlug) h = (h * 31 + c.charCodeAt(0)) >>> 0;
     const minute = Math.floor(Date.now() / 60_000);
-    return { cpuPct: 2 + ((h + minute * 7) % 23), memMb: 90 + (h % 160), diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900) };
+    const cpuPct = 2 + ((h + minute * 7) % 23), memMb = 90 + (h % 160);
+    // Network counters grow with time, like docker's (MiB since the container started).
+    const netRxMb = Math.round(((h % 50) + (minute % 1000) * 0.4) * 10) / 10, netTxMb = Math.round(((h % 30) + (minute % 1000) * 0.9) * 10) / 10;
+    const containers: ContainerUsage[] = [{ name: `${envSlug}-app`, role: 'app', cpuPct, memMb, netRxMb, netTxMb, blockReadMb: 0, blockWriteMb: 0 }];
+    return { cpuPct, memMb, diskMb: this.diskOverride.get(envSlug) ?? 150 + (h % 900), netRxMb, netTxMb, containers };
+  }
+
+  /** Docker disk fill rate the next cleanup sees (tests), then the result of cleaning. */
+  dockerDiskPct = 50;
+  dockerVolumeList: ManagedVolume[] = [];
+  cleanups: { minDiskPct: number; buildCacheHours: number }[] = [];
+  async dockerCleanup(minDiskPct: number, buildCacheHours: number): Promise<DockerCleanup> {
+    this.cleanups.push({ minDiskPct, buildCacheHours });
+    const before = this.dockerDiskPct;
+    if (minDiskPct > 0 && before < minDiskPct) return { skipped: true, diskPctBefore: before, diskPctAfter: before, reclaimedMb: 0, steps: [] };
+    this.dockerDiskPct = Math.max(0, before - 10);
+    return { skipped: false, diskPctBefore: before, diskPctAfter: this.dockerDiskPct, reclaimedMb: 1024, steps: ['dangling images: 1024.0 MB', 'build cache: 0.0 MB', 'stopped tool containers: 0.0 MB'] };
+  }
+  webFailures: WebAuthFailure[] = [];
+  appliedBans: { ip: string; seconds: number }[] | null = null;
+  async webAuthFailures(since: Date) { return this.webFailures.filter((f) => new Date(f.last) > since); }
+  hostUnits: HostService[] = [
+    { unit: 'docker.service', description: 'Docker', active: 'active', sub: 'running', enabled: 'enabled', protected: true },
+    { unit: 'ssh.service', description: 'OpenSSH', active: 'active', sub: 'running', enabled: 'enabled', protected: true },
+    { unit: 'fail2ban.service', description: 'Fail2Ban', active: 'active', sub: 'running', enabled: 'enabled', protected: false },
+  ];
+  validation: ValidationCheck[] = [{ id: 'docker', status: 'ok', detail: '27.3.1' }, { id: 'swap', status: 'warn', detail: 'no swap' }];
+  async hostServices() { return this.hostUnits.map((s) => ({ ...s })); }
+  async hostServiceAction(unit: string, action: HostServiceAction) {
+    const s = this.hostUnits.find((x) => x.unit === unit);
+    if (!s) throw new Error(`unknown service "${unit}"`);
+    if (s.protected && (action === 'stop' || action === 'disable')) throw new Error(`${unit} cannot be stopped or disabled from the panel: the server would be cut off`);
+    if (action === 'stop') { s.active = 'inactive'; s.sub = 'dead'; } else if (action === 'start' || action === 'restart') { s.active = 'active'; s.sub = 'running'; }
+    else if (action === 'disable') { s.enabled = 'disabled'; s.active = 'inactive'; s.sub = 'dead'; } else { s.enabled = 'enabled'; s.active = 'active'; s.sub = 'running'; }
+    return { ...s };
+  }
+  async validateHost() { return this.validation.map((c) => ({ ...c })); }
+  async applyBans(bans: { ip: string; seconds: number }[]) { this.appliedBans = bans.map((b) => ({ ...b })); return { applied: true, count: bans.length }; }
+  async dockerVolumes() { return this.dockerVolumeList.map((v) => ({ ...v })); }
+  async dockerVolumeRemove(name: string) {
+    const v = this.dockerVolumeList.find((x) => x.name === name);
+    if (!v) throw new Error(`volume ${name} was not created by Navirack`);
+    if (v.inUse) throw new Error(`volume ${name} is still mounted by a container`);
+    this.dockerVolumeList = this.dockerVolumeList.filter((x) => x !== v);
   }
 
   // ---- native engine, simulated: same script as the fake orchestrator, image tags navirack-site/<slug>:<job>.
@@ -594,6 +839,53 @@ export class FakeAgent implements Agent {
     const ref = `navirackdb-${kind}-${envSlug}`; this.engineDbs.set(ref, { kind, memoryMb }); return { ref, host: ref };
   }
   async engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { this.engineDbs.delete(`navirackdb-${kind}-${envSlug}`); }
+  // ---- services, simulated: a job of three steps, then every container runs.
+  services = new Map<string, { spec: SvcSpec; state: 'running' | 'exited' }>();
+  svcConnections = new Map<string, Set<string>>();
+  /** Set to make the next service apply fail (tests). */
+  failNextSvcApply = false;
+  private svcJobs = new Map<string, { slug: string; polls: number; fail: boolean; spec: SvcSpec }>();
+  async engineSvcApply(svcSlug: string, spec: SvcSpec) {
+    if (!/^svc-[a-z0-9][a-z0-9-]{0,60}$/.test(svcSlug)) throw new Error(`invalid service slug ${svcSlug}`);
+    for (const c of spec.containers) for (const v of Object.values(c.env)) if (/[\n\r]/.test(v)) throw new Error(t('multi-line variable not supported'));
+    const jobId = `j${String(1764500000 + ++this.engineSeq).padStart(10, '0')}-${(this.engineSeq * 2654435).toString(16).slice(-6).padStart(6, '0')}`;
+    const fail = this.failNextSvcApply; this.failNextSvcApply = false;
+    this.svcJobs.set(jobId, { slug: svcSlug, polls: 0, fail, spec });
+    return { jobId };
+  }
+  async engineSvcJob(svcSlug: string, jobId: string): Promise<EngineJob> {
+    const j = this.svcJobs.get(jobId);
+    if (!j || j.slug !== svcSlug) throw new Error(`unknown job ${jobId}`);
+    const script = [...j.spec.containers.map((c) => t('Downloading the image {image}…', { image: c.image })), ...j.spec.containers.map((c) => t('Starting the container {name}…', { name: c.name })), t('Service running.')];
+    j.polls++;
+    const logs = script.slice(0, Math.min(j.polls * 2, script.length));
+    if (j.fail && j.polls >= 2) return { status: 'failed', logs: [...logs, t('ERROR: the container {name} does not stay running', { name: j.spec.containers.at(-1)!.name })], image: '' };
+    if (logs.length < script.length) return { status: 'running', logs, image: '' };
+    this.services.set(svcSlug, { spec: j.spec, state: 'running' });
+    this.svcConnections.set(svcSlug, new Set(j.spec.connections.map((c) => `${c.envSlug}:${c.container}:${c.alias}`)));
+    return { status: 'succeeded', logs, image: '' };
+  }
+  async engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') {
+    const s = this.services.get(svcSlug);
+    if (action === 'remove' || action === 'purge') { this.services.delete(svcSlug); this.svcConnections.delete(svcSlug); return; }
+    if (s) s.state = action === 'stop' ? 'exited' : 'running';
+  }
+  async engineSvcStatus(svcSlug: string): Promise<SvcContainerStatus[]> {
+    const s = this.services.get(svcSlug);
+    return s ? s.spec.containers.map((c) => ({ name: c.name, state: s.state, restarts: 0 })) : [];
+  }
+  async engineSvcLogs(svcSlug: string, container: string, _lines: number) {
+    const s = this.services.get(svcSlug);
+    if (!s?.spec.containers.some((c) => c.name === container)) throw new Error(`container ${container} of the service not found`);
+    return `${new Date().toISOString()} ${container} started\n${new Date().toISOString()} ${container} listening\n`;
+  }
+  async engineSvcConnect(svcSlug: string, c: SvcConnectionSpec, connect: boolean) {
+    // The real agent refuses a site never deployed (no private network); the simulation accepts any site.
+    const set = this.svcConnections.get(svcSlug) ?? new Set<string>();
+    const key = `${c.envSlug}:${c.container}:${c.alias}`;
+    if (connect) set.add(key); else set.delete(key);
+    this.svcConnections.set(svcSlug, set);
+  }
   // Panel self-update, simulated: each step takes updateStepMs; the version changes once the run succeeds.
   updateStepMs = 1800;
   /** tags: production (release tags); branch: dev-env, every commit. */
@@ -709,6 +1001,33 @@ export class FakeAgent implements Agent {
     const from = offset >= 0 && offset <= buf.length ? offset : 0;
     return { ...d, log: buf.subarray(from).toString() };
   }
+
+  /** Database managers: no Docker here. Tests (and development, NAVIRACK_DEMO_DBTOOLS="adminer=127.0.0.1:8080,…")
+   *  point a tool at a server of their own. */
+  dbTools = new Map<string, { host: string; port: number }>(
+    (process.env.NAVIRACK_DEMO_DBTOOLS ?? '').split(',').map((x) => x.trim().split('=')).filter((x) => x.length === 2 && x[1].includes(':'))
+      .map(([k, v]) => [k, { host: v.slice(0, v.lastIndexOf(':')), port: Number(v.slice(v.lastIndexOf(':') + 1)) }]));
+  dbToolRunning = new Map<string, string>();
+  dbToolPulled = new Set<string>();
+  async dbToolStart(tool: string, key: string) {
+    const target = this.dbTools.get(tool);
+    if (!target) throw new Error(t('Database managers need Docker on the server (not available in demo mode)'));
+    const started = this.dbToolRunning.get(tool) !== key;
+    this.dbToolRunning.set(tool, key);
+    return { ...target, started };
+  }
+  async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
+  dbToolPullError: string | null = null;
+  async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
+  async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
+  firewall = new FakeFirewall();
+  async firewallStatus() { return this.firewall.status(); }
+  async firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number) { return this.firewall.apply(config, callerIp, timeoutS); }
+  async firewallConfirm(token: string) { this.firewall.confirm(token); }
+  async firewallRollback() { this.firewall.rollback(); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

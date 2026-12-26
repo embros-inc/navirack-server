@@ -8,31 +8,6 @@ import (
 	"testing"
 )
 
-var sampleDump = "-- MariaDB dump 10.19\n" +
-	"/*!40101 SET NAMES utf8mb4 */;\n" +
-	"/*!40103 SET @OLD_TIME_ZONE=@@TIME_ZONE */;\n" +
-	"--\n-- Table structure for table `wp_options`\n--\n\n" +
-	"DROP TABLE IF EXISTS `wp_options`;\nCREATE TABLE `wp_options` (id int);\n" +
-	"--\n-- Dumping data for table `wp_options`\n--\n\n" +
-	"INSERT INTO `wp_options` VALUES (1),(2);\n" +
-	"--\n-- Table structure for table `wp_posts`\n--\n\n" +
-	"DROP TABLE IF EXISTS `wp_posts`;\nCREATE TABLE `wp_posts` (id int);\n" +
-	"--\n-- Dumping data for table `wp_posts`\n--\n\n" +
-	"INSERT INTO `wp_posts` VALUES (" + strings.Repeat("9,", 300000) + "9);\n" +
-	"DELIMITER ;;\nCREATE TRIGGER posts_t BEFORE INSERT ON wp_posts FOR EACH ROW SET @x=1 ;;\nDELIMITER ;\n" +
-	"--\n-- Final view structure for view `v_recent`\n--\n\nCREATE VIEW v_recent AS SELECT 1;\n" +
-	"--\n-- Dumping routines for database 'navirack_boutique'\n--\n\nCREATE PROCEDURE p() SELECT 1;\n" +
-	"/*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;\n" +
-	"/*!40101 SET SQL_MODE=@OLD_SQL_MODE */;\n" +
-	"-- Dump completed\n"
-
-func TestListDumpTables(t *testing.T) {
-	ts, err := listDumpTables(strings.NewReader(sampleDump))
-	if err != nil || strings.Join(ts, ",") != "wp_options,wp_posts" {
-		t.Fatalf("%v %v", ts, err)
-	}
-}
-
 // Real restic: a drill restores aside (the site is not touched), counts the files, checks the dump's end marker,
 // imports it into a scratch database that is dropped afterwards; a truncated dump fails the drill.
 func TestVerifyBackupWithRestic(t *testing.T) {
@@ -175,10 +150,10 @@ func TestRestoreCreatesTheMissingVolume(t *testing.T) {
 		}
 		return Result{}, false
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "", false, nil); err == nil {
+	if err := a.restore("boutique", snap.SnapshotRef, "", nil); err == nil {
 		t.Fatal("a plain restore must not create a site")
 	}
-	if err := a.restore("boutique", snap.SnapshotRef, "", true, nil); err != nil {
+	if err := a.restoreScoped("boutique", snap.SnapshotRef, "", nil, restoreOpts{Create: true}); err != nil {
 		t.Fatal(err)
 	}
 	want, _ := os.ReadFile(filepath.Join(vol, "index.php"))

@@ -1,0 +1,97 @@
+## docker create
+create
+--name
+navirack-boutique-next
+--label-file
+/d/labels
+--env-file
+/d/env
+--restart
+unless-stopped
+--stop-timeout
+20
+--log-opt
+max-size=10m
+--log-opt
+max-file=3
+--mount
+type=volume,src=navirack_vol_boutique,dst=/data
+--network
+navirack_net_boutique
+--network-alias
+site
+--cpu-period
+500000
+--cpu-quota
+1000000
+--memory
+1024m
+--memory-swap
+1024m
+--pids-limit
+512
+--cap-drop
+ALL
+--cap-add
+CHOWN
+--cap-add
+DAC_OVERRIDE
+--cap-add
+FOWNER
+--cap-add
+SETGID
+--cap-add
+SETUID
+--security-opt
+no-new-privileges
+navirack-site/boutique:j1764400003-abcdef
+
+## labels
+managed-by=navirack
+navirack.env=boutique
+navirack.managed=true
+navirack.role=site
+traefik.docker.network=navirack-edge
+traefik.enable=true
+traefik.http.middlewares.navirack-boutique-compress.compress.includedcontenttypes=text/html,text/css,text/plain,text/xml,text/javascript,application/javascript,application/json,application/manifest+json,application/xml,application/rss+xml,image/svg+xml
+traefik.http.middlewares.navirack-boutique-retry.retry.attempts=3
+traefik.http.middlewares.navirack-boutique-retry.retry.initialinterval=50ms
+traefik.http.routers.navirack-boutique-http.entrypoints=web
+traefik.http.routers.navirack-boutique-http.middlewares=navirack-boutique-compress,navirack-boutique-retry
+traefik.http.routers.navirack-boutique-http.rule=Host(`boutique.ci`)
+traefik.http.routers.navirack-boutique-http.service=navirack-boutique
+traefik.http.routers.navirack-boutique-https.entrypoints=websecure
+traefik.http.routers.navirack-boutique-https.middlewares=navirack-boutique-compress,navirack-boutique-retry
+traefik.http.routers.navirack-boutique-https.rule=Host(`boutique.ci`)
+traefik.http.routers.navirack-boutique-https.service=navirack-boutique
+traefik.http.routers.navirack-boutique-https.tls=true
+traefik.http.routers.navirack-boutique-https.tls.certresolver=navirackle
+traefik.http.services.navirack-boutique.loadbalancer.server.port=8000
+
+## routes
+# Managed by the Navirack agent: routes of navirack-boutique. Rewritten when its domains or web rules change.
+"http":
+  "middlewares":
+    "navirack-boutique-compress":
+      "compress":
+        "includedContentTypes": ["text/html","text/css","text/plain","text/xml","text/javascript","application/javascript","application/json","application/manifest+json","application/xml","application/rss+xml","image/svg+xml"]
+    "navirack-boutique-retry":
+      "retry":
+        "attempts": "3"
+        "initialInterval": "50ms"
+  "routers":
+    "navirack-boutique-http":
+      "entryPoints": ["web"]
+      "middlewares": ["navirack-boutique-compress","navirack-boutique-retry"]
+      "rule": "Host(`boutique.ci`)"
+      "service": "navirack-boutique@docker"
+    "navirack-boutique-https-own":
+      "entryPoints": ["websecure"]
+      "middlewares": ["navirack-boutique-compress","navirack-boutique-retry"]
+      "rule": "Host(`boutique.ci`)"
+      "service": "navirack-boutique@docker"
+      "tls":
+        "options": "default"
+
+## build
+docker build --progress=plain -f /ctx/Dockerfile.navirack -t navirack-site/boutique:j1764400003-abcdef --label navirack.managed=true --label navirack.env=boutique /ctx

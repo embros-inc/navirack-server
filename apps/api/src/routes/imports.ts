@@ -6,11 +6,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertSitePermission, envFor } from '../app-context.js';
+import { assertSitePermission, envFor, isStaff } from '../app-context.js';
+import { customerHostAllowed } from '../lib/egress.js';
+import { isLocalHost } from '../lib/local-host.js';
 import { audit, encryptSecret, HttpError } from '../lib/core.js';
 import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
-import { assertPublicHttps } from '../lib/ssrf.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
@@ -38,28 +39,43 @@ export function registerImports(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'files');
     await assertSitePermission(db, a, env.site_id, env.client_id, 'database');
-    const b = z.object({
-      source: z.string().trim().min(2).max(2000).refine((s) => !s.includes('\0') && (s.startsWith('/') || s.startsWith('https://')), t('Path in the site (starting with /) or https:// link')),
-      confirm: z.string(),
-    }).parse(req.body);
+    const b = z.object({ source: importSourceSchema, confirm: z.string() }).parse(req.body);
     if (!IMPORTABLE.has(env.runtime_pack)) throw new HttpError(422, t('Import available for PHP sites (WordPress included) and static sites'));
     if (b.confirm !== env.name) throw new HttpError(422, t('Type the environment name (“{name}”) to confirm: its content will be replaced', { name: env.name }));
-    let pathPart = b.source;
-    if (b.source.startsWith('https://')) {
-      let u: URL;
-      try { u = new URL(b.source); } catch { throw new HttpError(422, 'Lien invalide'); }
-      if (u.username || u.password) throw new HttpError(422, t('No credentials in the link: use a temporary download link'));
-      // SSRF guard: a tenant picks the download address; refuse private/local hosts (DNS-resolved).
-      try { await assertPublicHttps(b.source); } catch { throw new HttpError(422, t('private or local address refused')); }
-      pathPart = u.pathname;
-    } else if (/(^|\/)\.\.(\/|$)/.test(b.source)) throw new HttpError(422, 'Chemin invalide');
-    if (!ARCHIVE.test(pathPart)) throw new HttpError(422, t('Archive expected: .tar, .tar.gz, .tgz or .zip (full cPanel backup accepted)'));
+    await checkImportSource(a, b.source);
     if ((await db.query(`SELECT 1 FROM site_imports WHERE environment_id=$1 AND status IN ('queued','running')`, [env.id])).rows.length) throw new HttpError(409, t('An import is already running on this environment'));
-    const imp = (await db.query(`INSERT INTO site_imports (environment_id, source, created_by) VALUES ($1,$2,$3) RETURNING id, source, status, created_at`,
-      [env.id, displaySource(b.source), a.id])).rows[0];
-    // The source travels encrypted (a presigned link is a credential) and is dropped from the operation once used.
-    const op = await enqueue(db, env.id, 'import', { importId: imp.id, source_enc: encryptSecret(ctx.cfg.appKey, b.source) }, a.id);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'site.import_requested', details: { source: imp.source } });
-    return { import: imp, operationId: op.id };
+    return queueImport(ctx, a, env, b.source);
   });
 }
+
+/** Archive to import: a path in the site (uploaded by SFTP) or an https:// link the server downloads. */
+export const importSourceSchema = z.string().trim().min(2).max(2000)
+  .refine((s) => !s.includes('\0') && (s.startsWith('/') || s.startsWith('https://')), t('Path in the site (starting with /) or https:// link'));
+
+/** Checks an import source before anything is queued: archive name, no credentials, no private address for customers. */
+export async function checkImportSource(a: Actor, source: string): Promise<void> {
+  let pathPart = source;
+  if (source.startsWith('https://')) {
+    let u: URL;
+    try { u = new URL(source); } catch { throw new HttpError(422, 'Lien invalide'); }
+    if (u.username || u.password) throw new HttpError(422, t('No credentials in the link: use a temporary download link'));
+    // The server downloads the archive itself: a customer's link cannot point at its machine or private network.
+    if (!isStaff(a) && (isLocalHost(u.hostname) || !(await customerHostAllowed(u.hostname)))) throw new HttpError(422, t('private or local address refused'));
+    pathPart = u.pathname;
+  } else if (/(^|\/)\.\.(\/|$)/.test(source)) throw new HttpError(422, 'Chemin invalide');
+  if (!ARCHIVE.test(pathPart)) throw new HttpError(422, t('Archive expected: .tar, .tar.gz, .tgz or .zip (full cPanel backup accepted)'));
+}
+
+export const canImportInto = (runtimePack: string) => IMPORTABLE.has(runtimePack);
+
+/** Queues an import (after anything already queued on the environment: a new site imports after its first deploy). */
+export async function queueImport(ctx: Ctx, a: Actor, env: { id: number; client_id: number }, source: string) {
+  const { db } = ctx;
+  const imp = (await db.query(`INSERT INTO site_imports (environment_id, source, created_by) VALUES ($1,$2,$3) RETURNING id, source, status, created_at`,
+    [env.id, displaySource(source), a.id])).rows[0];
+  // The source travels encrypted (a presigned link is a credential) and is dropped from the operation once used.
+  const op = await enqueue(db, env.id, 'import', { importId: imp.id, source_enc: encryptSecret(ctx.cfg.appKey, source) }, a.id);
+  await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'site.import_requested', details: { source: imp.source } });
+  return { import: imp, operationId: op.id };
+}
+

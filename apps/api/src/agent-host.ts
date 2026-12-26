@@ -4,14 +4,28 @@
  */
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import type { Agent, AppInstallSpec, Detection, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, VerifyResult, WpComponent } from './agent.js';
+import type { Agent, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
+import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
+import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
+import type { WpConfigChange, WpConfigEntry } from './lib/wp-config.js';
 
 /** Delivers one call to an agent and returns its result (unix socket here, the remote-agent hub for other servers). */
 export interface HostInfo {
   hostname: string; cpus: number; load: number[]; mem_total_mb: number; mem_free_mb: number; uptime_h: number;
   disk: { total_gb: number; free_gb: number } | null;
+  /** DNS servers of the machine as last checked (agent/resolver.go); sites: the agent's own, in front of them. Absent on an older agent. */
+  dns?: { address: string; ok: boolean; ms: number; sites: boolean }[];
+}
+
+/** One line for the panel: all good, or which server is silent. null: an older agent, or nothing checked yet. */
+export function dnsSummary(h: HostInfo | null): { ok: boolean; detail: string } | null {
+  const list = h?.dns ?? [];
+  if (!list.length) return null;
+  const silent = list.filter((d) => !d.ok).map((d) => d.address);
+  if (silent.length) return { ok: false, detail: t('{servers} not answering', { servers: silent.join(', ') }) };
+  return { ok: true, detail: list.map((d) => (d.sites ? d.address : `${d.address} (${d.ms} ms)`)).join(', ') };
 }
 
 export type AgentTransport = (method: string, args: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
@@ -68,7 +82,7 @@ export class HostAgent implements Agent {
           try {
             const r = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (res.statusCode === 401) return reject(new Error(t('agent: token refused (AGENT_TOKEN)')));
-            if (!r.ok) return reject(new Error(`agent : ${r.error}`));
+            if (!r.ok) return reject(new Error(`agent : ${t(String(r.error))}`)); // fixed agent messages have a translation
             resolve((r.result ?? null) as T);
           } catch (e) { reject(new Error(t('agent: unreadable answer ({value})', { value: (e as Error).message }))); }
         });
@@ -90,18 +104,24 @@ export class HostAgent implements Agent {
   createDatabase(name: string, user: string, password: string) { return this.call<void>('createDatabase', { name, user, password }); }
   dropDatabase(name: string, user: string) { return this.call<void>('dropDatabase', { name, user }); }
   backup(envSlug: string, dbName: string | null, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>('backup', { envSlug, dbName: dbName ?? '', target: target ?? null }); }
-  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, create = false) { return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null, create }); }
   verifyBackup(envSlug: string, snapshotRef: string, importDatabase: boolean, target?: TargetSpec | null) { return this.call<VerifyResult>('verifyBackup', { envSlug, snapshotRef, database: importDatabase, target: target ?? null }, 7 * 3600_000); }
   checkRepository(target: TargetSpec | null, subset: number) { return this.call<{ ok: boolean; detail: string; durationMs?: number }>('checkRepository', { target, subset }, 13 * 3600_000); }
+  restore(envSlug: string, snapshotRef: string, dbName: string | null, target?: TargetSpec | null, opts?: RestoreOpts) {
+    return this.call<void>('restore', { envSlug, snapshotRef, dbName: dbName ?? '', target: target ?? null, scope: opts?.scope ?? 'all', tables: opts?.tables ?? [], create: opts?.create ?? false });
+  }
+  snapshotTables(envSlug: string, snapshotRef: string, target?: TargetSpec | null) { return this.call<string[]>('snapshotTables', { envSlug, snapshotRef, target: target ?? null }, 30 * 60_000); }
   forget(refs: string[], target?: TargetSpec | null) { return this.call<void>('forget', { refs, target: target ?? null }); }
   snapshotList(snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<FileEntry[]>('snapshotList', { snapshotRef, path, target: target ?? null }, 300_000); }
   restorePath(envSlug: string, snapshotRef: string, path: string, target?: TargetSpec | null) { return this.call<void>('restorePath', { envSlug, snapshotRef, path, target: target ?? null }, 3 * 3600_000); }
   checkTarget(target: TargetSpec) { return this.call<{ ok: boolean; detail: string; initialized?: boolean }>('checkTarget', { target }, 300_000); }
+  mailBackup(mailbox: number, address: string, target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number; addedBytes?: number }>('mailBackup', { mailbox, address, target: target ?? null }); }
+  mailRestore(snapshotRef: string, hashes: string[], target?: TargetSpec | null) { return this.call<{ dir: string }>('mailRestore', { snapshotRef, hashes, target: target ?? null }); }
   backupPanel(target?: TargetSpec | null) { return this.call<{ snapshotRef: string; sizeBytes: number }>('backupPanel', { target: target ?? null }); }
   wpInventory(envSlug: string) { return this.call<WpComponent[]>('wpInventory', { envSlug }); }
   wpUpdate(envSlug: string, type: WpComponent['type'], slug: string, version: string) { return this.call<void>('wpUpdate', { envSlug, type, slug, version }); }
   wpRepairCore(envSlug: string) { return this.call<void>('wpRepairCore', { envSlug }); }
   scanMalware(envSlug: string) { return this.call<Detection[]>('scanMalware', { envSlug }); }
+  scanMalwareMany(envSlugs: string[]) { return this.call<ManyScan>('scanMalwareMany', { envSlugs }); }
   quarantine(envSlug: string, path: string) { return this.call<string>('quarantine', { envSlug, path }); }
   restoreQuarantined(envSlug: string, storageRef: string, path: string) { return this.call<void>('restoreQuarantined', { envSlug, storageRef, path }); }
   healthCheck(envSlug: string) { return this.call<boolean>('healthCheck', { envSlug }, 120_000); }
@@ -119,22 +139,37 @@ export class HostAgent implements Agent {
       syncTo: { slug: to.slug, db: to.db ?? '', dbHost: access?.dbHost ?? '', dbUser: access?.dbUser ?? '', dbPassword: access?.dbPassword ?? '', url: access?.toUrl ?? '' }, files: what.files, database: what.database });
   }
   wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
-  usage(envSlug: string) { return this.call<{ cpuPct: number; memMb: number; diskMb: number }>('usage', { envSlug }, 180_000); }
+  usage(envSlug: string) { return this.call<EnvUsage>('usage', { envSlug }, 180_000); }
+  dockerCleanup(minDiskPct: number, buildCacheHours: number) { return this.call<DockerCleanup>('dockerCleanup', { minDiskPct, buildCacheHours }, 50 * 60_000); }
+  webAuthFailures(since: Date) { return this.call<WebAuthFailure[]>('webAuthFailures', { since: since.toISOString() }, 120_000); }
+  hostServices() { return this.call<HostService[]>('hostServices', {}, 60_000); }
+  hostServiceAction(unit: string, action: HostServiceAction) { return this.call<HostService>('hostServiceAction', { unit, action }, 3 * 60_000); }
+  validateHost() { return this.call<ValidationCheck[]>('validateHost', {}, 2 * 60_000); }
+  applyBans(bans: { ip: string; seconds: number }[]) { return this.call<{ applied: boolean; count: number; reason?: string }>('applyBans', { bans }, 120_000); }
+  dockerVolumes() { return this.call<ManagedVolume[]>('dockerVolumes', {}, 120_000); }
+  dockerVolumeRemove(name: string) { return this.call<void>('dockerVolumeRemove', { name }, 6 * 60_000); }
   async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
-  importDatabase(dbName: string, data: Buffer) { return this.call<void>('importDatabase', { dbName, data: data.toString('base64') }); }
+  importDatabase(dbName: string, data: Buffer, envSlug?: string) { return this.call<void>('importDatabase', { dbName, envSlug, data: data.toString('base64') }); }
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number) { return this.call<string[]>('logs', { envSlug, kind, lines }, 60_000); }
   wpAvailableUpdates(envSlug: string) { return this.call<{ type: WpComponent['type']; slug: string; current: string; latest: string }[]>('wpAvailableUpdates', { envSlug }); }
   wpMaintenance(envSlug: string, on?: boolean) { return this.call<boolean>('wpMaintenance', on === undefined ? { envSlug } : { envSlug, on }); }
   wpSetPluginActive(envSlug: string, slug: string, active: boolean) { return this.call<void>('wpSetPluginActive', { envSlug, slug, active }); }
   wpAdmins(envSlug: string) { return this.call<{ login: string; email: string }[]>('wpAdmins', { envSlug }); }
   wpSetPassword(envSlug: string, login: string, password: string) { return this.call<void>('wpSetPassword', { envSlug, login, password }); }
+  wpConfigList(envSlug: string) { return this.call<WpConfigEntry[]>('wpConfigList', { envSlug }, 180_000); }
+  wpConfigApply(envSlug: string, changes: WpConfigChange[]) { return this.call<WpConfigEntry[]>('wpConfigApply', { envSlug, changes }, 600_000); }
+  wpConfigShuffleSalts(envSlug: string) { return this.call<void>('wpConfigShuffleSalts', { envSlug }, 180_000); }
   installApp(envSlug: string, spec: AppInstallSpec) { return this.call<{ version: string }>('installApp', { envSlug, spec }); }
+  siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
   importSite(envSlug: string, spec: ImportSpec) {
     return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
   }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
+  gitHostKeys(host: string, port: number) { return this.call<string[]>('gitHostKeys', { gitHost: host, gitPort: port }, 45_000); }
+  securityTools() { return this.call<SecurityTool[]>('securityTools', {}, 120_000); }
+  securityToolAction(tool: SecurityToolId, action: SecurityToolAction) { return this.call<{ tool: SecurityTool; log: string }>('securityToolAction', { tool, action }, 45 * 60_000); }
   /** Live resources of the agent's machine (used for secondary servers; the panel reads its own host directly). */
   hostInfo() { return this.call<HostInfo>('hostInfo', {}, 30_000); }
   intrusions() { return this.call<IntrusionDecision[] | null>('intrusions', {}, 60_000); }
@@ -157,6 +192,26 @@ export class HostAgent implements Agent {
   engineCertInfo(envSlug: string) { return this.call<SiteCert[] | null>('engineCertInfo', { envSlug }, 30_000); }
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql') { return this.call<void>('engineDbRemove', { envSlug, kind }, 300_000); }
   engineInfo() { return this.call<EngineInfo>('engineInfo', {}, 60_000); }
+  engineSvcApply(svcSlug: string, spec: SvcSpec) { return this.call<{ jobId: string }>('engineSvcApply', { svcSlug, svc: spec }, 120_000); }
+  engineSvcJob(svcSlug: string, jobId: string) { return this.call<EngineJob>('engineSvcJob', { svcSlug, jobId }, 60_000); }
+  engineSvcAction(svcSlug: string, action: 'start' | 'stop' | 'restart' | 'remove' | 'purge') { return this.call<void>('engineSvcAction', { svcSlug, action }, 600_000); }
+  engineSvcStatus(svcSlug: string) { return this.call<SvcContainerStatus[]>('engineSvcStatus', { svcSlug }, 60_000); }
+  engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
+  engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
+  // The first start may download the image.
+  dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
+  dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
+  dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
+  dbToolRemove(tool: string) { return this.call<void>('dbToolRemove', { tool }, 180_000); }
+  capacityStatus() { return this.call<CapacityStatus>('capacityStatus', {}, 60_000); }
+  capacityApply(settings: CapacitySettings) { return this.call<CapacityStatus>('capacityApply', { capacity: settings }, 5 * 60_000); }
+  firewallStatus() { return this.call<FirewallStatus>('firewallStatus', {}, 60_000); }
+  firewallApply(config: FirewallConfig, callerIp: string, timeoutS: number, takeOver: boolean) {
+    // Installing nftables when missing can take a few minutes.
+    return this.call<FirewallApplyResult>('firewallApply', { firewall: config, callerIp, timeoutS, takeOver }, 12 * 60_000);
+  }
+  firewallConfirm(token: string) { return this.call<void>('firewallConfirm', { token }, 60_000); }
+  firewallRollback() { return this.call<void>('firewallRollback', {}, 3 * 60_000); }
   panelUpdateInfo() { return this.call<PanelUpdateInfo>('panelUpdateInfo', {}, 60_000); }
   panelUpdateCheck() { return this.call<PanelUpdateCheck>('panelUpdateCheck', {}, 180_000); }
   panelUpdateStart(action: PanelRunAction, by: string, domain = '') { return this.call<PanelUpdateRun>('panelUpdateStart', { action, by, domain }, 60_000); }

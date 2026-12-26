@@ -6,6 +6,7 @@
  * - nobody signed in: every route answers 401/403, except the public ones listed below with their reason;
  * - the owner of customer B: no route that names one of A's resources succeeds, and no GET answer carries A's data;
  * - a read-only collaborator of A on one site: nothing on A's other site, no change on the site it can see.
+ * Plan 2.0, lane 2C exit gate.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './server.js';
@@ -29,7 +30,7 @@ function client() {
 const admin = client(), ownerA = client(), reader = client(), ownerB = client(), anon = client();
 
 /** Distinctive values of customer A: none may appear in an answer given to customer B. */
-const MARK = { client: 'Zephyrine-Atelier', site: 'vitrine-zephyrine', hidden: 'coulisses-zephyrine', email: 'ama@zephyrine.test', mail: 'zephyrine-mail.ci', ops: 'ops@zephyrine.test' };
+const MARK = { client: 'Zephyrine-Atelier', site: 'vitrine-zephyrine', hidden: 'coulisses-zephyrine', email: 'ama@zephyrine.test', mail: 'zephyrine-mail.ci', ops: 'ops@zephyrine.test', git: 'git.zephyrine.ci' };
 const ids: Record<string, number> = {};
 
 /**
@@ -82,9 +83,10 @@ const isPublic = (method: string, url: string) => PUBLIC.some(([p]) => {
 const SEGMENT: Record<string, string> = {
   clients: 'client', sites: 'site', environments: 'env', deployments: 'deployment', backups: 'backup', restores: 'restore',
   cron: 'cron', domains: 'mailDomain', mailboxes: 'mailbox', aliases: 'alias', access: 'access', accounts: 'access',
-  webhooks: 'webhook', tokens: 'token', users: 'userA', permissions: 'userA', impersonate: 'userA', notifications: 'notification',
-  findings: 'finding', quarantine: 'quarantine', abuse: 'abuse', zones: 'zone', jobs: 'job', runs: 'cronRun',
-  sessions: 'sessionA', passkeys: 'passkey', 'export-files': 'exportFile',
+  services: 'service', webhooks: 'webhook', tokens: 'token', 'forge-connections': 'forge', 'git-credentials': 'gitCred',
+  'registry-credentials': 'registryCred', users: 'userA', permissions: 'userA', impersonate: 'userA', notifications: 'notification',
+  findings: 'finding', quarantine: 'quarantine', abuse: 'abuse', zones: 'zone', records: 'record', jobs: 'job', runs: 'cronRun',
+  sessions: 'sessionA', passkeys: 'passkey', 'export-files': 'exportFile', 'ai-approvals': 'aiApproval', 'secret-requests': 'secretRequest',
 };
 
 async function first(sql: string, params: unknown[] = []) { return (await ctx.db.query(sql, params)).rows[0]?.id as number | undefined; }
@@ -119,18 +121,21 @@ beforeAll(async () => {
   const mailDomain = JSON.parse((await admin.call('POST', '/api/mail/domains', { client_id: ids.client, domain: 'zephyrine-mail.ci' })).text);
   if (mailDomain.id) await ownerA.call('POST', `/api/mail/domains/${mailDomain.id}/mailboxes`, { local: 'contact', password: 'mot-de-passe-contact-42', quota_mb: 512 });
   await ownerA.call('POST', `/api/environments/${ids.env}/notifications`, { kind: 'email', target: 'ops@zephyrine.test', events: ['deployment.failed'] });
+  await ownerA.call('POST', '/api/git-credentials', { name: 'Zephyrine-git', kind: 'ssh_key', repo: 'git@git.zephyrine.ci:a/app.git' });
+  await ownerA.call('POST', '/api/registry-credentials', { name: 'Zephyrine-reg', host: 'ghcr.io', username: 'zephyrine', password: 'secret-pass' });
+  await admin.call('POST', '/api/services', { catalog_id: 'postgresql', client_id: ids.client });
   const tables: [string, string][] = [
     ['deployment', 'deployments'], ['backup', 'backups'], ['restore', 'restores'], ['cron', 'cron_jobs'], ['cronRun', 'cron_runs'],
     ['mailDomain', 'mail_domains'], ['mailbox', 'mailboxes'], ['alias', 'mail_aliases'], ['access', 'access_accounts'],
-    ['webhook', 'webhooks'], ['notification', 'notification_channels'], ['finding', 'findings'],
+    ['service', 'service_instances'], ['webhook', 'webhooks'], ['notification', 'notification_channels'], ['finding', 'findings'],
     ['quarantine', 'quarantine'], ['abuse', 'abuse_reports'], ['zone', 'dns_zones'], ['job', 'operations'], ['passkey', 'passkeys'],
-    ['exportFile', 'mail_export_files'],
+    ['exportFile', 'mail_export_files'], ['aiApproval', 'ai_approvals'], ['secretRequest', 'ai_secret_requests'],
+    ['forge', 'forge_connections'], ['gitCred', 'git_credentials'], ['registryCred', 'registry_credentials'],
   ];
   for (const [k, table] of tables) { const v = await first(`SELECT id FROM ${table} ORDER BY id`); if (v) ids[k] = v; }
   ids.token = (await first(`SELECT id FROM api_tokens WHERE user_id=$1`, [ids.userA]))!;
   // Read-only collaborator of A on the first site only.
-  const inv = JSON.parse((await ownerA.call('POST', `/api/clients/${ids.client}/users`, { name: 'Lecteur', email: 'lecteur@zephyrine.test', client_role: 'collaborator' })).text);
-  await ownerA.call('PUT', `/api/sites/${ids.site}/permissions/${inv.id}`, { permissions: ['view', 'logs', 'backups.read'] });
+  const inv = JSON.parse((await ownerA.call('POST', `/api/clients/${ids.client}/users`, { name: 'Lecteur', email: 'lecteur@zephyrine.test', client_role: 'collaborator', access: { preset: 'read', all_sites: false, site_ids: [ids.site] } })).text);
   await reader.login('lecteur@zephyrine.test', inv.initialPassword);
   // Customer B, created last so every row read above belongs to A.
   const b = JSON.parse((await admin.call('POST', '/api/clients', { name: 'Voisin', plan_id: plan.id, owner: { name: 'Ali', email: 'ali@voisin.test' } })).text);
@@ -144,8 +149,8 @@ const ok = (s: number) => s >= 200 && s < 300;
 
 describe('isolation matrix', () => {
   it('walks hundreds of routes, with A\'s real objects behind the main kinds', () => {
-    expect(routes.length).toBeGreaterThan(300);
-    expect(Object.keys(ids).length).toBeGreaterThanOrEqual(14); // real objects of A behind most kinds, not made-up ids
+    expect(routes.length).toBeGreaterThan(400);
+    expect(Object.keys(ids).length).toBeGreaterThanOrEqual(18); // real objects of A behind most kinds, not made-up ids
     for (const k of ['client', 'site', 'env', 'hiddenEnv', 'userA', 'token']) expect(ids[k] ?? 0, k).toBeGreaterThan(0);
   });
 

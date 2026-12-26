@@ -13,9 +13,11 @@ import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { createDeployment } from '../services/operations.js';
 import { isCloudflareIp } from '../lib/dns.js';
-import { serverTarget } from './certs.js';
+import { entryTargets } from './certs.js';
+import { declaredStorage } from '../lib/storage.js';
 import bcrypt from 'bcryptjs';
-import { noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
+import { auditChanges, auditListChanges } from '../lib/audit-diff.js';
+import { maintenanceActive, noindexActive, SENSITIVE_WAIVER_TEXT, SENSITIVE_WAIVER_VERSION, sensitiveBlocked, wafActive, webRulesSchema, type WebRules } from '../lib/webrules.js';
 import { applyLive as applyLiveRoutes, envMiddlewares, isWordPress, sensitiveDefault } from '../services/routes-live.js';
 import { t } from '../lib/i18n.js';
 import { assertDomainsFree } from '../lib/domain-claims.js';
@@ -35,7 +37,8 @@ export function normalizeDomain(input: string): string {
 }
 
 export type Resolver = { resolve4(h: string): Promise<string[]>; resolveCname(h: string): Promise<string[]> };
-export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[] }
+/** stray: addresses found that serve nothing of this environment (part of the visitors would land elsewhere). */
+export interface DnsStatus { domain: string; status: 'ok' | 'cloudflare' | 'mismatch' | 'unresolved' | 'unknown' | 'preview'; found: string[]; stray?: string[] }
 
 /** The name does not exist, or has no record of this type: a real answer, unlike a timeout or an unreachable resolver. */
 const NO_RECORD = new Set(['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENONAME']);
@@ -54,8 +57,12 @@ export function publicResolver(servers = ['1.1.1.1', '8.8.8.8', '9.9.9.9']): Res
 }
 const defaultResolver = publicResolver();
 
-/** Compares the domain's A/CNAME records with the platform target (an IP or a host name). */
-export async function checkDomain(domain: string, target: string | undefined, resolver: Resolver = defaultResolver, timeoutMs = 4000): Promise<DnsStatus> {
+/**
+ * Compares the domain's A/CNAME records with the platform target: an IP or a host name, or the list of every address
+ * that serves the environment (several servers). Pointed at any of them is "ok"; addresses outside the list are
+ * reported as stray.
+ */
+export async function checkDomain(domain: string, target: string | string[] | undefined, resolver: Resolver = defaultResolver, timeoutMs = 4000): Promise<DnsStatus> {
   if (domain.endsWith('.localhost') || domain.endsWith('.preview.localhost')) return { domain, status: 'preview', found: [] };
   const withTimeout = <T>(p: Promise<T>) => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
   const found: string[] = [];
@@ -67,15 +74,17 @@ export async function checkDomain(domain: string, target: string | undefined, re
   if (!found.length) return { domain, status: answered ? 'unresolved' : 'unknown', found };
   // Behind Cloudflare's proxy the name resolves to the edge: where it really points is shown by the Cloudflare widget.
   if (found.every(isCloudflareIp)) return { domain, status: 'cloudflare', found };
-  if (!target) return { domain, status: 'mismatch', found };
-  return { domain, status: found.includes(target.toLowerCase()) ? 'ok' : 'mismatch', found };
+  const targets = (Array.isArray(target) ? target : target ? [target] : []).map((x) => x.toLowerCase());
+  if (!targets.length) return { domain, status: 'mismatch', found };
+  if (!found.some((f) => targets.includes(f))) return { domain, status: 'mismatch', found };
+  const stray = found.filter((f) => !targets.includes(f) && !isCloudflareIp(f));
+  return stray.length ? { domain, status: 'ok', found, stray } : { domain, status: 'ok', found };
 }
 
 export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver?: Resolver } = {}) {
   const { db } = ctx;
-  // Several servers: each environment is compared with the address of its own server. The panel's own host:
-  // DNS_TARGET, or the public address detected at start-up (ctx.dns.target, server.ts).
-  const targetOf = async (envId: number) => (await serverTarget(db, envId, ctx.dns.target ?? null)) ?? undefined;
+  // Several servers: each environment is compared with the addresses of the servers that serve it (entryTargets). The
+  // panel's own host: DNS_TARGET, or the public address detected at start-up (ctx.dns.target, server.ts).
 
   const redeploy = async (a: Actor, envId: number, why: string) =>
     (await createDeployment(ctx, envId, { trigger: 'config', authorId: a.id, commitMessage: why })).id;
@@ -86,9 +95,18 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
   app.get('/api/environments/:id/domains', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
-    const target = await targetOf(env.id);
-    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, target, opts.resolver)));
-    return { domains: env.domains, checks, target: target ?? null, max: MAX_DOMAINS };
+    const targets = await entryTargets(db, env.id, ctx.dns.target ?? null);
+    const checks = await Promise.all((env.domains as string[]).map((d) => checkDomain(d, targets, opts.resolver)));
+    return { domains: env.domains, checks, target: targets[0] ?? null, targets, max: MAX_DOMAINS };
+  });
+
+  // ---------------------------------------------------------------- declared storage (read-only)
+  /** Folders the environment keeps across deploys and how they are kept (all "local" until the high-availability module). */
+  app.get('/api/environments/:id/storage', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    const pack = ctx.packs.get(env.runtime_pack);
+    return { storage: declaredStorage(pack, env), shared_paths: pack?.contract.ha?.shared_paths ?? [], sessions: pack?.contract.ha?.sessions ?? null };
   });
 
   app.put('/api/environments/:id/domains', async (req) => {
@@ -100,12 +118,13 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     if (invalid.length) throw new HttpError(422, `Domaine invalide : ${invalid.join(', ')}`);
     if (!domains.length) throw new HttpError(422, t('Keep at least one domain'));
     // A domain belongs to one environment only: otherwise a client could capture another client's traffic.
-    // Nor the panel's own address (lib/domain-claims.ts).
+    // Nor the panel's own address, nor a service's domain (lib/domain-claims.ts).
     await assertDomainsFree(db, ctx.cfg.publicUrl, domains, { environmentId: env.id });
     const before: string[] = env.domains;
     await db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [env.id, JSON.stringify(domains)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.domains',
-      details: { added: domains.filter((d) => !before.includes(d)), removed: before.filter((d) => !domains.includes(d)) } });
+      details: { added: domains.filter((d) => !before.includes(d)), removed: before.filter((d) => !domains.includes(d)),
+        ...auditListChanges(before.map((d) => ({ d })), domains.map((d) => ({ d })), (x) => x.d, { valueOf: (x) => x.d }) } });
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
     // Live first: adding a customer's domain or subdomain must not restart the site (SaaS).
     const live = await applyLive(env, domains, webRulesSchema.parse(env.web_rules ?? {}));
@@ -138,9 +157,52 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     if (Object.keys(next).length > 100) throw new HttpError(422, t('100 variables at most'));
     await db.query(`UPDATE environments SET env_vars=$2 WHERE id=$1`, [env.id, JSON.stringify(next)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.variables',
-      details: { set: Object.keys(b.set), removed: b.remove } }); // names only, never values
+      // Names only, never values: a changed value reads "changed" (masked on both sides).
+      details: { set: Object.keys(b.set), removed: b.remove,
+        ...auditListChanges(Object.entries(env.env_vars ?? {}).map(([k, v]) => ({ k, v })), Object.entries(next).map(([k, v]) => ({ k, v })), (x) => x.k, { valueOf: (x) => x.v, maskValues: true }) } });
     const deploymentId = b.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Variables changed')) : null;
     return { ok: true, deploymentId };
+  });
+
+  // ---------------------------------------------------------------- maintenance mode (served by the proxy)
+  const maintenanceView = (env: any, rules: WebRules, callerIp: string | undefined) => ({
+    ...rules.maintenance, active: maintenanceActive(rules), your_ip: callerIp ?? null,
+    supported: !!ctx.orch.updateRoutes, deployed: !!env.orchestrator_ref,
+  });
+  app.get('/api/environments/:id/maintenance', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'view');
+    return maintenanceView(env, webRulesSchema.parse(env.web_rules ?? {}), req.ip);
+  });
+  app.put('/api/environments/:id/maintenance', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'settings');
+    const b = z.object({
+      enabled: z.boolean(),
+      title: z.string().trim().max(120).default(''),
+      message: z.string().trim().max(2000).default(''),
+      allow_ips: z.array(z.string().trim()).max(50).default([]),
+      /** Adds the caller's own address to the allowed ones, so that they keep seeing the site. */
+      allow_me: z.boolean().default(false),
+      until: z.string().datetime().nullable().default(null),
+    }).parse(req.body);
+    if (b.until && new Date(b.until) <= new Date()) throw new HttpError(422, t('The end of the maintenance must be in the future'));
+    const current = webRulesSchema.parse(env.web_rules ?? {});
+    const allow = [...new Set([...b.allow_ips, ...(b.allow_me && req.ip ? [req.ip] : [])])];
+    const parsed = webRulesSchema.safeParse({ ...current, maintenance: { enabled: b.enabled, title: b.title, message: b.message, allow_ips: allow, until: b.enabled ? b.until : null,
+      since: b.enabled ? (current.maintenance.enabled ? current.maintenance.since : new Date().toISOString()) : null } });
+    if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+    const rules = parsed.data;
+    // Applied by the proxy at once; an engine that cannot (Coolify's proxy, site never deployed) cannot show the page.
+    if (!env.orchestrator_ref) throw new HttpError(409, t('Deploy the site once before putting it in maintenance'));
+    const live = await applyLive(env, env.domains ?? [], rules);
+    if (!live) throw new HttpError(409, t('Maintenance mode needs the Navirack proxy (live routes): redeploy the site, then try again'));
+    await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id,
+      action: b.enabled ? 'environment.maintenance_on' : 'environment.maintenance_off',
+      details: { until: rules.maintenance.until, allowed: allow.length, ...auditChanges(current.maintenance, rules.maintenance, ['enabled', 'title', 'message', 'allow_ips', 'until']) } });
+    ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
+    return maintenanceView(env, rules, req.ip);
   });
 
   // ---------------------------------------------------------------- web rules
@@ -176,13 +238,14 @@ export function registerDomains(app: FastifyInstance, ctx: Ctx, opts: { resolver
     }
     // Sensitive files have their own endpoint (with the disclaimer): the general form cannot change them.
     const parsed = webRulesSchema.safeParse({ ...body.rules, basic_auth: { enabled: !!(body.rules.basic_auth as any)?.enabled, users },
-      sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver });
+      sensitive_files: current.sensitive_files, sensitive_waiver: current.sensitive_waiver, maintenance: current.maintenance });
     if (!parsed.success) throw new HttpError(422, parsed.error.issues.map((i) => i.message).join(' ; '), parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
     const rules = parsed.data;
     if (rules.basic_auth.enabled && !rules.basic_auth.users.length) throw new HttpError(422, t('Add at least one user to protect the site with a password'));
     await db.query(`UPDATE environments SET web_rules=$2 WHERE id=$1`, [env.id, JSON.stringify(rules)]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'environment.web_rules',
-      details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled } });
+      details: { force_https: rules.force_https, hsts: rules.hsts, canonical: rules.canonical, redirects: rules.redirects.length, ip_allow: rules.ip_allow.length, basic_auth: rules.basic_auth.enabled,
+        ...auditChanges(current, rules) } });
     const live = await applyLive(env, env.domains ?? [], rules);
     const deploymentId = !live && body.redeploy && env.orchestrator_ref ? await redeploy(a, env.id, t('Web rules changed')) : null;
     return { rules: publicRules(rules), deploymentId, live };

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -49,10 +50,11 @@ const (
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
 type EngineConfig struct {
-	EdgeNetwork    string // network shared by the proxy and the site containers
-	ProxyMode      string // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
-	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
-	EntryHTTP      string // Traefik entrypoint names and certificate resolver
+	DNS            []string // DNS servers of the containers; empty: those of the machine (resolver.go)
+	EdgeNetwork    string   // network shared by the proxy and the site containers
+	ProxyMode      string   // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
+	CoolifyNetwork string   // Coolify's proxy network (interconnection mode)
+	EntryHTTP      string   // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
 	CertResolver   string
 	RoutesDir      string // proxy's watched directory (file provider): live routes of the sites (Navirack's proxy only)
@@ -146,19 +148,24 @@ type engineSpec struct {
 	Dockerfile string `json:"dockerfile"`
 	// ProjectDockerfile: path of the project's own Dockerfile in the fetched repository, built instead of
 	// Dockerfile (build mode « dockerfile »). Needs Git.
-	ProjectDockerfile string                      `json:"projectDockerfile"`
-	Files             []engineFile                `json:"files"`
-	Git               *struct{ Repo, Ref string } `json:"git"`
-	Env               map[string]string           `json:"env"`
-	Domains           []string                    `json:"domains"`
-	CPU               float64                     `json:"cpu"`
-	MemoryMb          int                         `json:"memoryMb"`
-	Port              int                         `json:"port"`
-	VolumePath        string                      `json:"volumePath"`
-	HealthPath        string                      `json:"healthPath"`
-	Middlewares       middlewares                 `json:"middlewares"`
-	SleepAfterMin     int                         `json:"sleepAfterMin"`
-	RuntimeTag        string                      `json:"runtimeTag"`
+	ProjectDockerfile string       `json:"projectDockerfile"`
+	Files             []engineFile `json:"files"`
+	Git               *gitSource   `json:"git"`
+	// Registries: credentials of private registries the build pulls from (see registry.go).
+	Registries    []registryAuth    `json:"registries,omitempty"`
+	Env           map[string]string `json:"env"`
+	Domains       []string          `json:"domains"`
+	CPU           float64           `json:"cpu"`
+	MemoryMb      int               `json:"memoryMb"`
+	Port          int               `json:"port"`
+	VolumePath    string            `json:"volumePath"`
+	HealthPath    string            `json:"healthPath"`
+	Middlewares   middlewares       `json:"middlewares"`
+	SleepAfterMin int               `json:"sleepAfterMin"`
+	RuntimeTag    string            `json:"runtimeTag"`
+	// ReleaseCommand / PostDeployCommand: see hooks.go.
+	ReleaseCommand    string `json:"releaseCommand,omitempty"`
+	PostDeployCommand string `json:"postDeployCommand,omitempty"`
 }
 
 type middlewares struct {
@@ -167,6 +174,8 @@ type middlewares struct {
 	// BlockSensitive: the proxy answers 403 to sensitive files (.env, .git, logs, SQL dumps…, see
 	// sensitivePaths) before they reach the site, whatever its technology.
 	BlockSensitive bool `json:"blockSensitive"`
+	// Maintenance: visitors get the site's maintenance page (503), except the allowed addresses (maintenance.go).
+	Maintenance *maintenanceSpec `json:"maintenance,omitempty"`
 }
 
 // runSpec is what the engine needs to (re)create the site container; stored next to the env file so
@@ -185,6 +194,9 @@ type runSpec struct {
 	// RoutesAt: last live change of the domains or web rules (engineRoutes); a deployment started before it
 	// keeps those routes instead of the ones it was sent.
 	RoutesAt int64 `json:"routesAt,omitempty"`
+	// Deploy commands of this deployment only (hooks.go): not kept in spec.json.
+	ReleaseCommand    string `json:"-"`
+	PostDeployCommand string `json:"-"`
 }
 
 var (
@@ -206,7 +218,7 @@ func noControl(s string) bool { return !strings.ContainsAny(s, "\n\r\x00") }
 // validate checks everything that reaches a file, a label or a command line.
 func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runSpec, error) {
 	r := runSpec{CPU: s.CPU, MemoryMb: s.MemoryMb, Port: s.Port, VolumePath: s.VolumePath, HealthPath: s.HealthPath,
-		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag}
+		SleepAfterMin: s.SleepAfterMin, RuntimeTag: s.RuntimeTag, ReleaseCommand: s.ReleaseCommand, PostDeployCommand: s.PostDeployCommand}
 	if s.ProjectDockerfile != "" {
 		if _, err := projectDockerfilePath(s.ProjectDockerfile); err != nil {
 			return r, err
@@ -237,6 +249,30 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 		}
 		if !refRe.MatchString(s.Git.Ref) || strings.HasPrefix(s.Git.Ref, "-") || strings.Contains(s.Git.Ref, "..") {
 			return r, errors.New("invalid git reference")
+		}
+		if s.Git.SSHKey != "" {
+			if strings.HasPrefix(s.Git.Repo, "https://") {
+				return r, errors.New("deploy key with an https address")
+			}
+			if len(s.Git.SSHKey) > 16384 || !strings.HasPrefix(strings.TrimSpace(s.Git.SSHKey), "-----BEGIN OPENSSH PRIVATE KEY-----") {
+				return r, errors.New("invalid deploy key")
+			}
+			if len(s.Git.KnownHosts) > 16384 || strings.TrimSpace(s.Git.KnownHosts) == "" || strings.ContainsAny(s.Git.KnownHosts, "\x00\r") {
+				return r, errors.New("invalid known hosts")
+			}
+		}
+	}
+	for _, cmd := range []string{s.ReleaseCommand, s.PostDeployCommand} {
+		if err := validDeployCommand(cmd); err != nil {
+			return r, err
+		}
+	}
+	if len(s.Registries) > 10 {
+		return r, errors.New("too many registries")
+	}
+	for _, reg := range s.Registries {
+		if err := reg.validate(); err != nil {
+			return r, err
 		}
 	}
 	if len(s.Env) > 500 {
@@ -306,6 +342,11 @@ func (s *engineSpec) validate(c EngineConfig, slug string, webRoot string) (runS
 // another site's domain through its web rules.
 func checkMiddlewares(slug string, m middlewares) (middlewares, error) {
 	out := middlewares{Labels: map[string]string{}, Chain: []string{}, BlockSensitive: m.BlockSensitive}
+	mt, err := checkMaintenance(m.Maintenance)
+	if err != nil {
+		return out, err
+	}
+	out.Maintenance = mt
 	prefix := "traefik.http.middlewares.navirack-" + slug + "-"
 	for k, v := range m.Labels {
 		if !strings.HasPrefix(k, prefix) || !mwKeyTail.MatchString(strings.TrimPrefix(k, prefix)) {
@@ -366,7 +407,7 @@ func projectDockerfilePath(p string) (string, error) {
 // readProjectDockerfile reads the project's Dockerfile from the build context: a regular file (never a link
 // that could point outside the repository), at most 1 MiB.
 // siteImageRef: a reference to the images the server builds for its sites (current or former name). The build runs on the
-// host's Docker, which finds local images first: a Dockerfile from one customer (their project Dockerfile) could
+// host's Docker, which finds local images first: a Dockerfile written by one customer (inline, project or image mode) could
 // otherwise start FROM, or copy files out of, another customer's built site, with its code.
 var siteImageRef = regexp.MustCompile(`(?im)^[^#\n]*(?:^|[\s=])(` + regexp.QuoteMeta(strings.TrimSuffix(imageRepo, "/")) + `|` + regexp.QuoteMeta(strings.TrimSuffix(legacyImageRepo, "/")) + `)/`)
 
@@ -496,8 +537,9 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 			}
 			out = append(out, m)
 		}
-		return strings.Join(append(out, svc+"-retry"), ",")
+		return strings.Join(append(out, svc+"-compress", svc+"-retry"), ",")
 	}
+	l["traefik.http.middlewares."+svc+"-compress.compress.includedcontenttypes"] = strings.Join(compressTypes, ",")
 	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
 	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
@@ -565,9 +607,19 @@ func capArgs(rootUser bool) []string {
 	return append(args, "--security-opt", "no-new-privileges")
 }
 
+// cpuPeriodUs: the window over which a container's CPU allowance is counted. "--cpus" counts it over 100 ms: with half a
+// core, a page needing 100 ms of CPU ran for 50 ms, was frozen for 50 ms, and so on, on an otherwise idle server. Over
+// 500 ms the average limit is the same, but a page view runs at full speed.
+const cpuPeriodUs = 500_000
+
+// sitePids: processes and threads a site may have, against fork bombs; it follows its memory so that a large plan can
+// really run the PHP processes it pays for.
+func sitePids(memMb int) int { return max(512, memMb/4) }
+
 func limitArgs(cpu float64, memMb, pids int) []string {
 	m := strconv.Itoa(memMb) + "m"
-	return []string{"--cpus", strconv.FormatFloat(cpu, 'f', -1, 64), "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
+	quota := strconv.FormatInt(int64(math.Round(cpu*cpuPeriodUs)), 10)
+	return []string{"--cpu-period", strconv.Itoa(cpuPeriodUs), "--cpu-quota", quota, "--memory", m, "--memory-swap", m, "--pids-limit", strconv.Itoa(pids)}
 }
 
 // siteCreateArgs: `docker create` of a site container. No port published (the proxy reaches it on
@@ -578,7 +630,8 @@ func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFil
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
-	args = append(args, limitArgs(r.CPU, r.MemoryMb, 512)...)
+	args = append(args, dnsArgs(c.DNS)...)
+	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image)
 }
@@ -636,7 +689,7 @@ func dbRunArgs(c EngineConfig, slug, kind string, memMb int, envFile string) []s
 		"--env-file", envFile, "--restart", "unless-stopped", "--stop-timeout", "30",
 		"--log-opt", "max-size=5m", "--log-opt", "max-file=2",
 		"--network", privateNetwork(slug), "--network-alias", name}
-	args = append(args, limitArgs(0.5, memMb, 256)...)
+	args = append(args, limitArgs(max(0.5, float64(memMb)/1024), memMb, 256)...)
 	args = append(args, capArgs(true)...)
 	if kind == "redis" {
 		return append(args, "--mount", "type=volume,src="+dbVolume(slug, kind)+",dst=/data", c.RedisImage, "sh", "-c", redisScript)
@@ -773,6 +826,7 @@ func (a *Agent) ecfg() EngineConfig {
 		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in navirack-proxy by install.sh
 	}
 	a.adoptLegacyEngine(&c)
+	c.DNS = a.resolver().siteDNS()
 	return c
 }
 
@@ -888,8 +942,13 @@ func (a *Agent) engineDeploy(slug string, s engineSpec) (deployResult, error) {
 		}
 		j.log("Construction de l'image %s (priorité basse)…", image)
 		name, args := buildArgs(a.ecfg(), slug, image, dir)
+		regEnv, regCleanup, err := registryEnv(s.Registries)
+		if err != nil {
+			return err
+		}
+		defer regCleanup()
 		lw := &lineWriter{j: j}
-		res, err := a.run.Run(Cmd{Name: name, Args: args, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
+		res, err := a.run.Run(Cmd{Name: name, Args: args, Env: regEnv, Stdout: lw, Stderr: lw, Timeout: 45 * time.Minute, Background: true, Cancel: j.cancel})
 		lw.Flush()
 		if err != nil {
 			return err
@@ -930,6 +989,11 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 	df := s.Dockerfile
 	if s.Git != nil {
 		j.log("Récupération du code (%s @ %s)…", urlCred.ReplaceAllString(s.Git.Repo, "$1•••@"), s.Git.Ref)
+		gitEnv, cleanup, err := gitSSHEnv(s.Git)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 		// SSRF guard: a client picks the repository address; refuse private, loopback and link-local
 		// targets (unless an administrator re-permitted the range in AGENT_SSRF_ALLOW). The verified
 		// addresses are pinned on the fetch and redirect-following is disabled, so git cannot be steered
@@ -942,6 +1006,9 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 		if herr != nil {
 			return herr
 		}
+		// GIT_LFS_SKIP_SMUDGE: without it, checkout runs the git-lfs smudge filter, which fetches the
+		// URL in the client-controlled .lfsconfig with no SSRF guard. We do not need LFS blobs to build.
+		gitEnv = append(gitEnv, "GIT_LFS_SKIP_SMUDGE=1")
 		// git connects only through the agent's guarded dialer (gitguard.go): the address is checked on the
 		// connection git really makes, so a name resolved again to a private address (rebinding) is refused,
 		// whatever the git version, over https and ssh alike.
@@ -950,10 +1017,7 @@ func (a *Agent) prepareContext(j *job, dir string, s engineSpec) error {
 			return gerr
 		}
 		defer closeGuard()
-		// GIT_LFS_SKIP_SMUDGE: without it, checkout runs the git-lfs smudge filter, which fetches the
-		// URL in the client-controlled .lfsconfig with no SSRF guard. We do not need LFS blobs to build.
-		gitEnv := append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/true", "GIT_LFS_SKIP_SMUDGE=1",
-			"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20 " + gitDialCommand()}, guardEnv...)
+		gitEnv = append(gitEnv, guardEnv...)
 		for _, args := range gitFetchArgs(dir, s.Git.Repo, s.Git.Ref, guardFlags) {
 			lw := &lineWriter{j: j}
 			res, err := a.run.Run(Cmd{Name: "git", Args: args, Env: gitEnv,
@@ -1080,6 +1144,29 @@ func (a *Agent) refuseForeign(slug, name string) error {
 	return nil
 }
 
+// databaseAlias is the stable address of a site's database (high-availability groundwork, ADR 0002). The shared
+// MariaDB answers to it on each environment's private network; later, the address can point to a proxy that follows
+// the primary database, and the site never changes its DB_HOST. Until every agent sets the alias, the panel keeps
+// giving sites the former address ("mariadb" on the edge network), which keeps working beside it.
+const databaseAlias = "db.svc.internal"
+
+// attachDatabaseAlias connects the shared MariaDB to the environment's private network under databaseAlias. A new
+// connection is added (an existing one is left as is), so no running site loses its database.
+func (a *Agent) attachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" || !a.exists("container", a.cfg.MariaDB) {
+		return
+	}
+	a.connect(privateNetwork(slug), a.cfg.MariaDB, databaseAlias)
+}
+
+// detachDatabaseAlias removes that connection, which would otherwise keep the private network from being removed.
+func (a *Agent) detachDatabaseAlias(slug string) {
+	if a.cfg.MariaDB == "" {
+		return
+	}
+	_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"network", "disconnect", "-f", privateNetwork(slug), a.cfg.MariaDB}, Timeout: 30 * time.Second})
+}
+
 func (a *Agent) ensureNetwork(name, slug string, mustExist bool) error {
 	if r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"network", "inspect", "-f", "{{.Name}}", name}, Timeout: 20 * time.Second}); err == nil && r.ExitCode == 0 {
 		return nil
@@ -1123,6 +1210,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := a.ensureNetwork(privateNetwork(slug), slug, false); err != nil {
 		return err
 	}
+	a.attachDatabaseAlias(slug)
 	for _, n := range extraNetworks(c) {
 		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
 			return err
@@ -1144,6 +1232,12 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	}
 	if st, _ := a.inspectContainer(next); st.Exists {
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", next}, Timeout: time.Minute})
+	}
+	if err := a.runRelease(j, slug, volume, envFile, r); err != nil {
+		return err
+	}
+	if j.cancelled() {
+		return nil
 	}
 	j.log("Démarrage du nouveau conteneur…")
 	if _, err := a.must(Cmd{Name: "docker", Args: siteCreateArgs(c, slug, next, r.Image, volume, envFile, labelFile, r, a.imageRunsAsRoot(r.Image)), Timeout: 2 * time.Minute}); err != nil {
@@ -1200,6 +1294,7 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
+	a.runPostDeploy(j, containerName(slug), r)
 	a.pruneImages(slug, r.Image)
 	return nil
 }
@@ -1467,6 +1562,7 @@ func (a *Agent) engineAction(slug, action string) error {
 			}
 		}
 		if a.labelOf("network", privateNetwork(slug)) == "true" {
+			a.detachDatabaseAlias(slug)
 			_, _ = a.must(Cmd{Name: "docker", Args: []string{"network", "rm", privateNetwork(slug)}, Timeout: time.Minute})
 		}
 		if c := a.ecfg(); c.fileRoutes() {

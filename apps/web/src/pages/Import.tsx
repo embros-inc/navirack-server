@@ -14,8 +14,8 @@ export function ImportTab({ envId, envName }: { envId: number; envName: string }
   const list = useQuery({ queryKey: ['env', envId, 'imports'], queryFn: () => get(`/environments/${envId}/imports`),
     refetchInterval: (q) => (q.state.data ?? []).some((i: any) => i.status === 'queued' || i.status === 'running') ? 3000 : false });
   // Archives already uploaded by SFTP into /import.
-  const found = useQuery({ queryKey: ['env', envId, 'files', '/import'], retry: false,
-    queryFn: () => get(`/environments/${envId}/files?path=${encodeURIComponent('/import')}`).catch((e) => { if (e instanceof ApiError && e.status === 404) return []; throw e; }) });
+  const found = useQuery({ queryKey: ['env', envId, 'import-archives'], retry: false,
+    queryFn: () => get(`/environments/${envId}/files?path=${encodeURIComponent('/import')}`).then((r: any) => r.entries).catch((e) => { if (e instanceof ApiError && e.status === 404) return []; throw e; }) });
   const archives = (found.data ?? []).filter((f: any) => f.type === 'file' && ARCHIVE.test(f.name));
   const [source, setSource] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -57,7 +57,7 @@ export function ImportTab({ envId, envName }: { envId: number; envName: string }
         {!list.data?.length ? <Empty>Aucun import pour l'instant.</Empty> : (
           <ul className="space-y-2">{list.data.map((i: any) => (
             <li key={i.id} className="card p-3 text-sm">
-              <div className="flex flex-wrap items-center gap-2"><Status value={i.status} /><span className="break-all font-mono text-xs">{i.source}</span>
+              <div className="flex flex-wrap items-center gap-2"><Status value={i.status} task /><span className="break-all font-mono text-xs">{i.source}</span>
                 <span className="ml-auto text-xs text-stone-500">{fmtDate(i.created_at)}{i.created_by_name ? ` · ${i.created_by_name}` : ''}</span></div>
               {i.report && (
                 <div className="mt-2 text-stone-700">{KIND[i.report.kind] ?? i.report.kind} · {i.report.files} fichier(s), {fmtBytes(i.report.bytes)}

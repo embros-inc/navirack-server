@@ -1,0 +1,30 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: changedetection
+name: changedetection.io
+category: monitoring
+description: 'Surveillez les changements d''une page web : prix, stock, annonces, textes officiels.'
+details: 'Indiquez une page et la partie à surveiller : vous êtes prévenu par e-mail, Telegram, Discord ou ntfy dès qu''elle change.'
+tags:
+- veille
+- surveillance
+- alertes
+- prix
+website: https://changedetection.io
+license: Apache-2.0
+containers:
+- name: app
+  image: ghcr.io/dgtlmoon/changedetection.io:0.71.4
+  env:
+    BASE_URL: '{{url}}'
+    HIDE_REFERER: 'true'
+  volumes:
+  - name: data
+    path: /datastore
+  memory_mb: 256
+  cpu: 0.5
+web:
+  container: app
+  port: 5000
+  domain: required
+notes: Ouvrez Réglages et définissez un mot de passe dès la première visite.

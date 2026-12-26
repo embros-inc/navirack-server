@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS operations (
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_running_per_env
   ON operations (environment_id) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS operations_queue ON operations (status, id);
+-- What just finished, for the activity of the top bar.
+CREATE INDEX IF NOT EXISTS operations_finished ON operations (finished_at);
 
 CREATE TABLE IF NOT EXISTS access_accounts (
   id             SERIAL PRIMARY KEY,
@@ -1152,10 +1154,344 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS notification_deliveries_queue ON notification_deliveries (status, next_at);
--- v38: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
--- switch and the platform hours live in navirack_meta « backup-policy ».
-ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;
--- v39: own profile. email_changes: the new address someone asked for, applied once the code sent to it is entered (one
+-- v37: database managers (Adminer, phpMyAdmin) opened from the panel. The session token is in the address
+-- (/dbtools/<token>/), only its hash is kept; the tool's own cookies stay here, never in the browser.
+CREATE TABLE IF NOT EXISTS db_tool_sessions (
+  id              SERIAL PRIMARY KEY,
+  token_hash      TEXT NOT NULL UNIQUE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  impersonator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  -- The panel session it was opened from: signing out (or its expiry) ends it too.
+  panel_session_hash TEXT NOT NULL,
+  environment_id  INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  tool            TEXT NOT NULL,
+  cookies         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  theme           JSONB,
+  ip              TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at       TIMESTAMPTZ,
+  close_reason    TEXT
+);
+CREATE INDEX IF NOT EXISTS db_tool_sessions_open ON db_tool_sessions (tool, last_seen_at) WHERE closed_at IS NULL;
+-- v38: services (catalogue applications, Docker images, compose files) run by the engine beside the sites, on one
+-- server, in their own network. The template is kept as installed so a catalogue update never changes a running
+-- service by surprise; the variable values (passwords, keys) are encrypted with APP_KEY.
+CREATE TABLE IF NOT EXISTS service_instances (
+  id           SERIAL PRIMARY KEY,
+  slug         TEXT NOT NULL UNIQUE,
+  client_id    INTEGER NOT NULL REFERENCES clients(id) ON DELETE RESTRICT,
+  server_id    INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  name         TEXT NOT NULL,
+  source       TEXT NOT NULL CHECK (source IN ('catalog','image','compose')),
+  template_id  TEXT,
+  template     JSONB NOT NULL,
+  values_enc   TEXT NOT NULL,
+  domain       TEXT UNIQUE,
+  status       TEXT NOT NULL DEFAULT 'deploying' CHECK (status IN ('deploying','running','stopped','failed','removed')),
+  last_job     TEXT,
+  last_error   TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS service_instances_client ON service_instances (client_id);
+-- A site connected to a service over the private network: the alias it reaches the service by and the variables
+-- written into the environment (removed with the connection).
+CREATE TABLE IF NOT EXISTS service_connections (
+  id             SERIAL PRIMARY KEY,
+  instance_id    INTEGER NOT NULL REFERENCES service_instances(id) ON DELETE CASCADE,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  alias          TEXT NOT NULL,
+  env_keys       JSONB NOT NULL DEFAULT '[]',
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (instance_id, environment_id)
+);
+-- v39: where a service lives, as in Coolify (team = client, project = site, environment, resource = service).
+-- environment: private to one environment (only its network sees it); client: shared by the client's sites on
+-- that server; server: open to every site of the server, created by the hosting team only (no client).
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'client';
+ALTER TABLE service_instances ADD COLUMN IF NOT EXISTS environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
+ALTER TABLE service_instances ALTER COLUMN client_id DROP NOT NULL;
+ALTER TABLE service_instances DROP CONSTRAINT IF EXISTS service_instances_scope;
+ALTER TABLE service_instances ADD CONSTRAINT service_instances_scope CHECK (scope IN ('environment','client','server'));
+CREATE INDEX IF NOT EXISTS service_instances_env ON service_instances (environment_id);
+-- v40: scheduled antivirus scan per environment. default: the platform's hours (Security page, at least one a
+-- day); custom: the environment's own hours (at least one a day); off: no scheduled scan (scans by hand still work).
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_mode TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS scan_hours INTEGER[];
+ALTER TABLE environments DROP CONSTRAINT IF EXISTS environments_scan_mode;
+ALTER TABLE environments ADD CONSTRAINT environments_scan_mode CHECK (scan_mode IN ('default','custom','off'));
+-- v41: private customers. The hosting team still sees the account (name, plan, status, usage) and can suspend or
+-- delete it, but never its sites, environments, services, mailboxes, files, logs or backups, and cannot sign in as
+-- one of its users. Only an owner of the customer can turn it off again.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS private BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS private_since TIMESTAMPTZ;
+-- Who added a team member (administrator or technician), for the team page.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+-- v42: one person, two spaces. A customer's user can also belong to the hosting team (staff_role): a single account,
+-- a single password and second factor, and a switch between the administration and the customer area. sessions.space
+-- remembers the side a session is on (NULL: the team side when the user has a staff_role, otherwise the customer side).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_role TEXT;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_staff_role;
+ALTER TABLE users ADD CONSTRAINT users_staff_role CHECK (staff_role IS NULL OR (staff_role IN ('superadmin','technician') AND role = 'client'));
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS space TEXT;
+ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_space;
+ALTER TABLE sessions ADD CONSTRAINT sessions_space CHECK (space IS NULL OR space IN ('staff','client'));
+-- v43: groundwork for high availability; nothing changes for anyone yet. A server can say where it is (region,
+-- zone, provider, free labels), and where an environment runs becomes a list of placements (server + role) instead
+-- of a single column. Today every environment has exactly one placement, the primary, mirrored from
+-- environments.server_id, which stays the column the code writes until every reader goes through the placements
+-- (migration in two steps: the column is only dropped one release after the last reader moved).
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS region TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS zone TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS provider TEXT;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS labels JSONB NOT NULL DEFAULT '{}'::jsonb;
+CREATE TABLE IF NOT EXISTS environment_placements (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  server_id      INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  role           TEXT NOT NULL DEFAULT 'primary' CHECK (role IN ('primary','replica','standby')),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (environment_id, server_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS environment_placements_one_primary ON environment_placements (environment_id) WHERE role = 'primary';
+CREATE INDEX IF NOT EXISTS environment_placements_server ON environment_placements (server_id);
+-- Until every writer goes through setPrimaryPlacement, a write of environments.server_id (an older version after a
+-- rollback, a manual fix) moves the primary placement with it. One line per statement: the migration splits on ";\n".
+CREATE OR REPLACE FUNCTION navirack_sync_primary_placement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM environment_placements WHERE environment_id = NEW.id AND role = 'primary' AND server_id <> NEW.server_id; INSERT INTO environment_placements (environment_id, server_id, role) VALUES (NEW.id, NEW.server_id, 'primary') ON CONFLICT (environment_id, server_id) DO UPDATE SET role = 'primary'; RETURN NULL; END $$;
+DROP TRIGGER IF EXISTS environments_sync_primary_placement ON environments;
+CREATE TRIGGER environments_sync_primary_placement AFTER INSERT OR UPDATE OF server_id ON environments FOR EACH ROW WHEN (NEW.server_id IS NOT NULL) EXECUTE FUNCTION navirack_sync_primary_placement();
+INSERT INTO environment_placements (environment_id, server_id, role)
+  SELECT e.id, e.server_id, 'primary' FROM environments e
+   WHERE e.server_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM environment_placements p WHERE p.environment_id = e.id AND p.role = 'primary')
+  ON CONFLICT DO NOTHING;
+-- v44: still groundwork for high availability. A scheduled task records the server it ran on: with several servers it
+-- runs on the primary only, once (the claim in runDueJobs and cron_runs_one_running already prevent a double run).
+-- The high-availability module stays off until an administrator turns it on (navirack_meta key ha_enabled).
+ALTER TABLE cron_runs ADD COLUMN IF NOT EXISTS server_id INTEGER REFERENCES servers(id) ON DELETE SET NULL;
+-- v45: software model (docs/adr/0004-software-model.md). Software declared on a server, for the whole server, for one
+-- client's applications or for one application, with its navirack-software.yaml definition (typed contract). Catalogue
+-- runtimes that environments already use are listed beside these rows without being copied here. A declared row runs
+-- nothing yet: installing goes through the agent in a later release.
+CREATE TABLE IF NOT EXISTS software_installations (
+  id             SERIAL PRIMARY KEY,
+  server_id      INTEGER NOT NULL REFERENCES servers(id) ON DELETE RESTRICT,
+  name           TEXT NOT NULL,
+  version        TEXT NOT NULL,
+  family         TEXT NOT NULL,
+  scope          TEXT NOT NULL CHECK (scope IN ('server','client','app')),
+  client_id      INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  definition     JSONB NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'declared' CHECK (status IN ('declared','installing','installed','failed','removing')),
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT software_installations_scope_owner CHECK ((scope = 'server' AND client_id IS NULL AND environment_id IS NULL) OR (scope = 'client' AND client_id IS NOT NULL AND environment_id IS NULL) OR (scope = 'app' AND environment_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS software_installations_unique ON software_installations (server_id, name, version, scope, COALESCE(client_id, 0), COALESCE(environment_id, 0));
+CREATE INDEX IF NOT EXISTS software_installations_client ON software_installations (client_id);
+-- v46: private Git repositories. An access is a deploy key (SSH, generated here, the public half shown once to add to
+-- the repository) or an access token over HTTPS. It belongs to a client (their sites only) or to the team (client_id
+-- NULL, staff only). Secrets are encrypted with the panel key; the host keys of an SSH host are stored with it and
+-- checked at every fetch. A site points to the access it uses; an access in use cannot be removed.
+CREATE TABLE IF NOT EXISTS git_credentials (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('ssh_key','https_token')),
+  host         TEXT NOT NULL,
+  port         INTEGER NOT NULL DEFAULT 22,
+  username     TEXT,
+  secret_enc   TEXT NOT NULL,
+  public_key   TEXT,
+  known_hosts  TEXT,
+  fingerprints JSONB NOT NULL DEFAULT '[]'::jsonb,
+  pinned       BOOLEAN NOT NULL DEFAULT false,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  CONSTRAINT git_credentials_ssh_hosts CHECK (kind <> 'ssh_key' OR (public_key IS NOT NULL AND known_hosts IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS git_credentials_client ON git_credentials (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS git_credential_id INTEGER REFERENCES git_credentials(id) ON DELETE RESTRICT;
+-- v47: more ways to build a site. build_mode image: run a ready-made image (source_image), nothing to build from code;
+-- build_mode inline: a Dockerfile written in the panel (inline_dockerfile), with or without a Git repository as its
+-- context. Both run without the pack's runtime user and keep /app/storage, like a project Dockerfile.
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS source_image TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS inline_dockerfile TEXT;
+-- v48: private container registries. Credentials (user name + password or token, encrypted with the panel key) for
+-- the images a build pulls: a ready-made image, or the FROM lines of a Dockerfile. Owned by a client or by the team
+-- (client_id NULL); an environment uses at most one.
+CREATE TABLE IF NOT EXISTS registry_credentials (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  host         TEXT NOT NULL,
+  username     TEXT NOT NULL,
+  secret_enc   TEXT NOT NULL,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS registry_credentials_client ON registry_credentials (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS registry_credential_id INTEGER REFERENCES registry_credentials(id) ON DELETE RESTRICT;
+-- v49: forge connections. An account on GitHub, GitLab, Gitea/Forgejo or Bitbucket reached with a personal access
+-- token (encrypted): lists its repositories and, for a site made from one, adds the deploy key and push webhook.
+-- Owned by a client or by the team (client_id NULL). environments.forge_connection_id / forge_repo remember where
+-- the code comes from (webhook set up by the panel).
+CREATE TABLE IF NOT EXISTS forge_connections (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  provider     TEXT NOT NULL CHECK (provider IN ('github','gitlab','gitea','bitbucket')),
+  url          TEXT NOT NULL,
+  account      TEXT NOT NULL,
+  username     TEXT,
+  token_enc    TEXT NOT NULL,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS forge_connections_client ON forge_connections (client_id);
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_connection_id INTEGER REFERENCES forge_connections(id) ON DELETE SET NULL;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS forge_repo TEXT;
+-- v50: deploy commands. release_command runs once in a throw-away container of the new image before traffic moves
+-- (migrations…; a failure stops the deployment, the live version stays); post_deploy_command runs in the new container
+-- once it serves (a failure is only reported).
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS release_command TEXT;
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS post_deploy_command TEXT;
+-- v51: partial restores. A restore can put back the files only, the database only, or some tables of the database;
+-- reverting it puts back the same part from the safety backup taken just before.
+ALTER TABLE restores ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE restores ADD COLUMN IF NOT EXISTS tables JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE restores DROP CONSTRAINT IF EXISTS restores_scope;
+ALTER TABLE restores ADD CONSTRAINT restores_scope CHECK (scope IN ('all','files','database'));
+-- v52: verified backups. added_bytes: what the backup really stored on its destination (restic keeps each piece of data
+-- once, so backups after the first are incremental). verify_*: result of the last restore drill of that backup (restored
+-- aside, every file checked, database dump imported into a scratch database). integrity_*: last `restic check` of a
+-- destination, reading part of its data.
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS added_bytes BIGINT;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_status TEXT;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_detail JSONB;
+ALTER TABLE backups DROP CONSTRAINT IF EXISTS backups_verify_status;
+ALTER TABLE backups ADD CONSTRAINT backups_verify_status CHECK (verify_status IS NULL OR verify_status IN ('ok','failed'));
+CREATE INDEX IF NOT EXISTS backups_verified ON backups (environment_id, verified_at);
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_at TIMESTAMPTZ;
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_ok BOOLEAN;
+ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_detail TEXT;
+-- v53: human approval of sensitive (N3) actions of AI agents, given in the panel with a passkey or a TOTP code and bound
+-- to the exact request (fingerprint of method, path and body); secret values asked by an agent, typed by the owner.
+CREATE TABLE IF NOT EXISTS ai_approvals (
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_id       INTEGER NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+  fingerprint    TEXT NOT NULL,
+  method         TEXT NOT NULL,
+  path           TEXT NOT NULL,
+  route          TEXT,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE CASCADE,
+  summary        JSONB NOT NULL DEFAULT '{}',
+  status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','denied','used')),
+  factor         TEXT,
+  decided_at     TIMESTAMPTZ,
+  used_at        TIMESTAMPTZ,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ai_approvals_lookup ON ai_approvals (token_id, fingerprint, status);
+CREATE INDEX IF NOT EXISTS ai_approvals_user ON ai_approvals (user_id, created_at DESC);
+-- Until then, the access has read text written by third parties: its production changes need an approval (N2 → N3).
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS tainted_until TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS ai_secret_requests (
+  id             SERIAL PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_id       INTEGER REFERENCES api_tokens(id) ON DELETE SET NULL,
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  names          TEXT[] NOT NULL,
+  note           TEXT,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- v54: running sites (plan 2.0, lane 2B). Per-site metrics gain network traffic (docker's counters, MiB since the
+-- container started: the screens show the difference between two samples) and the detail per container; hourly
+-- averages and peaks are kept 35 days for the 7-day and 30-day views. Each server sets how many builds run at
+-- the same time and for how long at most, and when Docker's disk space is cleaned (dangling images, old build cache).
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS net_rx_mb REAL;
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS net_tx_mb REAL;
+ALTER TABLE usage_samples ADD COLUMN IF NOT EXISTS containers JSONB;
+CREATE TABLE IF NOT EXISTS usage_samples_hourly (
+  environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  hour           TIMESTAMPTZ NOT NULL,
+  cpu_avg        REAL NOT NULL,
+  cpu_max        REAL NOT NULL,
+  mem_avg        INTEGER NOT NULL,
+  mem_max        INTEGER NOT NULL,
+  disk_max       INTEGER NOT NULL,
+  net_rx_mb      REAL NOT NULL DEFAULT 0,
+  net_tx_mb      REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (environment_id, hour)
+);
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS build_concurrency INTEGER NOT NULL DEFAULT 2;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS build_timeout_min INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_disk_pct INTEGER NOT NULL DEFAULT 80;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS cleanup_build_cache_hours INTEGER NOT NULL DEFAULT 72;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS last_cleanup JSONB;
+-- v55: network security (plan 2.0, lane 2B). ip_bans: addresses refused by the panel and dropped by every server
+-- (nftables set inet navirack_bans), banned by hand or after repeated failed sign-ins; until NULL = until lifted.
+-- ip_failures: failed sign-ins per address and source, kept a day, counted over each source's window.
+CREATE TABLE IF NOT EXISTS ip_bans (
+  id          SERIAL PRIMARY KEY,
+  ip          TEXT NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('panel','sftp','ssh','host-ssh','wordpress','manual')),
+  reason      TEXT,
+  hits        INTEGER NOT NULL DEFAULT 0,
+  until       TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  lifted_at   TIMESTAMPTZ,
+  lifted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS ip_bans_ip ON ip_bans (ip, created_at);
+CREATE INDEX IF NOT EXISTS ip_bans_active ON ip_bans (lifted_at, until);
+CREATE TABLE IF NOT EXISTS ip_failures (
+  id      BIGSERIAL PRIMARY KEY,
+  ip      TEXT NOT NULL,
+  source  TEXT NOT NULL,
+  at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  count   INTEGER NOT NULL DEFAULT 1,
+  detail  TEXT
+);
+CREATE INDEX IF NOT EXISTS ip_failures_ip ON ip_failures (ip, source, at);
+CREATE INDEX IF NOT EXISTS audit_login_ip ON audit_events (ip, at) WHERE action = 'auth.login';
+-- v56: scheduled panel backups (plan 2.0, lane 2B, lot 3). A platform backup can hold the panel only (database and
+-- secrets, a few MB, every night by default) or the panel and every site (by hand, as before).
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
+ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;
+-- v57: sub-accounts and traced support access (plan 2.0, lane 2C, lot 1). A customer's collaborator gets a role
+-- preset (read, deploy, files, mail, developer or custom); all_sites: their rights apply to every site of the
+-- customer, present and future (site_permissions stays the only place rights are read from, rows are written for each
+-- site). mail_access: manages the customer's mail domains and mailboxes. A support session (« sign in as ») carries
+-- the reason given by the team member and may be read-only; the customer sees each one in their profile.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS member_preset TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS all_sites BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS all_sites_permissions JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mail_access BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_reason TEXT;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS impersonation_read_only BOOLEAN NOT NULL DEFAULT FALSE;
+-- v58: simple or full view per person (plan 2.0, lane 2C, lot 2), users.view_mode. NULL: the default of the role (simple for a
+-- customer, full for the team). Help links and custom buttons live in navirack_meta « panel-links ».
+-- (users.ui_mode is the light/dark appearance, v32.)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS view_mode TEXT;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_view_mode;
+ALTER TABLE users ADD CONSTRAINT users_view_mode CHECK (view_mode IS NULL OR view_mode IN ('simple','full'));
+-- A reseller's own help links and buttons (hosting providers module), same shape as « panel-links ».
+ALTER TABLE brandings ADD COLUMN IF NOT EXISTS links JSONB;
+-- v59: own profile. email_changes: the new address someone asked for, applied once the code sent to it is entered (one
 -- pending change per user, 5 attempts, 15 minutes). notification_prefs.in_app: the panel's bell, next to e-mail.
 -- mail_outbox.client_id: whose branding a mail carries when its address belongs to no user (yet, or any more).
 CREATE TABLE IF NOT EXISTS email_changes (
@@ -1167,22 +1503,95 @@ CREATE TABLE IF NOT EXISTS email_changes (
 );
 ALTER TABLE notification_prefs ADD COLUMN IF NOT EXISTS in_app BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
--- v40: verified backups and scheduled panel backups. added_bytes: what the backup really stored on its destination
--- (restic keeps each piece of data once, so backups after the first are incremental). verify_*: result of the last
--- restore test of that backup (restored aside, every file checked, database dump imported into a scratch database).
--- integrity_*: last `restic check` of a destination, reading part of its data. A platform backup holds the panel only
--- (scope panel: database and secrets, a few MB, every night by default) or the panel and every site (by hand).
-ALTER TABLE backups ADD COLUMN IF NOT EXISTS added_bytes BIGINT;
-ALTER TABLE backups ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
-ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_status TEXT;
-ALTER TABLE backups ADD COLUMN IF NOT EXISTS verify_detail JSONB;
-ALTER TABLE backups DROP CONSTRAINT IF EXISTS backups_verify_status;
-ALTER TABLE backups ADD CONSTRAINT backups_verify_status CHECK (verify_status IS NULL OR verify_status IN ('ok','failed'));
-CREATE INDEX IF NOT EXISTS backups_verified ON backups (environment_id, verified_at);
-ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_at TIMESTAMPTZ;
-ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_ok BOOLEAN;
-ALTER TABLE backup_targets ADD COLUMN IF NOT EXISTS integrity_detail TEXT;
-ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'all';
-ALTER TABLE platform_backups DROP CONSTRAINT IF EXISTS platform_backups_scope;
-ALTER TABLE platform_backups ADD CONSTRAINT platform_backups_scope CHECK (scope IN ('all','panel'));
-ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS scheduled BOOLEAN NOT NULL DEFAULT FALSE;
+-- v60: automatic backups of one environment switched off (its hours are kept for the day they come back). The general
+-- switch and the platform hours live in navirack_meta « backup-policy ».
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS backup_off BOOLEAN NOT NULL DEFAULT FALSE;
+-- v62: mail moved from a cPanel account (its backup, sent by hand or made and fetched through the cPanel link). One row
+-- per backup: what it holds (analysis), what the team chose (plan: customer and mailboxes per domain), the outcome.
+-- secret_enc: the cPanel access until the backup is fetched, then the password hashes of its mailboxes; wiped with the file.
+CREATE TABLE IF NOT EXISTS mail_migrations (
+  id           SERIAL PRIMARY KEY,
+  source       TEXT NOT NULL CHECK (source IN ('upload','cpanel')),
+  label        TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('uploading','queued','running','ready','done','failed','cancelled')),
+  phase        TEXT NOT NULL CHECK (phase IN ('fetch','analyse','import')),
+  options      JSONB NOT NULL DEFAULT '{}',
+  secret_enc   TEXT,
+  file         TEXT,
+  size_bytes   BIGINT NOT NULL DEFAULT 0,
+  analysis     JSONB,
+  plan         JSONB,
+  progress     JSONB NOT NULL DEFAULT '{}',
+  report       JSONB,
+  error        TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_migrations_queue ON mail_migrations (status, id);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_migrations_one_running ON mail_migrations ((true)) WHERE status = 'running';
+
+-- v63: backups of the hosted mailboxes, apart from those of the sites (services/mail-backup.ts, docs/adr/0020).
+-- mail_archives: one per mailbox saved. It outlives the mailbox (mailbox_id NULL once deleted): its messages can still be
+-- brought back until the retention of deleted mailboxes is over. settings: what recreates the mailbox (name, quota, rules…).
+CREATE TABLE IF NOT EXISTS mail_archives (
+  id           SERIAL PRIMARY KEY,
+  client_id    INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+  mailbox_id   INTEGER UNIQUE REFERENCES mailboxes(id) ON DELETE SET NULL,
+  address      TEXT NOT NULL,
+  settings     JSONB NOT NULL DEFAULT '{}',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- When the panel noticed that the mailbox was gone.
+  deleted_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_archives_client ON mail_archives (client_id, address);
+CREATE TABLE IF NOT EXISTS mail_backups (
+  id           SERIAL PRIMARY KEY,
+  archive_id   INTEGER NOT NULL REFERENCES mail_archives(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL DEFAULT 'scheduled' CHECK (kind IN ('scheduled','manual')),
+  status       TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','succeeded','failed','expired')),
+  target_id    INTEGER REFERENCES backup_targets(id) ON DELETE SET NULL,
+  snapshot_ref TEXT,
+  -- Folders at that time: [{path, delimiter, specialUse, messages, bytes}].
+  folders      JSONB NOT NULL DEFAULT '[]',
+  messages     INTEGER NOT NULL DEFAULT 0,
+  size_bytes   BIGINT NOT NULL DEFAULT 0,
+  added_bytes  BIGINT,
+  -- Messages the mail server listed but could not deliver.
+  unread       INTEGER NOT NULL DEFAULT 0,
+  error        TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_backups_archive ON mail_backups (archive_id, id DESC);
+-- Index of the messages saved. A message is in every successful backup from first_backup to last_backup (NULL: still in
+-- the mailbox at the latest one). hash: SHA-256 of the message, also the name of its file in the backup.
+CREATE TABLE IF NOT EXISTS mail_backup_items (
+  id           BIGSERIAL PRIMARY KEY,
+  archive_id   INTEGER NOT NULL REFERENCES mail_archives(id) ON DELETE CASCADE,
+  folder       TEXT NOT NULL,
+  uid          BIGINT NOT NULL,
+  uid_validity TEXT NOT NULL,
+  hash         TEXT NOT NULL,
+  size_bytes   BIGINT NOT NULL,
+  flags        JSONB NOT NULL DEFAULT '[]',
+  received_at  TIMESTAMPTZ NOT NULL,
+  message_id   TEXT,
+  subject      TEXT NOT NULL DEFAULT '',
+  sender       TEXT NOT NULL DEFAULT '',
+  recipients   TEXT NOT NULL DEFAULT '',
+  attachments  BOOLEAN NOT NULL DEFAULT FALSE,
+  first_backup INTEGER NOT NULL,
+  last_backup  INTEGER,
+  -- Put back in the mailbox since the latest backup (which will find it there).
+  restored_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mail_backup_items_list ON mail_backup_items (archive_id, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS mail_backup_items_hash ON mail_backup_items (archive_id, hash);
+ALTER TABLE mail_jobs DROP CONSTRAINT IF EXISTS mail_jobs_kind_check;
+ALTER TABLE mail_jobs ADD CONSTRAINT mail_jobs_kind_check CHECK (kind IN ('export','import_imap','import_file','backup','restore'));
+-- Hours of one customer's mailboxes (NULL: the platform schedule), or no automatic backup at all.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_hours INTEGER[];
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_off BOOLEAN NOT NULL DEFAULT FALSE;

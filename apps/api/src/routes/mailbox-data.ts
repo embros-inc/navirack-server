@@ -11,7 +11,7 @@ import { isIP } from 'node:net';
 import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { envFor, isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { antispamSchema, autoresponderSchema, buildSieve, filtersSchema } from '../lib/sieve.js';
 import { MAIL_LIMITS, saveUpload } from '../services/mailjobs.js';
@@ -22,16 +22,9 @@ const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError
 const id = z.coerce.number().int().positive();
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-/** Addresses an import must not reach (the panel's own network): loopback, private, link-local, CGNAT, ULA. */
-export function isPrivateAddress(ip: string): boolean {
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-  return v === '::' || v === '::1' || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith('ff');
-}
+/** Addresses an import must not reach (the panel's own network): the panel-wide list, lib/egress.ts. */
+export { isPrivateAddress } from '../lib/egress.js';
+import { isPrivateAddress } from '../lib/egress.js';
 
 /** What a job looks like to the interface (never a secret, never a server path). */
 function publicJob(j: any, files: any[]) {
@@ -45,27 +38,27 @@ function publicJob(j: any, files: any[]) {
 
 export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
-  const canManage = (a: Actor, clientId: number) => {
-    if (isStaff(a)) return;
+  const canManage = async (a: Actor, clientId: number) => {
+    if (isStaff(a)) { await assertNotPrivateForStaff(db, a, clientId); return; }
     if (a.clientId !== clientId) throw notFound();
-    if (a.clientRole !== 'owner') throw forbidden();
+    if (a.clientRole !== 'owner' && !a.mailAccess) throw forbidden();
   };
   async function mailboxFor(a: Actor, mailboxId: number) {
     const m = (await db.query(`SELECT m.*, d.client_id, d.domain, c.status AS client_status FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id JOIN clients c ON c.id=d.client_id WHERE m.id=$1`, [mailboxId])).rows[0];
     if (!m) throw notFound(t('Mailbox'));
-    canManage(a, m.client_id);
+    await canManage(a, m.client_id);
     return m;
   }
   const log = (a: Actor, clientId: number, action: string, details: Record<string, unknown>) =>
     audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: `mail.${action}`, details });
 
   async function jobsOf(mailboxId: number) {
-    const jobs = (await db.query(`SELECT * FROM mail_jobs WHERE mailbox_id=$1 ORDER BY id DESC LIMIT 20`, [mailboxId])).rows;
+    const jobs = (await db.query(`SELECT * FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore') ORDER BY id DESC LIMIT 20`, [mailboxId])).rows;
     const files = jobs.length ? (await db.query(`SELECT * FROM mail_export_files WHERE job_id = ANY($1::int[]) AND deleted_at IS NULL AND downloaded_at IS NULL AND expires_at > now()`, [jobs.map((j: any) => j.id)])).rows : [];
     return jobs.map((j: any) => publicJob(j, files));
   }
   async function assertNoActiveJob(mailboxId: number) {
-    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND status IN ('queued','running')`, [mailboxId])).rows.length)
+    if ((await db.query(`SELECT 1 FROM mail_jobs WHERE mailbox_id=$1 AND kind NOT IN ('backup','restore') AND status IN ('queued','running')`, [mailboxId])).rows.length)
       throw new HttpError(409, t('An export or import is already running for this mailbox'));
   }
   async function createJob(a: Actor, m: any, kind: string, options: Record<string, unknown>, secretEnc: string | null) {
@@ -137,7 +130,7 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     const f = (await db.query(`SELECT f.*, j.client_id, j.mailbox_id, m.address FROM mail_export_files f JOIN mail_jobs j ON j.id=f.job_id JOIN mailboxes m ON m.id=j.mailbox_id WHERE f.id=$1`,
       [id.parse((req.params as any).id)])).rows[0];
     if (!f) throw notFound('Fichier');
-    canManage(a, f.client_id);
+    await canManage(a, f.client_id);
     // Claimed atomically: a second request (or a concurrent one) finds nothing.
     const claimed = (await db.query(`UPDATE mail_export_files SET downloading=true WHERE id=$1 AND NOT downloading AND downloaded_at IS NULL AND deleted_at IS NULL AND expires_at > now() RETURNING id`, [f.id])).rows[0];
     if (!claimed) throw new HttpError(404, t('Link expired or already used: start a new export'));
@@ -233,9 +226,10 @@ export function registerMailboxData(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const j = (await db.query(`SELECT * FROM mail_jobs WHERE id=$1`, [id.parse((req.params as any).id)])).rows[0];
     if (!j) throw notFound(t('Task'));
-    canManage(a, j.client_id);
+    await canManage(a, j.client_id);
     const r = (await db.query(`UPDATE mail_jobs SET status='cancelled', secret_enc=NULL, finished_at=COALESCE(finished_at, now()) WHERE id=$1 AND status IN ('queued','running') RETURNING id`, [j.id])).rows[0];
     if (!r) throw new HttpError(409, t('This task is already finished'));
+    if (j.status === 'queued' && j.kind === 'backup') await db.query(`DELETE FROM mail_backups WHERE id=$1 AND status='queued'`, [j.options.backup_id]);
     if (j.status === 'queued' && j.options?.file) await rm(j.options.file, { force: true });
     await log(a, j.client_id, 'job_cancelled', { job_id: j.id, kind: j.kind });
     return { ok: true };

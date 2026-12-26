@@ -1,0 +1,31 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: grafana
+name: Grafana
+category: monitoring
+description: Tableaux de bord et alertes sur vos métriques, journaux et bases de données.
+website: https://grafana.com
+license: AGPL-3.0
+variables:
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+containers:
+- name: app
+  image: grafana/grafana:13.3.3
+  env:
+    GF_SECURITY_ADMIN_USER: admin
+    GF_SECURITY_ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    GF_SERVER_ROOT_URL: '{{url}}'
+    GF_ANALYTICS_REPORTING_ENABLED: 'false'
+  volumes:
+  - name: data
+    path: /var/lib/grafana
+  memory_mb: 256
+  cpu: 0.5
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché.'

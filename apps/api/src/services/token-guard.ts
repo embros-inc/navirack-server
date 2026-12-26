@@ -16,6 +16,12 @@ import { t } from '../lib/i18n.js';
 /** Marks the MCP server's own calls back into the API: they are counted once, by the MCP server. */
 export const MCP_INTERNAL_HEADER = 'x-navirack-mcp-internal';
 export const MCP_INTERNAL_SECRET = randomBytes(24).toString('base64url');
+/** Calls made by an applied deployment plan (routes/ai-deploy.ts): the plan was shown and signed, so the few steps it
+ *  runs (a private database for the new site) pass at its level. A per-process secret: no client can send it. */
+export const AI_PLAN_HEADER = 'x-navirack-ai-plan';
+export const AI_PLAN_SECRET = randomBytes(24).toString('base64url');
+/** Routes an AI access reaches only from inside the plan routes (create a planned service, read its state without secrets). */
+export const AI_PLAN_ROUTES = new Set(['POST /api/services', 'GET /api/services/:id']);
 
 export const FAILURE_WINDOW_MS = 5 * 60_000;
 

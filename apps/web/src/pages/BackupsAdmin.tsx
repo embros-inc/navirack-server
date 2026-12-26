@@ -25,7 +25,7 @@ const TABS = [
 const refresh = () => ['backup-targets', 'platform-backups', 'platform-restores', 'backup-policy'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
 const useTargets = () => useQuery<any>({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets') });
 
-/** One subject per tab: state and general switch, hours, storages, restore tests, whole-platform backups. */
+/** One subject per tab: state and general switch, hours and retention, storages, restore tests, whole-platform backups. */
 export function BackupsAdminPage() {
   const { tab } = useParams();
   useLive((e) => { if (e.type === 'backup.updated') refresh(); }, []);
@@ -38,7 +38,7 @@ export function BackupsAdminPage() {
       <PendingRestores />
       {active !== 'overview' && <BackupsOffNotice />}
       {active === 'overview' && <BackupOverview />}
-      {active === 'settings' && <><SitesBackupSchedule /><PanelBackupSchedule /></>}
+      {active === 'settings' && <><SitesBackupSchedule /><LocalRotation /><PanelBackupSchedule /></>}
       {active === 'destinations' && <Destinations />}
       {active === 'tests' && <RestoreDrills />}
       {active === 'platform' && <PlatformBackups />}
@@ -90,7 +90,7 @@ function Destinations() {
                 <div className="min-w-0">
                   <div className="font-medium">{target.name} <span className="font-normal text-stone-500">· {targets.data.providers[target.provider]?.label}</span>{target.is_default && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs text-brand-800">{t('default')}</span>}</div>
                   <div className="truncate font-mono text-xs text-stone-500">{target.repository}</div>
-                  <div className="text-xs text-stone-500">{target.backups} sauvegarde(s) · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
+                  <div className="text-xs text-stone-500">{target.backups} sauvegarde(s){target.mail_backups > 0 && ` · ${t('{n} of mailboxes', { n: target.mail_backups })}`} · {target.last_check_detail ?? t('never tested')}{target.last_check_at && ` · ${fmtDate(target.last_check_at)}`}</div>
                   {target.integrity_at && <div className={`text-xs ${target.integrity_ok ? 'text-emerald-700' : 'text-red-700'}`}>{target.integrity_ok ? t('Integrity checked') : t('Integrity check failed')} · {fmtDate(target.integrity_at)}{!target.integrity_ok && target.integrity_detail ? ` · ${target.integrity_detail.slice(-200)}` : ''}</div>}
                 </div>
               </div>
@@ -211,6 +211,56 @@ function AddTarget({ open, onClose, providers, onDone }: { open: boolean; onClos
         </form>
       )}
     </Modal>
+  );
+}
+
+/** Rotation of the backups kept on the server's disk: what happens when no external storage is the default. */
+function LocalRotation() {
+  const me = useMe();
+  const toast = useToast();
+  const editable = me?.role === 'superadmin';
+  const q = useQuery({ queryKey: ['backup-rotation'], queryFn: () => get('/backup-rotation') });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/backup-rotation', f),
+    onSuccess: () => { toast(t('Rotation saved')); setF(null); queryClient.invalidateQueries({ queryKey: ['backup-rotation'] }); },
+  });
+  if (!q.data) return null;
+  const v = f ?? q.data.rotation;
+  const fields: [keyof typeof v, string, string, number, number][] = [
+    ['daily', t('Daily backups'), t('days'), 1, 90],
+    ['weekly', t('Weekly backups'), t('weeks'), 0, 52],
+    ['monthly', t('Monthly backups'), t('months'), 0, 36],
+  ];
+  const local = q.data.default_storage === 'local';
+  return (
+    <section className="card mb-6 space-y-3 p-4 text-sm" aria-labelledby="rotation-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="rotation-title" className="font-semibold">{t('Server disk: rotation')}</h2>
+        <span className="text-xs text-stone-500">{t('{n} backup(s) on the disk', { n: q.data.backups })} · {fmtBytes(q.data.bytes)}</span>
+      </div>
+      <p className="max-w-prose text-stone-600">
+        {local ? t('No external storage is the default: every site is backed up on this server\'s disk, then the oldest backups are removed by this rotation.')
+          : t('Backups go to {name}. This rotation applies to the sites sent to the server disk.', { name: q.data.default_name })}
+        {' '}{t('A site that sets its own number of backups to keep follows it instead.')}
+      </p>
+      <form className="grid gap-3 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        {fields.map(([key, label, unit, min, max]) => (
+          <label key={String(key)} className="block">
+            <span className="text-stone-700">{label}</span>
+            <span className="mt-1 flex items-center gap-2">
+              <input className="input w-24" type="number" inputMode="numeric" min={min} max={max} required disabled={!editable} value={v[key]}
+                onChange={(e) => setF({ ...v, [key]: e.target.value === '' ? '' : Number(e.target.value) })} />
+              <span className="text-xs text-stone-500">{unit}</span>
+            </span>
+          </label>
+        ))}
+        <p className="text-xs text-stone-500 sm:col-span-3">{t('The latest backup of each day, week and month is kept; the newest one is always kept. Default: {daily} days, {weekly} weeks, {monthly} months.', q.data.defaults)}</p>
+        <div className="sm:col-span-3"><ErrorBox error={save.error} /></div>
+        {editable ? (f && <div className="flex gap-2 sm:col-span-3"><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
+          : <p className="text-xs text-stone-500 sm:col-span-3">{t('Only the platform owner can change these settings.')}</p>}
+      </form>
+    </section>
   );
 }
 

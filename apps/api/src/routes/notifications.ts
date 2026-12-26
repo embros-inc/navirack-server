@@ -30,7 +30,7 @@ export function registerNotifications(app: FastifyInstance, ctx: Ctx) {
 
   // ---------------------------------------------------------------- own preferences: e-mail and bell, per family
   type Pref = { email: boolean; in_app: boolean };
-  const teamMember = isStaff;
+  const teamMember = (a: Actor) => isStaff(a) || !!a.spaces;
   const prefsOf = async (a: Actor): Promise<Record<string, Pref>> => {
     const rows = (await db.query(`SELECT family, email, in_app FROM notification_prefs WHERE user_id=$1`, [a.id])).rows;
     return Object.fromEntries(Object.keys(FAMILIES).map((f) => [f, wantedBy(f, teamMember(a), rows.find((r: any) => r.family === f))]));
@@ -42,7 +42,7 @@ export function registerNotifications(app: FastifyInstance, ctx: Ctx) {
     // An administrator about to turn security e-mails off is told whether anyone else still receives them.
     const others = !isStaff(a) ? null : Number((await db.query(
       `SELECT count(*)::int AS n FROM users u LEFT JOIN notification_prefs p ON p.user_id=u.id AND p.family='security'
-        WHERE u.id <> $1 AND u.role='superadmin' AND NOT u.disabled AND NOT u.is_service AND COALESCE(p.email, TRUE)`, [a.id])).rows[0].n);
+        WHERE u.id <> $1 AND COALESCE(u.staff_role, u.role)='superadmin' AND NOT u.disabled AND NOT u.is_service AND COALESCE(p.email, TRUE)`, [a.id])).rows[0].n);
     return {
       families: Object.entries(FAMILIES).map(([family, f]) => ({ family, label: f.label, locked: f.locked && !teamMember(a), ...prefs[family] })),
       other_security_recipients: others,

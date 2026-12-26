@@ -1,0 +1,28 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: docuseal
+name: DocuSeal
+category: productivity
+description: Signature électronique de documents, alternative à DocuSign.
+website: https://www.docuseal.com
+license: AGPL-3.0
+variables:
+- key: SECRET_KEY_BASE
+  generate: hex:64
+containers:
+- name: app
+  image: docuseal/docuseal:3.4.3
+  env:
+    HOST: '{{domain}}'
+    SECRET_KEY_BASE: '{{SECRET_KEY_BASE}}'
+    FORCE_SSL: 'false'
+  volumes:
+  - name: data
+    path: /data
+  memory_mb: 512
+  cpu: 0.5
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: Créez le compte administrateur à la première ouverture.

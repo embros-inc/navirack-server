@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -104,6 +105,11 @@ func (a *Agent) waitForLock(command string) []string {
 }
 
 func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte, error) {
+	return a.resticTold(t, timeout, nil, args...)
+}
+
+// resticTold is restic with its progress told as it goes (commands run with --json only).
+func (a *Agent) resticTold(t *Target, timeout time.Duration, tell func(int), args ...string) ([]byte, error) {
 	if len(args) > 0 {
 		release, err := a.holdRepository(t, args[0])
 		if err != nil {
@@ -112,11 +118,20 @@ func (a *Agent) restic(t *Target, timeout time.Duration, args ...string) ([]byte
 		defer release()
 		args = append(a.waitForLock(args[0]), args...)
 	}
+	args = append(a.backupRateArgs(), args...)
 	restoring := slices.Contains(args, "restore")
 	// Restores are urgent (a site is waiting); everything else runs in the background priority class.
 	// restic's memory grows with the repository (index, pack buffers): far beyond the agent's limit, so it always
 	// runs in a scope of its own.
-	return a.must(Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: !restoring, OwnScope: true})
+	c := Cmd{Name: "restic", Args: args, Env: a.resticEnv(t), Timeout: timeout, Background: !restoring, OwnScope: true}
+	if tell == nil {
+		return a.must(c)
+	}
+	// Without a terminal restic only tells its progress when asked for a rate: here once a second.
+	out := &resticOutput{tell: tell}
+	c.Env, c.Stdout = append(c.Env, "RESTIC_PROGRESS_FPS=1"), out
+	rest, err := a.must(c)
+	return append(out.bytes(), rest...), err
 }
 
 // dropStaleLocks removes the locks left by a restic that was killed (power cut, crash, reboot). One left by a prune
@@ -187,7 +202,8 @@ func (a *Agent) checkTarget(t Target) checkResult {
 type snapshotResult struct {
 	SnapshotRef string `json:"snapshotRef"`
 	SizeBytes   int64  `json:"sizeBytes"`
-	// AddedBytes is what this backup really stored (restic keeps each piece of data once), compressed.
+	// AddedBytes is what this backup really stored (compressed new data): restic keeps each piece of
+	// data once, so every backup after the first is incremental.
 	AddedBytes int64 `json:"addedBytes"`
 }
 
@@ -234,6 +250,7 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 		return snapshotResult{}, err
 	}
 	paths := []string{vol}
+	a.progress.at(slug, "dump", -1)
 	if dbName != "" {
 		st, err := a.stagingDir(slug)
 		if err != nil {
@@ -261,7 +278,8 @@ func (a *Agent) backup(slug string, dbName string, t *Target) (snapshotResult, e
 		paths = append(paths, dump)
 	}
 	args := append([]string{"backup", "--json", "--host", "navirack", "--tag", "navirack", "--tag", "env=" + slug}, paths...)
-	out, err := a.restic(tg, 6*time.Hour, args...)
+	a.progress.at(slug, "store", -1)
+	out, err := a.resticTold(tg, 6*time.Hour, func(pct int) { a.progress.at(slug, "store", pct) }, args...)
 	if err != nil {
 		return snapshotResult{}, err
 	}
@@ -285,6 +303,39 @@ func (a *Agent) snapshot(tg *Target, ref string) (snapshotInfo, error) {
 		return snapshotInfo{}, fmt.Errorf("snapshot %s not found", ref)
 	}
 	return list[0], nil
+}
+
+// Restore scopes: the whole environment, its files only, or its database only (optionally some tables).
+const (
+	scopeAll      = "all"
+	scopeFiles    = "files"
+	scopeDatabase = "database"
+)
+
+// restoreOpts narrows a restore. The zero value restores everything.
+type restoreOpts struct {
+	Scope  string   `json:"scope"`  // all (default) | files | database
+	Tables []string `json:"tables"` // database scope: only these tables (empty: all of them)
+	// Create makes the volume when it does not exist: a lost server rebuilt on a new one.
+	Create bool `json:"create"`
+}
+
+func (o restoreOpts) normalized() (restoreOpts, error) {
+	if o.Scope == "" {
+		o.Scope = scopeAll
+	}
+	if o.Scope != scopeAll && o.Scope != scopeFiles && o.Scope != scopeDatabase {
+		return o, fmt.Errorf("unknown restore scope %q", o.Scope)
+	}
+	if len(o.Tables) > 0 && o.Scope != scopeDatabase {
+		return o, errors.New("tables can only be chosen for a database restore")
+	}
+	for _, t := range o.Tables {
+		if !tableRe.MatchString(t) {
+			return o, fmt.Errorf("invalid table name %q", t)
+		}
+	}
+	return o, nil
 }
 
 // roomToRestore refuses a restore the disk cannot hold, before anything of the site is touched: the backup is first
@@ -345,13 +396,22 @@ func sameFileSystem(a, b string) bool {
 }
 
 // restore puts the snapshot back in place of the current files (and database), on the same or a
-// new server: files are restored aside first, then swapped in. With create, the volume is made when it does not exist
-// (a lost server rebuilt on a new one: the site has not been deployed there yet).
-func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error {
+// new server: files are restored aside first, then swapped in.
+func (a *Agent) restore(slug, ref, dbName string, t *Target) error {
+	return a.restoreScoped(slug, ref, dbName, t, restoreOpts{})
+}
+
+// restoreScoped is restore limited to the files, the database or some of its tables. Only the part
+// asked for is read from the backup (restic --include), so a database restore does not download the files.
+func (a *Agent) restoreScoped(slug, ref, dbName string, t *Target, o restoreOpts) error {
 	if !regexpHex.MatchString(ref) {
 		return errors.New("invalid snapshot reference")
 	}
-	if create {
+	o, err := o.normalized()
+	if err != nil {
+		return err
+	}
+	if o.Create {
 		if err := checkSlug(slug); err != nil {
 			return err
 		}
@@ -371,62 +431,104 @@ func (a *Agent) restore(slug, ref, dbName string, create bool, t *Target) error 
 	if err != nil {
 		return err
 	}
-	if err := a.roomToRestore(tg, ref, vol); err != nil {
-		return err
+	var filesPath, dumpPath, pgPath string
+	for _, p := range snap.Paths {
+		switch {
+		case strings.HasSuffix(p, "/db.sql"):
+			dumpPath = p
+		case strings.HasSuffix(p, "/"+pgDumpName):
+			pgPath = p
+		default:
+			filesPath = p
+		}
+	}
+	if o.Scope == scopeFiles || len(o.Tables) > 0 {
+		pgPath = "" // the tables chosen are those of the MariaDB database
+	}
+	if o.Scope != scopeDatabase && filesPath == "" {
+		return errors.New("snapshot without site files")
+	}
+	if o.Scope == scopeDatabase && (dumpPath == "" || dbName == "") && pgPath == "" {
+		return errors.New("this backup holds no database")
+	}
+	if o.Scope != scopeDatabase {
+		if err := a.roomToRestore(tg, ref, vol); err != nil {
+			return err
+		}
 	}
 	tmp, err := os.MkdirTemp(filepath.Join(a.cfg.DataDir, "agent"), "restore-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if _, err := a.restic(tg, 6*time.Hour, "restore", ref, "--target", tmp); err != nil {
-		return err
-	}
-	var filesSrc, dumpSrc, pgSrc string
-	for _, p := range snap.Paths {
-		switch {
-		case strings.HasSuffix(p, "/db.sql"):
-			dumpSrc = filepath.Join(tmp, p)
-		case strings.HasSuffix(p, "/"+pgDumpName):
-			pgSrc = filepath.Join(tmp, p)
-		default:
-			filesSrc = filepath.Join(tmp, p)
+	args := []string{"restore", ref, "--target", tmp}
+	switch o.Scope {
+	case scopeFiles:
+		args = append(args, "--include", filesPath)
+	case scopeDatabase:
+		for _, p := range []string{dumpPath, pgPath} {
+			if p != "" {
+				args = append(args, "--include", p)
+			}
 		}
 	}
-	if filesSrc == "" {
-		return errors.New("snapshot without site files")
-	}
-	if err := emptyDir(vol, nil); err != nil {
+	a.progress.at(slug, "read", -1)
+	if _, err := a.restic(tg, 6*time.Hour, args...); err != nil {
 		return err
 	}
-	if err := copyTree(filesSrc, vol, nil); err != nil {
-		return err
+	if o.Scope != scopeDatabase {
+		a.progress.at(slug, "files", -1)
+		filesSrc := filepath.Join(tmp, filesPath)
+		if err := emptyDir(vol, nil); err != nil {
+			return err
+		}
+		if err := copyTree(filesSrc, vol, nil); err != nil {
+			return err
+		}
+		// The site's folder itself: in a volume just created it belongs to root, and the site could no longer write there.
+		if err := copyDirAccess(filesSrc, vol); err != nil {
+			return err
+		}
 	}
-	// The site's folder itself: in a volume just created it belongs to root, and the site could no longer write there.
-	if err := copyDirAccess(filesSrc, vol); err != nil {
-		return err
-	}
-	if dbName != "" && dumpSrc != "" {
-		f, err := os.Open(dumpSrc)
+	if o.Scope != scopeFiles && dbName != "" && dumpPath != "" {
+		a.progress.at(slug, "database", -1)
+		f, err := os.Open(filepath.Join(tmp, dumpPath))
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		// Emptied first, so that tables, views and routines created since the backup do not stay. Only with a
-		// complete dump; the panel has taken a safety backup of the current state before.
-		if complete, err := dumpIsComplete(f); err != nil {
-			return err
-		} else if complete {
-			if err := a.recreateDatabase(dbName); err != nil {
+		var r io.Reader = f
+		if len(o.Tables) == 0 {
+			// The whole database: emptied first, so that tables, views and routines created since the backup do
+			// not stay (the restore brings back exactly that moment). Only with a complete dump; the panel has
+			// taken a safety backup of the current state before.
+			if complete, err := dumpIsComplete(f); err != nil {
 				return err
+			} else if complete {
+				if err := a.recreateDatabase(dbName); err != nil {
+					return err
+				}
 			}
 		}
-		if err := a.importStream(dbName, f); err != nil {
+		if len(o.Tables) > 0 {
+			if err := checkDumpTables(f, o.Tables); err != nil {
+				return err
+			}
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			pr, pw := io.Pipe()
+			go func() { pw.CloseWithError(filterDumpTables(f, pw, o.Tables)) }()
+			r = pr
+		} else {
+			r = a.progress.file(slug, "database", f)
+		}
+		if err := a.importStream(dbName, r); err != nil {
 			return err
 		}
 	}
-	if pgSrc != "" {
-		return a.restorePostgres(slug, pgSrc)
+	if pgPath != "" {
+		return a.restorePostgres(slug, filepath.Join(tmp, pgPath))
 	}
 	return nil
 }

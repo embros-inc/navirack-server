@@ -4,15 +4,15 @@
  * being viewed is always open, and a folded group still shows its badges (urgent alerts, available updates).
  * A client with few entries sees plain headings, without folding: nothing to learn.
  */
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, matchPath, useLocation } from 'react-router';
 import { useMutation } from '@tanstack/react-query';
 import {
-  ArrowLeft, Bell, Blocks, Bot, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Globe, HardDrive, KeyRound, LayoutDashboard, LogOut, Cpu,
-  Mail, Megaphone, Monitor, Moon, Network, Package, Puzzle, ScrollText, Settings, ShieldCheck, Sun, UserCog, Users, Webhook,
+  ArrowLeft, ArrowLeftRight, Bell, Blocks, Bot, Boxes, ChevronDown, ChevronsUpDown, DatabaseBackup, ExternalLink, Globe, HardDrive, KeyRound, LayoutDashboard, LogOut,
+  Cpu, LifeBuoy, Mail, Megaphone, Monitor, Moon, Network, Package, Puzzle, ScrollText, Settings, ShieldCheck, SlidersHorizontal, Sun, UserCog, Users, Webhook,
   type LucideIcon,
 } from 'lucide-react';
-import { post, queryClient } from '../api';
+import { api, post, queryClient } from '../api';
 import { hasFeature, isStaff, type Me } from '../me';
 import { NAV_ICONS, type ExtensionNav } from '../extensions';
 import { storedMode, useAppearance, useSetAppearance, type Mode } from '../theme';
@@ -20,8 +20,9 @@ import { t } from '../i18n';
 import { Avatar } from './Avatar';
 import { SectionTabs } from './SectionTabs';
 import type { Area, AreaGroup } from '../areas';
+import { BUTTON_ICONS, fillUrl, useView, type PanelButton } from '../view';
 
-export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'access' | 'admin' | 'customize' | 'account';
+export type GroupId = 'main' | 'hosting' | 'domains' | 'customers' | 'infrastructure' | 'access' | 'admin' | 'customize' | 'account' | 'shortcuts';
 export interface NavItem { to: string; label: string; icon: LucideIcon; end?: boolean; badge?: number; badgeTone?: 'alert' | 'accent'; badgeTitle?: string; external?: boolean; /** Other paths of the same subject: the entry stays lit on them. */ also?: string[]; /** Extra words for the quick search. */ keywords?: string }
 export interface NavGroup { id: GroupId; label: string | null; items: NavItem[] }
 
@@ -31,6 +32,10 @@ export interface NavInputs {
   updatesBehind: number;
   extMain: ExtensionNav[];
   moduleLinks: { id: string; label: string; url: string }[];
+  /** Simple view: advanced entries are left out (the person can switch to the full view at any time). */
+  simple?: boolean;
+  /** Custom buttons of the panel placed in the menu (Settings > Links and buttons). */
+  shortcuts?: PanelButton[];
 }
 
 const GROUP_LABEL: Record<GroupId, string | null> = {
@@ -43,6 +48,7 @@ const GROUP_LABEL: Record<GroupId, string | null> = {
   admin: t('Administration'),
   customize: t('Modules'),
   account: t('My account'),
+  shortcuts: t('Shortcuts'),
 };
 
 /** Groups a module may ask for that the menu has since merged into another one. */
@@ -52,21 +58,22 @@ const MERGED: Record<string, GroupId> = { security: 'infrastructure' };
  * The menu for this person: only what their role and plan give them. It stays short: what belongs to the settings, to
  * the security, to one server or to one environment is in the menu of that area (areas.tsx).
  */
-export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks }: NavInputs): NavGroup[] {
+export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks, simple = false, shortcuts = [] }: NavInputs): NavGroup[] {
   const staff = isStaff(me);
   const owner = staff || me.clientRole === 'owner';
-  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], access: [], admin: [], customize: [], account: [] };
+  const g: Record<GroupId, NavItem[]> = { main: [], hosting: [], domains: [], customers: [], infrastructure: [], access: [], admin: [], customize: [], account: [], shortcuts: [] };
   const securityItem: NavItem = { to: '/security', label: t('Security'), icon: ShieldCheck, badge: urgent, badgeTone: 'alert', badgeTitle: t('{n} urgent alert(s)', { n: urgent }), also: ['/compliance', '/abuse'] };
 
   g.main.push({ to: '/', label: t('Dashboard'), icon: LayoutDashboard, end: true });
-  g.hosting.push({ to: '/sites', label: t('Sites'), icon: Globe });
+  g.hosting.push({ to: '/sites', label: t('Sites'), icon: Globe }, { to: '/services', label: t('Services'), icon: Boxes });
   if (owner && hasFeature(me, 'wordpress')) g.hosting.push({ to: '/wordpress', label: 'WordPress', icon: Blocks });
   if (owner && hasFeature(me, 'dns')) g.domains.push({ to: '/dns', label: 'DNS', icon: Network });
-  if (owner && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
-  if (owner && hasFeature(me, 'webhooks')) g.access.push({ to: '/integrations', label: t('Integrations'), icon: Webhook });
+  if ((owner || me.mailAccess) && hasFeature(me, 'mailboxes')) g.domains.push({ to: '/mail', label: t('Mailboxes'), icon: Mail });
+  // Integrations (forges, registries, webhooks) are for developers: not in a customer's simple view.
+  if (owner && !(simple && !staff) && (staff || hasFeature(me, 'webhooks') || hasFeature(me, 'git'))) g.access.push({ to: '/integrations', label: t('Integrations'), icon: Webhook });
   // What opens the panel to programs, apart from the profile, which is about the person.
-  if (hasFeature(me, 'api_tokens')) g.access.push({ to: '/api-tokens', label: t('API tokens'), icon: KeyRound });
-  if (hasFeature(me, 'ai_agents')) g.access.push({ to: '/ai-access', label: t('AI agents (MCP)'), icon: Bot, also: ['/ai-activity'] });
+  if (hasFeature(me, 'api_tokens') && !(simple && !staff)) g.access.push({ to: '/api-tokens', label: t('API tokens'), icon: KeyRound });
+  if (hasFeature(me, 'ai_agents') && !me.impersonatorId) g.access.push({ to: '/ai-access', label: t('AI agents (MCP)'), icon: Bot, also: ['/ai-activity', '/ai-approvals'] });
 
   if (staff) {
     g.customers.push(
@@ -76,12 +83,13 @@ export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks }: Na
     );
     g.infrastructure.push(
       { to: '/servers', label: t('Servers'), icon: HardDrive },
-      { to: '/catalog', label: t('Version catalogue'), icon: Cpu },
+      ...(simple ? [] : [{ to: '/software', label: t('Software'), icon: Cpu, also: ['/catalog'] }]),
       { to: '/backups', label: t('Backups'), icon: DatabaseBackup },
       securityItem,
     );
-    // What was done on the panel, and how it is set up.
+    // Who runs the panel, what they did, and how the panel is set up.
     g.admin.push(
+      { to: '/team', label: t('Team'), icon: UserCog },
       { to: '/audit', label: t('Audit log'), icon: ScrollText },
       { to: '/settings', label: t('Settings'), icon: Settings, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }), also: ['/updates', '/themes', '/modules', '/licence'] },
     );
@@ -96,20 +104,23 @@ export function buildNav({ me, urgent, updatesBehind, extMain, moduleLinks }: Na
     g[id].push({ to: n.path, label: n.label, icon: (n.icon && NAV_ICONS[n.icon]) || Puzzle });
   });
   moduleLinks.forEach((m) => g.customize.push({ to: m.url, label: m.label, icon: ExternalLink, external: true }));
+  // Buttons with placeholders of a site or environment have no meaning in the menu: only plain addresses show here.
+  shortcuts.filter((b) => [...b.url.matchAll(/\{([a-z_]+)\}/g)].every((m) => m[1] === 'client' || m[1] === 'client_id'))
+    .forEach((b) => g.shortcuts.push({ to: fillUrl(b.url, { client: me.client?.slug ?? '', client_id: me.clientId ?? '' }), label: b.label, icon: BUTTON_ICONS[b.icon] ?? ExternalLink, external: true }));
 
   const order: GroupId[] = staff
-    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'access', 'admin', 'customize']
-    : ['main', 'hosting', 'domains', 'account', 'access'];
+    ? ['main', 'hosting', 'domains', 'customers', 'infrastructure', 'access', 'admin', 'customize', 'shortcuts']
+    : ['main', 'hosting', 'domains', 'account', 'access', 'shortcuts'];
   return order.filter((id) => g[id].length).map((id) => ({ id, label: GROUP_LABEL[id], items: g[id] }));
 }
 
 export const isActive = (item: NavItem, path: string) => !item.external && (!!matchPath({ path: item.to, end: !!item.end }, path)
   || (!item.end && path.startsWith(`${item.to}/`)) || !!item.also?.some((p) => path === p || path.startsWith(`${p}/`)));
 
-/** The group the current page belongs to (environments count as Hosting). */
+/** The group the current page belongs to (environments and services count as Hosting). */
 export function activeGroup(groups: NavGroup[], path: string): GroupId | null {
   for (const gr of groups) if (gr.items.some((i) => isActive(i, path))) return gr.id;
-  if (/^\/(environments|sites)(\/|$)/.test(path)) return 'hosting';
+  if (/^\/(environments|sites|services)(\/|$)/.test(path)) return 'hosting';
   if (/^\/(servers)(\/|$)/.test(path)) return 'infrastructure';
   return null;
 }
@@ -252,7 +263,8 @@ export const roleLabel = (me: Me) => ROLE[me.role] ?? (me.clientRole === 'owner'
  * The person signed in, at the bottom of the menu: one line (avatar, name, role) that opens a short menu upwards —
  * profile, appearance, sign out. Replaces the old card whose buttons wrapped and whose e-mail was cut.
  */
-export function AccountMenu({ me }: { me: Me }) {
+export function AccountMenu({ me, footer, help = [] }: { me: Me; footer?: ReactNode; help?: { label: string; url: string }[] }) {
+  const view = useView();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -266,6 +278,11 @@ export function AccountMenu({ me }: { me: Me }) {
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); };
   }, [open]);
   const logout = useMutation({ mutationFn: () => post('/auth/logout'), onSettled: () => { queryClient.clear(); window.location.assign('/login'); } });
+  // Same account on both sides: the session changes space and the app starts again from its home page.
+  const switchSpace = useMutation({
+    mutationFn: () => api('PUT', '/me/space', { space: isStaff(me) ? 'client' : 'staff' }),
+    onSuccess: () => { queryClient.clear(); window.location.assign('/'); },
+  });
   const sub = isStaff(me) ? roleLabel(me) : me.client?.name ?? roleLabel(me);
   const item = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-stone-700 transition-colors duration-150 hover:bg-stone-100 focus-visible:bg-stone-100 focus-visible:outline-none';
   return (
@@ -279,9 +296,22 @@ export function AccountMenu({ me }: { me: Me }) {
             <div className="mt-1 text-xs text-stone-500">{roleLabel(me)}{!isStaff(me) && me.client ? ` · ${me.client.name}` : ''}</div>
           </div>
           <div className="my-1 h-px bg-stone-100" />
+          {me.spaces && (
+            <button role="menuitem" className={item} disabled={switchSpace.isPending} onClick={() => switchSpace.mutate()}>
+              <ArrowLeftRight aria-hidden className="h-4 w-4 text-stone-500" />
+              {isStaff(me) ? t('Go to my customer area') : t('Go to the administration')}
+            </button>
+          )}
           <NavLink role="menuitem" to="/profile" className={item}><UserCog aria-hidden className="h-4 w-4 text-stone-500" />{t('My profile')}</NavLink>
           <NavLink role="menuitem" to="/profile/notifications" className={item}><Bell aria-hidden className="h-4 w-4 text-stone-500" />{t('Notifications')}</NavLink>
           <ModeChoice />
+          <button role="menuitemcheckbox" aria-checked={view.mode === 'full'} className={item} onClick={() => view.setMode(view.mode === 'full' ? 'simple' : 'full')}>
+            <SlidersHorizontal aria-hidden className="h-4 w-4 text-stone-500" />
+            <span className="flex-1">{t('Full view')}<span className="block text-xs text-stone-500">{view.mode === 'full' ? t('Every page and advanced setting') : t('Simple view: advanced pages folded away')}</span></span>
+            <span aria-hidden className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${view.mode === 'full' ? 'bg-brand-600' : 'bg-stone-300'}`}><span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-[left] ${view.mode === 'full' ? 'left-3.5' : 'left-0.5'}`} /></span>
+          </button>
+          {help.length > 0 && <div className="my-1 h-px bg-stone-100" />}
+          {help.map((h) => <a key={h.url + h.label} role="menuitem" href={h.url} target="_blank" rel="noopener noreferrer" className={item}><LifeBuoy aria-hidden className="h-4 w-4 text-stone-500" />{h.label}</a>)}
           <div className="my-1 h-px bg-stone-100" />
           <button role="menuitem" className={`${item} text-red-700 hover:bg-red-50 focus-visible:bg-red-50`} disabled={logout.isPending} onClick={() => logout.mutate()}>
             <LogOut aria-hidden className="h-4 w-4" />{t('Sign out')}
@@ -298,6 +328,7 @@ export function AccountMenu({ me }: { me: Me }) {
         <ChevronsUpDown aria-hidden className="h-4 w-4 shrink-0 text-shell-muted" />
         <span className="sr-only">{t('Account menu')}</span>
       </button>
+      {footer}
     </div>
   );
 }

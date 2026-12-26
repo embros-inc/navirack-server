@@ -11,6 +11,7 @@ import { ErrorBox, fmtDate, Modal, PageHeader, Switch, useToast } from '../compo
 import { isStaff, useMe } from '../me';
 import { useAppearance, useSetAppearance, storedMode, type Mode, type ThemeView } from '../theme';
 import { t } from '../i18n';
+import { useView, type UiMode } from '../view';
 import { passkeyError } from './Login';
 
 const TABS = [
@@ -36,8 +37,8 @@ export function ProfilePage({ forced = false }: { forced?: boolean }) {
       <PageHeader title={t('My profile')} />
       <SectionTabs tabs={TABS} active={active} />
       <div className="space-y-4">
-        {active === 'account' && <><Identity />{!me.impersonatorId && <PasswordForm />}<TwoFactor /><Passkeys /></>}
-        {active === 'appearance' && <AppearanceSection />}
+        {active === 'account' && <><Identity />{!me.impersonatorId && <PasswordForm />}<TwoFactor /><Passkeys />{me.role === 'client' && <SupportAccess />}</>}
+        {active === 'appearance' && <><AppearanceSection /><ViewSection /></>}
         {active === 'notifications' && <NotificationPrefs />}
       </div>
     </div>
@@ -329,6 +330,31 @@ function Passkeys() {
   );
 }
 
+/** Sessions the hosting team opened on this account (« sign in as »): when, who, why, and what they changed. */
+function SupportAccess() {
+  const q = useQuery({ queryKey: ['support-access'], queryFn: () => get('/me/support-access') });
+  return (
+    <section className="card p-5" aria-labelledby="support-h">
+      <h2 id="support-h" className="mb-1 font-semibold">{t('Access by your host\'s team')}</h2>
+      <p className="mb-3 text-sm text-stone-600">{t('Each time a member of the team signs in to your account to help you, it shows here with its reason. Their actions are in your activity log.')}</p>
+      {!q.data ? null : q.data.length === 0 ? <p className="text-sm text-stone-500">{t('No access so far.')}</p> : (
+        <div className="relative overflow-x-auto"><table className="w-full text-sm">
+          <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Team member')}</th><th className="th">{t('Account')}</th><th className="th">{t('Reason')}</th><th className="th">{t('Changes')}</th></tr></thead>
+          <tbody>{q.data.map((r: any) => (
+            <tr key={r.id}>
+              <td className="td whitespace-nowrap">{fmtDate(r.at)}</td>
+              <td className="td">{r.staff ?? '—'}</td>
+              <td className="td text-stone-600">{r.user}</td>
+              <td className="td">{r.reason ?? '—'}</td>
+              <td className="td tabular-nums">{r.read_only ? t('read-only') : r.changes}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+    </section>
+  );
+}
+
 const MODE_CHOICES: [Mode, string, typeof Sun][] = [['light', t('Light'), Sun], ['dark', t('Dark'), Moon], ['system', t('System'), Monitor]];
 
 /** Mode and theme, saved on the account: they follow the user from one device to another. */
@@ -367,6 +393,28 @@ function AppearanceSection() {
         </>
       )}
       <ErrorBox error={set.error} />
+    </section>
+  );
+}
+
+/** Simple or full view: the same panel with fewer or more details. */
+function ViewSection() {
+  const view = useView();
+  const me = useMe();
+  const opts: [UiMode, string, string][] = [
+    ['simple', t('Simple view'), t('The essentials: sites, domains, mail, backups. Variables, scheduled tasks, SFTP accounts, the terminal and integrations are folded away.')],
+    ['full', t('Full view'), t('Every page and every advanced setting, for developers.')],
+  ];
+  return (
+    <section className="card p-5" aria-labelledby="view-h">
+      <h2 id="view-h" className="mb-1 font-semibold">{t('Level of detail')}</h2>
+      {me.impersonatorId && <p className="mb-2 text-xs text-stone-500">{t('In a support session the choice applies to you only, for this session.')}</p>}
+      <div className="mt-2 space-y-2">{opts.map(([k, label, hint]) => (
+        <label key={k} className={`flex cursor-pointer gap-2.5 rounded-lg border p-3 text-sm ${view.mode === k ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
+          <input type="radio" name="ui-mode" className="mt-0.5" checked={view.mode === k} onChange={() => view.setMode(k)} />
+          <span><span className="font-medium">{label}</span><span className="block text-stone-600">{hint}</span></span>
+        </label>
+      ))}</div>
     </section>
   );
 }

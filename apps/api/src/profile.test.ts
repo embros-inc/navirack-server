@@ -121,7 +121,7 @@ describe('own e-mail address', () => {
     const support = actor();
     await support.login('new@navirack.test', PW);
     const uid = (await owner.call('GET', '/api/me')).body.id;
-    expect((await support.call('POST', `/api/auth/impersonate/${uid}`)).status).toBe(200);
+    expect((await support.call('POST', `/api/auth/impersonate/${uid}`, { reason: 'Help with a site' })).status).toBe(200);
     expect((await support.call('PATCH', '/api/me/profile', { name: 'Bot' })).status).toBe(403);
     expect((await support.call('PUT', '/api/me/notification-prefs', { email: false })).status).toBe(403);
   });
@@ -168,6 +168,7 @@ describe('own notifications', () => {
     expect((await admin.call('PUT', '/api/me/notification-prefs', { family: 'security', email: false })).status).toBe(200);
     expect(await sent(to, ...ALERT)).toEqual({ mail: 0, bell: 1 });
     expect((await lastAudit('user.notifications_updated')).details.changes).toEqual([{ path: 'security.email', before: true, after: false }]);
+    expect((await admin.call('GET', '/api/team')).body.members[0].security_email).toBe(false);
 
     await admin.call('PUT', '/api/me/notification-prefs', { email: false, in_app: false });
     for (const [tpl, v] of [ALERT, ['server.alert', { kind: 'disk', text: 'x' }], ['backup.failed', { env: 'e', error: 'x' }], ['account.passkey_added', { name: 'n', passkey: 'k', ip: 'i' }]] as any[]) {
@@ -191,5 +192,13 @@ describe('own notifications', () => {
     expect((await owner.call('PUT', '/api/me/notification-prefs', { email: false })).status).toBe(200);
     expect((await sent('ama@atelier.test', 'site.up', { domain: 'd', site: 's', environment: 'e' })).mail).toBe(0);
     expect((await sent('ama@atelier.test', ...ALERT)).mail).toBe(1);
+  });
+
+  it('leaving the team brings the locked families back', async () => {
+    await q(`UPDATE users SET staff_role='technician' WHERE email='ama@atelier.test'`);
+    await q(`INSERT INTO notification_prefs (user_id, family, email, in_app) SELECT id, 'security', FALSE, FALSE FROM users WHERE email='ama@atelier.test'`);
+    expect(await sent('ama@atelier.test', ...ALERT)).toEqual({ mail: 0, bell: 0 });
+    await q(`UPDATE users SET staff_role=NULL WHERE email='ama@atelier.test'`);
+    expect(await sent('ama@atelier.test', ...ALERT)).toEqual({ mail: 1, bell: 1 });
   });
 });

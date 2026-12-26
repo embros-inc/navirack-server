@@ -1,33 +1,40 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
-import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtDate, PageHeader, SecretOnce, useToast } from '../components/ui';
+import { SectionTabs } from '../components/SectionTabs';
 import { hasFeature, useMe } from '../me';
 import { t } from '../i18n';
 import { PERM_LABELS } from './Clients';
 
-const AI_TABS = [{ key: 'accesses', label: t('Accesses'), to: '/ai-access' }, { key: 'activity', label: t('Activity'), to: '/ai-activity' }];
+const AI_TABS = [{ key: 'accesses', label: t('Accesses'), to: '/ai-access' }, { key: 'activity', label: t('Activity and approvals'), to: '/ai-activity' }];
 
-/** The two pages about AI agents, who has access and what they did: same title and tabs, same conditions. */
-function AiPage({ active, children }: { active: 'accesses' | 'activity'; children: ReactNode }) {
+/** Title and tabs shared by the two pages about AI agents: who has access, and what they did. */
+export function AiHeader({ active }: { active: 'accesses' | 'activity' }) {
+  return (
+    <>
+      <PageHeader title={t('AI agents (MCP)')} subtitle={t('Let an assistant work on your sites, within the limits you set.')} />
+      <SectionTabs tabs={AI_TABS} active={active} />
+    </>
+  );
+}
+
+export function AiAccessPage() {
   const me = useMe();
   return (
     <div className="max-w-3xl">
-      <PageHeader title={t('AI agents (MCP)')} subtitle={t('Let an assistant work on your sites, within the limits you set.')} />
-      <SectionTabs tabs={AI_TABS} active={active} />
+      <AiHeader active="accesses" />
       {me.impersonatorId ? <p className="card p-5 text-sm text-stone-600">{t('Not available while signed in “as” someone else.')}</p>
-        : hasFeature(me, 'ai_agents') ? children : <p className="card p-5 text-sm text-stone-600">{t('Your plan does not include AI agents.')}</p>}
+        : hasFeature(me, 'ai_agents') ? <AiAccesses /> : <p className="card p-5 text-sm text-stone-600">{t('Your plan does not include AI agents.')}</p>}
     </div>
   );
 }
-export const AiAccessPage = () => <AiPage active="accesses"><AiAccesses /></AiPage>;
-export const AiActivityPage = () => <AiPage active="activity"><AiJournal /></AiPage>;
 
 const AI_LEVELS = [
   { level: 0, label: t('N0 · Read only'), hint: t('Read the state, logs and activity. No action.') },
   { level: 1, label: t('N1 · Harmless actions'), hint: t('Back up, restart, run a cron job or a scan, deploy outside production.') },
   { level: 2, label: t('N2 · Reversible actions'), hint: t('Deploy to production, roll back, change the configuration, stop.') },
+  { level: 3, label: t('N3 · Sensitive actions, each approved by you'), hint: t('Domains, variables, cron jobs, DNS… Each action waits until you approve it in the panel with your passkey or two-factor code.') },
 ];
 
 /** AI accesses: tokens for an AI agent, narrowed to a level, sites, permissions, IPs and a daily budget. */
@@ -84,8 +91,7 @@ function AiAccesses() {
   );
   return (
     <section className="card p-5">
-      <h2 className="mb-1 font-semibold">{t('AI accesses')}</h2>
-      <p className="mb-3 text-sm text-stone-600">{t('Connected assistants (Claude, ChatGPT…) appear here once you approve them. You can also create an access by hand for an agent that takes a token, with the header Authorization: Bearer nvk_ai_… on the MCP server:')} <code className="text-xs">{window.location.origin}/api/mcp</code>. {t('An agent can only do what you allow here, never more than you. Sensitive actions (N3: restore, variables, domains, DNS, files) stay with humans for now, and some (N4: deletion, SSH, accounts, billing) always will. Any new IP address is reported to you by e-mail.')}</p>
+      <p className="mb-3 text-sm text-stone-600">{t('Connected assistants (Claude, ChatGPT…) appear here once you approve them. You can also create an access by hand for an agent that takes a token, with the header Authorization: Bearer nvk_ai_… on the MCP server:')} <code className="text-xs">{window.location.origin}/api/mcp</code>. {t('An agent can only do what you allow here, never more than you. Each sensitive action (N3: restore, variables, domains, DNS, files) waits for your approval, and some (N4: deletion, SSH, accounts, billing) always stay with humans. Any new IP address is reported to you by e-mail.')}</p>
       {connections.length > 0 && <>
         <h3 className="label mb-1">{t('Connected assistants')}</h3>
         <ul className="mb-4 divide-y divide-stone-100 text-sm">{connections.map(row)}</ul>
@@ -136,47 +142,6 @@ function AiAccesses() {
       <ErrorBox error={create.error ?? revoke.error} />
       {manual.length ? <ul className="divide-y divide-stone-100 text-sm">{manual.map(row)}</ul>
         : <p className="text-sm text-stone-500">{t('No AI access created by hand.')}</p>}
-    </section>
-  );
-}
-
-/** Readable line of a journal entry. Third-party words (tool arguments) are shown as text, never as markup. */
-function journalLine(e: any): string {
-  const d = e.details ?? {};
-  switch (e.action) {
-    case 'mcp.tool_called': return d.decision === 'allowed' || d.decision === 'ok' ? t('Tool {tool}', { tool: d.tool }) : t('Tool {tool}: {decision}', { tool: d.tool, decision: d.decision });
-    case 'ai.action': return t('Action {method} {route} (N{level}): {status}', { method: d.method, route: d.route, level: d.level, status: d.status });
-    case 'ai.refused': return t('Refused {method} {route} (N{level}): {reason}', { method: d.method, route: d.route, level: d.level, reason: d.reason });
-    case 'ai.oauth_connected': return t('Assistant connected: {client}', { client: d.client });
-    case 'ai.access_created': return d.oauth_client ? t('Connection approved: {name}', { name: d.name }) : t('AI access created: {name}', { name: d.name });
-    case 'ai.access_revoked': return t('AI access revoked: {name}', { name: d.name });
-    case 'ai.new_ip': return t('New address for {access}', { access: d.access });
-    case 'ai.ip_refused': return t('Address refused for {access}', { access: d.access });
-    default: return e.action;
-  }
-}
-
-/** Chained journal of the user's AI activity, with the result of the integrity check of the whole chain. */
-function AiJournal() {
-  const q = useQuery<any>({ queryKey: ['ai-journal'], queryFn: () => get('/me/ai-journal?limit=50') });
-  const integrity = q.data?.integrity;
-  return (
-    <section className="card p-5">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <h2 className="font-semibold">{t('AI activity')}</h2>
-        {integrity?.entries > 0 && (integrity.ok
-          ? <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800" title={t('Each entry seals the previous one: a removed or altered entry would show.')}>{t('Journal intact ({n} entries)', { n: integrity.entries })}</span>
-          : <span className="rounded bg-red-50 px-2 py-0.5 text-xs text-red-700">{t('Journal altered from entry #{id}', { id: integrity.brokenAt })}</span>)}
-      </div>
-      <ErrorBox error={q.error} />
-      {q.data?.entries?.length ? (
-        <ul className="divide-y divide-stone-100 text-sm">{q.data.entries.map((e: any) => (
-          <li key={e.id} className="flex items-baseline justify-between gap-3 py-1.5">
-            <span className="min-w-0 truncate">{journalLine(e)}{e.site ? <span className="text-stone-500"> · {e.site}{e.environment ? ` (${e.environment})` : ''}</span> : null}</span>
-            <span className="shrink-0 text-xs text-stone-500">{fmtDate(e.at)}</span>
-          </li>
-        ))}</ul>
-      ) : q.data && <p className="text-sm text-stone-500">{t('No AI activity yet.')}</p>}
     </section>
   );
 }

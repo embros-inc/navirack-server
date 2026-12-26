@@ -9,6 +9,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # Behind the proxy, redirects built by Apache (/wp-admin -> /wp-admin/) must never carry the internal port 8080:
 # ServerName :80 drops the port, and visitors on HTTPS get an https:// redirect straight away.
 # PHP sees HTTPS=on when the proxy says so (WordPress is_ssl()).
+# Processes sized on the plan's memory: Apache's own 150 filled a 512 MB plan and visitors got errors. No keep-alive: the
+# proxy is next door, and an idle connection would hold a whole process.
 RUN a2enmod rewrite headers remoteip \
     && sed -ri 's/^Listen 80$/Listen ${PORT}/' /etc/apache2/ports.conf \
     && sed -ri 's/<VirtualHost \*:80>/<VirtualHost *:${PORT}>/' /etc/apache2/sites-available/000-default.conf \
@@ -17,9 +19,11 @@ RUN a2enmod rewrite headers remoteip \
     && printf 'ServerTokens Prod\nServerSignature Off\nRemoteIPHeader X-Forwarded-For\nUseCanonicalName Off\nSetEnvIf X-Forwarded-Proto "^https$" HTTPS=on\n' > /etc/apache2/conf-enabled/navirack.conf \
     && printf '\tServerName localhost:80\n\tRewriteEngine On\n\tRewriteCond %%{HTTP:X-Forwarded-Proto} =https\n\tRewriteCond %%{DOCUMENT_ROOT}%%{REQUEST_URI} -d\n\tRewriteRule ^(.*[^/])$ https://%%{HTTP_HOST}$1/ [R=301,L]\n' > /tmp/navirack-vhost.conf \
     && sed -i '/^<VirtualHost /r /tmp/navirack-vhost.conf' /etc/apache2/sites-available/000-default.conf && rm /tmp/navirack-vhost.conf \
+    && printf 'KeepAlive Off\nServerLimit {{apache_workers}}\nMaxRequestWorkers {{apache_workers}}\nStartServers 2\nMinSpareServers 2\nMaxSpareServers {{spare_workers}}\n' > /etc/apache2/conf-enabled/navirack-capacity.conf \
     && chown -R www-data:www-data /var/run/apache2 /var/log/apache2 /var/lock/apache2
 {{tools_all}}
 COPY navirack/ /usr/local/navirack/
+{{page_cache}}
 # Git mode: the site's code is part of the image (files mode: the context only holds Navirack's own files).
 COPY --chown=www-data:www-data . /var/www/html
 RUN rm -rf /var/www/html/navirack /var/www/html/Dockerfile.navirack

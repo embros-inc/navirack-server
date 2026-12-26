@@ -53,6 +53,7 @@ describe('rules', () => {
     expect(classifyFile('wp-includes/version.php')).toBe('core');
     expect(classifyFile('wp-content/uploads/2026/11/x.php')).toBe('intruder');
     expect(classifyFile('wp-content/uploads/2026/11/photo.jpg')).toBe('media');
+    expect(classifyFile('/wp-content/uploads/2026/11/x.php')).toBe('intruder'); // as the agent gives it
     expect(classifyFile('wp-config.php')).toBe('sensitive');
     expect(classifyFile('wp-content/themes/mon-theme/functions.php')).toBe('custom');
     expect(classifyFile('wp-content/plugins/contact-form-7/x.php', { officialPlugin: true })).toBe('official');
@@ -173,5 +174,72 @@ describe('compliance and abuse reports', () => {
     expect(byId.C3.legal).toContain('Décret n° 2021-1362');
     expect(byId.D2.status).toBe('unknown');
     expect(c.controls.every((x: any) => x.legal.length > 0)).toBe(true);
+  });
+});
+
+describe('antivirus on the whole server', () => {
+  it('scans every site in one antivirus run and handles each site like its own scan', async () => {
+    const calls: string[][] = [];
+    const orig = agent.scanMalwareMany.bind(agent);
+    agent.scanMalwareMany = async (slugs: string[]) => { calls.push(slugs); return orig(slugs); };
+    agent.infections.set(envs[0].slug, [{ path: 'wp-content/uploads/2026/12/x.php', signature: 'Php.Webshell.Generic', sha256: 'd'.repeat(64) }]);
+    const r = await call('POST', '/api/security/server-scan', {});
+    expect(r.status).toBe(200);
+    expect((await call('POST', '/api/security/server-scan', {})).status).toBe(409); // one at a time
+    await drain();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].sort()).toEqual(envs.map((e) => e.slug).sort());
+    const last = (await call('GET', '/api/security/server-scan')).body.last;
+    expect(last.status).toBe('succeeded');
+    const sec = (await call('GET', `/api/environments/${envs[0].id}/security`)).body;
+    expect(sec.quarantine.some((q: any) => q.original_path === 'wp-content/uploads/2026/12/x.php')).toBe(true);
+    expect(sec.lastScan).toBeTruthy();
+    agent.scanMalwareMany = orig;
+  });
+
+  it('fails with the reason when the antivirus cannot run', async () => {
+    const orig = agent.scanMalwareMany.bind(agent);
+    agent.scanMalwareMany = async () => { throw new Error('agent : ClamAV absent'); };
+    await call('POST', '/api/security/server-scan', {});
+    await drain();
+    const last = (await call('GET', '/api/security/server-scan')).body.last;
+    expect(last.status).toBe('failed');
+    expect(last.error).toMatch(/ClamAV absent/);
+    agent.scanMalwareMany = orig;
+  });
+});
+
+describe('security tools of a server', () => {
+  it('lists them, queues a change in its own lane, refuses a second one and keeps the error', async () => {
+    const server = (await call('GET', '/api/servers')).body.find((s: any) => s.is_local);
+    const list = (await call('GET', `/api/servers/${server.id}/security-tools`)).body;
+    expect(list.available).toBe(true);
+    expect(list.tools.map((x: any) => x.id)).toEqual(['clamav', 'crowdsec', 'crowdsec-firewall-bouncer', 'fail2ban', 'security-updates']);
+    expect((await call('POST', `/api/servers/${server.id}/security-tools/nmap`, { action: 'install' })).status).toBe(422);
+    // A long server scan does not hold the install back.
+    await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, status) VALUES (NULL,'scan-server','{}','running')`);
+    expect((await call('POST', `/api/servers/${server.id}/security-tools/fail2ban`, { action: 'install' })).status).toBe(200);
+    expect((await call('POST', `/api/servers/${server.id}/security-tools/fail2ban`, { action: 'install' })).status).toBe(409);
+    await drain();
+    await ctx.db.query(`UPDATE operations SET status='succeeded' WHERE kind='scan-server' AND status='running'`);
+    let after = (await call('GET', `/api/servers/${server.id}/security-tools`)).body;
+    expect(after.tools.find((x: any) => x.id === 'fail2ban')).toMatchObject({ installed: true, active: true });
+    expect(after.operations[0]).toMatchObject({ tool: 'fail2ban', action: 'install', status: 'succeeded' });
+    await call('POST', `/api/servers/${server.id}/security-tools/crowdsec-firewall-bouncer`, { action: 'install' });
+    await drain();
+    after = (await call('GET', `/api/servers/${server.id}/security-tools`)).body;
+    expect(after.operations[0]).toMatchObject({ tool: 'crowdsec-firewall-bouncer', status: 'failed' });
+    expect(after.operations[0].error).toMatch(/CrowdSec first/);
+    expect(agent.toolActions).toEqual(['fail2ban:install', 'crowdsec-firewall-bouncer:install']);
+  });
+  it('a second click on a site scan does not queue a second scan', async () => {
+    const a = await call('POST', `/api/environments/${envs[0].id}/security/scan`);
+    const b = await call('POST', `/api/environments/${envs[0].id}/security/scan`);
+    expect(b.body).toMatchObject({ operationId: a.body.operationId, already: true });
+    await drain();
+  });
+  it('classifies the agent\'s paths, which start with "/"', () => {
+    expect(classifyFile('/wp-content/uploads/2026/12/x.php')).toBe('intruder');
+    expect(classifyFile('/wp-includes/load.php')).toBe('core');
   });
 });

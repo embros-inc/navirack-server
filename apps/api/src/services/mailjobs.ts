@@ -3,6 +3,7 @@
  * (remote IMAP server, or an uploaded .zip of .eml / .mbox file). Rules that keep hosted sites unaffected:
  * one mail job at a time for the mail server, one message at a time on disk (never a mailbox in memory),
  * light compression, a short pause between messages, and nothing runs when there is no job.
+ * Backups and restores of the mailboxes run here too (services/mail-backup.ts).
  */
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, open, readdir, rm, stat, unlink } from 'node:fs/promises';
@@ -32,9 +33,10 @@ export const mailWorkDir = () => process.env.MAIL_WORK_DIR ?? join(tmpdir(), 'na
 const sleep = (ms: number) => new Promise<void>((r) => (ms > 0 ? setTimeout(r, ms) : setImmediate(r)));
 const ZIP_OPTS = { compress: true, compressionLevel: 1 } as const;
 
-class Cancelled extends Error {}
+/** The job was cancelled by someone. */
+export class Cancelled extends Error {}
 
-interface JobCtx {
+export interface JobCtx {
   ctx: Ctx; job: any; mailbox: { id: number; address: string };
   progress: Record<string, unknown>; errors: { folder?: string; message?: string; error: string }[];
   tick(force?: boolean): Promise<void>;
@@ -42,17 +44,22 @@ interface JobCtx {
 }
 
 let busy = false;
-/** Runs the next queued mail job if none is running. Returns 1 if a job ran. Tests await it; the worker does not. */
+/**
+ * Runs the next queued mail job if none is running: what people asked for first, then the scheduled backups.
+ * Returns 1 if a job ran. Tests await it; the worker does not.
+ */
 export async function runMailJobsOnce(ctx: Ctx): Promise<number> {
   if (busy) return 0;
   busy = true;
   try {
     await sweepMailFiles(ctx);
+    // The job of a panel that stopped: without this, it would hold every other one until the next restart.
+    await requeueStaleMailJobs(ctx);
     let job: any;
     try {
       job = (await ctx.db.query(
         `UPDATE mail_jobs SET status='running', started_at=COALESCE(started_at, now()), heartbeat_at=now()
-          WHERE id = (SELECT id FROM mail_jobs WHERE status='queued' ORDER BY id LIMIT 1)
+          WHERE id = (SELECT id FROM mail_jobs WHERE status='queued' ORDER BY (kind='backup' AND created_by IS NULL), id LIMIT 1)
             AND NOT EXISTS (SELECT 1 FROM mail_jobs WHERE status='running') RETURNING *`)).rows[0];
     } catch { return 0; } // another worker took it (unique index on the running job)
     if (!job) return 0;
@@ -62,7 +69,7 @@ export async function runMailJobsOnce(ctx: Ctx): Promise<number> {
 }
 
 /** Called by the operations worker loop: never awaited there, so site operations are not delayed. */
-export function kickMailJobs(ctx: Ctx) { if (!busy) void runMailJobsOnce(ctx).catch((e) => console.error('mail job error', (e as Error).message)); }
+export function kickMailJobs(ctx: Ctx) { if (!busy) void runMailJobsOnce(ctx).then(async (ran) => { if (ran) (await import('./operations.js')).nudgeWorker(); }).catch((e) => console.error('mail job error', (e as Error).message)); }
 
 /** A job left "running" by a stopped process is queued again (imports resume, skipping what is already copied). */
 export async function requeueStaleMailJobs(ctx: Ctx, olderThanSeconds = 300) {
@@ -79,6 +86,11 @@ export async function sweepMailFiles(ctx: Ctx) {
   // Files whose rows are gone (mailbox deleted) or abandoned uploads: removed by age, at most every 10 minutes.
   if (Date.now() - lastDiskSweep < 600_000) return;
   lastDiskSweep = Date.now();
+  // Messages of a backup left by a restore that was cut short.
+  for (const n of await readdir(mailWorkDir()).catch(() => [] as string[])) {
+    const st = n.startsWith('restore-') ? await stat(join(mailWorkDir(), n)).catch(() => null) : null;
+    if (st && Date.now() - st.mtimeMs > 48 * 3600_000) await rm(join(mailWorkDir(), n), { recursive: true, force: true });
+  }
   for (const [sub, hours] of [['exports', MAIL_LIMITS.downloadHours + 1], ['uploads', 7 * 24]] as const) {
     const dir = join(mailWorkDir(), sub);
     const names = await readdir(dir).catch(() => [] as string[]);
@@ -89,6 +101,8 @@ export async function sweepMailFiles(ctx: Ctx) {
   }
 }
 let lastDiskSweep = 0;
+
+const AUDIT_NAME: Record<string, string> = { export: 'export', backup: 'backup', restore: 'restore' };
 
 async function runJob(ctx: Ctx, job: any) {
   const mailbox = (await ctx.db.query(`SELECT id, address FROM mailboxes WHERE id=$1`, [job.mailbox_id])).rows[0];
@@ -113,6 +127,8 @@ async function runJob(ctx: Ctx, job: any) {
     await mkdir(dir, { recursive: true });
     if (job.kind === 'export') report = await runExport(jc, dir);
     else if (job.kind === 'import_imap') report = await runImapImport(jc);
+    else if (job.kind === 'backup') report = await (await import('./mail-backup.js')).runMailBackup(jc);
+    else if (job.kind === 'restore') report = await (await import('./mail-backup.js')).runMailRestore(jc);
     else report = await runFileImport(jc, dir);
   } catch (e) {
     status = e instanceof Cancelled ? 'cancelled' : 'failed';
@@ -124,7 +140,7 @@ async function runJob(ctx: Ctx, job: any) {
       [job.id, status, error, JSON.stringify({ ...report, errors }), JSON.stringify(progress)]);
     await rm(dir, { recursive: true, force: true });
   }
-  await audit(ctx.db, { actorId: job.created_by, clientId: job.client_id, action: `mail.${job.kind === 'export' ? 'export' : 'import'}_${status}`,
+  await audit(ctx.db, { actorId: job.created_by, clientId: job.client_id, action: `mail.${AUDIT_NAME[job.kind] ?? 'import'}_${status}`,
     details: { address: mailbox?.address ?? null, job_id: job.id, messages: progress.messages, errors: progress.errors, ...(error ? { error } : {}) } });
 }
 
@@ -134,6 +150,9 @@ function sanitizeError(e: Error, job: any, key: Buffer): string {
   if (job.secret_enc) { try { const pw = decryptSecret(key, job.secret_enc); if (pw) msg = msg.split(pw).join('••••'); } catch { /* unreadable secret */ } }
   return msg;
 }
+
+/** Header text safe to store and show: no control character. */
+export const sanitizeName = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 
 async function streamToFile(s: Readable, path: string, max: number): Promise<number> {
   let n = 0;
@@ -259,15 +278,15 @@ export function mapFolder(src: FolderInfo, target: FolderInfo[]): string {
   return parts.map((p) => p.replace(/[\u0000-\u001f\u007f*%]/g, '_')).join(delim);
 }
 
-/** Keys of the messages already in a target folder (re-running an import skips them). */
-async function existingKeys(t: MailboxSession, folder: string): Promise<Set<string>> {
+/** Keys of the messages already in a target folder (running an import or a restore again skips them). */
+export async function existingKeys(t: MailboxSession, folder: string): Promise<Set<string>> {
   const s = new Set<string>();
   for await (const m of t.listMessages(folder)) s.add(messageKey(m));
   return s;
 }
 
 /** Copies one raw message unless already present; returns false when skipped. */
-async function importOne(jc: JobCtx, target: MailboxSession, folder: string, keys: Set<string>, raw: Buffer, flags: string[], date?: Date) {
+export async function importOne(jc: Pick<JobCtx, 'progress'>, target: MailboxSession, folder: string, keys: Set<string>, raw: Buffer, flags: string[], date?: Date) {
   if (!date) { const d = new Date(headerValue(raw, 'Date') ?? ''); date = Number.isNaN(d.getTime()) ? undefined : d; }
   const key = messageKey({ messageId: messageIdOf(raw), size: raw.length, internalDate: date });
   if (keys.has(key)) { jc.progress.skipped = Number(jc.progress.skipped) + 1; return false; }

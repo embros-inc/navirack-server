@@ -1,0 +1,36 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: phpmyadmin
+name: phpMyAdmin
+category: devtools
+description: L'outil de référence pour administrer MySQL et MariaDB.
+details: Parcourez, modifiez, importez et exportez vos bases MySQL et MariaDB. Connectez-le au site dont vous voulez gérer la base. Habillé aux couleurs du thème installé.
+tags:
+- mysql
+- mariadb
+- base de données
+website: https://www.phpmyadmin.net
+license: GPL-2.0
+containers:
+- name: app
+  image: phpmyadmin:5.2.3
+  env:
+    PMA_ARBITRARY: '1'
+    UPLOAD_LIMIT: 64M
+    PMA_USER_CONFIG_BASE64: PD9waHAKJGNmZ1snVGhlbWVEZWZhdWx0J10gPSAnbmF2aXJhY2snOwo=
+  command:
+  - sh
+  - -c
+  - 'cp -r themes/pmahomme themes/navirack && sed -i ''s/"name": *"[^"]*"/"name": "Navirack"/'' themes/navirack/theme.json && { printf ''@import url("%s/api/catalog-theme/phpmyadmin.css");\n'' "{{panel}}";
+    cat themes/pmahomme/css/theme.css; } > themes/navirack/css/theme.css; exec /docker-entrypoint.sh apache2-foreground'
+  volumes:
+  - name: sessions
+    path: /sessions
+  memory_mb: 128
+  cpu: 0.5
+web:
+  container: app
+  port: 80
+  domain: required
+theme: phpmyadmin
+notes: 'Serveur : la valeur DB_HOST du site connecté.'

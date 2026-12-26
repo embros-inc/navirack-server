@@ -31,9 +31,29 @@ export const webRulesSchema = z.object({
     enabled: z.boolean().default(false),
     users: z.array(z.object({ user: z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/), hash: z.string().startsWith('$2') })).max(50).default([]),
   }).default({ enabled: false, users: [] }),
+  /** Requests per visitor (proxy rate limit, answered 429 beyond it). 'average': requests per second kept up over
+   *  time; 'burst': requests allowed at once (a page and its images, scripts…). Visitor = connecting IP, or the
+   *  CF-Connecting-IP header when the site is behind Cloudflare's proxy (else every visitor would share Cloudflare's IPs). */
+  rate_limit: z.object({
+    enabled: z.boolean().default(false),
+    average: z.number().int().min(1).max(10_000).default(20),
+    burst: z.number().int().min(1).max(20_000).default(100),
+    source: z.enum(['ip', 'cloudflare']).default('ip'),
+  }).refine((r) => r.burst >= r.average, { message: t('The burst must be at least the average'), path: ['burst'] })
+    .default({ enabled: false, average: 20, burst: 100, source: 'ip' }),
   /** Sensitive files (.env, .git, .htaccess, logs, SQL dumps, backups…): 'inherit' follows the server setting
    *  (blocked unless the administrator turned it off), 'block' always blocks, 'allow' serves them. */
   sensitive_files: z.enum(['inherit', 'block', 'allow']).default('inherit'),
+  /** Maintenance mode served by the proxy: visitors get a 503 page with Retry-After, the allowed addresses reach the site.
+   *  `until`: leaves maintenance by itself at that time (UTC ISO). Set through its own endpoint, never by the general form. */
+  maintenance: z.object({
+    enabled: z.boolean().default(false),
+    title: z.string().trim().max(120).default(''),
+    message: z.string().trim().max(2000).default(''),
+    allow_ips: z.array(cidr).max(50).default([]),
+    until: z.string().datetime().nullable().default(null),
+    since: z.string().nullable().default(null),
+  }).default({ enabled: false, title: '', message: '', allow_ips: [], until: null, since: null }),
   /** Who accepted the disclaimer to serve sensitive files, when, and which version of the text. */
   sensitive_waiver: z.object({ by: z.number().int(), email: z.string(), at: z.string(), version: z.string() }).nullable().default(null),
 });
@@ -58,7 +78,12 @@ export const SENSITIVE_PATHS = '(?i)('
 /** Whether the proxy blocks the site's sensitive files: the site's choice, else the server's default (blocked). */
 export const sensitiveBlocked = (r: WebRules, serverDefault = true) => r.sensitive_files === 'block' || (r.sensitive_files === 'inherit' && serverDefault);
 
-export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean };
+/** Maintenance page handed to the engine (agent/maintenance.go). */
+export type MaintenanceSpec = { title: string; message: string; allow: string[]; lang: string };
+export type Middlewares = { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean; maintenance?: MaintenanceSpec };
+
+/** Maintenance is on, and its end time (if any) is not past. */
+export const maintenanceActive = (r: WebRules, now = new Date()) => r.maintenance.enabled && (!r.maintenance.until || new Date(r.maintenance.until) > now);
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -82,6 +107,14 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
   const real = domains.filter((d) => !d.endsWith('.localhost'));
   // The firewall comes first so that blocked requests cost nothing further down the chain.
   if (opts.wafAvailable && wafActive(r, !!opts.wordpress)) chain.push(WAF_MIDDLEWARE);
+  // Then the rate limit: a flood is refused (429) before any redirect, password check or the site itself.
+  if (r.rate_limit.enabled) {
+    mw('ratelimit', {
+      'ratelimit.average': String(r.rate_limit.average), 'ratelimit.burst': String(r.rate_limit.burst), 'ratelimit.period': '1s',
+      // Without a criterion Traefik counts per connecting address.
+      ...(r.rate_limit.source === 'cloudflare' ? { 'ratelimit.sourcecriterion.requestheadername': 'CF-Connecting-IP' } : {}),
+    });
+  }
   // HTTPS first: a password must never be asked for (and sent) over plain HTTP.
   if (r.force_https) mw('https', { 'redirectscheme.scheme': 'https', 'redirectscheme.permanent': 'true' });
   if (r.ip_allow.length) mw('ipallow', { 'ipallowlist.sourcerange': r.ip_allow.join(',') });
@@ -100,5 +133,7 @@ export function traefikMiddlewares(slug: string, domains: string[], r: WebRules,
     const target = x.to.startsWith('/') ? `https://\${1}${x.to}` : x.to;
     mw(`r${i + 1}`, { 'redirectregex.regex': `^https?://([^/]+)${esc(x.from)}/?$`, 'redirectregex.replacement': target, 'redirectregex.permanent': String(x.code === 301) });
   });
-  return { labels, chain, blockSensitive: sensitiveBlocked(r, opts.sensitiveDefault ?? true) };
+  const out: Middlewares = { labels, chain, blockSensitive: sensitiveBlocked(r, opts.sensitiveDefault ?? true) };
+  if (maintenanceActive(r)) out.maintenance = { title: r.maintenance.title, message: r.maintenance.message, allow: r.maintenance.allow_ips, lang: 'fr' };
+  return out;
 }

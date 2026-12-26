@@ -29,7 +29,9 @@ export interface Pack {
   branches: BranchDef[];
   variants: Record<string, { label: string; dockerfile: string; default?: boolean; ini_path?: string }>;
   modes: ('files' | 'git')[];
-  contract: { port_env: string; default_port: number; user: string; persistent_paths: string[]; git_persistent_paths?: string[]; stop_signal: string; healthcheck: { path: string; expect: number[] } };
+  contract: { port_env: string; default_port: number; user: string; persistent_paths: string[]; git_persistent_paths?: string[]; stop_signal: string; healthcheck: { path: string; expect: number[] };
+    /** How a site of this pack behaves on several servers. Read by the high-availability module; changes nothing on one server. */
+    ha?: HaContract };
   detect: { files: string[]; version_from?: string[] };
   ecosystem: string;
   /** PHP: extensions offered by the catalogue. Only the ones an environment enables are installed in its image. */
@@ -48,6 +50,15 @@ export interface Pack {
  * customer), e.g. a binary copied from an official image. stage: where it is installed in a two-stage image (build only,
  * run only or both); one-stage images (PHP, static) get everything.
  */
+/**
+ * What the high-availability module must know before running a site on several servers (docs/adr/0003-ha-ready-contracts.md).
+ * sessions: none (no user session), local (kept on the container: needs sticky sessions or a shared store), shared (already
+ * in a store every server reaches), app (decided by the project's framework, declared by the project).
+ * shared_paths: kept folders every server must see the same (uploads); each one is a persistent path of the pack.
+ * run_once: commands to run on one server only at each deploy (database migrations), never on every replica.
+ */
+export interface HaContract { sessions: 'none' | 'local' | 'shared' | 'app'; shared_paths: string[]; run_once: string[] }
+export const HA_SESSIONS = ['none', 'local', 'shared', 'app'] as const;
 export interface ToolDef { label: string; help?: string; apt?: string[]; apk?: string[]; dockerfile?: string[]; stage?: 'build' | 'run' | 'both' }
 export interface PlanLimits { php_memory_max: string; memory_mb: number; cpu_limit: number; disk_mb: number }
 export type BranchStatus = 'candidate' | 'managed' | 'legacy' | 'eol';
@@ -77,6 +88,16 @@ export function validatePack(p: Partial<Pack>): string[] {
   if (p.variants && !Object.values(p.variants).some((v) => v.default)) errs.push(t('no default variant'));
   for (const k of CONTRACT_KEYS) if (p.contract?.[k] === undefined) errs.push(`contrat incomplet : ${k}`);
   if (p.contract && p.contract.user === 'root') errs.push(t('contract: the process must not run as root'));
+  if (p.contract?.healthcheck && (typeof p.contract.healthcheck.path !== 'string' || !p.contract.healthcheck.path.startsWith('/') || !p.contract.healthcheck.expect?.length)) {
+    errs.push('contract: invalid health check (path starting with / and expected codes)');
+  }
+  const ha = p.contract?.ha;
+  if (ha) {
+    if (!(HA_SESSIONS as readonly string[]).includes(ha.sessions)) errs.push('contract ha: invalid sessions');
+    const kept = new Set([...(p.contract?.persistent_paths ?? []), ...(p.contract?.git_persistent_paths ?? [])]);
+    for (const sp of ha.shared_paths ?? []) if (!kept.has(sp)) errs.push(`contract ha: ${sp} is not a persistent path`);
+    if (!Array.isArray(ha.run_once) || ha.run_once.some((c) => typeof c !== 'string' || !c.trim())) errs.push('contract ha: invalid run_once');
+  }
   if (!p.modes?.length) errs.push('modes manquants');
   const keys = new Set<string>();
   for (const s of p.schema?.settings ?? []) {
@@ -168,10 +189,13 @@ export function parseSize(v: unknown): number {
 /**
  * Values derived from the plan, usable in schemas as @plan.<name> like the plan's own columns.
  * workers_max: one process per half CPU plus one, and at least 128 MB of memory per process.
+ * php_workers: PHP waits on its database more than it computes, so memory decides: one process per 64 MB (8 for 512 MB),
+ * one per 16 MB at most when someone sets it by hand.
  */
 export function planBounds(plan: PlanLimits) {
   const workers_max = Math.max(1, Math.min(Math.floor(Number(plan.cpu_limit) * 2) + 1, Math.floor(plan.memory_mb / 128)));
-  return { ...plan, workers_max, workers_default: Math.min(2, workers_max) };
+  const php_workers = Math.max(2, Math.floor(plan.memory_mb / 64)), php_workers_max = Math.max(8, Math.floor(plan.memory_mb / 16));
+  return { ...plan, workers_max, workers_default: Math.min(2, workers_max), php_workers, php_workers_max };
 }
 
 /** Resolves an @plan.x / @pack.x reference of a schema (default, min, max, values); other values are returned as is. */
@@ -557,19 +581,34 @@ export function buildArtifacts(
     const docroot = safeText(pack, s, 'web.document_root').replace(/\/+$/, '');
     vars.document_root = docroot ? `/var/www/html/${docroot}` : '/var/www/html';
     vars.port = Number(out.env.PORT) || pack.contract?.default_port || 8080;
-    vars.workers = Number(s['runtime.workers']) || 10;
+    const bounds = planBounds(plan);
+    vars.workers = Math.min(Math.max(2, Math.floor(Number(s['runtime.workers'])) || bounds.php_workers), bounds.php_workers_max);
+    // Apache also spends processes on images and scripts: two and a half times as many.
+    vars.apache_workers = Math.ceil(vars.workers as number * 2.5);
+    vars.spare_workers = Math.max(3, Math.ceil(vars.workers as number / 4));
+    // PHP-FPM refuses to start with more spare processes than processes.
+    vars.fpm_spare_workers = Math.min(vars.workers as number, vars.spare_workers as number);
+    // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
+    vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
+    // Page cache of WordPress: the script and the line that loads it go into the image together, so that a site never
+    // looks for a file its image does not have.
+    if (s['wordpress.page_cache'] === true) {
+      const iniDir = env.runtime_variant === 'ols' ? `/usr/local/lsws/lsphp${vars.branch_nodot}/etc/php/${branch.branch}/mods-available` : '/usr/local/etc/php/conf.d';
+      vars.page_cache = `RUN printf 'auto_prepend_file = /usr/local/navirack/cache/page-cache.php\\nnavirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n' > ${iniDir}/98-navirack-page-cache.ini`;
+      out.files = [{ path: 'navirack/cache/page-cache.php', content: readFileSync(join(pack.dir, 'images/cache/page-cache.php'), 'utf8') }];
+    } else vars.page_cache = '# Page cache off for this site';
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
     // workers are written into its own files, shipped in the build context.
     if (env.runtime_variant === 'ols') {
-      out.files = ['httpd_config.conf', 'vhconf.conf', 'watch-htaccess.sh'].map((f) => ({
+      out.files = [...(out.files ?? []), ...['httpd_config.conf', 'vhconf.conf', 'watch-htaccess.sh'].map((f) => ({
         path: `navirack/ols/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/ols', f), 'utf8'), vars),
-      }));
+      }))];
     }
     // nginx + PHP-FPM: nginx configuration, FPM pool and the start script that runs both.
     if (env.runtime_variant === 'fpm') {
-      out.files = ['nginx.conf', 'zz-navirack.conf', 'start.sh'].map((f) => ({
+      out.files = [...(out.files ?? []), ...['nginx.conf', 'zz-navirack.conf', 'start.sh'].map((f) => ({
         path: `navirack/fpm/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/fpm', f), 'utf8'), vars),
-      }));
+      }))];
     }
   }
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);

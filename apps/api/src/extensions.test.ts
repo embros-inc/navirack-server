@@ -48,8 +48,8 @@ export default {
       await h.settings.set('last', b.label);
       return { ok: true, last: await h.settings.get('last') };
     });
-    h.nav({ path: '/demo', label: 'Démo', icon: 'plug', section: 'admin' });
-    h.nav({ path: '/demo-clients', label: 'Démo clients', icon: 'not-allowed', visible: (a) => a.role === 'client' });
+    h.nav({ path: '/demo', label: 'Démo', icon: 'plug', section: 'admin', group: 'infrastructure' });
+    h.nav({ path: '/demo-clients', label: 'Démo clients', icon: 'not-allowed', group: 'nowhere', visible: (a) => a.role === 'client' });
     h.hooks.branding(async (q, who) => ({ product_name: who.host === 'panel.demo.test' ? 'Demo Cloud' : 'Plateforme démo', logo: null, primary_color: null, support_email: null, support_url: null, owner: 'platform' }));
   },
 };`);
@@ -158,7 +158,7 @@ describe('chargeur de modules', () => {
     const ext = (await t.call('GET', '/api/extensions')).body;
     expect(ext.extensions).toHaveLength(1);
     // Icon names outside the allow-list are dropped; entries are filtered by visibility.
-    expect(ext.extensions[0].nav).toEqual([{ path: '/demo', label: 'Démo', icon: 'plug', section: 'admin' }]);
+    expect(ext.extensions[0].nav).toEqual([{ path: '/demo', label: 'Démo', icon: 'plug', section: 'admin', group: 'infrastructure' }]);
     expect(ext.extensions[0].web).toEqual({ module: '/api/extensions/demo/web/index-abc123.js', styles: ['/api/extensions/demo/web/index-abc123.css'] });
     const js = await t.call('GET', '/api/extensions/demo/web/index-abc123.js');
     expect(js.status).toBe(200);

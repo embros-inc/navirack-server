@@ -1,25 +1,34 @@
+import { RegistryAccess } from '../components/RegistryAccess';
+import { AuditChanges, otherDetails } from '../components/AuditChanges';
+import { RestoreDialog } from '../components/RestoreDialog';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { DbManagerButton } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient, useLive } from '../api';
 import { EnvironmentProtection, EnvironmentSecurity } from './Security';
-import { canDeleteEnv, environmentArea } from '../areas';
-import { SiteTrail } from '../components/Crumbs';
 import { FileManager } from './Files';
 import { DomainsTab, VariablesTab, WebRulesSection } from './Domains';
 import { CronTab } from './Cron';
 import { Gauge, MailTab } from './Mail';
+import { LineChart } from '../components/LineChart';
 import { SiteLogs, UptimeCard } from './Observability';
 import { MonitoringTab } from './Monitoring';
 import { WordPressTab } from './WordPress';
 import { ImportTab } from './Import';
 import { ServicesSection } from '../components/Services';
+import { EnvironmentServicesTab } from './Services';
 import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
+import { MaintenanceCard } from '../components/MaintenanceCard';
+import { canDeleteEnv, environmentArea } from '../areas';
+import { SiteWork } from '../components/Topbar';
+import { SiteTrail } from '../components/Crumbs';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
+import { PlaceButtons, useView } from '../view';
 import { HourGrid, localHour } from '../components/HourGrid';
 
 /** Statuses during which the page polls the server (see the environment query). */
@@ -48,18 +57,23 @@ export function EnvironmentPage() {
   const loc = useLocation();
   const base = `/environments/${id}`;
   const me = useMe();
+  const view = useView();
+  const simple = view.mode === 'simple';
   const sub = loc.pathname.slice(base.length).replace(/^\//, '').split('/');
   if (!q.data) return <Loading error={q.error} />;
   const e = q.data;
   const can = (perm: string) => !e.can || e.can.includes(perm);
   // One subject per page; the menu of the environment (areas.tsx) lists the ones this person may open.
   const page = sub[0] ?? '';
+  const items = environmentArea(me, e, simple).groups.flatMap((g) => g.items);
+  // The simple view only folds pages away: their addresses keep working.
   const allowed = environmentArea(me, e).groups.some((g) => g.items.some((i) => i.to === (page ? `${base}/${page}` : base)));
+  const folded = simple && !items.some((i) => i.to === (page ? `${base}/${page}` : base));
   const depId = sub[0] === 'deployments' && sub[1] ? Number(sub[1]) : null;
   const busy = e.status === 'deploying' || e.status === 'provisioning';
   return (
     <>
-      <SiteTrail siteId={e.site_id} envId={e.id} status={e.status} />
+      <SiteTrail siteId={e.site_id} envId={e.id} resource="app" status={e.status} />
       <PageHeader
         title={<span className="flex items-center gap-3">{e.name} <Status value={e.status} /></span>}
         subtitle={<span className="flex flex-wrap items-center gap-x-2">{e.pack_name} {e.runtime_branch} · {e.runtime_variant} {e.domains.map((d: string) => <a key={d} href={`https://${d}`} target="_blank" rel="noreferrer" className="break-all text-brand-700 hover:underline">{d}</a>)}</span>}
@@ -68,19 +82,24 @@ export function EnvironmentPage() {
             ? <button className="btn-ghost" disabled={action.isPending} onClick={() => action.mutate('start')}>{t('Start')}</button>
             : <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('stop')}>{t('Stop')}</button>)}
           {can('control') && <button className="btn-ghost" disabled={action.isPending || busy || !e.orchestrator_ref} onClick={() => action.mutate('restart')}>{t('Restart')}</button>}
+          <PlaceButtons place="environment" values={{ site: e.site_slug ?? e.site_name, site_id: e.site_id, environment: e.slug, environment_id: e.id, domain: e.domains[0], client: e.client_slug, client_id: e.client_id }} />
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
+      <SiteWork envId={id} />
+      {(folded || (simple && !page)) && <p className="-mt-2 mb-4 text-xs text-stone-500">{t('Simple view: variables, scheduled tasks, SFTP accounts and the terminal are folded away.')}{' '}
+        <button type="button" className="text-brand-700 underline" onClick={() => view.setMode('full')}>{t('Show everything')}</button></p>}
       <CanCtx.Provider value={can}>
       {!allowed && <div className="card p-6 text-sm text-stone-600">{t('This page is not available for this environment, or your rights do not include it. The owner of the account can extend them.')}</div>}
       {allowed && <>
         {page === '' && <Overview env={e} />}
         {page === 'deployments' && (depId ? <DeploymentView envId={id} depId={depId} /> : <Deployments envId={id} />)}
-        {page === 'services' && <ServicesSection envId={id} canEdit={can('settings')} />}
-        {page === 'wordpress' && <WordPressTab envId={id} />}
+        {page === 'services' && <><EnvironmentServicesTab envId={id} canEdit={can('settings')} /><ServicesSection envId={id} canEdit={can('settings')} /></>}
+        {page === 'wordpress' && <WordPressTab envId={id} view={sub[1]} />}
         {page === 'domains' && <DomainsTab envId={id} />}
         {page === 'web-rules' && <WebRulesSection envId={id} />}
-        {page === 'settings' && <Settings envId={id} />}
+        {page === 'maintenance' && <MaintenanceCard envId={id} canEdit={can('settings')} />}
+        {page === 'settings' && <Settings envId={id} ownContainer={['dockerfile', 'image', 'inline'].includes(e.build_mode)} />}
         {page === 'build' && <BuildPage env={e} />}
         {page === 'variables' && <VariablesTab envId={id} env={e} />}
         {page === 'cron' && <CronTab envId={id} />}
@@ -108,10 +127,17 @@ function BuildModeCard({ env }: { env: any }) {
   const can = useCan();
   const toast = useToast();
   const [f, setF] = useState({ build_mode: env.build_mode ?? 'pack', dockerfile_path: env.dockerfile_path ?? 'Dockerfile', app_port: env.app_port ? String(env.app_port) : '' });
+  const [registry, setRegistry] = useState<number | null>(env.registry_credential_id ?? null);
   const save = useMutation({
-    mutationFn: () => api('PUT', `/environments/${env.id}/build`, {
-      build_mode: f.build_mode, dockerfile_path: f.build_mode === 'dockerfile' ? f.dockerfile_path : null, app_port: f.app_port ? Number(f.app_port) : null,
-    }),
+    mutationFn: async () => {
+      const r = await api('PUT', `/environments/${env.id}/build`, {
+        build_mode: f.build_mode, dockerfile_path: f.build_mode === 'dockerfile' ? f.dockerfile_path : null, app_port: f.app_port ? Number(f.app_port) : null,
+      });
+      // A registry access only serves a Dockerfile build; switching back to the pack leaves none attached.
+      const wanted = f.build_mode === 'dockerfile' ? registry : null;
+      if (wanted !== (env.registry_credential_id ?? null)) await api('PATCH', `/environments/${env.id}`, { registry_credential_id: wanted });
+      return r;
+    },
     onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
     onError: (e: any) => toast(e.message, 'error'),
   });
@@ -128,8 +154,66 @@ function BuildModeCard({ env }: { env: any }) {
           <div className="grid grid-cols-2 gap-3">
             <div><label className="label">{t('Dockerfile path')}</label><input className="input" disabled={!editable} value={f.dockerfile_path} onChange={(e) => setF({ ...f, dockerfile_path: e.target.value })} /></div>
             <div><label className="label">{t('Application port')}</label><input className="input" inputMode="numeric" disabled={!editable} value={f.app_port} placeholder="8080" onChange={(e) => setF({ ...f, app_port: e.target.value.replace(/\D/g, '') })} /></div>
+            {editable && <RegistryAccess className="col-span-2" clientId={env.client_id ?? null} value={registry} onChange={setRegistry} />}
           </div>
         )}
+        {editable && <div><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button></div>}
+      </div>
+    </div>
+  );
+}
+
+/** A ready-made image (its reference) or a Dockerfile written in the panel (its text): changed here, applied at the next deploy. */
+function OwnContainerCard({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const image = env.build_mode === 'image';
+  const [value, setValue] = useState<string>((image ? env.source_image : env.inline_dockerfile) ?? '');
+  const [registry, setRegistry] = useState<number | null>(env.registry_credential_id ?? null);
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${env.id}`, { ...(image ? { source_image: value.trim() } : { inline_dockerfile: value }), registry_credential_id: registry }),
+    onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const editable = can('settings');
+  return (
+    <div className="card p-4">
+      <h3 className="mb-3 text-sm font-semibold">{t('Build')}</h3>
+      <div className="grid gap-3 text-sm">
+        {image ? (
+          <div><label className="label" htmlFor="own-image">{t('Image')}</label><input id="own-image" className="input font-mono text-sm" spellCheck={false} disabled={!editable} value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        ) : (
+          <div><label className="label" htmlFor="own-dockerfile">Dockerfile</label><textarea id="own-dockerfile" className="input min-h-[10rem] font-mono text-sm" spellCheck={false} disabled={!editable} value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        )}
+        {editable && <RegistryAccess image={image ? value : undefined} clientId={env.client_id ?? null} value={registry} onChange={setRegistry} />}
+        {env.app_port && <p className="text-xs text-stone-500">{t('Application port')} : {env.app_port}</p>}
+        {editable && <div><button className="btn-primary" disabled={save.isPending || !value.trim()} onClick={() => save.mutate()}>{t('Save')}</button></div>}
+      </div>
+    </div>
+  );
+}
+
+/** Commands around a deployment: one before traffic moves (migrations; a failure keeps the live version), one after. */
+function DeployCommandsCard({ env }: { env: any }) {
+  const can = useCan();
+  const toast = useToast();
+  const [f, setF] = useState({ release_command: env.release_command ?? '', post_deploy_command: env.post_deploy_command ?? '' });
+  const save = useMutation({
+    mutationFn: () => api('PATCH', `/environments/${env.id}`, { release_command: f.release_command, post_deploy_command: f.post_deploy_command }),
+    onSuccess: () => { toast(t('Saved: applies at the next deploy')); invalidateEnv(env.id); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const editable = can('settings');
+  return (
+    <div className="card p-4">
+      <h3 className="mb-1 text-sm font-semibold">{t('Deploy commands')}</h3>
+      <p className="mb-3 text-xs text-stone-500">{t('Optional. They run with the site\'s variables and storage.')}</p>
+      <div className="grid gap-3 text-sm">
+        <div><label className="label" htmlFor="release-cmd">{t('Before traffic moves')}</label>
+          <input id="release-cmd" className="input font-mono text-xs" spellCheck={false} disabled={!editable} placeholder="php artisan migrate --force" value={f.release_command} onChange={(e) => setF({ ...f, release_command: e.target.value })} />
+          <p className="mt-1 text-xs text-stone-500">{t('If it fails, the deployment stops and the current version stays online.')}</p></div>
+        <div><label className="label" htmlFor="post-cmd">{t('After the new version is online')}</label>
+          <input id="post-cmd" className="input font-mono text-xs" spellCheck={false} disabled={!editable} placeholder="php artisan cache:clear" value={f.post_deploy_command} onChange={(e) => setF({ ...f, post_deploy_command: e.target.value })} /></div>
         {editable && <div><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button></div>}
       </div>
     </div>
@@ -177,12 +261,13 @@ function Overview({ env }: { env: any }) {
   );
 }
 
-/** How the site is built and what runs around a deploy: source and webhook. */
+/** How the site is built and what runs around a deploy: source, commands, webhook. */
 function BuildPage({ env }: { env: any }) {
   return (
     <div className="max-w-3xl space-y-4">
-      <BuildModeCard env={env} />
-      <WebhookCard envId={env.id} />
+      {env.build_mode === 'image' || env.build_mode === 'inline' ? <OwnContainerCard env={env} /> : env.mode === 'git' && <BuildModeCard env={env} />}
+      {env.runtime_pack !== 'wordpress' && <DeployCommandsCard env={env} />}
+      {env.mode === 'git' && <WebhookCard envId={env.id} />}
     </div>
   );
 }
@@ -203,6 +288,7 @@ function DatabasePage({ env }: { env: any }) {
           </dl>
           {can('database') && (
             <div className="mt-3 flex flex-wrap gap-2">
+              <DbManagerButton envId={env.id} />
               <a className="btn-ghost" href={`/api/environments/${env.id}/database/export`} download>Exporter (.sql.gz)</a>
               <DbImport env={env} />
               <button className="btn-ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>{t('Regenerate the password')}</button>
@@ -360,7 +446,7 @@ function mergeLines(a: any[], b: any[]) {
   return [...map.values()].sort((x, y) => x.id - y.id);
 }
 
-function Settings({ envId }: { envId: number }) {
+function Settings({ envId, ownContainer = false }: { envId: number; ownContainer?: boolean }) {
   const can = useCan();
   const q = useQuery({ queryKey: ['env', envId, 'settings'], queryFn: () => get(`/environments/${envId}/settings`) });
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog') });
@@ -391,6 +477,7 @@ function Settings({ envId }: { envId: number }) {
           <div className="text-sm"><span className="text-stone-500">Version :</span> <b>{s.runtime.branch}</b> · {s.runtime.variant} · {s.runtime.policy === 'track' ? 'correctifs suivis' : t('pinned {pinned_patch}', { pinned_patch: s.runtime.pinned_patch })}</div>
           {can('settings') && <button className="btn-ghost" onClick={() => setRuntimeOpen(true)}>{t('Change version')}</button>}
         </div>
+        {ownContainer && <p className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">{t('This site runs your own container (see Build and deploy): the pack settings below are not used by its build.')}</p>}
         {!can('settings') && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm text-stone-600">Lecture seule : vous n'avez pas le droit de modifier la configuration.</p>}
         {can('settings') && s.presets.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -651,8 +738,10 @@ function Backups({ envId }: { envId: number }) {
   const refresh = () => { invalidateEnv(envId); queryClient.invalidateQueries({ queryKey: ['env', envId, 'restore-open'] }); };
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast(t('Backup started')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const [browse, setBrowse] = useState<number | null>(null);
-  const restore = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/restore`), onSuccess: () => { toast(t('Restore started: the current state is backed up first')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const [restoring, setRestoring] = useState<any>(null);
   const verify = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/verify`), onSuccess: () => { toast(t('Restore test started: the backup is restored aside, the site is not touched')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
+  const detail = useQuery<any>({ queryKey: ['env', envId, 'detail'], queryFn: () => get(`/environments/${envId}`) });
+  const hasDatabase = !!detail.data?.database;
   const decide = useMutation({ mutationFn: ({ id, action }: { id: number; action: 'keep' | 'revert' }) => post(`/restores/${id}/${action}`),
     onSuccess: (_r, v) => { toast(v.action === 'keep' ? t('Restore kept') : t('Going back to the previous state')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   useLive((e) => { if (e.type === 'backup.updated' && e.environmentId === envId) refresh(); }, [envId]);
@@ -688,21 +777,23 @@ function Backups({ envId }: { envId: number }) {
               <td className="td tabular-nums text-stone-500">{b.added_bytes != null ? `+${fmtBytes(Number(b.added_bytes))}` : '—'}</td>
               <td className="td text-xs">{b.verify_status === 'ok' ? <span className="text-emerald-700" title={b.verify_detail?.detail}>✓ {fmtDate(b.verified_at)}</span>
                 : b.verify_status === 'failed' ? <span className="text-red-700" title={b.verify_detail?.error}>{t('Failed')} · {fmtDate(b.verified_at)}</span>
-                : can('backups.restore') && b.status === 'succeeded' ? <button className="text-brand-700 hover:underline" disabled={verify.isPending} onClick={() => verify.mutate(b.id)}>{t('Test')}</button> : '—'}</td>
-              <td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
+                : can('backups.restore') && b.status === 'succeeded' ? <button className="text-brand-700 hover:underline" disabled={verify.isPending} onClick={() => verify.mutate(b.id)}>{t('Test')}</button> : '—'}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" disabled={restore.isPending} onClick={() => { if (confirm(t('Restore this backup? The current state is backed up first, and you can go back to it for 7 days.'))) restore.mutate(b.id); }}>Restaurer</button>}</td>
+              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setRestoring(b)}>Restaurer</button>}</td>
             </tr>
           ))}</tbody>
         </table></div>
       )}
       <BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} />
+      <RestoreDialog backup={restoring} hasDatabase={hasDatabase} onClose={() => setRestoring(null)} onStarted={() => { toast(t('Restore started: the current state is backed up first')); refresh(); }} />
     </div>
   );
 }
 
 const PER_DAY = [1, 2, 4, 6, 12, 24];
 const spread = (n: number, first = 2) => [...new Set(Array.from({ length: n }, (_, i) => (first + Math.round((i * 24) / n)) % 24))].sort((a, b) => a - b);
+
+const rotationText = (r: { daily: number; weekly: number; monthly: number }) => [t('{n} d', { n: r.daily }), r.weekly && t('{n} wk', { n: r.weekly }), r.monthly && t('{n} mo', { n: r.monthly })].filter(Boolean).join(' · ');
 
 type BackupMode = 'default' | 'custom' | 'off';
 
@@ -713,7 +804,7 @@ function BackupSchedule({ envId, canEdit, staff, action }: { envId: number; canE
   if (!q.data) return null;
   const v = q.data;
   const on = v.platform_enabled && v.mode !== 'off';
-  const kept = v.keep_last ? t('the last {keep_last} kept', { keep_last: v.keep_last }) : t('kept {retention_days} days', { retention_days: v.retention_days });
+  const kept = v.keep_last ? t('the last {keep_last} kept', { keep_last: v.keep_last }) : v.rotation ? rotationText(v.rotation) : t('kept {retention_days} days', { retention_days: v.retention_days });
   return (
     <section className={`card flex flex-wrap items-center justify-between gap-3 p-4 text-sm ${on ? '' : 'border-amber-300 bg-amber-50'}`} aria-labelledby="env-backup-title">
       <div className="min-w-0">
@@ -726,6 +817,7 @@ function BackupSchedule({ envId, canEdit, staff, action }: { envId: number; canE
             : v.mode === 'off' ? t('This site is only saved by hand. Its latest backup is kept.')
               : `${t('{n} backup(s) a day', { n: v.hours.length })} (${v.hours.map(localHour).join(', ')}) · ${kept}`}
         </p>
+        {on && v.storage === 'local' && <p className="mt-0.5 text-xs text-stone-500">{t('Stored on the server disk: no external storage is set up.')}</p>}
       </div>
       <div className="flex flex-wrap gap-2">
         {canEdit && <button className="btn-ghost" onClick={() => setEditing(true)}>{t('Schedule')}</button>}
@@ -751,7 +843,7 @@ function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: numbe
     ...(v.may_disable || current.mode === 'off' ? [['off', t('No automatic backup'), t('Backups by hand only')] as [BackupMode, string, string]] : []),
   ];
   return (
-    <Modal open onClose={onClose} title={t('Backup schedule')}>
+    <Modal open onClose={onClose} title={t('Backup schedule')} size="lg">
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <div role="radiogroup" aria-label={t('Backup schedule')} className="grid gap-2 sm:grid-cols-3">
           {modes.map(([mode, label, hint]) => (
@@ -775,7 +867,7 @@ function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: numbe
         {v.mode !== 'off' && <div className="grid gap-3 sm:grid-cols-2">
           <div><label className="label" htmlFor="keep-mode">Conservation</label>
             <select id="keep-mode" className="input" value={v.keep_last != null ? 'count' : 'days'} onChange={(e) => edit({ keep_last: e.target.value === 'count' ? Math.max(v.hours.length * 7, 7) : null })}>
-              <option value="days">Selon le forfait ({v.retention_days} jours)</option><option value="count">{t('A number of backups')}</option>
+              <option value="days">{v.rotation ? t('Server disk rotation ({value})', { value: rotationText(v.rotation) }) : `Selon le forfait (${v.retention_days} jours)`}</option><option value="count">{t('A number of backups')}</option>
             </select></div>
           {v.keep_last != null && <div><label className="label" htmlFor="keep-last">{t('Keep the last')}</label><input id="keep-last" type="number" min={1} max={500} className="input" value={v.keep_last} onChange={(e) => edit({ keep_last: Number(e.target.value) || 1 })} /></div>}
           {staff && targets.data && (
@@ -814,7 +906,7 @@ const ACTIONS: Record<string, string> = {
   'environment.created': t('Environment created'), 'environment.updated': t('Environment changed'), 'environment.start': t('Started'), 'environment.stop': t('Stopped'), 'environment.restart': t('Restarted'),
   'config.revision': t('Configuration changed'), 'deployment.requested': t('Deploy requested'), 'deployment.succeeded': t('Deploy succeeded'), 'deployment.failed': t('Deploy failed'),
   'deployment.rollback': t('Rollback done'), 'deployment.rollback_requested': t('Rollback requested'), 'deployment.cancelled': t('Deploy cancelled'),
-  'backup.requested': t('Backup requested'), 'backup.restored': t('Backup restored'), 'backup.restore_requested': t('Restore requested'),
+  'backup.requested': t('Backup requested'), 'backup.schedule_updated': t('Backup schedule changed'), 'backup.restored': t('Backup restored'), 'backup.restore_requested': t('Restore requested'),
   'access.created': t('Access account created'), 'access.updated': t('Access account changed'), 'access.deleted': t('Access account deleted'), 'access.password_reset': t('Access password regenerated'),
   'terminal.opened': 'Terminal ouvert', 'terminal.closed': t('Terminal closed'), 'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': t('Database password regenerated'),
 };
@@ -829,7 +921,8 @@ function Activity({ envId }: { envId: number }) {
           <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-surface bg-brand-500" />
           <div className="font-medium">{ACTIONS[e.action] ?? e.action}</div>
           <div className="text-xs text-stone-500">{fmtDate(e.at)} · {e.actor ?? t('system')}{e.impersonator && ` (via ${e.impersonator})`}{e.ip && ` · ${e.ip}`}</div>
-          {Object.keys(e.details ?? {}).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{Object.entries(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
+          {otherDetails(e.details).length > 0 && <div className="mt-0.5 font-mono text-[11px] text-stone-500">{otherDetails(e.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</div>}
+          <AuditChanges details={e.details} />
         </li>
       ))}
     </ol>
@@ -899,35 +992,55 @@ function SyncCard({ env, others }: { env: any; others: any[] }) {
   );
 }
 
-function Sparkline({ values, max }: { values: number[]; max: number }) {
-  if (values.length < 2) return <div className="h-12 text-xs text-stone-400">{t('History available after a few minutes.')}</div>;
-  const w = 300, h = 48, m = Math.max(max, ...values, 1);
-  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - (v / m) * (h - 4) - 2}`).join(' ');
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-12 w-full" preserveAspectRatio="none" role="img" aria-label={t('CPU over 24 hours')}>
-      <polyline points={`0,${h} ${pts} ${w},${h}`} className="fill-chart/8" />
-      <polyline points={pts} fill="none" className="stroke-chart" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-}
+const USAGE_RANGES: [string, string][] = [['24h', t('24 hours')], ['7d', t('7 days')], ['30d', t('30 days')]];
 
 function UsageCard({ env }: { env: any }) {
-  const q = useQuery({ queryKey: ['env', env.id, 'usage'], queryFn: () => get(`/environments/${env.id}/usage`), refetchInterval: 60_000 });
+  const [range, setRange] = useState('24h');
+  const q = useQuery({ queryKey: ['env', env.id, 'usage', range], queryFn: () => get(`/environments/${env.id}/usage?range=${range}`), refetchInterval: range === '24h' ? 60_000 : false });
   if (!q.data) return null;
-  const { current: c, limits: l, history } = q.data;
+  const { current: c, limits: l, history, containers, traffic } = q.data;
+  const fmt1 = (v: number) => v.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+  const fmtMb = (v: number) => (v >= 1024 ? `${fmt1(v / 1024)} Go` : `${fmt1(v)} Mo`);
+  const pts = history.map((h: any) => ({ ...h, t: h.at }));
   return (
     <section className="card p-4">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">Ressources</h3>
-        {env.status !== 'running' && <span className="text-xs text-stone-500">{t('Site stopped: no CPU or memory use.')}</span>}
+        <div className="flex flex-wrap items-center gap-2">
+          {env.status !== 'running' && <span className="text-xs text-stone-500">{t('Site stopped: no CPU or memory use.')}</span>}
+          <div role="group" aria-label={t('Period')} className="flex gap-1">{USAGE_RANGES.map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={range === k} onClick={() => setRange(k)}
+              className={`rounded-full border px-3 py-1 text-xs ${range === k ? 'border-brand-500 bg-brand-50 text-brand-800' : 'border-stone-200 text-stone-600'}`}>{label}</button>
+          ))}</div>
+        </div>
       </div>
       {!c ? <p className="text-sm text-stone-500">{t('First measurements in a few minutes.')}</p> : (
-        <div className="grid gap-4 md:grid-cols-[1fr_1fr_1fr_1.4fr]">
-          <Gauge label="Processeur" used={Math.round(c.cpu_pct)} max={l.cpu_pct} />
-          <Gauge label={t('Memory (MB)')} used={c.mem_mb} max={l.mem_mb} />
-          <Gauge label="Disque (Mo)" used={c.disk_mb} max={l.disk_mb} />
-          <div><div className="mb-1 text-xs text-stone-600">Processeur, 24 h</div><Sparkline values={history.map((x: any) => x.cpu_pct)} max={l.cpu_pct} /></div>
-        </div>
+        <>
+          <div className="grid gap-4 md:grid-cols-4">
+            <Gauge label="Processeur" used={Math.round(c.cpu_pct)} max={l.cpu_pct} />
+            <Gauge label={t('Memory (MB)')} used={c.mem_mb} max={l.mem_mb} />
+            <Gauge label="Disque (Mo)" used={c.disk_mb} max={l.disk_mb} />
+            <div className="text-sm"><div className="mb-1 text-xs text-stone-600">{t('Traffic over the period')}</div>
+              <div>{t('in {value}', { value: fmtMb(traffic.rx_mb) })}</div><div>{t('out {value}', { value: fmtMb(traffic.tx_mb) })}</div></div>
+          </div>
+          {pts.length < 2 ? <p className="mt-3 text-sm text-stone-500">{range === '24h' ? t('First measurements in a few minutes.') : t('Hourly averages appear after the first full hour.')}</p> : (
+            <div className="mt-4 grid gap-5 lg:grid-cols-3">
+              <LineChart title={t('CPU (% of one core)')} unit="%" format={fmt1} reference={l.cpu_pct} referenceLabel={t('plan limit')} points={pts.map((p: any) => ({ t: p.t, v: p.cpu_pct }))}
+                extra={(i) => (pts[i].cpu_max != null ? t('peak {value} %', { value: fmt1(pts[i].cpu_max) }) : null)} />
+              <LineChart title={t('Memory used')} unit="Mo" format={(v) => Math.round(v).toLocaleString('fr-FR')} reference={l.mem_mb} referenceLabel={t('plan limit')} points={pts.map((p: any) => ({ t: p.t, v: p.mem_mb }))} />
+              <LineChart title={t('Outgoing traffic')} unit="Mo" format={fmt1} points={pts.map((p: any) => ({ t: p.t, v: p.net_tx_mb }))} extra={(i) => t('in {value}', { value: fmtMb(pts[i].net_rx_mb ?? 0) })} />
+            </div>
+          )}
+          {containers.length > 1 && (
+            <table className="mt-4 w-full text-sm">
+              <caption className="mb-1 text-left text-xs text-stone-600">{t('Per container (last measurement)')}</caption>
+              <thead><tr className="text-left text-xs text-stone-500"><th className="font-normal">{t('Container')}</th><th className="font-normal">{t('Role')}</th><th className="text-right font-normal">CPU</th><th className="text-right font-normal">{t('Memory')}</th></tr></thead>
+              <tbody>{containers.map((x: any) => (
+                <tr key={x.name} className="border-t border-stone-100"><td className="max-w-48 truncate py-1 font-mono text-xs">{x.name}</td><td>{x.role}</td><td className="text-right">{fmt1(x.cpu_pct)} %</td><td className="text-right">{x.mem_mb} Mo</td></tr>
+              ))}</tbody>
+            </table>
+          )}
+        </>
       )}
     </section>
   );

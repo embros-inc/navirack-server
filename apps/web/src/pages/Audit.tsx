@@ -1,4 +1,5 @@
 import { ExportsPanel } from '../components/Exports';
+import { AuditChanges, otherDetails } from '../components/AuditChanges';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { get } from '../api';
@@ -24,7 +25,10 @@ export function AuditPage() {
               <td className="td">{e.actor_email ?? t('system')}{e.impersonator_email && <div className="text-xs text-amber-700">via {e.impersonator_email}</div>}</td>
               <td className="td">{e.client_name ?? '—'}</td>
               <td className="td font-mono text-xs">{e.ip ?? '—'}</td>
-              <td className="td max-w-xs truncate font-mono text-[11px] text-stone-500" title={JSON.stringify(e.details)}>{JSON.stringify(e.details)}</td>
+              <td className="td max-w-md text-[11px] text-stone-500">
+                <div className="truncate font-mono" title={JSON.stringify(Object.fromEntries(otherDetails(e.details)))}>{JSON.stringify(Object.fromEntries(otherDetails(e.details)))}</div>
+                <AuditChanges details={e.details} />
+              </td>
             </tr>
           ))}</tbody>
         </table></div>

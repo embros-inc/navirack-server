@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { auditChanges } from '../lib/audit-diff.js';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { isBanned, recordFailure } from '../services/ip-bans.js';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, sftpEndpoint } from '../app-context.js';
 import { audit, HttpError, notFound, randomPassword } from '../lib/core.js';
@@ -101,7 +103,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     for (const [k, v] of Object.entries(b)) { vals.push(Array.isArray(v) ? JSON.stringify(v) : v); sets.push(`${k}=$${vals.length}`); }
     if (b.status === 'active') sets.push('failed_logins=0', 'locked_until=NULL');
     const row = sets.length ? (await db.query(`UPDATE access_accounts SET ${sets.join(', ')} WHERE id=$1 RETURNING *`, vals)).rows[0] : acc;
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b) } });
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'access.updated', details: { username: acc.username, fields: Object.keys(b), ...auditChanges(acc, row, Object.keys(b)) } });
     return publicAccount(row);
   });
 
@@ -149,8 +151,11 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
         [row?.id ?? null, row?.environment_id ?? null, protocol, ip, port, success, reason]);
       if (row) ctx.bus.publish({ type: 'access.session', clientId: row.client_id, environmentId: row.environment_id, data: { username, success, reason, protocol } });
     };
-    if (!row) { await record(false, 'compte inconnu'); return null; }
-    const deny = async (reason: string) => { await record(false, reason); return null; };
+    // A banned address is refused before anything is checked; every failure counts towards a ban.
+    const source = protocol === 'ssh' ? 'ssh' : 'sftp';
+    if (await isBanned(db, ip)) { await record(false, t('address banned')); return null; }
+    if (!row) { await record(false, 'compte inconnu'); await recordFailure(db, source, ip, 1, 'unknown account'); return null; }
+    const deny = async (reason: string) => { await record(false, reason); await recordFailure(db, source, ip, 1, reason); return null; };
     if (row.status !== 'active' || row.client_status !== 'active') return deny(t('account or customer suspended'));
     if (row.expires_at && new Date(row.expires_at) < new Date()) return deny(t('account expired'));
     if (row.locked_until && new Date(row.locked_until) > new Date()) return deny(t('account locked (too many failures)'));

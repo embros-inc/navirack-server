@@ -44,7 +44,7 @@ export const otpauthUrl = (email: string, secret: string) =>
   `otpauth://totp/Navirack:${encodeURIComponent(email)}?secret=${secret}&issuer=Navirack&algorithm=SHA1&digits=6&period=30`;
 
 // ===========================================================================
-// Git push webhooks (GitHub, Gitea/Forgejo, GitLab) → deployment
+// Git push webhooks (GitHub, Gitea/Forgejo, GitLab, Bitbucket) → deployment
 // ===========================================================================
 export interface PushEvent { provider: string; branch: string | null; sha: string | null; message: string | null; author: string | null; ping?: boolean }
 
@@ -69,6 +69,15 @@ export function parsePush(headers: Record<string, unknown>, raw: Buffer, secret:
     if (!eq(h('x-gitlab-token') ?? '', secret)) return null;
     provider = 'gitlab';
     if (h('x-gitlab-event') !== 'Push Hook') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+  } else if (h('x-event-key')) {
+    // Bitbucket Cloud: X-Hub-Signature carries sha256=<HMAC> when the webhook has a secret.
+    if (!eq(h('x-hub-signature') ?? '', `sha256=${hmacHex}`)) return null;
+    provider = 'bitbucket';
+    if (h('x-event-key') !== 'repo:push') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+    const change = JSON.parse(raw.toString('utf8') || '{}')?.push?.changes?.at?.(-1);
+    const n = change?.new;
+    if (!n || n.type !== 'branch') return { provider, branch: null, sha: null, message: null, author: null, ping: true };
+    return { provider, branch: String(n.name), sha: n.target?.hash ?? null, message: n.target?.message?.split('\n')[0]?.slice(0, 200) ?? null, author: n.target?.author?.user?.display_name ?? n.target?.author?.raw ?? null };
   } else return null;
   const p = JSON.parse(raw.toString('utf8') || '{}');
   const ref: string = p.ref ?? '';
@@ -194,6 +203,17 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   };
   const res = await getResources(ctx.db);
   const min = 60_000;
+  // Other panel processes may have changed the allowed network targets or the bans.
+  const { refreshEgressPolicy } = await import('../lib/egress.js');
+  await refreshEgressPolicy(ctx.db);
+  // IP bans: failed sign-ins on each server (SFTP, WordPress) every minute, active bans pushed to the servers.
+  if (await due(ctx.db, 'ip-bans', min, now)) {
+    ran.push('ip-bans');
+    const bans = await import('./ip-bans.js');
+    await bans.ingestServerFailures(ctx, now);
+    await bans.syncBansToServers(ctx);
+    await bans.purgeIpBans(ctx.db, now);
+  }
   // Scheduled tasks: checked on every tick (cheap indexed query); runs start in the background.
   if (await runDueJobs(ctx, now, { await: opts.awaitCron })) ran.push('cron');
   // Scheduled backups: each environment's hours (1 to 24 a day), one per hour slot.
@@ -201,6 +221,11 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     ran.push('backups');
     const { scheduleBackups } = await import('./backups.js');
     await scheduleBackups(ctx, now, enqueue);
+  }
+  // Backups of the mailboxes, at their own hours.
+  if (await due(ctx.db, 'mail-backups', res.backupsCheckMin * min, now)) {
+    const { scheduleMailBackups } = await import('./mail-backup.js');
+    if (await scheduleMailBackups(ctx, now)) ran.push('mail-backups');
   }
   // Restore drills (each night at the chosen hour) and the weekly integrity check of the destinations.
   if (await due(ctx.db, 'backup-drills', 50 * min, now)) {
@@ -210,6 +235,11 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
   if (await due(ctx.db, 'backup-integrity', 7 * 24 * 60 * min, now)) {
     const { scheduleIntegrity } = await import('./backup-verify.js');
     if (await scheduleIntegrity(ctx, now)) ran.push('backup-integrity');
+  }
+  // Maintenance windows that reached their end: the site is served again (checked every minute).
+  if (await due(ctx.db, 'maintenance-end', min, now)) {
+    const { endExpiredMaintenance } = await import('./maintenance.js');
+    if (await endExpiredMaintenance(ctx, now)) ran.push('maintenance-end');
   }
   // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
   if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
@@ -230,11 +260,18 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const { checkForUpdate } = await import('../routes/updates.js');
     await checkForUpdate(ctx).catch(() => { /* no agent, no network: the page says so when opened */ });
   }
+  // Database managers: idle sessions end, containers nobody uses are removed (every minute).
+  if (ctx.dbToolsIdle && await due(ctx.db, 'db-tools-idle', min, now)) {
+    if ((await ctx.dbToolsIdle(now)).length) ran.push('db-tools-idle');
+  }
   // Retention (count or days), freeing space on the destination; undecided restores kept after the deadline.
   if (await due(ctx.db, 'retention', 60 * 60_000, now)) {
     ran.push('retention');
     const { applyRetention } = await import('./backups.js');
-    await slow('retention', () => applyRetention(ctx, now));
+    await slow('retention', async () => {
+      await applyRetention(ctx, now);
+      await (await import('./mail-backup.js')).applyMailRetention(ctx, now);
+    });
   }
   {
     const { finalizePlatformBackups } = await import('./backups.js');
@@ -260,13 +297,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
       }
     }
   }
-  // Nightly security scan of every running environment (inventory + vulnerabilities + malware).
-  if (now.getUTCHours() === res.scanHourUtc && await due(ctx.db, 'scans', 60 * 60_000, now)) {
-    ran.push('scans');
-    const { rows } = await ctx.db.query(
-      `SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL AND e.status IN ('running','stopped','sleeping')
-          AND NOT EXISTS (SELECT 1 FROM scheduler_runs r WHERE r.job = 'scan:' || e.id AND r.last_run > $1::timestamptz - interval '20 hours')`, [now.toISOString()]);
-    for (const r of rows) await enqueue(ctx.db, r.id, 'scan' as any, {}, null);
+  // Scheduled antivirus scans (inventory + vulnerabilities + malware): the platform's hours, at least one a day, or
+  // each environment's own; the environments due in the same hour share one server-wide operation, so that ClamAV
+  // loads its signatures once per server instead of once per site.
+  if (await due(ctx.db, 'scans-check', min, now)) {
+    const { scheduleScans } = await import('../lib/scan-schedule.js');
+    if (await scheduleScans(ctx.db, now)) ran.push('scans');
   }
   // Grouped security digest (one mail per client).
   if (await due(ctx.db, 'security-digest', 5 * 60_000, now)) {
@@ -320,6 +356,14 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     ran.push('host-rollup');
     const { rollupHost } = await import('./monitoring.js');
     await rollupHost(ctx, now);
+    const { rollupUsage } = await import('./usage.js');
+    await rollupUsage(ctx, now);
+  }
+  // Docker disk space of each server: checked every hour, cleaned when above the server's threshold.
+  if (await due(ctx.db, 'docker-cleanup', 3600_000, now)) {
+    ran.push('docker-cleanup');
+    const { scheduleDockerCleanups } = await import('./docker-cleanup.js');
+    await scheduleDockerCleanups(ctx);
   }
   if (await due(ctx.db, 'log-archive', 3600_000, now)) {
     ran.push('log-archive');

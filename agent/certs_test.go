@@ -54,7 +54,7 @@ func TestOwnCertRoutes(t *testing.T) {
 		Middlewares: middlewares{Chain: []string{"navirack-boutique-https"}, Labels: map[string]string{"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https"}}}
 	y := string(siteRoutes(c, "boutique", r, "boutique.ci", "www.boutique.ci"))
 	for _, want := range []string{`"navirack-boutique-https-own":`, "Host(`boutique.ci`) || Host(`www.boutique.ci`)", `"options": "default"`,
-		`"navirack-boutique-https":`, `"rule": "Host(` + "`autre.ci`" + `)"`, `"certResolver": "navirackle"`, `"middlewares": ["navirack-boutique-https","navirack-boutique-retry"]`} {
+		`"navirack-boutique-https":`, `"rule": "Host(` + "`autre.ci`" + `)"`, `"certResolver": "navirackle"`, `"middlewares": ["navirack-boutique-https","navirack-boutique-compress","navirack-boutique-retry"]`} {
 		if !strings.Contains(y, want) {
 			t.Errorf("missing %s in\n%s", want, y)
 		}

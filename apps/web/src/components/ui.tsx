@@ -27,6 +27,9 @@ const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
   pending: ['En attente', 'idle', Clock],
   succeeded: [t('Succeeded'), 'ok'],
   failed: [t('Failed'), 'err'],
+  not_installed: ['Non installé', 'idle'],
+  installing: ['Installation…', 'warn', Loader2],
+  installed: ['Installé', 'ok'],
   cancelled: [t('Cancelled'), 'idle', Ban],
   skipped: [t('Skipped'), 'idle', CircleDashed],
   active: ['Actif', 'ok'],
@@ -34,6 +37,8 @@ const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
   legacy: [t('Legacy'), 'warn'],
   eol: [t('End of life'), 'err'],
   candidate: ['Candidate', 'info'],
+  declared: [t('Declared'), 'info'],
+  removing: [t('Removing…'), 'warn', Loader2],
 };
 export function Status({ value, task }: { value: string; task?: boolean }) {
   if (task && value === 'running') value = 'in_progress';
@@ -122,11 +127,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 // ---------- modal ----------
 export function Modal({ open, onClose, title, children, size = 'md' }: { open: boolean; onClose: () => void; title: string; children: ReactNode;
-  /** lg: a wider form. */ size?: 'md' | 'lg' }) {
+  /** full: almost the whole screen (a catalogue to browse), its body fills the height; lg: a wider form. */ size?: 'md' | 'lg' | 'full' }) {
   if (!open) return null;
+  const full = size === 'full';
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-scrim backdrop-blur-[2px] sm:items-start sm:p-4 sm:pt-24" onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`card max-h-[90vh] w-full ${size === 'lg' ? 'max-w-2xl' : 'max-w-lg'} overflow-y-auto rounded-b-none p-5 shadow-pop sm:rounded-xl`} onClick={(e) => e.stopPropagation()}>
+    <div className={`fixed inset-0 z-40 flex items-end justify-center bg-scrim backdrop-blur-[2px] ${full ? 'sm:items-center sm:p-6' : 'sm:items-start sm:p-4 sm:pt-24'}`} onClick={onClose} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`card w-full rounded-b-none p-5 shadow-pop sm:rounded-xl ${full ? 'flex h-[94vh] max-w-7xl flex-col overflow-hidden' : `max-h-[90vh] overflow-y-auto ${size === 'lg' ? 'max-w-2xl' : 'max-w-lg'}`}`} onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>
           <button className="rounded-md p-1 text-stone-500 hover:bg-stone-100 hover:text-stone-900" onClick={onClose} aria-label={t('Close')}><X className="h-4 w-4" /></button>
@@ -196,5 +202,24 @@ export function DangerZone({ title, text, action, onClick }: { title: string; te
         <button className="btn-danger" onClick={onClick}>{action}</button>
       </div>
     </section>
+  );
+}
+
+/** Where a long piece of work is at. percent: of the step under way; done/total: steps, null when it has none. */
+export interface WorkProgress { step: string; percent: number | null; done: number | null; total: number | null }
+
+/** « Step 2 of 6: Unpacking the archive · 40 % », with a bar for the whole when its length is known. */
+export function ProgressLine({ p, className = '' }: { p: WorkProgress; className?: string }) {
+  const whole = p.total ? Math.min(100, (((p.done ?? 0) + (p.percent ?? 0) / 100) / p.total) * 100) : p.percent;
+  const head = p.total ? t('Step {n} of {total}', { n: Math.min((p.done ?? 0) + 1, p.total), total: p.total }) : '';
+  return (
+    <span className={`block ${className}`}>
+      <span className="block text-xs text-stone-600">{[head, p.step].filter(Boolean).join(' : ')}{p.percent !== null && <span className="tabular-nums">{` · ${p.percent} %`}</span>}</span>
+      {whole !== null && (
+        <span role="progressbar" aria-label={t('Progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(whole)} className="mt-1 block h-1 overflow-hidden rounded-full bg-stone-100">
+          <span className="block h-full rounded-full bg-brand-600 transition-[width] duration-500 ease-out-quick motion-reduce:transition-none" style={{ width: `${Math.max(3, whole)}%` }} />
+        </span>
+      )}
+    </span>
   );
 }

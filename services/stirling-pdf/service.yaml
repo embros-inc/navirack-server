@@ -1,0 +1,41 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: stirling-pdf
+name: Stirling PDF
+category: productivity
+description: Fusionner, découper, compresser, signer et convertir vos PDF, sans les envoyer ailleurs.
+details: 'Plus de 50 outils PDF dans le navigateur : fusion, découpe, compression, reconnaissance de texte, signature, conversion depuis Word ou images. Les fichiers restent sur votre serveur.'
+tags:
+- pdf
+- ocr
+- conversion
+- signature
+website: https://www.stirlingpdf.com
+license: MIT
+variables:
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+containers:
+- name: app
+  image: stirlingtools/stirling-pdf:3.6.2
+  env:
+    SECURITY_ENABLELOGIN: 'true'
+    SECURITY_INITIALLOGIN_USERNAME: admin
+    SECURITY_INITIALLOGIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    LANGS: fr_FR
+    SYSTEM_DEFAULTLOCALE: fr-FR
+    SYSTEM_ENABLEANALYTICS: 'false'
+  volumes:
+  - name: configs
+    path: /configs
+  - name: tessdata
+    path: /usr/share/tessdata
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché.'

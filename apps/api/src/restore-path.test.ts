@@ -55,4 +55,54 @@ describe('restoring a single file or directory', () => {
     expect(pre.note).toContain('/wp-config.php');
     expect((await ctx.db.query(`SELECT 1 FROM audit_events WHERE action='backup.path_restored'`)).rows.length).toBe(1);
   });
+  it('several paths at once: one safety backup, every path restored', async () => {
+    const before = agent.pathRestores.length;
+    const r = await owner.call('POST', `/api/backups/${backupId}/restore-path`, { paths: ['/wp-config.php', '/wp-content/themes'] });
+    expect(r.status).toBe(200);
+    await drain();
+    expect(agent.pathRestores.slice(before).map((x) => x.path)).toEqual(['/wp-config.php', '/wp-content/themes']);
+    expect((await owner.call('POST', `/api/backups/${backupId}/restore-path`, { path: '/a', paths: ['/b'] })).status).toBe(422);
+    expect((await owner.call('POST', `/api/backups/${backupId}/restore-path`, { paths: Array.from({ length: 21 }, (_, i) => `/f${i}`) })).status).toBe(422);
+  });
+});
+
+describe('partial restore: files only, database only, some tables', () => {
+  it('lists the tables of a backup; denied to another client', async () => {
+    const r = await owner.call('GET', `/api/backups/${backupId}/tables`);
+    expect(r.status).toBe(200);
+    expect(r.body.tables).toContain('wp_options');
+    expect((await other.call('GET', `/api/backups/${backupId}/tables`)).status).toBe(404);
+  });
+  it('refuses tables outside a database restore, bad names, and a database restore without a database', async () => {
+    expect((await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'files', tables: ['wp_options'] })).status).toBe(422);
+    expect((await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'database', tables: ['wp_options; DROP'] })).status).toBe(422);
+    expect((await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'weird' })).status).toBe(422);
+    const hasDb = (await ctx.db.query(`SELECT 1 FROM databases WHERE environment_id=$1`, [envId])).rows.length > 0;
+    if (!hasDb) expect((await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'database' })).status).toBe(422);
+  });
+  it('database tables only: the agent gets the part, the revert puts back the same part', async () => {
+    if (!(await ctx.db.query(`SELECT 1 FROM databases WHERE environment_id=$1`, [envId])).rows.length) {
+      await ctx.db.query(`INSERT INTO databases (environment_id, engine, name, username, password_enc) VALUES ($1,'mariadb','navirack_vitrine','vitrine','x')`, [envId]);
+    }
+    const r = await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'database', tables: ['wp_options', 'wp_options', 'wp_users'] });
+    expect(r.status).toBe(200);
+    await drain();
+    expect(agent.scopedRestores.at(-1)).toMatchObject({ scope: 'database', tables: ['wp_options', 'wp_users'] });
+    const open = (await owner.call('GET', `/api/environments/${envId}/restores/open`)).body;
+    expect(open).toMatchObject({ status: 'to_decide', scope: 'database', tables: ['wp_options', 'wp_users'] });
+    const pre = (await ctx.db.query(`SELECT note FROM backups WHERE id=$1`, [open.safety_backup_id])).rows[0];
+    expect(pre.note).toMatch(/wp_options/);
+    expect((await owner.call('POST', `/api/restores/${open.id}/revert`)).status).toBe(200);
+    await drain();
+    expect(agent.scopedRestores.at(-1)).toMatchObject({ scope: 'database', tables: ['wp_options', 'wp_users'] });
+    expect((await ctx.db.query(`SELECT status FROM restores WHERE id=$1`, [open.id])).rows[0].status).toBe('reverted');
+  });
+  it('files only, then the whole site by default', async () => {
+    await owner.call('POST', `/api/backups/${backupId}/restore`, { scope: 'files' });
+    await drain();
+    expect(agent.scopedRestores.at(-1)).toMatchObject({ scope: 'files', tables: [] });
+    await owner.call('POST', `/api/backups/${backupId}/restore`);
+    await drain();
+    expect(agent.scopedRestores.at(-1)).toMatchObject({ scope: 'all' });
+  });
 });

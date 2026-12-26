@@ -183,7 +183,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		Signed string     `json:"signed"`
 		Sig    string     `json:"sig"`
 	}
-	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream"}}, &resp); err != nil {
+	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "firewall"}}, &resp); err != nil {
 		return 0, err
 	}
 	if j.key != nil {
@@ -194,8 +194,9 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		resp.Calls = calls
 	}
 	for _, c := range resp.Calls {
-		// Terminal exchanges are short and interactive: they never wait behind long jobs for a slot.
-		if !strings.HasPrefix(c.Method, "term") {
+		// Terminal exchanges are short and interactive, and siteProgress tells where a long job is at: they never wait
+		// behind long jobs for a slot.
+		if !strings.HasPrefix(c.Method, "term") && c.Method != "siteProgress" {
 			j.slots <- struct{}{}
 		} else {
 			c.free = true

@@ -129,25 +129,3 @@ func (a *Agent) recreateDatabase(name string) error {
 	}
 	return a.mariadb(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nCREATE DATABASE `%s` CHARACTER SET %s COLLATE %s;\n", name, name, charset, collation), "")
 }
-
-// dumpCompleted is the last line mariadb-dump writes: without it the dump was cut short.
-var dumpCompleted = []byte("-- Dump completed")
-
-// dumpIsComplete: mariadb-dump writes "-- Dump completed" last; a dump cut short lacks it. The reader is put back at
-// its start.
-func dumpIsComplete(f *os.File) (bool, error) {
-	st, err := f.Stat()
-	if err != nil {
-		return false, err
-	}
-	off := st.Size() - 4096
-	if off < 0 {
-		off = 0
-	}
-	tail := make([]byte, st.Size()-off)
-	if _, err := f.ReadAt(tail, off); err != nil && err != io.EOF {
-		return false, err
-	}
-	_, err = f.Seek(0, io.SeekStart)
-	return bytes.Contains(tail, dumpCompleted), err
-}

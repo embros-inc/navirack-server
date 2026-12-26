@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, CircleAlert, Copy, ExternalLink, Inbox, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Copy, Download, ExternalLink, Inbox, Plus, Trash2 } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, DangerZone, Empty, ErrorBox, Loading, Modal, PageHeader, Tabs, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { Gauge } from './Mail';
+import { MailTabs } from './MailBackups';
 import { MailboxTools } from './MailboxTools';
 import { t } from '../i18n';
 
@@ -25,8 +26,9 @@ export function MailDomainsPage() {
   if (!q.data) return <Loading error={q.error} />;
   return (
     <>
-      <PageHeader title="Messagerie" subtitle={t('Domains, mailboxes, aliases and mailing lists.')}
-        actions={<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Add a domain')}</button>} />
+      <PageHeader title={t('Mail')} subtitle={t('Domains, mailboxes, aliases and mailing lists.')}
+        actions={<>{isStaff(me) && <Link className="btn-ghost" to="/mail/import"><Download className="h-4 w-4" />{t('Import from cPanel')}</Link>}<button className="btn-primary" onClick={() => setOpen(true)}><Plus className="h-4 w-4" />{t('Add a domain')}</button></>} />
+      <MailTabs active="domains" />
       {q.data.length === 0 ? <Empty>{t('No mail domain. Add your domain (e.g. monentreprise.ci) to create addresses such as contact@monentreprise.ci.')}</Empty> : (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {q.data.map((d: any) => (
@@ -247,7 +249,7 @@ export function MailDomainPage() {
       </Modal>
 
       <ConfirmByName open={!!del} onClose={() => setDel(null)} title={t('Delete the mailbox')} name={del?.address ?? ''} action={t('Delete the mailbox and its messages')}
-        description={<>{t('All messages of')}{' '}<b>{del?.address}</b>{' '}{t('will be erased. Aliases that pointed to it are updated.')}</>} pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(del)} />
+        description={<>{t('All messages of')}{' '}<b>{del?.address}</b>{' '}{t('will be erased. Aliases that pointed to it are updated.')}{' '}{t('Its backups are kept for a while: it can be brought back from the mail backups.')}</>} pending={remove.isPending} error={remove.error} onConfirm={() => remove.mutate(del)} />
       <ConfirmByName open={delDomain} onClose={() => setDelDomain(false)} title={t('Delete the mail domain')} name={d.domain} action={t('Delete everything')}
         description={<>{d.mailboxes.length} boîte(s) et {d.aliases.length} alias seront supprimés, avec tous les messages.</>} pending={dropDomain.isPending} error={dropDomain.error} onConfirm={() => dropDomain.mutate()} />
     </>

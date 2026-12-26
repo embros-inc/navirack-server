@@ -15,7 +15,7 @@ import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { readFileSync } from 'node:fs';
-import { NetworkSet, parseNetwork } from './networks.js';
+import { NetworkSet, parseNetwork } from './egress.js';
 
 // Cloudflare's proxy ranges (https://www.cloudflare.com/ips/, checked 2026-12-20).
 export const CLOUDFLARE_RANGES = ['173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20',

@@ -18,6 +18,12 @@ type TemplateFn = (v: Record<string, any>) => { subject: string; text: string; c
 
 // Mail catalog (see conception/gestion-email.md §5.1). Never put a secret in a mail body, except the
 // one-time sign-in codes of NO_IN_APP_COPY below (short-lived, masked in the outbox once sent).
+/** Name of a server health check in alert subjects. */
+function healthLabel(kind: string): string {
+  const labels: Record<string, string> = { cpu: t('CPU saturated'), load: t('load too high'), memory: t('memory almost full'), disk: t('disk almost full'), 'disk-forecast': t('disk full soon') };
+  return labels[kind] ?? kind;
+}
+
 export const TEMPLATES: Record<string, TemplateFn> = {
   'account.password_reset': (v) => ({ subject: t('Your password was reset'), text: t('Hello {name},\n\nYour password was reset by an administrator of your account. They will give you the new password through another channel.\nIf you did not ask for this, contact them.\n', { name: v.name }), critical: true }),
   'mail.blocked': (v) => ({ subject: t('E-mail sending blocked: {site}', { site: v.site }), text: t('Hello,\n\nThe site {site} ({environment}) went over its quota of {limit} e-mails per day. As a precaution, its sending is blocked: this is often the sign of a hijacked form or a compromised site.\nOur team is checking and will get back to you. You can run a security scan from the “Security” tab.\n', { site: v.site, environment: v.environment, limit: v.limit }), critical: true }),
@@ -28,12 +34,14 @@ export const TEMPLATES: Record<string, TemplateFn> = {
     ? t('Hello,\n\nThe site {site} (previously with {from}) is now attached to your account, with its environments, backups and domains.\nYour collaborators do not have access to it yet: give them rights from the Team page.\n', { site: v.site, from: v.from })
     : t('Hello,\n\nThe site {site} was transferred to the account {to}. It no longer shows in your space and your collaborators no longer have access to it.\n', { site: v.site, to: v.to }), critical: true }),
   'security.certificate': (v) => ({ subject: t('HTTPS certificate expiring soon: {domain}', { domain: v.domain }), text: t('Hello,\n\nThe certificate of {domain} ({site}, issued by {issuer}) expires in {days} day(s). It is normally renewed automatically: check that the domain still points to the server (Domains tab). Without renewal, visitors will see a security warning.\n', { domain: v.domain, site: v.site, issuer: v.issuer, days: v.days }), critical: true }),
-  'server.alert': (v) => ({ subject: t('Server: {value}', { value: v.kind === 'cpu' ? 'processeur saturé' : v.kind === 'memory' ? 'mémoire presque pleine' : 'disque presque plein' }), text: t('Hello,\n\n{text}\n\nDetails and history: the panel\'s Server page.\n', { text: v.text }), critical: true }),
+  'server.alert': (v) => ({ subject: t('Server: {value}', { value: healthLabel(v.kind) }), text: t('Hello,\n\n{text}\n\nDetails and history: the panel\'s Server page.\n', { text: v.text }), critical: true }),
+  'server.recovered': (v) => ({ subject: t('Server back to normal: {value}', { value: healthLabel(v.kind) }), text: t('Hello,\n\nThe problem that started on {since} UTC is over.\n{text}\n', { since: new Date(v.since).toLocaleString('fr-FR', { timeZone: 'UTC' }), text: v.text }) }),
   'security.host_login': (v) => ({ subject: t('SSH login to the server from a new address ({ip})', { ip: v.ip }), text: `Bonjour,\n\nConnexion SSH réussie au serveur avec le compte ${v.user}${v.method ? ` (${v.method})` : ''} depuis ${v.ip}, une adresse jamais vue jusqu'ici, le ${new Date(v.at).toLocaleString('fr-FR', { timeZone: 'UTC' })} UTC.\n\nSi ce n'est pas vous ou un membre de l'équipe : changez les clés et mots de passe SSH et consultez la page Sécurité.\n`, critical: true }),
   'site.notification': (v) => ({ subject: v.subject, text: t('Hello,\n\n{text}\n\nYou receive this message because this address is a notification channel of the environment (Monitoring tab).\n', { text: v.text }) }),
   'site.up': (v) => ({ subject: t('Site back online: {domain}', { domain: v.domain }), text: t('Hello,\n\n{site} ({environment}) answers again at https://{domain}/.\n', { site: v.site, environment: v.environment, domain: v.domain }) }),
   'cron.failed': (v) => ({ subject: t('Scheduled task failed: {job}', { job: v.job }), text: t('Hello,\n\nThe task “{job}” of {site} ({environment}) failed (code {exitCode}).\nSee its output in the “Scheduled tasks” tab. You will not be reminded while it keeps failing.\n', { job: v.job, site: v.site, environment: v.environment, exitCode: v.exitCode }), critical: false }),
   'account.invitation': (v) => ({ subject: t('Your access to the site manager'), text: t('Hello {name},\n\nAn account was created for you. Set your password with this link (valid for 48 h):\n{link}\n', { name: v.name, link: v.link }), critical: true }),
+  'account.team_added': (v) => ({ subject: t('You joined the team'), text: t('Hello {name},\n\n{by} added you to the team of the site manager. Sign in with your usual account:\n{link}\n\nYou can switch between the team space and your customer space from the menu.\nIf you did not expect this, contact them.\n', { name: v.name, by: v.by, link: v.link }), critical: true }),
   'account.login_code': (v) => ({ subject: t('Your sign-in code'), text: t('Hello {name},\n\nYour sign-in code: {code}\n\nIt is valid for 10 minutes and works only once. Do not share it with anyone: our team will never ask you for it.\nIf you did not ask for this code, ignore this message: without it, nobody can sign in in your place.\n', { name: v.name, code: v.code }), critical: true }),
   'account.email_change_code': (v) => ({ subject: t('Confirm your new e-mail address'), text: t('Hello {name},\n\nYou asked to use this address for your account. Enter this code in the panel to confirm it: {code}\n\nIt is valid for 15 minutes. Until then, your account keeps its current address.\nIf you did not ask for this, ignore this message.\n', { name: v.name, code: v.code }), critical: true }),
   'account.email_changed': (v) => ({ subject: t('The e-mail address of your account changed'), text: t('Hello {name},\n\nYour account now uses {email} to sign in and to receive its e-mails. This address no longer opens it.\nIf this was not you, contact your administrator right away.\n', { name: v.name, email: v.email }), critical: true }),
@@ -42,7 +50,7 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'deployment.failed': (v) => ({ subject: t('Deploy #{number} failed: {env}', { number: v.number, env: v.env }), text: t('Deploy #{number} of {env} failed. The site keeps running on the previous version.\n\nLog: {link}', { number: v.number, env: v.env, link: v.link }), critical: true }),
   'deployment.succeeded': (v) => ({ subject: t('Deploy #{number} succeeded: {env}', { number: v.number, env: v.env }), text: t('Deploy #{number} of {env} is online.\n{link}', { number: v.number, env: v.env, link: v.link }) }),
   'backup.failed': (v) => ({ subject: t('Backup failed: {env}', { env: v.env }), text: t('The backup of {env} failed: {error}', { env: v.env, error: v.error }), critical: true }),
-  'backup.stale': (v) => ({ subject: t('No recent backup: {count} item(s)', { count: v.count }), text: t('These sites have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}', { list: v.list, link: v.link }), critical: true }),
+  'backup.stale': (v) => ({ subject: t('No recent backup: {count} item(s)', { count: v.count }), text: t('These sites or mailboxes have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}', { list: v.list, link: v.link }), critical: true }),
   'site.suspended': (v) => ({ subject: t('Site suspended: {site}', { site: v.site }), text: t('The site {site} was suspended. Reason: {reason}', { site: v.site, reason: v.reason }), critical: true }),
   'security.token_suspended': (v) => ({ subject: t('API token suspended: {token}', { token: v.token }), text: `Bonjour ${v.name},\n\nVotre jeton d'API « ${v.token} » a été suspendu automatiquement : ${v.reason}${v.ip ? ` (dernière adresse : ${v.ip})` : ''}. Un script ou un agent IA qui l'utilise a tenté d'accéder à des ressources qui lui sont refusées.\n\nSi c'est un réglage à corriger, réactivez le jeton depuis la page « Jetons d'API ». Si vous ne reconnaissez pas cette activité, révoquez-le.\n`, critical: true }),
   'security.ai_new_ip': (v) => ({ subject: t('AI access used from a new address: {access}', { access: v.access }), text: t('Hello {name},\n\nYour AI access “{access}” was just used from {ip}, an address never seen for this access.\n\nIf this was not you or your agent, revoke it right away from the “AI agents” page and check your account\'s AI activity.\n', { name: v.name, access: v.access, ip: v.ip }), critical: true }),
@@ -74,7 +82,7 @@ export function familyOf(template: string): string {
  */
 const NO_IN_APP_COPY = ['account.invitation', 'account.password_reset', 'account.login_code', 'account.email_change_code'];
 /** Not notifications but steps of something the person (or an administrator) just asked for: sent whatever the preferences. */
-const ALWAYS_SENT = [...NO_IN_APP_COPY, 'account.email_changed'];
+const ALWAYS_SENT = [...NO_IN_APP_COPY, 'account.team_added', 'account.email_changed'];
 /** Mails carrying a one-time secret: their body is masked in the outbox once delivered. */
 const MASK_AFTER_SEND = ['account.login_code', 'account.email_change_code'];
 
@@ -93,7 +101,7 @@ export async function queueMail(q: Queryable, to: string, template: string, vars
   if (!t) throw new Error(`unknown mail template ${template}`);
   const m = t(vars);
   const family = familyOf(template);
-  const user = (await q.query(`SELECT id, client_id, role <> 'client' AS staff FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
+  const user = (await q.query(`SELECT id, client_id, (role <> 'client' OR staff_role IS NOT NULL) AS staff FROM users WHERE lower(email)=lower($1)`, [to])).rows[0];
   const pref = user && !ALWAYS_SENT.includes(template)
     ? (await q.query(`SELECT email, in_app FROM notification_prefs WHERE user_id=$1 AND family=$2`, [user.id, family])).rows[0] : undefined;
   const wanted = wantedBy(family, !!user?.staff, pref);
@@ -171,7 +179,7 @@ export async function envRecipients(q: Queryable, clientId: number): Promise<str
  */
 /** The members of the team (owner and technicians). */
 export const teamRecipients = async (q: Queryable): Promise<string[]> =>
-  (await q.query(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled`)).rows.map((r) => r.email as string);
+  (await q.query(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`)).rows.map((r) => r.email as string);
 
 /** One mail to each member of the team. */
 export async function mailTeam(q: Queryable, template: string, data: Record<string, unknown>) {
@@ -185,7 +193,7 @@ export async function operationRecipients(q: Queryable, clientId: number, actorI
     if (a) to.add(a.email);
   }
   if (!to.size) {
-    const { rows } = await q.query(`SELECT email FROM users WHERE role IN ('superadmin','technician') AND NOT disabled`);
+    const { rows } = await q.query(`SELECT email FROM users WHERE (role IN ('superadmin','technician') OR staff_role IS NOT NULL) AND NOT disabled`);
     rows.forEach((r) => to.add(r.email));
   }
   return [...to];

@@ -1,28 +1,38 @@
 import { useState, type ReactNode } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { Link, Navigate, useLocation, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
 import { t } from '../i18n';
+import { HourGrid, localHour } from '../components/HourGrid';
+import { EgressPolicy, IpBans, SecurityAdvisor } from './NetworkSecurity';
 
 const PRIO: Record<string, string> = {
   P0: 'bg-red-700 text-on-status', P1: 'bg-red-50 text-red-800 ring-1 ring-red-200', P2: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', P3: 'bg-stone-100 text-stone-600',
 };
 export const Prio = ({ p }: { p: string }) => <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${PRIO[p]}`}>{p}</span>;
 
+/** Old addresses of the sections, when they were all on the same page. */
+const OLD_ANCHORS: Record<string, string> = { '#ip-bans': 'blocked', '#egress': 'egress', '#advisor': 'advisor' };
+
 /** Security of the platform, one subject per page (menu: areas.tsx). A customer only has the alerts of their sites. */
 export function SecurityPage() {
   const { page } = useParams();
+  const { hash } = useLocation();
   const me = useMe();
-  if (!page) return <SecurityAlerts />;
+  const owner = me.role === 'superadmin';
+  if (!page) return isStaff(me) && OLD_ANCHORS[hash] ? <Navigate to={`/security/${OLD_ANCHORS[hash]}`} replace /> : <SecurityAlerts />;
   if (!isStaff(me)) return <Navigate to="/security" replace />;
   const view = (title: string, subtitle: string, content: ReactNode) => <><PageHeader title={title} subtitle={subtitle} />{content}</>;
   switch (page) {
-    case 'sensitive-files': return view(t('Sensitive files'), t('Files that visitors should never be able to open.'), <SensitiveFilesDefault superadmin={me.role === 'superadmin'} />);
-    case 'blocked': return view(t('Blocked addresses'), t('Who is kept out of the servers, and why.'), <Intrusions />);
+    case 'advisor': return view(t('Security advisor'), t('What to improve on this platform, and where.'), <SecurityAdvisor />);
+    case 'antivirus': return view(t('Antivirus'), t('Scans of every site, now or at set hours.'), <><ServerScan /><ScanSchedule superadmin={owner} /></>);
+    case 'sensitive-files': return view(t('Sensitive files'), t('Files that visitors should never be able to open.'), <SensitiveFilesDefault superadmin={owner} />);
+    case 'blocked': return view(t('Blocked addresses'), t('Who is kept out of the panel and of the servers, and why.'), <><IpBans owner={owner} /><Intrusions /></>);
     case 'ssh': return view(t('SSH access'), t('Logins and attempts on the main server.'), <HostAccess />);
+    case 'egress': return view(t('Outgoing requests'), t('Which addresses the panel may contact for your customers.'), <EgressPolicy owner={owner} />);
     default: return <Navigate to="/security" replace />;
   }
 }
@@ -84,7 +94,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   const [ignoring, setIgnoring] = useState<any>(null);
   const [reason, setReason] = useState('');
   const inv = () => queryClient.invalidateQueries({ queryKey: ['env', envId] });
-  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: () => { toast(t('Scan started')); inv(); } });
+  const scan = useMutation({ mutationFn: () => post(`/environments/${envId}/security/scan`), onSuccess: (r: any) => { toast(r.already ? t('A scan of this site is already under way') : t('Scan started')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const fix = useMutation({ mutationFn: (id: number) => post(`/findings/${id}/fix`), onSuccess: () => { toast(t('Fix scheduled')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
   const ignore = useMutation({ mutationFn: () => post(`/findings/${ignoring.id}/ignore`, { reason, falsePositive: ignoring.kind === 'malware' }), onSuccess: () => { setIgnoring(null); setReason(''); inv(); } });
   const restore = useMutation({ mutationFn: (id: number) => post(`/quarantine/${id}/restore`), onSuccess: () => { toast(t('File restored')); inv(); }, onError: (e: any) => toast(e.message, 'error') });
@@ -94,7 +104,7 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-stone-600">Dernière analyse : {q.data.lastScan ? fmtDate(q.data.lastScan) : 'jamais'}. Une analyse complète a lieu chaque nuit.</p>
+        <p className="text-sm text-stone-600">{t('Last scan: {date}.', { date: q.data.lastScan ? fmtDate(q.data.lastScan) : t('never') })}</p>
         <button className="btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>Analyser maintenant</button>
       </div>
       <section>
@@ -152,10 +162,15 @@ export function EnvironmentSecurity({ envId }: { envId: number }) {
   );
 }
 
-/** The files a site never serves. */
+/** What protects a site all the time: the scheduled scan and the files it never serves. */
 export function EnvironmentProtection({ envId }: { envId: number }) {
   const can = useCan();
-  return <SensitiveFiles envId={envId} canEdit={can('settings')} />;
+  return (
+    <div className="space-y-6">
+      <EnvScanSchedule envId={envId} canEdit={can('settings')} />
+      <SensitiveFiles envId={envId} canEdit={can('settings')} />
+    </div>
+  );
 }
 
 export function CompliancePage() {
@@ -245,6 +260,113 @@ const SCENARIOS: Record<string, string> = {
   'crowdsecurity/ssh-bf': 'Force brute SSH', 'crowdsecurity/http-wordpress-scan': 'Scan WordPress', 'crowdsecurity/http-bad-user-agent': 'Robot malveillant',
   'crowdsecurity/http-probing': t('Page probing'), 'crowdsecurity/http-sensitive-files': t('Sensitive file scanning'),
 };
+
+/** Antivirus over every site of the server in one run: ClamAV loads its signatures (about 1 GB) once for all. */
+function ServerScan() {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['security', 'server-scan'], queryFn: () => get('/security/server-scan'), refetchInterval: (r) => (['queued', 'running'].includes((r.state.data as any)?.last?.status) ? 5_000 : 60_000) });
+  const start = useMutation({
+    mutationFn: () => post('/security/server-scan', {}),
+    onSuccess: () => { toast(t('Server-wide scan started')); queryClient.invalidateQueries({ queryKey: ['security', 'server-scan'] }); },
+    onError: (e: any) => toast(e.message, 'error'),
+  });
+  const last = q.data?.last;
+  const busy = last && ['queued', 'running'].includes(last.status);
+  return (
+    <section className="card mb-6 flex flex-wrap items-start justify-between gap-3 p-4 text-sm">
+      <div className="min-w-0 max-w-prose">
+        <h3 className="mb-1 font-semibold">{t('Antivirus on the whole server')}</h3>
+        <p className="text-stone-600">{t('Every site in one pass: the antivirus loads its signatures once instead of once per site. To scan a single site, open its Security tab. The scheduled scan below already covers every site this way.')}</p>
+        {last && (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-stone-600">
+            {t('Last run: {date}', { date: fmtDate(last.finished_at ?? last.created_at) })} <Status task value={last.status} />
+          </p>
+        )}
+        {last?.status === 'failed' && last.error && <p className="mt-1 text-red-700">{last.error}</p>}
+      </div>
+      <button className="btn-primary" disabled={start.isPending || busy} onClick={() => start.mutate()}>{busy ? t('Scan in progress…') : t('Scan the whole server')}</button>
+    </section>
+  );
+}
+
+const hoursText = (hours: number[]) => hours.map(localHour).join(', ');
+
+/** Platform hours of the scheduled antivirus scan (at least one a day) and whether clients may switch it off. */
+function ScanSchedule({ superadmin }: { superadmin: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['security', 'scan-schedule'], queryFn: () => get('/security/scan-schedule') });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', '/security/scan-schedule', { hours: f.hours, clientsMayDisable: f.clientsMayDisable }),
+    onSuccess: (r: any) => {
+      toast(r.reenabled ? t('Scan schedule saved: {n} site(s) scanned again', { n: r.reenabled }) : t('Scan schedule saved'));
+      setF(null); queryClient.invalidateQueries({ queryKey: ['security', 'scan-schedule'] });
+    },
+  });
+  if (!q.data) return null;
+  const v = f ?? q.data;
+  const edit = (patch: any) => setF({ ...v, ...patch });
+  return (
+    <section className="card mb-6 space-y-3 p-4 text-sm" aria-labelledby="scan-schedule-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 id="scan-schedule-title" className="font-semibold">{t('Scheduled antivirus scan')}</h3>
+        <span className="text-xs text-stone-500">{t('{n} scan(s) a day', { n: v.hours.length })} · {hoursText(v.hours)}</span>
+      </div>
+      <p className="max-w-prose text-stone-600">{t('Every site is scanned at these hours, at least once a day, on every server where the antivirus is on. A site can choose its own hours in its Security tab.')}</p>
+      <HourGrid hours={v.hours} disabled={!superadmin} onChange={(hours) => edit({ hours })} />
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" disabled={!superadmin} checked={v.clientsMayDisable} onChange={(e) => edit({ clientsMayDisable: e.target.checked })} />
+        <span>{t('Clients may switch the scheduled scan of their sites off')}
+          <span className="block text-xs text-stone-500">{t('Unticked, the sites where it is off are scanned again at the hours above.')}</span></span>
+      </label>
+      {(q.data.environments.custom > 0 || q.data.environments.off > 0) && (
+        <p className="text-xs text-stone-500">{t('{custom} site(s) with their own hours, {off} with the scheduled scan off.', q.data.environments)}</p>
+      )}
+      <ErrorBox error={save.error} />
+      {superadmin ? (f && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button><button className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
+        : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
+    </section>
+  );
+}
+
+/** Scheduled scan of one site: the platform's hours, its own, or off. */
+function EnvScanSchedule({ envId, canEdit }: { envId: number; canEdit: boolean }) {
+  const toast = useToast();
+  const q = useQuery({ queryKey: ['env', envId, 'scan-schedule'], queryFn: () => get(`/environments/${envId}/scan-schedule`) });
+  const [f, setF] = useState<any>(null);
+  const save = useMutation({
+    mutationFn: () => api('PUT', `/environments/${envId}/scan-schedule`, f.mode === 'custom' ? { mode: 'custom', hours: f.hours } : { mode: f.mode }),
+    onSuccess: (r: any) => { toast(t('Scan schedule saved')); setF(null); queryClient.setQueryData(['env', envId, 'scan-schedule'], r); },
+  });
+  if (!q.data) return null;
+  const v = f ?? q.data;
+  const edit = (patch: any) => setF({ ...v, ...patch });
+  const modes: [string, string, string][] = [
+    ['default', t('Platform schedule'), hoursText(v.platform_hours)],
+    ['custom', t('My own hours'), t('At least once a day')],
+    ...(v.may_disable ? [['off', t('No scheduled scan'), t('Scans by hand only')] as [string, string, string]] : []),
+  ];
+  return (
+    <section className="card space-y-3 p-4 text-sm" aria-labelledby="env-scan-title">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 id="env-scan-title" className="font-semibold">{t('Scheduled antivirus scan')}</h3>
+        <span className="text-xs text-stone-500">{q.data.effective_hours ? `${t('{n} scan(s) a day', { n: q.data.effective_hours.length })} · ${hoursText(q.data.effective_hours)}` : t('Off')}</span>
+      </div>
+      <div role="radiogroup" aria-labelledby="env-scan-title" className="grid gap-2 sm:grid-cols-3">
+        {modes.map(([mode, label, hint]) => (
+          <label key={mode} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 ${v.mode === mode ? 'border-brand-500 bg-brand-50' : 'border-stone-200'}`}>
+            <input type="radio" name={`scan-mode-${envId}`} className="mt-1" disabled={!canEdit} checked={v.mode === mode} onChange={() => edit({ mode })} />
+            <span><span className="block font-medium">{label}</span><span className="block text-xs text-stone-500">{hint}</span></span>
+          </label>
+        ))}
+      </div>
+      {v.mode === 'custom' && <HourGrid hours={v.hours} disabled={!canEdit} onChange={(hours) => edit({ hours })} />}
+      {v.mode === 'off' && <p className="text-xs text-amber-800">{t('This site is no longer scanned automatically: a hidden malware could stay unnoticed. You can still scan it by hand.')}</p>}
+      <ErrorBox error={save.error} />
+      {f && canEdit && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>{t('Save')}</button><button className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>}
+    </section>
+  );
+}
 
 function Intrusions() {
   const toast = useToast();

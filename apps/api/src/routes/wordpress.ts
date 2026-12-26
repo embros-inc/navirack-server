@@ -9,9 +9,27 @@ import { enqueue } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
 import { appBody, queueAppInstall } from './api.js';
 import { getResources } from '../lib/resources.js';
+import { toChange, wpConfigProblem, type WpConfigChange } from '../lib/wp-config.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
+const typedValue = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), value: z.string().max(2000) }),
+  z.object({ kind: z.literal('bool'), value: z.boolean() }),
+  z.object({ kind: z.literal('number'), value: z.number().finite() }),
+  z.object({ kind: z.literal('php'), value: z.string().min(1).max(200) }),
+  z.object({ kind: z.literal('null') }),
+]);
+const configChange = z.object({ name: z.string().min(1).max(64), type: z.enum(['constant', 'variable']).default('constant'), value: typedValue.optional(), remove: z.boolean().optional() })
+  .refine((c) => c.remove || c.value, { message: 'value or remove' });
+/** Agents installed before this feature answer "unknown method": tell the user what to do. */
+const agentTooOld = (e: unknown) => {
+  const m = (e as Error)?.message ?? '';
+  if (/unknown method/i.test(m)) return new HttpError(501, t('The server agent is too old to edit wp-config.php: update Navirack first'));
+  if (m.includes('wp-config.php not found')) return new HttpError(404, t('wp-config.php was not found at the root of the site'));
+  if (m.startsWith('WordPress could not read wp-config.php')) return new HttpError(422, t('WordPress could not read wp-config.php after the change: nothing was changed, the previous file was put back. Check the PHP values.'));
+  return e;
+};
 const item = z.object({ type: z.enum(['core', 'plugin', 'theme']), slug: z.string().regex(/^[a-z0-9._-]+$/i).max(200) });
 
 export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
@@ -85,6 +103,41 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
     return { login: b.login, password };
   });
 
+  /** wp-config.php: its constants and variables (secrets without their value; the ones Navirack manages are locked). */
+  app.get('/api/environments/:id/wordpress/config', async (req) => {
+    const env = await envOf(req, 'settings');
+    try { return { entries: await agent.wpConfigList(env.slug) }; } catch (e) { throw agentTooOld(e); }
+  });
+
+  /** Changes several entries at once, all or nothing; WordPress must still read the file afterwards, else it is put back. */
+  app.put('/api/environments/:id/wordpress/config', async (req) => {
+    const a = me(req);
+    const env = await envOf(req, 'settings');
+    const b = z.object({ changes: z.array(configChange).min(1).max(50) }).parse(req.body);
+    const changes: WpConfigChange[] = b.changes.map((c) => c.remove ? { name: c.name, type: c.type, value: '', raw: false, remove: true } : toChange(c.name, c.type, c.value!));
+    const names = new Set<string>();
+    for (const c of changes) {
+      const problem = wpConfigProblem(c);
+      if (problem) throw new HttpError(422, problem);
+      if (names.has(`${c.type}:${c.name}`)) throw new HttpError(422, t('{name} appears twice', { name: c.name }));
+      names.add(`${c.type}:${c.name}`);
+    }
+    let entries;
+    try { entries = await agent.wpConfigApply(env.slug, changes); } catch (e) { const x = agentTooOld(e); throw x instanceof HttpError ? x : new HttpError(422, (x as Error).message); }
+    // Names only in the journal: a value can be a secret.
+    await log(a, env, 'config_changed', { set: changes.filter((c) => !c.remove).map((c) => c.name), removed: changes.filter((c) => c.remove).map((c) => c.name) }, req.ip);
+    return { entries };
+  });
+
+  /** New security keys and salts: every session ends, everyone signs in again. */
+  app.post('/api/environments/:id/wordpress/config/shuffle-salts', async (req) => {
+    const a = me(req);
+    const env = await envOf(req, 'settings');
+    try { await agent.wpConfigShuffleSalts(env.slug); } catch (e) { throw agentTooOld(e); }
+    await log(a, env, 'salts_renewed', {}, req.ip);
+    return { ok: true };
+  });
+
   /** Automatic update policy and its hour (UTC; null = the server's default hour). Only the panel's database: instant. */
   app.put('/api/environments/:id/wordpress/auto-update', async (req) => {
     const a = me(req);
@@ -106,7 +159,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
               (SELECT version FROM wp_components w WHERE w.environment_id=e.id AND w.type='core') AS core
          FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
          JOIN wp_components wc ON wc.environment_id=e.id
-        WHERE ($1::boolean OR s.client_id=$2) ORDER BY site, environment`, [isStaff(a), a.clientId])).rows;
+        WHERE (($1::boolean AND NOT c.private) OR s.client_id=$2) ORDER BY site, environment`, [isStaff(a), a.clientId])).rows;
     for (const e of envs) {
       e.updates = (await agent.wpAvailableUpdates(e.slug).catch(() => [])).length;
       e.findings = Number((await db.query(`SELECT count(*)::int AS n FROM findings WHERE environment_id=$1 AND status IN ('open','fixing')`, [e.id])).rows[0].n);
@@ -123,7 +176,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
       `SELECT e.id, e.name AS environment, e.domains, e.status, s.name AS site, c.name AS client,
               EXISTS (SELECT 1 FROM operations o WHERE o.environment_id=e.id AND o.kind='app-install' AND o.status IN ('queued','running')) AS installing
          FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-        WHERE ($1::boolean OR s.client_id=$2) AND s.runtime_pack='php' AND s.mode='files' AND c.status='active'
+        WHERE (($1::boolean AND NOT c.private) OR s.client_id=$2) AND s.runtime_pack='php' AND s.mode='files' AND c.status='active'
           AND EXISTS (SELECT 1 FROM databases d WHERE d.environment_id=e.id)
           AND NOT EXISTS (SELECT 1 FROM wp_components w WHERE w.environment_id=e.id)
         ORDER BY s.name, (e.name <> 'production'), e.name`, [isStaff(a), a.clientId])).rows;
@@ -148,7 +201,7 @@ export function registerWordpress(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/wordpress/update-all', async (req) => {
     const a = me(req);
     if (!isStaff(a)) throw forbidden();
-    const envs = (await db.query(`SELECT DISTINCT e.id, e.slug FROM environments e JOIN wp_components w ON w.environment_id=e.id WHERE e.status='running'`)).rows;
+    const envs = (await db.query(`SELECT DISTINCT e.id, e.slug FROM environments e JOIN wp_components w ON w.environment_id=e.id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE e.status='running' AND NOT c.private`)).rows;
     let queued = 0;
     for (const e of envs) {
       if (!(await agent.wpAvailableUpdates(e.slug).catch(() => [])).length) continue;

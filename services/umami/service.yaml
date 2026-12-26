@@ -1,0 +1,38 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: umami
+name: Umami
+category: analytics
+description: Statistiques de visite simples, sans cookie et conformes au RGPD.
+website: https://umami.is
+license: MIT
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: APP_SECRET
+  generate: hex:32
+containers:
+- name: db
+  image: postgres:17.12-alpine
+  env:
+    POSTGRES_USER: umami
+    POSTGRES_DB: umami
+    POSTGRES_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/postgresql/data
+  memory_mb: 256
+  cpu: 0.5
+- name: app
+  image: umamisoftware/umami:3.5.1
+  env:
+    DATABASE_URL: postgresql://umami:{{DB_PASSWORD}}@db:5432/umami
+    APP_SECRET: '{{APP_SECRET}}'
+    DISABLE_TELEMETRY: '1'
+  memory_mb: 384
+  cpu: 0.5
+web:
+  container: app
+  port: 3000
+  domain: required
+notes: 'Connexion par défaut : admin / umami. Changez ce mot de passe tout de suite.'

@@ -50,6 +50,38 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await ctx.db.close(); });
 
 describe('WordPress toolkit', () => {
+  it('wp-config.php: lists, changes in one batch, refuses what Navirack manages, hides secrets', async () => {
+    const url = `/api/environments/${env.id}/wordpress/config`;
+    expect((await collab.call('GET', url)).status).toBe(403);
+    const l = (await owner.call('GET', url)).body.entries;
+    expect(l.find((e: any) => e.name === 'DB_PASSWORD')).toMatchObject({ value: null, secret: true, locked: true });
+    expect(l.find((e: any) => e.name === 'WP_DEBUG')).toMatchObject({ value: false, type: 'constant' });
+    const r = await owner.call('PUT', url, { changes: [
+      { name: 'WP_DEBUG', value: { kind: 'bool', value: true } },
+      { name: 'WP_MEMORY_LIMIT', value: { kind: 'text', value: '256M' } },
+      { name: 'WP_POST_REVISIONS', value: { kind: 'number', value: 10 } },
+      { name: 'STRIPE_SECRET', value: { kind: 'text', value: 'sk_live_x' } },
+      { name: 'ERRORS', value: { kind: 'php', value: 'E_ALL & ~E_DEPRECATED' } },
+    ] });
+    expect(r.status).toBe(200);
+    const by = Object.fromEntries(r.body.entries.map((e: any) => [e.name, e]));
+    expect(by.WP_DEBUG.value).toBe(true);
+    expect(by.WP_MEMORY_LIMIT.value).toBe('256M');
+    expect(by.WP_POST_REVISIONS.value).toBe(10);
+    expect(by.STRIPE_SECRET).toMatchObject({ value: null, secret: true });
+    for (const bad of [
+      { name: 'DB_HOST', value: { kind: 'text', value: 'x' } },
+      { name: 'table_prefix', type: 'variable', value: { kind: 'text', value: 'x_' } },
+      { name: 'X', value: { kind: 'php', value: "system('id')" } },
+      { name: '9X', value: { kind: 'text', value: 'x' } },
+    ]) expect((await owner.call('PUT', url, { changes: [bad] })).status).toBe(422);
+    expect((await owner.call('PUT', url, { changes: [{ name: 'WP_DEBUG', remove: true }] })).body.entries.some((e: any) => e.name === 'WP_DEBUG')).toBe(false);
+    expect((await owner.call('POST', `${url}/shuffle-salts`)).status).toBe(200);
+    expect(agent.saltShuffles).toContain(env.slug);
+    const journal = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='wordpress.config_changed' ORDER BY id`)).rows;
+    expect(JSON.stringify(journal)).not.toContain('sk_live_x');
+  });
+
   it('inventory and available updates', async () => {
     // The page itself answers without WP-CLI; what WP-CLI reads comes from /live, then sits in a short cache.
     const calls = { n: 0 };

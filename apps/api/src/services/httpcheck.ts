@@ -7,6 +7,7 @@ import tls from 'node:tls';
 import type { Ctx } from '../app-context.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
+import { checkTarget, egressFetch } from '../lib/egress.js';
 
 export interface HttpCheck {
   domain: string; ok: boolean; error?: string;
@@ -16,8 +17,8 @@ export interface HttpCheck {
 }
 export type HttpChecker = (domain: string) => Promise<HttpCheck>;
 
-const tlsInfo = (domain: string) => new Promise<{ h2: boolean; cert: HttpCheck['cert'] }>((resolve, reject) => {
-  const s = tls.connect({ host: domain, port: 443, servername: domain, ALPNProtocols: ['h2', 'http/1.1'], rejectUnauthorized: false, timeout: 8000 }, () => {
+const tlsInfo = (domain: string, address: string) => new Promise<{ h2: boolean; cert: HttpCheck['cert'] }>((resolve, reject) => {
+  const s = tls.connect({ host: address, port: 443, servername: domain, ALPNProtocols: ['h2', 'http/1.1'], rejectUnauthorized: false, timeout: 8000 }, () => {
     const c = s.getPeerCertificate();
     const validTo = c?.valid_to ? new Date(c.valid_to) : null;
     resolve({ h2: s.alpnProtocol === 'h2', cert: validTo ? { issuer: String(c.issuer?.O ?? c.issuer?.CN ?? '?'), valid_to: validTo.toISOString(), days_left: Math.floor((validTo.getTime() - Date.now()) / 86400_000), trusted: s.authorized } : null });
@@ -30,12 +31,14 @@ const tlsInfo = (domain: string) => new Promise<{ h2: boolean; cert: HttpCheck['
 export const defaultHttpChecker: HttpChecker = async (domain) => {
   const base: HttpCheck = { domain, ok: false, status: null, h2: false, h3_advertised: false, redirects_to_https: null, cert: null, hsts: false, noindex: false };
   try {
-    const t = await tlsInfo(domain);
-    const r = await fetch(`https://${domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Navirack-check/1.0' } });
+    // The domain is typed by the site's owner: only an allowed target is contacted, at the address that was checked.
+    const { address } = await checkTarget(`https://${domain}/`, { scope: 'customer' });
+    const t = await tlsInfo(domain, address);
+    const r = await egressFetch(`https://${domain}/`, { timeoutMs: 10_000, headers: { 'user-agent': 'Navirack-check/1.0' }, scope: 'customer' });
     await r.body?.cancel();
     let redirects: boolean | null = null;
     try {
-      const h = await fetch(`http://${domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+      const h = await egressFetch(`http://${domain}/`, { timeoutMs: 8000, scope: 'customer', httpsOnly: false });
       await h.body?.cancel();
       redirects = [301, 302, 307, 308].includes(h.status) && (h.headers.get('location') ?? '').startsWith('https://');
     } catch { /* port 80 closed: reported as unknown */ }

@@ -8,6 +8,7 @@
  * Isolation is enforced twice: the panel guard (orchestrator-guard.ts) only lets through references Navirack recorded
  * and that have these shapes, and the agent refuses any container without navirack.managed=true for that environment.
  */
+import type { Middlewares } from './lib/webrules.js';
 import type { Agent } from './agent.js';
 import type { DeployHandle, DeploySpec, EngineDeployment, Orchestrator } from './orchestrator.js';
 import { t } from './lib/i18n.js';
@@ -45,7 +46,7 @@ export class NativeOrchestrator implements Orchestrator {
     const resourceRef = NativeOrchestrator.resourceRef(spec.environmentSlug);
     const port = spec.port ?? spec.healthcheck?.port ?? (Number(spec.env.PORT) || 8080);
     const r = await this.agent().engineDeploy(spec.environmentSlug, {
-      dockerfile: spec.dockerfile, ...(spec.projectDockerfile ? { projectDockerfile: spec.projectDockerfile } : {}), files: spec.files, git: spec.git ?? null, env: spec.env, domains: spec.domains,
+      dockerfile: spec.dockerfile, ...(spec.projectDockerfile ? { projectDockerfile: spec.projectDockerfile } : {}), files: spec.files, git: spec.git ?? null, ...(spec.registries?.length ? { registries: spec.registries } : {}), ...(spec.releaseCommand ? { releaseCommand: spec.releaseCommand } : {}), ...(spec.postDeployCommand ? { postDeployCommand: spec.postDeployCommand } : {}), env: spec.env, domains: spec.domains,
       cpu: spec.limits.cpu, memoryMb: spec.limits.memoryMb, port, volumePath: spec.volumePath, healthPath: spec.healthcheck?.path ?? '/',
       middlewares: spec.middlewares ?? { labels: {}, chain: [] }, sleepAfterMin: spec.sleepAfterMin ?? 0, runtimeTag: spec.imageTag,
     });
@@ -72,7 +73,7 @@ export class NativeOrchestrator implements Orchestrator {
   async restart(ref: string) { await this.agent().engineAction(this.slugOf(ref), 'restart'); }
   async remove(ref: string) { await this.agent().engineAction(this.slugOf(ref), 'remove'); }
   async status(ref: string) { return this.agent().engineStatus(this.slugOf(ref)); }
-  async updateRoutes(ref: string, environmentSlug: string, domains: string[], middlewares: { labels: Record<string, string>; chain: string[]; blockSensitive?: boolean }) {
+  async updateRoutes(ref: string, environmentSlug: string, domains: string[], middlewares: Middlewares) {
     const slug = this.slugOf(ref);
     if (slug !== environmentSlug) throw new Error(t('reference {ref} of another environment than {environmentSlug}', { ref, environmentSlug }));
     return (await this.agent().engineRoutes(slug, domains, middlewares)).applied;

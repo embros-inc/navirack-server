@@ -48,6 +48,20 @@ describe('web rules → Traefik middlewares', () => {
     expect(labels['traefik.http.middlewares.navirack-blog-r2.redirectregex.permanent']).toBe('false');
     expect(labels['traefik.http.middlewares.navirack-blog-ipallow.ipallowlist.sourcerange']).toBe('203.0.113.0/24');
   });
+  it('rate limit per visitor: first in the chain after the firewall, per connecting IP or per Cloudflare visitor', () => {
+    const r = webRulesSchema.parse({ rate_limit: { enabled: true, average: 10, burst: 50 } });
+    const { labels, chain } = traefikMiddlewares('blog', ['atelier.ci'], r, 'production', { wafAvailable: true, wordpress: true });
+    expect(chain).toEqual(['navirack-waf@file', 'navirack-blog-ratelimit', 'navirack-blog-https']);
+    expect(labels['traefik.http.middlewares.navirack-blog-ratelimit.ratelimit.average']).toBe('10');
+    expect(labels['traefik.http.middlewares.navirack-blog-ratelimit.ratelimit.burst']).toBe('50');
+    expect(labels['traefik.http.middlewares.navirack-blog-ratelimit.ratelimit.period']).toBe('1s');
+    expect(Object.keys(labels).some((k) => k.includes('sourcecriterion'))).toBe(false);
+    const cf = traefikMiddlewares('blog', ['atelier.ci'], webRulesSchema.parse({ rate_limit: { enabled: true, source: 'cloudflare' } })).labels;
+    expect(cf['traefik.http.middlewares.navirack-blog-ratelimit.ratelimit.sourcecriterion.requestheadername']).toBe('CF-Connecting-IP');
+    expect(traefikMiddlewares('blog', ['atelier.ci'], defaultWebRules()).chain).not.toContain('navirack-blog-ratelimit');
+    expect(webRulesSchema.safeParse({ rate_limit: { enabled: true, average: 100, burst: 10 } }).success).toBe(false);
+    expect(webRulesSchema.safeParse({ rate_limit: { enabled: true, average: 0 } }).success).toBe(false);
+  });
   it('rejects invalid input', () => {
     expect(webRulesSchema.safeParse({ ip_allow: ['999.1.1.1'] }).success).toBe(false);
     expect(webRulesSchema.safeParse({ redirects: [{ from: 'sans-slash', to: '/x' }] }).success).toBe(false);
@@ -56,6 +70,17 @@ describe('web rules → Traefik middlewares', () => {
 });
 
 describe('web rules API', () => {
+  it('rate limit: saved, its burst checked, the change in the audit journal', async () => {
+    const bad = await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { rate_limit: { enabled: true, average: 50, burst: 5 } }, redeploy: false });
+    expect(bad.status).toBe(422);
+    const ok = await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: { rate_limit: { enabled: true, average: 5, burst: 30, source: 'cloudflare' } }, redeploy: false });
+    expect(ok.status).toBe(200);
+    expect(ok.body.rules.rate_limit).toEqual({ enabled: true, average: 5, burst: 30, source: 'cloudflare' });
+    const ev = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='environment.web_rules' ORDER BY id DESC LIMIT 1`)).rows[0];
+    expect(ev.details.changes.map((c: any) => c.path)).toContain('rate_limit.enabled');
+    await call('PUT', `/api/environments/${env.id}/web-rules`, { rules: {}, redeploy: false });
+  });
+
   it('saves, hashes passwords (never returned) and redeploys with the middlewares', async () => {
     const r = await call('PUT', `/api/environments/${env.id}/web-rules`, {
       rules: { force_https: true, canonical: 'www', redirects: [{ from: '/contact.html', to: '/contact', code: 301 }], basic_auth: { enabled: true } },
