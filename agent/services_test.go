@@ -63,10 +63,10 @@ func TestSvcValidationRefusesEscapes(t *testing.T) {
 func TestSvcRunArgsAreConfined(t *testing.T) {
 	s := validSvc()
 	_ = s.validate(EngineConfig{}.withDefaults())
-	args := strings.Join(svcRunArgs(EngineConfig{}, "svc-umami-ab12cd", s.Containers[0], "/x/db.env", "/x/db.labels", true), " ")
+	args := strings.Join(svcRunArgs(EngineConfig{DNS: []string{"9.9.9.9"}}, "svc-umami-ab12cd", s.Containers[0], "/x/db.env", "/x/db.labels", true), " ")
 	for _, want := range []string{"--name naviracksvc-svc-umami-ab12cd-db", "--network navirack_svc_svc-umami-ab12cd", "--network-alias db",
 		"--mount type=volume,src=naviracksvc_svc-umami-ab12cd_pgdata,dst=/var/lib/postgresql/data", "--cap-drop ALL", "--cap-add NET_BIND_SERVICE",
-		"no-new-privileges", "--memory 256m", "--env-file /x/db.env"} {
+		"no-new-privileges", "--memory 256m", "--dns 9.9.9.9", "--env-file /x/db.env"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in %s", want, args)
 		}
