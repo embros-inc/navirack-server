@@ -1,7 +1,6 @@
 /**
- * Allowed network targets (protection against SSRF). Every request the panel makes to an address a user typed
- * (webhooks, notification channels, forges, OAuth client documents, uptime checks of a site's domains, mailbox
- * imports) goes through here:
+ * Allowed network targets (protection against SSRF), for requests the panel makes to an address a user typed. Used by
+ * the uptime checks of a site's domains; the other requests of this version keep their own checks.
  *
  * - the host is resolved once, every address it resolves to is checked, and the connection is made to that checked
  *   address (DNS rebinding cannot swap it for an internal one between the check and the request);
@@ -146,7 +145,7 @@ const systemResolver: Resolver = (host) => dnsLookup(host, { all: true, verbatim
  * Checks a URL and returns the address to connect to. Throws EgressRefused with the reason.
  * `httpsOnly` (default) refuses http://.
  */
-export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver } ): Promise<{ url: URL; address: string; family: 4 | 6 }> {
+export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver } ): Promise<{ url: URL; addresses: { address: string; family: 4 | 6 }[] }> {
   let u: URL;
   try { u = new URL(url); } catch { throw new EgressRefused(t('invalid address')); }
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && opts.httpsOnly === false)) throw new EgressRefused(t('only https:// addresses are accepted'));
@@ -159,8 +158,7 @@ export async function checkTarget(url: string, opts: { scope: EgressScope; https
   if (!addrs.length) throw new EgressRefused(t('this host cannot be resolved'));
   // Every address must pass: a name that resolves to one public and one private address is refused.
   if (addrs.some((a) => !addressAllowed(a.address, opts.scope, p))) throw new EgressRefused(t('private or local address refused'));
-  const first = addrs[0];
-  return { url: u, address: first.address, family: first.family === 6 ? 6 : 4 };
+  return { url: u, addresses: addrs.map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 })) };
 }
 
 /** Where the time of a request went, in ms: name, connection, encryption, then the wait for the first byte. */
@@ -169,12 +167,12 @@ export interface EgressTimings { dns: number; connect: number; tls: number; wait
 export interface EgressInit { onTimings?: (t: EgressTimings) => void; method?: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal }
 
 /**
- * fetch() to a checked address, connecting to the address that was checked (the Host header and TLS name stay the
+ * fetch() to a checked address, connecting to the addresses that were checked, one after the other (the Host header and TLS name stay the
  * host's). Redirects are returned as is, never followed. The body is cut after `maxBytes` (1 MB by default).
  */
 export async function egressFetch(url: string, init: EgressInit & { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver }): Promise<Response> {
   const began = performance.now();
-  const { url: u, address, family } = await checkTarget(url, init);
+  const { url: u, addresses } = await checkTarget(url, init);
   const resolved = performance.now();
   let connected = 0, secured = 0; // stay 0 on a connection already open
   const lib = u.protocol === 'https:' ? https : http;
@@ -184,8 +182,11 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
       protocol: u.protocol, hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || undefined, path: `${u.pathname}${u.search}`, method: init.method ?? 'GET',
       headers: { ...(init.headers ?? {}), ...(init.body != null ? { 'content-length': String(Buffer.byteLength(init.body)) } : {}) },
       servername: isIP(u.hostname) ? undefined : u.hostname,
-      // The connection goes to the checked address, whatever the name resolves to now.
-      lookup: ((_h: string, o: any, cb: any) => (o?.all ? cb(null, [{ address, family }]) : cb(null, address, family))) as any,
+      // The connection goes to the checked addresses, whatever the name resolves to now. Answered later, as a real
+      // lookup does: a connection that fails at once (no route, no IPv6) would otherwise fail before anything listens
+      // to its error, and stop the whole panel.
+      lookup: ((_h: string, o: any, cb: any) => setImmediate(() => (o?.all ? cb(null, addresses) : cb(null, addresses[0].address, addresses[0].family)))) as any,
+      ...({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2500 } as object),
       timeout: timeoutMs, signal: init.signal,
     }, (res) => {
       if (init.onTimings) {

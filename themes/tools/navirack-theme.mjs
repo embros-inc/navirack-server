@@ -1061,7 +1061,15 @@ var fr = {
   "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under \u201Ccommand\u201D, then restart the proxy: {line}": "Le proxy de Coolify coupe les envois de plus de 60 secondes. Dans Coolify, ouvrez Servers > votre serveur > Proxy, ajoutez cette ligne sous \xAB command \xBB, puis red\xE9marrez le proxy : {line}",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
   "DNS servers": "Serveurs DNS",
-  "{servers} not answering": "{servers} ne r\xE9pond pas"
+  "{servers} not answering": "{servers} ne r\xE9pond pas",
+  "this host cannot be resolved": "ce nom de domaine ne m\xE8ne \xE0 aucune adresse",
+  "response too large": "r\xE9ponse trop volumineuse",
+  "this host is refused by the platform": "cet h\xF4te est refus\xE9 par la plateforme",
+  "addresses with a user name or password are refused": "les adresses contenant un nom d'utilisateur ou un mot de passe sont refus\xE9es",
+  "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
+  "the connection failed": "la connexion a \xE9chou\xE9",
+  "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilis\xE9 par un autre programme de ce serveur (souvent un VPN). Rien n'a \xE9t\xE9 chang\xE9.",
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement."
 };
 
 // apps/api/src/lib/i18n.ts

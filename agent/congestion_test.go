@@ -36,6 +36,17 @@ func TestCongestionControl(t *testing.T) {
 	if conf, _ := congestionFiles(); applyCongestion(true) || now() != "cubic" || onDisk(conf) {
 		t.Error("a kernel without BBR must be left as it is")
 	}
+	now = setup("cubic", "reno cubic bbr")
+	os.MkdirAll(filepath.Join(etcRoot, "sysctl.d"), 0o755)
+	mine := filepath.Join(etcRoot, "sysctl.d/99-mine.conf")
+	os.WriteFile(mine, []byte("# net.ipv4.tcp_congestion_control = bbr\nnet/ipv4/tcp_congestion_control=cubic\n"), 0o644)
+	if applyCongestion(true) || now() != "cubic" {
+		t.Error("cubic chosen by the administrator was changed")
+	}
+	os.WriteFile(mine, []byte("# net.ipv4.tcp_congestion_control = cubic\nvm.swappiness = 10\n"), 0o644)
+	if !applyCongestion(true) {
+		t.Error("other settings are not a choice")
+	}
 	for _, own := range []string{"bbr", "htcp"} {
 		now = setup(own, "reno cubic bbr htcp")
 		if applyCongestion(true) || applyCongestion(false) || now() != own {
