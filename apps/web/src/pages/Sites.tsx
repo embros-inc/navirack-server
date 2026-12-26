@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
@@ -12,6 +12,7 @@ import { ForgeRepoPicker, type PreparedRepo } from '../components/ForgeRepoPicke
 import { ArrowRightLeft, Box, Braces, Code2, Coffee, Container, FileCode2, FilePen, FileText, Globe, Hexagon, LayoutGrid, Package, Zap } from 'lucide-react';
 import { RepoAnalysis, type RepoAnalysisResult } from '../components/RepoAnalysis';
 import { SiteTrail } from '../components/Crumbs';
+import { ShowMore, useDebounced, usePages } from '../components/Paged';
 
 /** Hard-to-guess administrator login suggested by default (the user can change it). */
 export const suggestLogin = () => `gestion-${Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
@@ -25,19 +26,19 @@ export function SitesPage() {
   const [open, setOpen] = useState(!!asked);
   useEffect(() => { if (asked) setOpen(true); }, [loc.key]);
   const [filter, setFilter] = useState('');
-  const q = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const dq = useDebounced(filter.trim(), 200);
+  const q = usePages(['sites', 'page'], '/sites', { q: dq });
   const canCreate = isStaff(me) || me.clientRole === 'owner';
-  const rows = useMemo(() => (q.data ?? []).filter((s: any) => `${s.name} ${s.client_name} ${s.environments.map((e: any) => e.domains.join(' ')).join(' ')}`.toLowerCase().includes(filter.toLowerCase())), [q.data, filter]);
   return (
     <>
-      <PageHeader title="Sites" subtitle={`${q.data?.length ?? 0} site(s)`} actions={canCreate && <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau site</button>} />
+      <PageHeader title="Sites" subtitle={q.total === undefined ? undefined : `${q.total} site(s)`} actions={canCreate && <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau site</button>} />
       <input className="input mb-4 max-w-xs" placeholder={t('Search a site, a domain…')} value={filter} onChange={(e) => setFilter(e.target.value)} />
-      {!q.data ? <Loading error={q.error} /> : rows.length === 0 ? <Empty>Aucun site.</Empty> : (
+      {!q.items ? <Loading error={q.error} /> : q.items.length === 0 ? <Empty>Aucun site.</Empty> : (<>
         <div className="card overflow-x-auto">
           <table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Site</th>{isStaff(me) && <th className="th">{t('Customer')}</th>}<th className="th">Technologie</th><th className="th">Environnements</th></tr></thead>
             <tbody>
-              {rows.map((s: any) => (
+              {q.items.map((s: any) => (
                 <tr key={s.id} className="hover:bg-stone-50">
                   <td className="td"><Link className="font-medium text-brand-700 hover:underline" to={`/sites/${s.id}`}>{s.name}</Link><div className="text-xs text-stone-500">{s.mode === 'git' ? 'Mode Git' : 'Mode fichiers'}</div></td>
                   {isStaff(me) && <td className="td">{s.client_name}</td>}
@@ -56,7 +57,8 @@ export function SitesPage() {
             </tbody>
           </table>
         </div>
-      )}
+        <ShowMore q={q} />
+      </>)}
       <NewSiteModal open={open} onClose={() => setOpen(false)} git={fromCode} />
     </>
   );
@@ -135,7 +137,7 @@ export function NewSiteModal({ open, onClose, wordpress = false, git = false }: 
   const nav = useNavigate();
   const toast = useToast();
   const catalog = useQuery({ queryKey: ['catalog'], queryFn: () => get('/catalog'), enabled: open });
-  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: open && isStaff(me) });
+  const clients = useQuery({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name'), enabled: open && isStaff(me) });
   const canGit = hasFeature(me, 'git');
   const [kind, setKind] = useState<Kind | null>(wordpress ? 'wordpress' : git ? 'dockerfile' : null);
   const [start, setStart] = useState<Start>(wordpress ? 'app' : 'code');
@@ -462,7 +464,7 @@ export function SitePage() {
   });
   const [moving, setMoving] = useState(false);
   const [target, setTarget] = useState('');
-  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: moving && isStaff(me) });
+  const clients = useQuery({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name'), enabled: moving && isStaff(me) });
   const move = useMutation<any>({
     mutationFn: () => post(`/sites/${id}/transfer`, { client_id: Number(target), confirm: q.data.name }),
     onSuccess: (r) => {

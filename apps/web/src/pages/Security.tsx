@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, PageHeader, Status, useToast } from '../components/ui';
 import { isStaff, useMe } from '../me';
 import { useCan } from '../can';
+import { ShowMore, usePages } from '../components/Paged';
 import { t } from '../i18n';
 import { HourGrid, localHour } from '../components/HourGrid';
 import { EgressPolicy, IpBans, SecurityAdvisor } from './NetworkSecurity';
@@ -37,49 +38,64 @@ export function SecurityPage() {
   }
 }
 
+/** The sites concerned by one alert: the first ones, the others on demand. */
+function AlertSites({ g }: { g: any }) {
+  const [pages, setPages] = useState(0);
+  const more = useQuery<any[]>({ queryKey: ['security', 'sites', g.ref, pages], queryFn: () => get(`/security/groups/sites?limit=${Math.min(200, pages * 50)}&ref=${encodeURIComponent(g.ref)}`), enabled: pages > 0, placeholderData: keepPreviousData });
+  const sites = (pages && more.data) || g.sites;
+  return (
+    <>
+      <ul className="mt-3 divide-y divide-stone-100 text-sm">
+        {sites.map((f: any) => (
+          <li key={f.id} className="flex items-center justify-between py-1.5">
+            <Link className="text-brand-700 hover:underline" to={`/environments/${f.environment_id}/security`}>{f.client} — {f.site} ({f.environment_name})</Link>
+            <span className="text-xs text-stone-500">{f.installed_version && `version ${f.installed_version} · `}{fmtDate(f.detected_at)} · <Status task value={f.status === 'fixing' ? 'running' : 'queued'} /></span>
+          </li>
+        ))}
+      </ul>
+      {sites.length < g.total && (pages < 4
+        ? <button type="button" className="mt-2 text-sm text-brand-700 hover:underline" disabled={more.isFetching} onClick={() => setPages(pages + 1)}>{t('Show more ({n} left)', { n: g.total - sites.length })}</button>
+        : <p className="mt-2 text-sm text-stone-500">{t('and {n} more', { n: g.total - sites.length })}</p>)}
+    </>
+  );
+}
+
 function SecurityAlerts() {
   const me = useMe();
   const toast = useToast();
-  const q = useQuery({ queryKey: ['security'], queryFn: () => get('/security'), refetchInterval: 10_000 });
+  const q = usePages<any>(['security', 'groups'], '/security/groups', { limit: 20, refetchInterval: 10_000 });
   const fixAll = useMutation({
     mutationFn: (ref: string) => post('/vulnerabilities/fix-all', { ref }),
     onSuccess: (r: any) => { toast(t('Fix scheduled on {queued} site(s): backup, update, check', { queued: r.queued })); queryClient.invalidateQueries({ queryKey: ['security'] }); },
   });
   const feed = useMutation({ mutationFn: () => post('/security/feed/sync'), onSuccess: (r: any) => toast(t('{vulnerabilities} vulnerabilities loaded, {opened} new alert(s)', { vulnerabilities: r.vulnerabilities, opened: r.opened })), onError: (e: any) => toast(e.message, 'error') });
-  if (!q.data) return <Loading error={q.error} />;
-  const groups = new Map<string, any[]>();
-  for (const f of q.data.findings) groups.set(f.ref, [...(groups.get(f.ref) ?? []), f]);
+  if (!q.items) return <Loading error={q.error} />;
+  const byPriority = (q.first as any)?.byPriority ?? {};
   return (
     <>
       <PageHeader title={isStaff(me) ? t('Alerts') : t('Security')} subtitle={t('Open flaws and suspicious files, across all sites.')} actions={isStaff(me) && <button className="btn-ghost" disabled={feed.isPending} onClick={() => feed.mutate()}>{t('Update the vulnerability database')}</button>} />
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {['P0', 'P1', 'P2', 'P3'].map((p) => (
-          <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
+          <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{byPriority[p] ?? 0}</div></div>
         ))}
       </div>
-      {groups.size === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
+      {q.items.length === 0 ? <Empty>Aucune alerte ouverte.</Empty> : (
         <div className="space-y-3">
-          {[...groups.entries()].map(([ref, list]) => (
-            <div key={ref} className="card p-4">
+          {q.items.map((g) => (
+            <div key={g.ref} className="card p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-2"><Prio p={list[0].priority} /><span className="font-medium">{list[0].title}</span></div>
-                  <div className="mt-1 text-xs text-stone-500">{list[0].component} · {list.length} site(s) concerné(s){list[0].fixed_version ? t(' · fixed in {value}', { value: list[0].fixed_version }) : t(' · no fix yet')}</div>
+                  <div className="flex items-center gap-2"><Prio p={g.priority} /><span className="font-medium">{g.title}</span></div>
+                  <div className="mt-1 text-xs text-stone-500">{g.component} · {g.total} site(s) concerné(s){g.fixed_version ? t(' · fixed in {value}', { value: g.fixed_version }) : t(' · no fix yet')}</div>
                 </div>
-                {isStaff(me) && list[0].kind === 'vulnerability' && list[0].fixed_version && (
-                  <button className="btn-primary" disabled={fixAll.isPending} onClick={() => { if (confirm(t('Fix on {length} site(s)? A backup is made before each update.', { length: list.length }))) fixAll.mutate(ref); }}>Corriger partout</button>
+                {isStaff(me) && g.kind === 'vulnerability' && g.fixed_version && (
+                  <button className="btn-primary" disabled={fixAll.isPending} onClick={() => { if (confirm(t('Fix on {length} site(s)? A backup is made before each update.', { length: g.total }))) fixAll.mutate(g.ref); }}>Corriger partout</button>
                 )}
               </div>
-              <ul className="mt-3 divide-y divide-stone-100 text-sm">
-                {list.map((f) => (
-                  <li key={f.id} className="flex items-center justify-between py-1.5">
-                    <Link className="text-brand-700 hover:underline" to={`/environments/${f.environment_id}/security`}>{f.client} — {f.site} ({f.environment_name})</Link>
-                    <span className="text-xs text-stone-500">{f.installed_version && `version ${f.installed_version} · `}{fmtDate(f.detected_at)} · <Status task value={f.status === 'fixing' ? 'running' : 'queued'} /></span>
-                  </li>
-                ))}
-              </ul>
+              <AlertSites g={g} />
             </div>
           ))}
+          <ShowMore q={q} />
         </div>
       )}
     </>

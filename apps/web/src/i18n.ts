@@ -2,7 +2,8 @@
  * Translation of the panel's user-facing text. The code holds the English text; each catalogue maps it to another
  * language. Placeholders are written {name} and filled from `vars`. Language: <html lang>, French by default.
  */
-import { fr } from './i18n-fr';
+import 'virtual:fr/common';
+import { fr } from './i18n-store';
 
 const CATALOGUES: Record<string, Record<string, string>> = { fr };
 

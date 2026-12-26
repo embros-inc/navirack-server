@@ -41,9 +41,9 @@ const AI_LEVELS = [
 function AiAccesses() {
   const toast = useToast();
   const q = useQuery<any>({ queryKey: ['ai-access'], queryFn: () => get('/me/ai-access') });
-  const sites = useQuery<any[]>({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const sites = useQuery<any[]>({ queryKey: ['sites', 'names'], queryFn: () => get('/sites?fields=name') });
   const staff = !!q.data?.staff;
-  const clients = useQuery<any[]>({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: staff });
+  const clients = useQuery<any[]>({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name'), enabled: staff });
   const [name, setName] = useState('');
   const [level, setLevel] = useState(0);
   const [perms, setPerms] = useState<string[]>(['view', 'logs']);

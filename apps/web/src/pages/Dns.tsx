@@ -95,7 +95,7 @@ export function DnsZonePage() {
   const zid = Number(useParams().id);
   const toast = useToast();
   const q = useQuery({ queryKey: ['dns-zone', zid], queryFn: () => get(`/dns/zones/${zid}/records`) });
-  const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
+  const sites = useQuery({ queryKey: ['sites', 'names'], queryFn: () => get('/sites?fields=name') });
   const isCf = q.data?.zone.provider === 'cloudflare';
   const sec = useQuery({ queryKey: ['dns-sec', zid], queryFn: () => get(`/dns/zones/${zid}/security`), enabled: isCf });
   const empty = { type: 'A', name: '', content: '', ttl: 3600, priority: 10, proxied: false };

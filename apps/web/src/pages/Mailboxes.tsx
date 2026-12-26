@@ -16,8 +16,8 @@ export function MailDomainsPage() {
   const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['mail-domains'], queryFn: () => get('/mail/domains') });
-  const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients'), enabled: isStaff(me) });
   const [open, setOpen] = useState(false);
+  const clients = useQuery({ queryKey: ['clients', 'names'], queryFn: () => get('/clients?fields=name'), enabled: open && isStaff(me) });
   const [f, setF] = useState({ domain: '', client_id: 0 });
   const add = useMutation({
     mutationFn: () => post('/mail/domains', { domain: f.domain, client_id: isStaff(me) ? f.client_id : undefined }),
