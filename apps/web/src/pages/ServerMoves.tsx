@@ -205,7 +205,7 @@ function SiteRow({ s, item, checked, onToggle, closed, onCancel, cancelling }: {
         {item?.status === 'copied' && (
           <p className="text-xs text-stone-600">{t('Copied on {date}', { date: fmtDate(item.copied_at) })}{item.report.files != null && ` · ${t('{n} file(s)', { n: item.report.files })}`}{(item.report.bytes ?? 0) >= 1e5 && `, ${fmtBytes(item.report.bytes)}`}{(item.report.mariadb_bytes ?? 0) >= 1e5 && ` · ${t('database: {size}', { size: fmtBytes(item.report.mariadb_bytes) })}`}</p>
         )}
-        {item?.status === 'copied' && checked && <Note tone="warn">{t('The copy will be brought up to date: what was changed on it here is replaced by what is on the old server.')}</Note>}
+        {(item?.status === 'copied' || (s.here && !item)) && checked && <Note tone="warn">{t('The copy will be brought up to date: what was changed on it here is replaced by what is on the old server.')}</Note>}
         {item?.report.notes?.map((n) => <Note key={n}>{n}</Note>)}
         {!!item?.report.unreadable?.length && <Note tone="warn">{t('Files the old server could not read: {names}', { names: item.report.unreadable.slice(0, 5).join(', ') })}</Note>}
         {item && (item.environment_id || busy) && (
@@ -224,7 +224,7 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
   const toast = useToast();
   const key = ['server-moves', id];
   const q = useQuery<Move>({ queryKey: key, queryFn: () => get(`/server-moves/${id}`), refetchInterval: (x) => (x.state.data?.items.some(underWay) ? 3000 : false) });
-  // Everything is ticked at first; only what the person changes is kept here.
+  // What is not here yet is ticked at first; only what the person changes is kept here.
   const [choice, setChoice] = useState<Record<number, boolean>>({});
   const [closing, setClosing] = useState(false);
   const again = () => { queryClient.invalidateQueries({ queryKey: key }); queryClient.invalidateQueries({ queryKey: ['activity'] }); };
@@ -238,7 +238,7 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
   const itemOf = new Map(m.items.map((i) => [i.remote_env, i]));
   const free = (s: MoveSite) => !s.blocker && !underWay(itemOf.get(s.id));
   // A copy already made, or one the person stopped, is taken again only if they tick it.
-  const ticked = (s: MoveSite) => free(s) && (choice[s.id] ?? !['copied', 'cancelled'].includes(itemOf.get(s.id)?.status ?? ''));
+  const ticked = (s: MoveSite) => free(s) && (choice[s.id] ?? (!['copied', 'cancelled'].includes(itemOf.get(s.id)?.status ?? '') && !(s.here && !itemOf.has(s.id))));
   const chosen = m.sites.filter(ticked);
   const tick = (sites: MoveSite[], on: boolean) => setChoice((c) => ({ ...c, ...Object.fromEntries(sites.filter(free).map((s) => [s.id, on])) }));
   const size = chosen.reduce((n, s) => n + (s.disk_mb ?? 0), 0) * 1e6;
@@ -269,7 +269,7 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
           {!closed && <button className="btn-ghost" disabled={refresh.isPending} onClick={() => refresh.mutate()}>{refresh.isPending ? t('Reading the old server…') : t('Read the list again')}</button>}
         </div>
         {closed ? <p className="mt-3 text-sm text-stone-600">{t('This import is closed: the two servers are no longer linked. What was copied stays here.')}</p>
-          : <p className="mt-3 max-w-prose text-sm text-stone-600">{t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice.')}</p>}
+          : <p className="mt-3 max-w-prose text-sm text-stone-600">{t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.')}</p>}
         <ErrorBox error={refresh.error} />
         {blocked > 0 && <p className="mt-3 flex items-start gap-2 text-sm text-amber-800"><CircleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('{n} site(s) cannot be taken as they are: the reason is written under each one.', { n: blocked })}</p>}
         {left.length > 0 && (

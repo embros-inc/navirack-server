@@ -28,6 +28,7 @@ import { branchViews, validateSettings } from '../packs.js';
 import { planOf } from '../app-context.js';
 import { provisionalAddress } from './deploy-extras.js';
 import { followSite, reportPhase } from './op-progress.js';
+import { checkChannel, checkedColumns, checkedList, checkJob, movedAccount, movedChannel, movedForge, movedGit, movedJob, movedRegistry, ourDatabaseName, ourDatabaseUser, passwordHash } from './server-move-checks.js';
 
 /** Version of the exchange between the two servers; an older or newer one is refused with a clear message. */
 export const MOVE_PROTOCOL = 1;
@@ -301,7 +302,7 @@ export async function refreshMove(ctx: Ctx, id: number) {
 const typeOf = (ctx: Ctx, s: Inventory['sites'][number]) => (s.build_mode && s.build_mode !== 'pack' ? 'Docker' : s.wordpress ? `WordPress · PHP ${s.runtime_branch}` : `${ctx.packs.get(s.runtime_pack)?.name ?? s.runtime_pack} ${s.runtime_branch}`);
 
 /** Why a site cannot be taken (null: it can). */
-function blockerOf(ctx: Ctx, s: Inventory['sites'][number]): string | null {
+function blockerOf(ctx: Ctx, s: Pick<Inventory['sites'][number], 'runtime_pack' | 'build_mode' | 'runtime_branch' | 'runtime_variant'>): string | null {
   const pack = ctx.packs.get(s.runtime_pack);
   if (!pack) return t('This server does not know the technology “{name}”: update it first', { name: s.runtime_pack });
   if ((s.build_mode ?? 'pack') === 'pack') {
@@ -315,11 +316,20 @@ function blockerOf(ctx: Ctx, s: Inventory['sites'][number]): string | null {
 
 const ALREADY_LIVE = t('Already in service on this server: copying again would erase what changed since');
 
-/** Sites of the old server that visitors already reach here (one of their domains is on the copy). */
+/** A copy that answers on a name of its own, not only on the trial address it was given: visitors may be there. */
+async function inService(q: Queryable, env: { id: number; slug: string; client_id: number; domains: string[] }): Promise<boolean> {
+  const trials = (await q.query(`SELECT held->>'trial' AS trial FROM move_items WHERE environment_id=$1`, [env.id])).rows.map((r: any) => r.trial);
+  const given = await provisionalAddress(q, env.slug, env.client_id);
+  return env.domains.some((d) => d !== given && !trials.includes(d) && !d.endsWith('.preview.localhost'));
+}
+
+/** Sites of the old server already in service here. */
 async function liveHere(q: Queryable, source: string, sites: Inventory['sites']): Promise<Set<number>> {
-  const rows = (await q.query(`SELECT l.remote_id, e.domains FROM move_links l JOIN environments e ON e.id=l.local_id WHERE l.source=$1 AND l.kind='environment'`, [source])).rows as { remote_id: number; domains: string[] }[];
-  const here = new Map(rows.map((r) => [r.remote_id, r.domains]));
-  return new Set(sites.filter((s) => s.domains.some((d) => here.get(s.id)?.includes(d))).map((s) => s.id));
+  const rows = (await q.query(`SELECT l.remote_id, e.id, e.slug, e.domains, s.client_id FROM move_links l JOIN environments e ON e.id=l.local_id JOIN sites s ON s.id=e.site_id WHERE l.source=$1 AND l.kind='environment' AND l.remote_id = ANY($2)`,
+    [source, sites.map((s) => s.id)])).rows;
+  const out = new Set<number>();
+  for (const r of rows) if (await inService(q, r)) out.add(r.remote_id);
+  return out;
 }
 
 export async function describeMove(ctx: Ctx, id: number) {
@@ -365,7 +375,7 @@ export async function startMove(ctx: Ctx, a: Actor, id: number, envs: number[]) 
     for (const s of chosen) {
       const row = (await q.query(
         `INSERT INTO move_items (move_id, remote_env, label, created_by) VALUES ($1,$2,$3,$4)
-         ON CONFLICT (move_id, remote_env) DO UPDATE SET status='queued', error=NULL, tries=0, state='{}' WHERE move_items.status IN ('copied','failed','cancelled') RETURNING id, environment_id`,
+         ON CONFLICT (move_id, remote_env) DO UPDATE SET status='queued', error=NULL, tries=0, state='{}', held=CASE WHEN move_items.environment_id IS NULL THEN '{}' ELSE move_items.held END WHERE move_items.status IN ('copied','failed','cancelled') RETURNING id, environment_id`,
         [id, s.id, s.environment === 'production' ? s.name : `${s.name} (${s.environment})`, a.id])).rows[0];
       if (!row) continue; // already under way
       queued++;
@@ -403,12 +413,12 @@ export async function closeMove(ctx: Ctx, a: Actor, id: number) {
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/);
 const nullableText = z.string().max(100_000).nullable();
 const jsonObject = z.record(z.string(), z.any());
-const hash = z.string().regex(/^\$argon2id?\$[^\s]{20,400}$/);
+
 const perms = z.array(z.string().max(40)).max(40);
 const siteShape = z.object({
   plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
   client: z.object({ id: z.number().int(), name: text, slug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
-  users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: hash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
+  users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
     disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable() })).max(5000),
   site: z.object({ id: z.number().int(), name: text, slug, runtime_pack: z.string().regex(/^[a-z0-9-]{1,40}$/), mode: text }),
   env: z.looseObject({ id: z.number().int(), name: z.string().regex(/^[a-z][a-z0-9-]{0,19}$/), slug, settings: jsonObject, env_vars: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(100_000)), stopped: z.boolean(),
@@ -417,10 +427,8 @@ const siteShape = z.object({
   held: z.object({ domains: z.array(z.string().max(253)).max(100), sleep_after_min: z.number().int().nullable(), wp_auto_update: text, backup_off: z.boolean(), mail_mode: z.enum(['deliver', 'capture', 'disabled']) }),
   database: z.object({ engine: text, name: z.string().regex(identRe), username: z.string().regex(identRe), password: z.string().min(1).max(200) }).nullable(),
   services: z.array(z.object({ kind: z.enum(['redis', 'postgresql']), env_var: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) })).max(10),
-  accounts: z.array(z.object({ kind: text, username: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,40}$/), label: text.nullable(), password_hash: hash.nullable(), public_keys: z.array(z.any()), root_path: text.nullable(), permission: text.nullable(),
-    expires_at: z.string().nullable(), allowed_ips: z.array(text), status: z.enum(['active', 'suspended']), is_primary: z.boolean() })).max(200),
-  cron: z.array(z.object({ name: text, schedule: text, command: z.string().max(10_000), enabled: z.boolean(), timeout_s: z.number().int().positive() })).max(500),
-  notifications: z.array(z.object({ kind: text, label: text.nullable(), target: z.string().max(2000), secret: z.string().max(2000).nullable(), events: z.array(text), active: z.boolean() })).max(100),
+  // Checked one by one (server-move-checks.ts).
+  accounts: z.array(z.any()).max(200), cron: z.array(z.any()).max(500), notifications: z.array(z.any()).max(100),
   git: z.any(), registry: z.any(), forge: z.any(),
 });
 type SiteDoc = z.infer<typeof siteShape>;
@@ -434,7 +442,7 @@ function inWords(m: string): string {
     return room[1] === 'on this server' ? t('Not enough free disk space on this server: {needed} MB needed, {free} MB free', { needed: room[2], free: room[3] })
       : t('Not enough free disk space on the old server to export the database: {needed} MB needed, {free} MB free', { needed: room[2], free: room[3] });
   }
-  if (/old server unreachable/.test(m)) return t('The old server cannot be reached');
+  if (/old server (unreachable|busy)/.test(m)) return t('The old server cannot be reached');
   if (/keeps losing the export|the database received is not the one sent|export of the database is not complete/.test(m)) return t('The export of the database did not arrive whole: start the copy again');
   return m;
 }
@@ -467,6 +475,9 @@ export async function runMovePrepare(ctx: Ctx, op: any) {
 async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): Promise<number> {
   const pack = ctx.packs.get(d.site.runtime_pack);
   if (!pack) throw new Error(t('This server does not know the technology “{name}”: update it first', { name: d.site.runtime_pack }));
+  // Asked again: the list shown first may be older than this description.
+  const stop = blockerOf(ctx, { ...d.env, runtime_pack: d.site.runtime_pack });
+  if (stop) throw new Error(stop);
   const refusedSettings: string[] = [], settings: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(d.env.settings)) {
     // One setting this version no longer takes must not keep the site from coming.
@@ -476,7 +487,15 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
   const loads = await serverLoads(ctx);
   const { accountUsername } = await import('../routes/api.js');
   const { ensureMailAccount } = await import('../routes/mail.js');
-  const notes: string[] = [];
+  const notes: string[] = [], left: string[] = [];
+  const columns = checkedColumns(d.env, ENV_COLUMNS.filter((c) => !['settings', 'runtime_branch', 'runtime_variant', 'build_mode'].includes(c)));
+  refusedSettings.push(...columns.refused);
+  const accounts = await checkedList(d.accounts, movedAccount, (n) => left.push(n));
+  const cronJobs = await checkedList(d.cron, movedJob, (n) => left.push(n), checkJob);
+  const alerts = await checkedList(d.notifications, movedChannel, (n) => left.push(n), checkChannel);
+  const one = async <T>(x: unknown, schema: z.ZodType<T>) => (x ? (await checkedList([x], schema, (n) => left.push(n)))[0] ?? null : null);
+  const git = await one(d.git, movedGit), registry = await one(d.registry, movedRegistry), forge = await one(d.forge, movedForge);
+  if (left.length) notes.push(t('Not valid on this server, to be made again by hand: {names}', { names: left.join(', ') }));
   if (refusedSettings.length) notes.push(t('Settings this server does not take, left at their default: {names}', { names: refusedSettings.join(', ') }));
   const held: Record<string, unknown> = { ...d.held, stopped: d.env.stopped };
   const envId = await ctx.db.tx(async (q) => {
@@ -494,7 +513,9 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
 
     const before = await known('environment', d.env.id, 'environments');
     if (before) {
-      await q.query(`UPDATE move_items SET environment_id=$2 WHERE id=$1`, [item.id, before]);
+      // Copied by an earlier import: what it held back, and what it had to rename, still stand.
+      await q.query(`UPDATE move_items i SET environment_id=$2, held=COALESCE(p.held, i.held), report=i.report || jsonb_build_object('notes', COALESCE(p.report->'notes', '[]'::jsonb))
+                       FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT held, report FROM move_items WHERE environment_id=$2 AND id <> $1 AND held ? 'trial' ORDER BY id DESC LIMIT 1) p ON TRUE WHERE i.id=$1`, [item.id, before]);
       return before;
     }
 
@@ -553,9 +574,9 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
       await remember(kind, c.id, rows[0].id);
       return rows[0].id as number;
     };
-    const gitId = await credential('git', 'git_credentials', d.git, ['name', 'kind', 'host', 'port', 'username', 'secret_enc', 'public_key', 'known_hosts', 'fingerprints', 'pinned']);
-    const regId = await credential('registry', 'registry_credentials', d.registry, ['name', 'host', 'username', 'secret_enc']);
-    const forgeId = await credential('forge', 'forge_connections', d.forge, ['provider', 'url', 'account', 'username', 'token_enc']);
+    const gitId = await credential('git', 'git_credentials', git, ['name', 'kind', 'host', 'port', 'username', 'secret_enc', 'public_key', 'known_hosts', 'fingerprints', 'pinned']);
+    const regId = await credential('registry', 'registry_credentials', registry, ['name', 'host', 'username', 'secret_enc']);
+    const forgeId = await credential('forge', 'forge_connections', forge, ['provider', 'url', 'account', 'username', 'token_enc']);
 
     const siteServer = (await q.query(`SELECT server_id FROM environments WHERE site_id=$1 AND server_id IS NOT NULL LIMIT 1`, [siteId])).rows[0]?.server_id ?? null;
     const placed = placeEnvironment(loads, plan.memory_mb, siteServer);
@@ -564,13 +585,13 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     const s = await free(`SELECT 1 FROM environments WHERE slug=$1`, d.env.slug, (n) => `${d.env.slug.slice(0, 55)}-${n}`);
 
     // Settings kept as they were; what acts on the outside waits for the switch.
-    const cols = ENV_COLUMNS.filter((c) => !['settings', 'runtime_branch', 'runtime_variant', 'build_mode'].includes(c) && (d.env as any)[c] !== null && (d.env as any)[c] !== undefined);
+    const cols = Object.keys(columns.values);
     const json = new Set(['web_rules']);
     const { rows } = await q.query(
       `INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, build_mode, settings, domains, env_vars, status, server_id, git_credential_id, registry_credential_id, forge_connection_id, backup_off, wp_auto_update${cols.map((c) => `, ${c}`).join('')})
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'provisioning',$10,$11,$12,$13,TRUE,'none'${cols.map((_, i) => `, $${i + 14}`).join('')}) RETURNING *`,
       [siteId, d.env.name, s, d.env.runtime_branch, d.env.runtime_variant, d.env.build_mode ?? 'pack', JSON.stringify(settings), JSON.stringify([await provisionalAddress(q, s, clientId)]), JSON.stringify(d.env.env_vars), placed.serverId, gitId, regId, forgeId,
-        ...cols.map((c) => (json.has(c) ? JSON.stringify((d.env as any)[c]) : (d.env as any)[c]))]);
+        ...cols.map((c) => (json.has(c) ? JSON.stringify(columns.values[c]) : columns.values[c]))]);
     const env = rows[0];
     await setPrimaryPlacement(q, env.id, placed.serverId);
     await remember('environment', d.env.id, env.id);
@@ -580,8 +601,8 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     if (d.database) {
       // Name, user and password are kept when they are free: a site may have them written in its own files.
       const wanted = d.database;
-      const name = await free(`SELECT 1 FROM databases WHERE name=$1`, wanted.name, (n) => `${wanted.name.slice(0, 58)}_m${n}`);
-      const user = await free(`SELECT 1 FROM databases WHERE username=$1`, wanted.username, (n) => `${wanted.username.slice(0, 58)}_m${n}`);
+      const name = await free(`SELECT 1 FROM databases WHERE name=$1`, ourDatabaseName(wanted.name) ? wanted.name : `navirack_${env.id}_site`, (n) => `navirack_${env.id}_site${n}`);
+      const user = await free(`SELECT 1 FROM databases WHERE username=$1`, ourDatabaseUser(wanted.username) ? wanted.username : `u${env.id}_site`, (n) => `u${env.id}_site${n}`);
       const host = [SHARED_DATABASE_HOST, STABLE_DATABASE_HOST].includes(d.env.env_vars.DB_HOST) ? d.env.env_vars.DB_HOST : newDatabaseHost();
       await q.query(`INSERT INTO databases (environment_id, engine, name, username, password_enc) VALUES ($1,$2,$3,$4,$5)`, [env.id, wanted.engine, name, user, encryptSecret(ctx.cfg.appKey, wanted.password)]);
       await q.query(`UPDATE environments SET env_vars = env_vars || $2::jsonb WHERE id=$1`, [env.id, JSON.stringify({ DB_HOST: host, DB_NAME: name, DB_USER: user, DB_PASSWORD: wanted.password })]);
@@ -593,10 +614,10 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
     held.services = d.services;
     held.deployed = d.env.deployed;
 
-    if (!d.accounts.some((x) => x.is_primary)) {
+    if (!accounts.some((x) => x.is_primary)) {
       await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, is_primary, created_by) VALUES ($1,'sftp',$2,'Compte principal',TRUE,$3)`, [env.id, accountUsername(s, env.id), by]);
     }
-    for (const [i, x] of d.accounts.entries()) {
+    for (const [i, x] of accounts.entries()) {
       const username = (await q.query(`SELECT 1 FROM access_accounts WHERE username=$1`, [x.username])).rows.length ? accountUsername(s, env.id, x.is_primary ? '' : `${x.kind}${i + 1}`) : x.username;
       if (username !== x.username) notes.push(t('The file account {former} is now called {now}', { former: x.username, now: username }));
       await q.query(`INSERT INTO access_accounts (environment_id, kind, username, label, password_hash, public_keys, root_path, permission, expires_at, allowed_ips, status, is_primary, created_by)
@@ -604,16 +625,16 @@ async function createFrom(ctx: Ctx, item: any, d: SiteDoc, by: number | null): P
         [env.id, x.kind, username, x.label, x.password_hash, JSON.stringify(x.public_keys), x.root_path, x.permission, x.expires_at, JSON.stringify(x.allowed_ips), x.status, x.is_primary, by]);
     }
     const cron: number[] = [], channels: number[] = [];
-    for (const c of d.cron) {
+    for (const c of cronJobs) {
       const r = (await q.query(`INSERT INTO cron_jobs (environment_id, name, schedule, command, enabled, timeout_s, created_by) VALUES ($1,$2,$3,$4,FALSE,$5,$6) RETURNING id`, [env.id, c.name, c.schedule, c.command, c.timeout_s, by])).rows[0];
       if (c.enabled) cron.push(r.id);
     }
-    for (const n of d.notifications) {
+    for (const n of alerts) {
       const r = (await q.query(`INSERT INTO notification_channels (environment_id, kind, label, target, secret_enc, events, active, created_by) VALUES ($1,$2,$3,$4,$5,$6,FALSE,$7) RETURNING id`,
         [env.id, n.kind, n.label, n.target, n.secret ? encryptSecret(ctx.cfg.appKey, n.secret) : null, n.events, by])).rows[0];
       if (n.active) channels.push(r.id);
     }
-    Object.assign(held, { cron, channels });
+    Object.assign(held, { cron, channels, trial: env.domains[0] });
     await ensureMailAccount(q, env);
     await q.query(`UPDATE mail_accounts SET mode='capture' WHERE environment_id=$1 AND mode='deliver'`, [env.id]);
     if (d.held.domains.length > 0 && d.env.git_repo) notes.push(t('Automatic deploys: give the new webhook address to the Git host after the switch'));
@@ -633,12 +654,12 @@ export async function runMoveCopy(ctx: Ctx, env: any, op: any) {
   if (item.environment_id !== env.id) throw new Error(t('Transfer not found'));
   await ctx.db.query(`UPDATE move_items SET status='running', error=NULL WHERE id=$1`, [item.id]);
   try {
-    if ((item.held.domains ?? []).some((d: string) => env.domains.includes(d))) throw new Error(ALREADY_LIVE);
+    if (await inService(ctx.db, env)) throw new Error(ALREADY_LIVE);
     if (await copyTurn(ctx, env, item, op)) return;
     const again = (await ctx.db.query(`UPDATE move_items SET tries=0 WHERE id=$1 AND status='running' RETURNING id, environment_id`, [item.id])).rows[0];
     if (again) await queueItem(ctx.db, again, op.requested_by);
   } catch (e) {
-    const lost = e instanceof Unreachable || e instanceof AgentUnreachable || /old server unreachable|old server: HTTP 5|old server: HTTP 429|unexpected EOF/.test(String((e as Error).message));
+    const lost = e instanceof Unreachable || e instanceof AgentUnreachable || /old server (unreachable|busy)|unexpected EOF/.test(String((e as Error).message));
     await setback(ctx, item, lost && !(e instanceof Unreachable) ? new Unreachable((e as Error).message) : e, op.requested_by);
   } finally {
     ctx.bus.publish({ type: 'environment.updated', clientId: env.client_id, environmentId: env.id });
@@ -716,11 +737,16 @@ async function addService(ctx: Ctx, env: any, s: { kind: 'redis' | 'postgresql';
   });
 }
 
+/** A copy whose site was deleted here meanwhile does not bring it back. */
+export const forgetDeleted = (q: Queryable) =>
+  q.query(`UPDATE move_items SET status='cancelled', error=NULL WHERE environment_id IS NULL AND held ? 'trial' AND status IN ('queued','running','waiting')`);
+
 /** After a restart of the panel: the copies it was at go on, the files already here are kept. */
 export async function resumeMoves(ctx: Ctx): Promise<void> {
   // Cut short, not failed: they start again just below.
   await ctx.db.query(`UPDATE operations o SET status='cancelled', error=NULL WHERE o.status='failed' AND o.kind IN ('move-prepare','move-copy') AND o.finished_at > now() - interval '1 minute'
                         AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.status='running')`);
+  await forgetDeleted(ctx.db);
   const rows = (await ctx.db.query(
     `SELECT i.id, i.environment_id, i.created_by FROM move_items i WHERE i.status IN ('queued','running','waiting')
         AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.status IN ('queued','running') AND o.kind IN ('move-prepare','move-copy') AND (o.payload->>'itemId')::int=i.id)`)).rows;

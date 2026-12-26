@@ -24,10 +24,12 @@ not a developer.
 - **Copies run in turns of fifteen minutes** (operation `move-copy`), so that backups and other sites get theirs. A server
   out of reach, or an agent restarting, is waited for and asked again.
 - **What acts on the outside world is held** in `move_items.held` until the switch: domains, scheduled tasks, notifications,
-  e-mails (captured), automatic WordPress updates. The copy answers on a trial address.
+  e-mails (captured), automatic WordPress updates, automatic backups (the old server still makes them). The copy answers on a trial address.
+- **The old server is not trusted.** What it says goes through the rules of the forms (`server-move-checks.ts`): a piece refused is
+  left out and named in the report. The agent refuses system database names, more bytes than announced and setuid files.
 - **Names are kept when they are free** (database, user, file accounts), because PHP sites write them in their files. When
   they are not, `wp-config.php` and the variables follow and the report says so.
-- **A copy already in service here is never copied over.**
+- **A copy already in service here is never copied over**: any name of its own, beyond its trial address, counts as in service.
 
 ## Consequences
 

@@ -112,6 +112,7 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
+                       AND NOT (x.kind IN ('move-prepare','move-copy') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
                      ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}

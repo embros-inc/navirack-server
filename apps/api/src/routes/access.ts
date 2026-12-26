@@ -17,7 +17,7 @@ const id = z.coerce.number().int().positive();
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
 
-const accountBody = z.object({
+export const accountBody = z.object({
   kind: z.enum(['sftp', 'ssh']),
   label: z.string().max(60).optional(),
   root_path: z.string().regex(/^\/[A-Za-z0-9._\/-]*$/).refine((p) => !p.includes('..'), 'chemin invalide').default('/'),

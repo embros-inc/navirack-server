@@ -1560,6 +1560,7 @@ export const fr: Record<string, string> = {
   "Copies are still under way: wait for them, or stop them first": "Des copies sont encore en cours : attendez-les ou arrêtez-les d'abord",
   "The old server described this site in a way this version does not understand ({where})": "L'ancien serveur a décrit ce site d'une façon que cette version ne comprend pas ({where})",
   "Settings this server does not take, left at their default: {names}": "Réglages que ce serveur n'accepte pas, laissés à leur valeur par défaut : {names}",
+  "Not valid on this server, to be made again by hand: {names}": "Refusé par ce serveur, à refaire à la main : {names}",
   "A customer with the same short name was already here: “{name}” was added beside it": "Un client avec le même nom court existait déjà ici : « {name} » a été ajouté à côté",
   "{email} already has an account on this server: it was left as it is": "{email} a déjà un compte sur ce serveur : il est resté tel quel",
   "Taken from {server}": "Repris depuis {server}",

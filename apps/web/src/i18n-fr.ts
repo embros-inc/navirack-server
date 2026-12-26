@@ -2899,7 +2899,7 @@ export const fr: Record<string, string> = {
   "{n} site(s) · Navirack {version} · list read on {date}": "{n} site(s) · Navirack {version} · liste lue le {date}",
   "Read the list again": "Relire la liste",
   "This import is closed: the two servers are no longer linked. What was copied stays here.": "Cet import est terminé : les deux serveurs ne sont plus reliés. Ce qui a été copié reste ici.",
-  "The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice.": "Les sites restent en ligne sur l'ancien serveur pendant la copie. Ici, chacun s'ouvre sur une adresse d'essai ; ses e-mails et ses tâches planifiées restent arrêtés pour que rien ne parte en double.",
+  "The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.": "Les sites restent en ligne sur l'ancien serveur pendant la copie. Ici, chacun s'ouvre sur une adresse d'essai ; ses e-mails et ses tâches planifiées restent arrêtés pour que rien ne parte en double. Ses sauvegardes automatiques sont arrêtées aussi : l'ancien serveur continue de les faire.",
   "{n} site(s) cannot be taken as they are: the reason is written under each one.": "{n} site(s) ne peuvent pas être repris tels quels : la raison est écrite sous chacun.",
   "Not taken by this import": "Non repris par cet import",
   "This server has no site to take.": "Ce serveur n'a aucun site à reprendre.",
