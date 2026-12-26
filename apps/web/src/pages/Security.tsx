@@ -52,7 +52,7 @@ function SecurityAlerts() {
   return (
     <>
       <PageHeader title={isStaff(me) ? t('Alerts') : t('Security')} subtitle={t('Open flaws and suspicious files, across all sites.')} actions={isStaff(me) && <button className="btn-ghost" disabled={feed.isPending} onClick={() => feed.mutate()}>{t('Update the vulnerability database')}</button>} />
-      <div className="mb-6 grid grid-cols-4 gap-3">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {['P0', 'P1', 'P2', 'P3'].map((p) => (
           <div key={p} className="card p-4"><div className="flex items-center justify-between"><Prio p={p} /><span className="text-xs text-stone-500">{({ P0: t('immediate'), P1: '< 24 h', P2: '< 7 j', P3: t('regular') } as any)[p]}</span></div><div className="mt-2 text-2xl font-semibold tabular-nums">{q.data.byPriority[p]}</div></div>
         ))}
