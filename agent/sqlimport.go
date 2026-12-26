@@ -315,7 +315,7 @@ func (a *Agent) claimDatabase(dbName, user, password string) (int, error) {
 				again = true
 				continue
 			} else if !lostView[sqlErrorCode(err)] {
-				kept = err
+				kept, v.lost = err, false
 			} else {
 				v.lost = true
 			}
