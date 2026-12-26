@@ -93,6 +93,7 @@ const KIND: Record<string, string> = {
   'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
   import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
+  'move-prepare': t('Import from another Navirack'), 'move-copy': t('Import from another Navirack'),
 };
 const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore') };
 const PANEL_KIND: Record<string, string> = { update: t('Navirack update'), rollback: t('Navirack rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') };
@@ -114,6 +115,7 @@ export function activityHref(i: ActivityItem): string {
   if (i.type === 'tool') return i.target ? `/servers/${i.target}/database-managers` : '/servers';
   if (i.type === 'mail-import') return `/mail/import/${i.target}`;
   if (i.type === 'mail') return i.kind === 'backup' || i.kind === 'restore' ? '/mail/backups' : `/mail/${i.target}`;
+  if ((i.kind === 'move-prepare' || i.kind === 'move-copy') && i.target) return `/settings/import?move=${i.target}`;
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
   if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'scan-server' ? '/security/antivirus' : i.kind === 'docker-cleanup' ? '/servers' : '/security';
   switch (i.kind) {

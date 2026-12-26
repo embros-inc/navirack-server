@@ -9,6 +9,7 @@ import { ComplianceSetting } from './Clients';
 import { MailSettings } from './MailRelay';
 import { PanelAddressSettings } from './PanelAddress';
 import { PanelLinksSettings } from './PanelLinks';
+import { TransferInSettings, TransferOutSettings } from './ServerMoves';
 import { SitesDefaults } from './SitesDefaults';
 
 /**
@@ -22,6 +23,8 @@ const PAGES: Record<string, { title: string; subtitle: string; superadmin?: bool
   applications: { title: t('Applications offered'), subtitle: t('Which ready-made applications your customers can install.'), superadmin: true, render: () => <CatalogPolicySettings /> },
   compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
   links: { title: t('Links and buttons'), subtitle: t('Your help pages and your own tools, inside the panel.'), superadmin: true, render: () => <PanelLinksSettings /> },
+  import: { title: t('Import from another Navirack'), subtitle: t('Bring its sites here, with their files, databases and customers.'), superadmin: true, render: () => <TransferInSettings /> },
+  transfer: { title: t('Transfer to another Navirack'), subtitle: t('Give another server the right to take the sites of this one.'), superadmin: true, render: () => <TransferOutSettings /> },
   brand: { title: t('Brand'), subtitle: t('Name, logo and colour of the panel.'), render: () => <ExtensionSlot name="settings.brand" /> },
 };
 

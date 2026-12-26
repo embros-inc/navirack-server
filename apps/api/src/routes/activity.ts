@@ -100,6 +100,8 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const ops = (await db.query(
       `SELECT o.id, o.kind, o.status, o.error, o.created_at, o.started_at, o.finished_at, o.environment_id,
               (o.payload->>'deploymentId')::int AS deployment_id, o.payload->'progress' AS progress,
+              ${a.role === 'superadmin' ? `(SELECT i.move_id FROM move_items i WHERE o.kind IN ('move-prepare','move-copy') AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_id,
+              ${staff ? `(SELECT i.label FROM move_items i WHERE o.kind='move-prepare' AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_label,
               e.name AS environment_name, s.id AS site_id, s.name AS site_name, s.client_id, c.name AS client_name
          FROM operations o
          LEFT JOIN environments e ON e.id = o.environment_id
@@ -167,6 +169,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       ...ops.filter((o: any) => allowed(o.client_id, o.site_id)).map((o: any): ActivityItem => ({
         ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,
+        subject: o.move_label ?? null, target: o.move_id ? String(o.move_id) : null,
         deployment_id: o.deployment_id ?? null, progress: progressOf(o), service_id: null, service_name: null,
         created_at: o.created_at, started_at: o.started_at, finished_at: o.finished_at,
       })),
