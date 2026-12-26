@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The page cache of a WordPress site (packs/php/images/cache/page-cache.php) empties itself when WordPress changes
+// The page cache of a WordPress site (packs/php/images/prepend/page-cache.php) empties itself when WordPress changes
 // something. What the panel changes from outside (files, restore, WP-CLI, search and replace) is told here.
 
 const pageCacheForget = `d=/tmp/navirack-page-cache; [ ! -d "$d" ] || { date +%s.%6N > "$d/changed.agent" && mv "$d/changed.agent" "$d/changed"; }`
