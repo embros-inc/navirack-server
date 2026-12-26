@@ -12,7 +12,8 @@ import { t } from '../i18n';
 export interface SubTab { key: string; label: string; to: string }
 export interface SectionTab { key: string; label: string; to: string; icon?: LucideIcon; children?: SubTab[] }
 
-export function SectionTabs({ tabs, active, activeSub }: { tabs: SectionTab[]; active: string; activeSub?: string }) {
+/** `inHeader`: the row sits on the edge of the top bar (areas), which draws the line under it. */
+export function SectionTabs({ tabs, active, activeSub, label, inHeader }: { tabs: SectionTab[]; active: string; activeSub?: string; label?: string; inHeader?: boolean }) {
   const row = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(tabs.length);
@@ -47,15 +48,15 @@ export function SectionTabs({ tabs, active, activeSub }: { tabs: SectionTab[]; a
   const tab = (x: SectionTab, on: boolean) => (
     <Link key={x.key} to={x.to} aria-current={on ? 'page' : undefined}
       className={`relative inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-500 ${on ? 'font-semibold text-stone-900' : 'text-stone-500 hover:text-stone-900'}`}>
-      {x.icon && <x.icon aria-hidden className={`h-4 w-4 ${on ? 'text-brand-700' : 'text-stone-400'}`} />}
+      {x.icon && <x.icon aria-hidden className={`h-4 w-4 ${inHeader ? 'max-sm:hidden' : ''} ${on ? 'text-brand-700' : 'text-stone-400'}`} />}
       {x.label}
-      <span aria-hidden className={`absolute inset-x-1.5 -bottom-px h-0.5 rounded-full transition-colors duration-150 ${on ? 'bg-brand-600' : 'bg-transparent'}`} />
+      <span aria-hidden className={`absolute inset-x-1.5 ${inHeader ? 'bottom-0' : '-bottom-px'} h-0.5 rounded-full transition-colors duration-150 ${on ? 'bg-brand-600' : 'bg-transparent'}`} />
     </Link>
   );
   return (
-    <div className="mb-6">
-      <div className="relative border-b border-stone-200">
-        <nav aria-label={t('Sections')} ref={row} className="flex items-center gap-1 overflow-hidden">
+    <div className={inHeader ? '-mx-2.5' : 'mb-6'}>
+      <div className={`relative ${inHeader ? '' : 'border-b border-stone-200'}`}>
+        <nav aria-label={label ?? t('Sections')} ref={row} className="flex items-center gap-1 overflow-hidden">
           {shown.map((x) => tab(x, x.key === active))}
           {hidden.length > 0 && <MoreMenu tabs={hidden} />}
         </nav>

@@ -58,6 +58,7 @@ await page.waitForSelector('text=Révision 2');
 await shot('08-settings-saved');
 
 // access
+await page.click('aside nav a:has-text("Fichiers")');
 await page.click('nav a:has-text("Comptes SFTP / SSH") >> visible=true');
 await page.click('button:has-text("Nouveau compte")');
 const af = page.locator('form').last();
