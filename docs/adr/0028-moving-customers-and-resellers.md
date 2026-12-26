@@ -16,8 +16,13 @@ hosting provider lost what makes it one: which customer is a reseller, its limit
   no background operation: the page asks for a few customers at a time and shows how far it is. Cut short, it starts again without doubles.
 - **What makes a reseller is given once.** Limits, plans and brand changed here afterwards stand, even when another site of its customers is copied.
   The exception is what could not be kept for want of the hosting providers module: it is completed the next time the customer is brought.
+- **A billing number never changes hands.** Two billing systems number their services the same way, so a number stands only beside the reseller it came
+  with. A customer that comes without its reseller loses it, rather than answer to an order of the platform's own system.
+- **What the reseller is on this server counts**: private or closed, its customer comes as one of the platform's; suspended, its customer comes suspended.
+  A customer that came first without its reseller joins it at the next request, unless the team arranged things otherwise here.
 - **What this server already has is kept**: its brand, its links, its plans of the same name with other limits, the addresses given to another brand, the
-  numbers known to the billing system. The person is told of each piece left out.
+  numbers known to the billing system. The person is told of each piece left out,
+  or refused by this version, and what is still to do stays written until it is settled.
 - **One level, whatever the old server says**: a reseller described under another one comes as a reseller of its own.
 - **The data model is the core's, the management is the module's.** Without the module or its licence here, the customers, limits and brands are kept
   and the page says what to install. The licence is not copied: it belongs to a number of servers, not to the data.
