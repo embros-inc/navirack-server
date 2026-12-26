@@ -126,6 +126,9 @@ export function registerManage(app: FastifyInstance, ctx: Ctx) {
     const owner = a.clientId === cid && a.clientRole === 'owner' && !a.impersonatorId && !a.token;
     if (b.enabled ? !(owner || isStaff(a)) : !owner) throw new HttpError(403, b.enabled ? t('Only an owner can change this') : t('Only an owner of the account can turn off private mode'));
     if (client.private === b.enabled) return { private: client.private, private_since: client.private_since };
+    if (b.enabled && !(await db.query(`SELECT 1 FROM users WHERE client_id=$1 AND client_role='owner' LIMIT 1`, [cid])).rows.length) {
+      throw new HttpError(422, t('A private customer needs an owner: add one first'));
+    }
     const r = (await db.query(`UPDATE clients SET private=$2, private_since=$3 WHERE id=$1 RETURNING private, private_since`, [cid, b.enabled, b.enabled ? new Date() : null])).rows[0];
     if (b.enabled) {
       // Sessions the team opened « as » this customer's users end now.

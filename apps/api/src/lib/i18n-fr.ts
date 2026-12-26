@@ -1206,6 +1206,7 @@ export const fr: Record<string, string> = {
   "The hosting team requires at least one scan a day for every site": "L'hébergeur exige au moins une analyse par jour pour chaque site",
   "This customer is private: the hosting team cannot sign in as its users": "Ce client est privé : l'équipe d'hébergement ne peut pas se connecter à la place de ses utilisateurs",
   "This customer is private: only its owners manage its users": "Ce client est privé : seuls ses propriétaires gèrent ses utilisateurs",
+  "A private customer needs an owner: add one first": "Un client privé doit avoir un propriétaire : ajoutez-en un d'abord",
   "The receiving customer is private: it must move the site itself": "Le client destinataire est privé : c'est à lui de déplacer le site",
   "Only an owner can change this": "Seul un propriétaire peut modifier ce réglage",
   "Only an owner of the account can turn off private mode": "Seul un propriétaire du compte peut désactiver le mode privé",

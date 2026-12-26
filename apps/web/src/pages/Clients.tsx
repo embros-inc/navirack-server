@@ -33,15 +33,20 @@ export function ClientsPage() {
   const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<any>(null);
-  const [f, setF] = useState({ name: '', plan_id: '', owner_name: '', owner_email: '', private: false });
+  const EMPTY = { name: '', plan_id: '', owner_name: '', owner_email: '', private: false };
+  const [f, setF] = useState(EMPTY);
+  // The owner is optional; once started, both the name and the e-mail are needed.
+  const withOwner = !!(f.owner_name.trim() || f.owner_email.trim());
   const m = useMutation({
-    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), private: f.private, owner: { name: f.owner_name, email: f.owner_email } }),
-    onSuccess: (r) => { setCreated(r); setOpen(false); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
+    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), private: withOwner && f.private, ...(withOwner ? { owner: { name: f.owner_name, email: f.owner_email } } : {}) }),
+    onSuccess: (r) => { setCreated(r); setOpen(false); setF(EMPTY); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
   });
   return (
     <>
       <PageHeader title={t('Customers')} subtitle={t('Each customer only sees their own sites.')} actions={<button className="btn-primary" onClick={() => setOpen(true)}>Nouveau client</button>} />
-      {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div>
+      {created && !created.owner && <div className="card mb-4 space-y-1 p-4 text-sm"><div>{t('Customer {name} created, without an owner.', { name: created.client.name })}</div>
+        <p className="text-stone-600">{t('You can already create its sites. To give it access to the panel, invite an owner from its page.')}{' '}<Link className="text-brand-700 hover:underline" to={`/clients/${created.client.id}`}>{t('Open the customer')}</Link></p></div>}
+      {created?.owner && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div>
         {created.initialPassword ? <SecretOnce label={t('Initial password')} value={created.initialPassword} /> : <p className="text-sm text-stone-600">{t('Private customer: the owner chooses their password from the invitation, the team never sees it.')}</p>}</div>}
       {!q.data ? <Loading error={q.error} /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
@@ -66,13 +71,17 @@ export function ClientsPage() {
               {plans.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo, PHP ≤ {p.php_memory_max}</option>)}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">{t('Owner: name')}</label><input className="input" value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required /></div>
-            <div><label className="label">{t('Owner: e-mail')}</label><input className="input" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required /></div>
-          </div>
+          <fieldset aria-describedby="owner-hint">
+            <legend className="label">{t('Owner (optional)')}</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input className="input" aria-label={t('Owner: name')} placeholder={t('Name')} value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required={withOwner} />
+              <input className="input" aria-label={t('Owner: e-mail')} placeholder="E-mail" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required={withOwner} />
+            </div>
+            <p id="owner-hint" className="mt-1 text-xs text-stone-500">{t('Receives an invitation to sign in to the panel. You can add one later.')}</p>
+          </fieldset>
           <label className="flex items-start gap-2 rounded-lg border border-stone-200 p-3 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={f.private} onChange={(e) => setF({ ...f, private: e.target.checked })} />
-            <span><span className="font-medium">{t('Private customer')}</span><span className="block text-stone-600">{t('The team keeps the account (plan, state, usage) but never sees its sites, files, logs, databases or backups, and cannot sign in as its users. Only the customer can lift it.')}</span></span>
+            <input type="checkbox" className="mt-0.5" checked={withOwner && f.private} disabled={!withOwner} onChange={(e) => setF({ ...f, private: e.target.checked })} />
+            <span><span className="font-medium">{t('Private customer')}</span><span className="block text-stone-600">{t('The team keeps the account (plan, state, usage) but never sees its sites, files, logs, databases or backups, and cannot sign in as its users. Only the customer can lift it.')}{!withOwner && <> {t('Requires an owner.')}</>}</span></span>
           </label>
           <ErrorBox error={m.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Create')}</button></div>
@@ -91,7 +100,10 @@ export function ClientPage() {
   const q = useQuery({ queryKey: ['client', id], queryFn: () => get(`/clients/${id}`) });
   const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const [created, setCreated] = useState<any>(null);
-  const [u, setU] = useState({ name: '', email: '', client_role: 'collaborator' });
+  // No role chosen yet: the first user of a customer without an owner is its owner, the next ones are collaborators.
+  const [u, setU] = useState({ name: '', email: '', client_role: '' });
+  const noOwner = !!q.data && !q.data.users.some((x: any) => x.client_role === 'owner');
+  const newRole = u.client_role || (noOwner ? 'owner' : 'collaborator');
   const NEW_ACCESS: AccessValue = { preset: 'read', all_sites: true, site_ids: [], mail: false };
   const [newAccess, setNewAccess] = useState<AccessValue>(NEW_ACCESS);
   const [permFor, setPermFor] = useState<any>(null);
@@ -99,8 +111,8 @@ export function ClientPage() {
   const [supportFor, setSupportFor] = useState<any>(null);
   const perms = useQuery({ queryKey: ['client', id, 'permissions'], queryFn: () => get(`/clients/${id}/permissions`), enabled: !!accessFor });
   const addUser = useMutation({
-    mutationFn: () => post(`/clients/${id}/users`, { ...u, ...(u.client_role === 'collaborator' ? { access: accessBody(newAccess) } : {}) }),
-    onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: 'collaborator' }); setNewAccess(NEW_ACCESS); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
+    mutationFn: () => post(`/clients/${id}/users`, { ...u, client_role: newRole, ...(newRole === 'collaborator' ? { access: accessBody(newAccess) } : {}) }),
+    onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: '' }); setNewAccess(NEW_ACCESS); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
   });
   const status = useMutation({
     mutationFn: (s: 'active' | 'suspended') => post(`/clients/${id}/status`, { status: s, reason: prompt(t('Reason (sent to the customer):')) || t('Not specified') }),
@@ -147,7 +159,8 @@ export function ClientPage() {
       {/* A private customer's notice explains what is missing: it stays in sight on the users too. */}
       {(active === 'privacy' || (sealed && !active)) && <PrivacyCard client={c} sealed={sealed} canLift={ownerHere && !me.impersonatorId} />}
       {!active && <>
-      <div className="card mb-4 overflow-x-auto"><table className="w-full">
+      {noOwner && <p className="card mb-4 p-4 text-sm text-stone-600">{t('This customer has no owner yet: nobody can sign in to manage it. Invite one below when you need to.')}</p>}
+      {c.users.length > 0 && <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">{t('Name')}</th><th className="th">E-mail</th><th className="th">{t('Role')}</th><th className="th" /></tr></thead>
         <tbody>{c.users.map((x: any) => (
           <tr key={x.id}>
@@ -161,13 +174,13 @@ export function ClientPage() {
             </td>
           </tr>
         ))}</tbody>
-      </table></div>
+      </table></div>}
       {created && <div className="mb-4"><SecretOnce label={t('Password of {email}: send it through a safe channel', { email: created.email })} value={created.initialPassword} /></div>}
       {!sealed && <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
         <div><label className="label">{t('Name')}</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
         <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
-        <div><label className="label">{t('Role')}</label><select className="input" value={u.client_role} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
-        {u.client_role === 'collaborator' && <div className="w-full"><AccessPicker value={newAccess} onChange={setNewAccess} sites={clientSites} /></div>}
+        <div><label className="label">{t('Role')}</label><select className="input" value={newRole} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
+        {newRole === 'collaborator' && <div className="w-full"><AccessPicker value={newAccess} onChange={setNewAccess} sites={clientSites} /></div>}
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>}
@@ -188,6 +201,7 @@ function PrivateBadge() {
 function PrivacyCard({ client, sealed, canLift }: { client: any; sealed: boolean; canLift: boolean }) {
   const me = useMe();
   const toast = useToast();
+  const noOwner = !client.users.some((x: any) => x.client_role === 'owner');
   const set = useMutation({
     mutationFn: (enabled: boolean) => api('PUT', `/clients/${client.id}/private`, { enabled }),
     onSuccess: (r: any) => { toast(r.private ? t('Private mode on') : t('Private mode off')); queryClient.invalidateQueries({ queryKey: ['client', client.id] }); queryClient.invalidateQueries({ queryKey: ['clients'] }); queryClient.invalidateQueries({ queryKey: ['sites'] }); },
@@ -206,7 +220,7 @@ function PrivacyCard({ client, sealed, canLift }: { client: any; sealed: boolean
   if (isStaff(me) && me.clientId !== client.id) return (
     <section className="card mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
       <p className="text-sm text-stone-600">{t('Private mode hides this customer\'s resources from the team. Once on, only the customer can turn it off.')}</p>
-      <button className="btn-ghost" disabled={set.isPending} onClick={() => { if (confirm(t('Make {name} private? You will no longer see its sites, and only the customer can undo it.', { name: client.name }))) set.mutate(true); }}>{t('Make private')}</button>
+      <button className="btn-ghost" disabled={set.isPending || noOwner} title={noOwner ? t('Requires an owner.') : undefined} onClick={() => { if (confirm(t('Make {name} private? You will no longer see its sites, and only the customer can undo it.', { name: client.name }))) set.mutate(true); }}>{t('Make private')}</button>
     </section>
   );
   if (!canLift) return null;
