@@ -138,8 +138,8 @@ export function DbToolsSection() {
   );
 }
 
-/** The accounts a tool of the whole server shows: none until they are ticked. */
-function ServerAccounts({ chosen, editable, busy, onSave }: { chosen: number[]; editable: boolean; busy: boolean; onSave: (ids: number[]) => void }) {
+/** The accounts of what is open to the whole server (a database tool, a service): none until they are ticked. */
+export function ServerAccounts({ chosen, editable, busy, onSave, title, none }: { title?: string; none?: string; chosen: number[]; editable: boolean; busy: boolean; onSave: (ids: number[]) => void }) {
   const clients = useQuery({ queryKey: ['clients'], queryFn: () => get('/clients') });
   const [ids, setIds] = useState(chosen);
   const [find, setFind] = useState('');
@@ -147,8 +147,8 @@ function ServerAccounts({ chosen, editable, busy, onSave }: { chosen: number[]; 
   const list = (clients.data as { id: number; name: string }[]).filter((c) => c.name.toLowerCase().includes(find.trim().toLowerCase()));
   return (
     <fieldset className="mt-4" disabled={!editable || busy}>
-      <legend className="text-sm font-semibold">{t('Accounts it shows')}</legend>
-      <p className="mt-1 text-sm text-stone-500">{ids.length ? t('{n} account(s) chosen', { n: ids.length }) : t('None: no database is shown until you choose an account.')}</p>
+      <legend className="text-sm font-semibold">{title ?? t('Accounts it shows')}</legend>
+      <p className="mt-1 text-sm text-stone-500">{ids.length ? t('{n} account(s) chosen', { n: ids.length }) : none ?? t('None: no database is shown until you choose an account.')}</p>
       <input className="input mt-2 w-full max-w-sm" type="search" placeholder={t('Find an account')} aria-label={t('Find an account')} value={find} onChange={(e) => setFind(e.target.value)} />
       <div className="mt-2 max-h-64 divide-y divide-stone-200 overflow-y-auto rounded-md border border-stone-200">
         {list.map((c) => (

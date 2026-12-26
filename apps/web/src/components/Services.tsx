@@ -10,7 +10,11 @@ export function ServicesSection({ envId, canEdit }: { envId: number; canEdit: bo
   const refresh = () => { queryClient.invalidateQueries({ queryKey: ['env', envId] }); };
   const add = useMutation({ mutationFn: (kind: string) => post(`/environments/${envId}/services`, { kind }), onSuccess: (r: any) => { toast(t('Database created, variable {env_var} added, redeploy started', { env_var: r.env_var })); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const del = useMutation({ mutationFn: ({ id, confirm }: { id: number; confirm: string }) => api('DELETE', `/environments/${envId}/services/${id}`, { confirm }), onSuccess: () => { toast(t('Database deleted')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
-  if (!q.data || !q.data.available) return null;
+  // With the Navirack engine, databases and caches are services like any other (same page, above): this section only
+  // stays for the Coolify connector, whose one-click databases the services cannot replace.
+  const svc = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
+  if (svc.data?.available) return null;
+  if (!q.data || !q.data.available || !svc.data) return null;
   const used = new Set(q.data.services.map((s: any) => s.kind));
   return (
     <section className="card mt-6 space-y-3 p-4" aria-labelledby="svc-h">

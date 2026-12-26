@@ -1,0 +1,42 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: pgadmin
+name: pgAdmin
+category: devtools
+description: 'Administrez vos bases PostgreSQL : requêtes, tables, sauvegardes.'
+details: 'L''interface officielle de PostgreSQL : explorateur d''objets, éditeur de requêtes avec coloration, plans d''exécution, sauvegarde et restauration.'
+tags:
+- postgresql
+- base de données
+- sql
+website: https://www.pgadmin.org
+license: PostgreSQL
+variables:
+- key: ADMIN_EMAIL
+  label: E-mail de l'administrateur
+  required: true
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur
+  show: true
+ask:
+- ADMIN_EMAIL
+containers:
+- name: app
+  image: dpage/pgadmin4:9.20
+  env:
+    PGADMIN_DEFAULT_EMAIL: '{{ADMIN_EMAIL}}'
+    PGADMIN_DEFAULT_PASSWORD: '{{ADMIN_PASSWORD}}'
+    PGADMIN_LISTEN_PORT: '5050'
+    PGADMIN_LISTEN_ADDRESS: 0.0.0.0
+    PGADMIN_DISABLE_POSTFIX: 'true'
+  volumes:
+  - name: data
+    path: /var/lib/pgadmin
+  memory_mb: 320
+  cpu: 0.5
+web:
+  container: app
+  port: 5050
+  domain: required
+notes: 'Connexion : votre e-mail et le mot de passe affiché.'

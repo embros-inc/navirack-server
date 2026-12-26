@@ -1,0 +1,33 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: meilisearch
+name: Meilisearch
+category: search
+description: Moteur de recherche instantané et tolérant aux fautes, avec une API simple.
+website: https://www.meilisearch.com
+license: MIT
+variables:
+- key: MASTER_KEY
+  generate: password
+containers:
+- name: search
+  image: getmeili/meilisearch:v1.60.1
+  env:
+    MEILI_MASTER_KEY: '{{MASTER_KEY}}'
+    MEILI_ENV: production
+    MEILI_NO_ANALYTICS: 'true'
+  volumes:
+  - name: data
+    path: /meili_data
+  memory_mb: 512
+  cpu: 1
+web:
+  container: search
+  port: 7700
+  domain: optional
+provides:
+  container: search
+  port: 7700
+  variables:
+    MEILISEARCH_HOST: http://{{host}}:7700
+    MEILISEARCH_KEY: '{{MASTER_KEY}}'

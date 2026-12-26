@@ -1,0 +1,64 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: invoiceshelf
+name: InvoiceShelf
+category: productivity
+description: Devis, factures et suivi des paiements pour petites entreprises.
+details: Créez des devis et des factures à votre image, envoyez-les par e-mail, suivez les paiements et les dépenses, avec plusieurs entreprises et devises (FCFA compris).
+tags:
+- facturation
+- devis
+- comptabilité
+website: https://invoiceshelf.com
+license: AGPL-3.0
+variables:
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: DB_PASSWORD
+  generate: password
+- key: TIMEZONE
+  label: Fuseau horaire
+  default: Africa/Abidjan
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_DATABASE: invoiceshelf
+    MARIADB_USER: invoiceshelf
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: invoiceshelf/invoiceshelf:2.4.9
+  env:
+    APP_ENV: production
+    APP_DEBUG: 'false'
+    APP_URL: '{{url}}'
+    PHP_TZ: '{{TIMEZONE}}'
+    TIMEZONE: '{{TIMEZONE}}'
+    DB_CONNECTION: mysql
+    DB_HOST: db
+    DB_PORT: '3306'
+    DB_DATABASE: invoiceshelf
+    DB_USERNAME: invoiceshelf
+    DB_PASSWORD: '{{DB_PASSWORD}}'
+    CACHE_STORE: file
+    SESSION_DRIVER: file
+    SESSION_DOMAIN: '{{domain}}'
+    SANCTUM_STATEFUL_DOMAINS: '{{domain}}'
+  volumes:
+  - name: data
+    path: /data
+  - name: conf
+    path: /conf
+  memory_mb: 384
+  cpu: 0.5
+web:
+  container: app
+  port: 8080
+  domain: required
+notes: 'L''assistant d''installation s''ouvre à la première visite : base « db », utilisateur et mot de passe dans les secrets.'

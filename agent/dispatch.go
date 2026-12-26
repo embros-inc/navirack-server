@@ -57,6 +57,11 @@ type Args struct {
 	Tool        string                       `json:"tool"`
 	Instance    string                       `json:"instance"`
 	Key         string                       `json:"key"`
+	SvcSlug     string                       `json:"svcSlug"`
+	Svc         svcSpec                      `json:"svc"`
+	Container   string                       `json:"container"`
+	Connection  svcConnection                `json:"connection"`
+	Connect     bool                         `json:"connect"`
 }
 
 const maxFile = 64 << 20
@@ -275,6 +280,24 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage) (interface{}, e
 		return nil, a.engineDbRemove(x.EnvSlug, x.Kind)
 	case "engineInfo":
 		return a.engineInfo()
+	// Services (services.go).
+	case "engineSvcApply":
+		return a.engineSvcApply(x.SvcSlug, x.Svc)
+	case "engineSvcJob":
+		if err := checkSvcSlug(x.SvcSlug); err != nil {
+			return nil, err
+		}
+		return a.engineJob(x.SvcSlug, x.JobID)
+	case "engineSvcAction":
+		return nil, a.engineSvcAction(x.SvcSlug, x.Action)
+	case "engineSvcStatus":
+		return a.engineSvcStatus(x.SvcSlug)
+	case "engineSvcDisk":
+		return a.engineSvcDisk(x.SvcSlug)
+	case "engineSvcLogs":
+		return a.engineSvcLogs(x.SvcSlug, x.Container, x.Lines)
+	case "engineSvcConnect":
+		return nil, a.engineSvcConnect(x.SvcSlug, x.Connection, x.Connect)
 	case "dbToolStart":
 		return a.dbToolStart(x.Tool, x.Instance, x.Key)
 	case "dbToolStop":

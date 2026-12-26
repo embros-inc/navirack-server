@@ -1,0 +1,53 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: nextcloud
+name: Nextcloud
+category: productivity
+description: Fichiers, agenda, contacts et bureautique en ligne, chez vous.
+website: https://nextcloud.com
+license: AGPL-3.0
+variables:
+- key: DB_PASSWORD
+  generate: password
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: ADMIN_PASSWORD
+  generate: password
+  label: Mot de passe de l'administrateur (admin)
+  show: true
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+    MARIADB_DATABASE: nextcloud
+    MARIADB_USER: nextcloud
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: nextcloud:35.0.4-apache
+  env:
+    MYSQL_HOST: db
+    MYSQL_DATABASE: nextcloud
+    MYSQL_USER: nextcloud
+    MYSQL_PASSWORD: '{{DB_PASSWORD}}'
+    NEXTCLOUD_ADMIN_USER: admin
+    NEXTCLOUD_ADMIN_PASSWORD: '{{ADMIN_PASSWORD}}'
+    NEXTCLOUD_TRUSTED_DOMAINS: '{{domain}}'
+    OVERWRITEPROTOCOL: https
+    TRUSTED_PROXIES: 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+    PHP_MEMORY_LIMIT: 512M
+  volumes:
+  - name: html
+    path: /var/www/html
+  memory_mb: 1024
+  cpu: 1
+web:
+  container: app
+  port: 80
+  domain: required
+notes: 'Connexion : admin et le mot de passe affiché. La première installation prend quelques minutes.'

@@ -71,7 +71,7 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 43;
+export const SCHEMA_VERSION = 44;
 export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '1.0.0';
 
 export class DowngradeError extends Error {}
@@ -92,6 +92,7 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   }
   // Server alerts got their own notification family together with notification_prefs.in_app: that column tells if it is done.
   const familiesSplit = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_prefs' AND column_name='in_app') AS t`)).rows[0].t;
+  const servicesKnown = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -112,6 +113,10 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // ask for STARTTLS, which it does not offer. Idempotent, so no schema version is needed.
   if (from !== null) {
     await db.query(`UPDATE environments SET env_vars = jsonb_set(env_vars, '{SMTP_SECURE}', '"none"') WHERE env_vars->>'SMTP_SECURE' = 'tls'`);
+  }
+  // v44: same for the services, which run images chosen by the customer.
+  if (from !== null && !servicesKnown) {
+    await db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'services') WHERE NOT ('services' = ANY(disabled_features))`);
   }
   // v42: 1.2.0 offered an installed database manager to every site. Only the sites where it was really opened keep it.
   if (from === 41) await keepUsedDbTools(db);

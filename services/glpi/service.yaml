@@ -1,0 +1,50 @@
+# Navirack service manifest v1 (see services/README.md)
+navirack: 1
+id: glpi
+name: GLPI
+category: productivity
+description: 'Gestion de parc informatique et assistance : tickets, matériel, licences.'
+details: Recensez ordinateurs, imprimantes et logiciels, suivez les demandes d'assistance par tickets avec délais, base de connaissances et rapports. Très utilisé par les services informatiques francophones.
+tags:
+- helpdesk
+- tickets
+- parc informatique
+- itsm
+website: https://glpi-project.org
+license: GPL-3.0
+variables:
+- key: DB_ROOT_PASSWORD
+  generate: password
+- key: DB_PASSWORD
+  generate: password
+containers:
+- name: db
+  image: mariadb:11.8.10
+  env:
+    MARIADB_DATABASE: glpi
+    MARIADB_USER: glpi
+    MARIADB_PASSWORD: '{{DB_PASSWORD}}'
+    MARIADB_ROOT_PASSWORD: '{{DB_ROOT_PASSWORD}}'
+  volumes:
+  - name: db
+    path: /var/lib/mysql
+  memory_mb: 384
+  cpu: 0.5
+- name: app
+  image: glpi/glpi:12.0.3
+  env:
+    GLPI_DB_HOST: db
+    GLPI_DB_PORT: '3306'
+    GLPI_DB_NAME: glpi
+    GLPI_DB_USER: glpi
+    GLPI_DB_PASSWORD: '{{DB_PASSWORD}}'
+  volumes:
+  - name: data
+    path: /var/glpi
+  memory_mb: 512
+  cpu: 1
+web:
+  container: app
+  port: 80
+  domain: required
+notes: 'Connexion initiale glpi / glpi : changez ce mot de passe tout de suite.'
