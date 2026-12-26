@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -139,6 +140,11 @@ func (a *Agent) handler() http.Handler {
 			a.serveStream(w, r)
 		}
 	})
+	mux.HandleFunc("/v1/upload", func(w http.ResponseWriter, r *http.Request) {
+		if a.authorized(w, r) {
+			a.serveUpload(w, r)
+		}
+	})
 	mux.HandleFunc("/v1/call", func(w http.ResponseWriter, r *http.Request) {
 		if !a.authorized(w, r) {
 			return
@@ -180,6 +186,8 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+const agentMemory = 256 << 20
+
 func main() {
 	// ssh's ProxyCommand for Git fetches (gitguard.go): before flags, it takes positional arguments.
 	if len(os.Args) > 1 && os.Args[1] == "git-dial" {
@@ -210,6 +218,9 @@ func main() {
 		log.Fatal(err)
 	}
 	a := &Agent{cfg: cfg, run: execRunner{}}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(agentMemory) // memory of a finished job goes back to the sites before the unit's ceiling (MemoryMax=512M)
+	}
 	a.recoverStart()
 	a.startRename()
 	go a.startFirewall()

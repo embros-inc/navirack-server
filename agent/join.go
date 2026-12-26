@@ -162,6 +162,19 @@ func (j *joiner) run1(c joinCall) {
 		} else {
 			r.OK, r.Result = true, map[string]bool{"sent": true}
 		}
+	} else if c.Method == "upload" {
+		var s struct {
+			Ticket string          `json:"ticket"`
+			Method string          `json:"method"`
+			Args   json.RawMessage `json:"args"`
+		}
+		if err := json.Unmarshal(c.Args, &s); err != nil {
+			r.Error = "invalid upload arguments"
+		} else if err := j.uploadFrom(s.Ticket, s.Method, s.Args); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.OK, r.Result = true, map[string]bool{"received": true}
+		}
 	} else if res, err := j.a.dispatch(c.Method, c.Args); err != nil {
 		r.Error = err.Error()
 	} else {
@@ -183,7 +196,7 @@ func (j *joiner) once(wg *sync.WaitGroup) (int, error) {
 		Signed string     `json:"signed"`
 		Sig    string     `json:"sig"`
 	}
-	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "firewall", "site-account"}}, &resp); err != nil {
+	if err := j.post("/api/agent/poll", map[string]interface{}{"version": version, "features": []string{"stream", "upload", "firewall", "site-account"}}, &resp); err != nil {
 		return 0, err
 	}
 	if j.key != nil {

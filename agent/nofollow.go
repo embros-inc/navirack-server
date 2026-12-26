@@ -30,13 +30,21 @@ func openRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
 	return f, st, nil
 }
 
+// maxSettingsFile bounds the settings files read whole (wp-config.php): the customer decides what they hold, and one of
+// several gigabytes would take all of the agent's memory.
+const maxSettingsFile = 4 << 20
+
 func readFileNoFollow(path string) ([]byte, error) {
 	f, _, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(f)
+	b, err := io.ReadAll(io.LimitReader(f, maxSettingsFile+1))
+	if err == nil && len(b) > maxSettingsFile {
+		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EFBIG}
+	}
+	return b, err
 }
 
 func writeFileNoFollow(path string, data []byte, perm os.FileMode) error {

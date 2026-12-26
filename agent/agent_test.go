@@ -29,6 +29,10 @@ func (f *fakeRunner) Run(c Cmd) (Result, error) {
 	if c.Name == "docker" {
 		if f.docker != nil {
 			if r, ok := f.docker(c); ok {
+				if c.Stdout != nil { // as the real runner: a streamed output is not captured as well
+					c.Stdout.Write(r.Stdout)
+					r.Stdout = nil
+				}
 				return r, nil
 			}
 		}

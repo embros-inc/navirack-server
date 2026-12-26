@@ -211,23 +211,25 @@ func (a *Agent) archiveLogs(day string) ([]logArchive, error) {
 	}
 	out := []logArchive{}
 	for _, s := range sources {
-		r, err := a.run.Run(Cmd{Name: s.cmd.Name, Args: s.cmd.Args, Env: []string{"TZ=UTC"}, Timeout: 30 * time.Minute})
-		if err != nil || r.ExitCode != 0 {
-			continue // source absent on this server (no proxy container, no journal…)
+		// A day of the proxy's log can weigh gigabytes: it goes through a file, never through the agent's memory.
+		raw, size, err := a.spoolLog(dir, s.cmd)
+		if err != nil {
+			return nil, err
 		}
-		raw := append(r.Stdout, r.Stderr...)
-		if len(bytes.TrimSpace(raw)) == 0 || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("-- No entries --")) {
-			continue
+		if raw == nil {
+			continue // source absent on this server (no proxy container, no journal…), or nothing that day
 		}
 		file := filepath.Join(dir, s.name+"-"+day+".log.zst")
 		f, err := os.OpenFile(file+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
+			raw.Close()
 			return nil, err
 		}
 		h := sha256.New()
 		cw := &countingWriter{w: io.MultiWriter(f, h)}
-		_, err = a.must(Cmd{Name: "zstd", Args: []string{"-19", "-T1", "-q", "-c"}, Stdin: bytes.NewReader(raw), Stdout: cw, Timeout: 30 * time.Minute, Background: true})
+		_, err = a.must(Cmd{Name: "zstd", Args: []string{"-19", "-T1", "-q", "-c"}, Stdin: raw, Stdout: cw, Timeout: 30 * time.Minute, Background: true})
 		f.Close()
+		raw.Close()
 		if err != nil {
 			os.Remove(file + ".tmp")
 			return nil, err
@@ -235,9 +237,40 @@ func (a *Agent) archiveLogs(day string) ([]logArchive, error) {
 		if err := os.Rename(file+".tmp", file); err != nil {
 			return nil, err
 		}
-		out = append(out, logArchive{Name: s.name, OriginalBytes: int64(len(raw)), CompressedBytes: cw.n, Sha256: hex.EncodeToString(h.Sum(nil))})
+		out = append(out, logArchive{Name: s.name, OriginalBytes: size, CompressedBytes: cw.n, Sha256: hex.EncodeToString(h.Sum(nil))})
 	}
 	return out, nil
+}
+
+// spoolLog writes a log command's output to an unnamed file and returns it rewound, or nil when the source is absent or
+// silent. The file has no name left on the disk: it disappears when closed, even if the agent stops first.
+func (a *Agent) spoolLog(dir string, c Cmd) (*os.File, int64, error) {
+	f, err := os.CreateTemp(dir, ".log-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	os.Remove(f.Name())
+	c.Env, c.Timeout, c.Stdout, c.Stderr = []string{"TZ=UTC"}, 30*time.Minute, f, f
+	r, err := a.run.Run(c)
+	if err != nil || r.ExitCode != 0 {
+		f.Close()
+		return nil, 0, nil
+	}
+	head := make([]byte, 4096)
+	n, _ := f.ReadAt(head, 0)
+	if head = bytes.TrimSpace(head[:n]); len(head) == 0 || bytes.HasPrefix(head, []byte("-- No entries --")) {
+		f.Close()
+		return nil, 0, nil
+	}
+	size, err := f.Seek(0, io.SeekEnd)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, size, nil
 }
 
 var dayRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
