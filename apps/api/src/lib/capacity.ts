@@ -8,7 +8,7 @@ import { networkAddress } from './firewall.js';
 
 export interface CapacityValues {
   proxyMemoryMb: number; proxyCpus: number; uploadMinutes: number; addressConns: number;
-  dbMemoryMb: number; dbPoolMb: number; dbConnections: number; backupMbps: number;
+  dbMemoryMb: number; dbPoolMb: number; dbConnections: number; backupMbps: number; http3?: boolean;
 }
 /** 0: automatic (backupMbps: no limit). addressConns -1: no limit. */
 export const capacitySettings = z.object({
@@ -20,6 +20,8 @@ export const capacitySettings = z.object({
   dbMemoryMb: z.number().int().min(0).default(0),
   dbConnections: z.number().int().min(0).default(0),
   backupMbps: z.number().int().min(0).default(0),
+  /** HTTP/3 on UDP 443, beside HTTP/2. */
+  http3: z.boolean().default(false),
   /** Memory (MB) of Navirack's own services: panel, mail… 0 or absent: automatic. */
   services: z.record(z.string().regex(/^[a-zA-Z]{1,30}$/), z.number().int().min(0)).default({}),
 }).strict();
@@ -40,7 +42,7 @@ export class FakeCapacity {
   status(): CapacityStatus {
     const db = Math.max(512, this.host.memoryMb / 4);
     const auto: CapacityValues = { proxyMemoryMb: Math.max(256, this.host.memoryMb / 4), proxyCpus: 0, uploadMinutes: 30, addressConns: 1000, dbMemoryMb: db, dbPoolMb: db / 2 - 128, dbConnections: Math.floor(db * 0.3), backupMbps: 0 };
-    const values = { ...auto };
+    const values: any = { ...auto, http3: this.settings.http3 };
     for (const k of Object.keys(auto) as (keyof CapacityValues)[]) if (k !== 'dbPoolMb' && this.settings[k]) values[k] = this.settings[k];
     const services = ([['panel', 768, 8], ['postgres', 192, 16], ['mail', 512, 8], ['sftp', 128, 32]] as const).map(([key, minMb, part]) => {
       const autoMb = Math.max(minMb, this.host.memoryMb / part);
