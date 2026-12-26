@@ -1039,7 +1039,7 @@ export const fr: Record<string, string> = {
   "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la première fois. La page se recharge toute seule.",
   "It could not be started. Try again in a minute or ask your host.": "Il n'a pas pu démarrer. Réessayez dans une minute ou contactez votre hébergeur.",
   "The database manager is busy": "L'outil de base de données est occupé",
-  "Several operations of this account are still running. Wait for them to end, then reload the page.": "Plusieurs opérations de ce compte sont encore en cours. Attendez leur fin, puis rechargez la page.",
+  "Several operations are still running. Wait for them to end, then reload the page.": "Plusieurs opérations sont encore en cours. Attendez leur fin, puis rechargez la page.",
   "The operation was interrupted": "L'opération a été interrompue",
   "The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.": "L'outil s'est arrêté avant la fin (fichier trop gros ou opération trop longue). Vérifiez les données avant de recommencer.",
 };
