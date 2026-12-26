@@ -86,6 +86,9 @@ services:
       SFTPGO_HTTPD__BINDINGS__0__PORT: "0"
       SFTPGO_TELEMETRY__BIND_PORT: "0"
       SFTPGO_COMMON__DEFENDER__ENABLED: "true"
+      # Connections open at once from one address; SFTPGo's own 20 is two people with FileZilla (10 each) in one office.
+      # Each is a signed-in account, and wrong passwords still get the address banned. 0: no limit.
+      SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${NAVIRACK_SFTP_PER_ADDRESS:-200}
     volumes:
       - ${NAVIRACK_DATA}/sftpgo:/var/lib/sftpgo   # host keys: clients keep trusting the server across updates
       - ${NAVIRACK_DOCKER_VOLUMES:-/var/lib/docker/volumes}:/srv/volumes

@@ -216,13 +216,34 @@ export class StalwartMailServer implements MailServer {
    * First start: gives a new Stalwart its host name and the panel's accounts. Returns 'restart' when the container must
    * be restarted for it to apply, 'ready' when it was already done.
    */
+  /**
+   * Stalwart's own limits suit a handful of mailboxes: 5 connections a second from one address (the webmail is one
+   * address for all its users), 10 messages per connection, 25 messages an hour from a domain to one mailbox (the
+   * messages of a contact form), 16 IMAP connections per mailbox (three devices). Those meant against unknown senders
+   * stay for them, a little wider; signed-in ones are not held. A value changed in Stalwart's administration is kept.
+   */
+  private async widerLimits(): Promise<[string, Record<string, unknown>][]> {
+    const [throttles, data, imap] = await this.manage(['x:MtaInboundThrottle/get', { ids: null }], ['x:MtaStageData/get', { ids: ['singleton'] }], ['x:Imap/get', { ids: ['singleton'] }]);
+    const update: Record<string, unknown> = {};
+    for (const x of throttles.list) {
+      if (x.match?.else !== 'true' || Object.keys(x.match.match ?? {}).length) continue;
+      if (x.key?.remoteIp && x.rate.count === 5 && x.rate.period === 1000) update[x.id] = { rate: { count: 50, period: 1000 }, match: { match: {}, else: 'local_port == 25' } };
+      if (x.key?.senderDomain && x.key.rcpt && x.rate.count === 25 && x.rate.period === 3_600_000) update[x.id] = { rate: { count: 500, period: 3_600_000 }, match: { match: {}, else: 'is_empty(authenticated_as)' } };
+    }
+    const out: [string, Record<string, unknown>][] = [];
+    if (Object.keys(update).length) out.push(['x:MtaInboundThrottle/set', { update }]);
+    if (data.list[0]?.maxMessages?.else === '10') out.push(['x:MtaStageData/set', { update: { singleton: { maxMessages: { match: {}, else: '1000' } } } }]);
+    if (imap.list[0]?.maxConcurrentConnections === 16) out.push(['x:Imap/set', { update: { singleton: { maxConcurrentConnections: 100 } } }]);
+    return out;
+  }
+
   async setup(s: StalwartSetup): Promise<'restart' | 'ready'> {
     let first: any;
     try { first = (await this.manage(['x:Bootstrap/get', { ids: ['singleton'] }]))[0].list[0]; } catch { first = null; }
     if (!first) {
       // The panel copies whole mailboxes (backup, restore, import): the default 2000 requests a minute would cut it off.
       await this.manage(['x:Imap/set', { update: { singleton: { rateLimit: { count: 100_000, period: 60_000 }, maxRequestSize: 80 * 1048576 } } }],
-        ['x:Action/set', { create: { r: { '@type': 'ReloadSettings' } } }]);
+        ...await this.widerLimits(), ['x:Action/set', { create: { r: { '@type': 'ReloadSettings' } } }]);
       return 'ready';
     }
     const d = s.database;
