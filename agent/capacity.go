@@ -31,6 +31,7 @@ type capacitySettings struct {
 	DbMemoryMb       int      `json:"dbMemoryMb"`
 	DbConnections    int      `json:"dbConnections"`
 	BackupMbps       int      `json:"backupMbps"` // upload rate of the backups
+	Http3            bool     `json:"http3"`      // HTTP/3 on UDP 443, beside HTTP/2
 	// Services: memory ceilings (MB) of Navirack's own services, by key (sharedServices).
 	Services map[string]int `json:"services"`
 }
@@ -45,6 +46,7 @@ type capacityValues struct {
 	DbPoolMb      int     `json:"dbPoolMb"`
 	DbConnections int     `json:"dbConnections"`
 	BackupMbps    int     `json:"backupMbps"`
+	Http3         bool    `json:"http3"`
 }
 
 type capacityHost struct {
@@ -127,6 +129,7 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 		v.DbMemoryMb, v.DbPoolMb, v.DbConnections = s.DbMemoryMb, dbPool(s.DbMemoryMb), dbConns(s.DbMemoryMb)
 	}
 	set(&v.DbConnections, s.DbConnections)
+	v.Http3 = s.Http3
 	return v
 }
 
@@ -181,6 +184,9 @@ func proxyLimitArgs(v capacityValues) string {
 	if v.ProxyCpus > 0 {
 		s += " --cpus " + strconv.FormatFloat(v.ProxyCpus, 'f', -1, 64)
 	}
+	if v.Http3 {
+		s += " -p 443:443/udp"
+	}
 	return s
 }
 
@@ -195,6 +201,7 @@ func proxyLimitsLine(bin, dataDir string) string {
 var (
 	fixedLimitsRe = regexp.MustCompile(`(?m)^  --memory \d+m --memory-swap \d+m(?: -e GOMEMLIMIT=\S+)?(?: --cpus \S+)? --pids-limit \d+ \\$`)
 	readTimeoutRe = regexp.MustCompile(`(?m)^(\s+readTimeout: )\S+$`)
+	http3Re       = regexp.MustCompile(`(?m)^    http3: \{\}\n`)
 	entryPointRe  = regexp.MustCompile(`(?m)^    address: ":(?:80|443)"$`)
 )
 
@@ -210,7 +217,11 @@ func proxyScript(sh, bin, dataDir string) string {
 
 // proxyStaticConfig sets the longest duration of a request, body included, in traefik.yml. Traefik's own 60 s cut any
 // upload longer than a minute.
-func proxyStaticConfig(yml string, minutes int) string {
+func proxyStaticConfig(yml string, minutes int, http3 bool) string {
+	yml = http3Re.ReplaceAllString(yml, "")
+	if http3 {
+		yml = strings.Replace(yml, "    address: \":443\"\n", "    address: \":443\"\n    http3: {}\n", 1)
+	}
 	if readTimeoutRe.MatchString(yml) {
 		return readTimeoutRe.ReplaceAllString(yml, fmt.Sprintf("${1}%dm", minutes))
 	}
@@ -226,12 +237,12 @@ func (a *Agent) ownProxy() bool {
 
 // proxyLimitsInForce reads the ceilings of the running proxy.
 func (a *Agent) proxyInForce(v capacityValues) bool {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Env}}", proxyContainer}, Timeout: 20 * time.Second})
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Env}} {{json .HostConfig.PortBindings}}", proxyContainer}, Timeout: 20 * time.Second})
 	if err != nil {
 		return true // not running: it takes the limits when it starts
 	}
 	want := fmt.Sprintf("%d %d ", int64(v.ProxyMemoryMb)<<20, int64(math.Round(v.ProxyCpus*1e9)))
-	return strings.HasPrefix(string(out), want) && strings.Contains(string(out), fmt.Sprintf(`"GOMEMLIMIT=%dMiB"`, v.ProxyMemoryMb*85/100))
+	return strings.HasPrefix(string(out), want) && strings.Contains(string(out), `"443/udp"`) == v.Http3 && strings.Contains(string(out), fmt.Sprintf(`"GOMEMLIMIT=%dMiB"`, v.ProxyMemoryMb*85/100))
 }
 
 // applyProxy writes the proxy's files and restarts it (about a second) only when something really changed.
@@ -260,7 +271,7 @@ func (a *Agent) applyProxy(v capacityValues) error {
 		}
 		sh, changed = []byte(s), true
 	}
-	if s := proxyStaticConfig(string(conf), v.UploadMinutes); s != string(conf) {
+	if s := proxyStaticConfig(string(conf), v.UploadMinutes, v.Http3); s != string(conf) {
 		// In place: the file is mounted by its inode in the running proxy.
 		if err := os.WriteFile(yml, []byte(s), 0o644); err != nil {
 			return err
@@ -378,9 +389,9 @@ func renderCapacity(v capacityValues, trusted []string) (string, error) {
 	fmt.Fprintf(&b, "\t\tadd @conns6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over %d } counter drop\n", v.AddressConns)
 	b.WriteString("\t}\n")
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n")
-	b.WriteString("\t\tct state new ct status dnat meta l4proto tcp ct original proto-dst { 80, 443 } jump visitors\n\t}\n")
+	b.WriteString("\t\tct state new ct status dnat meta l4proto { tcp, udp } ct original proto-dst { 80, 443 } jump visitors\n\t}\n")
 	b.WriteString("\tchain input {\n\t\ttype filter hook input priority filter - 2; policy accept;\n")
-	b.WriteString("\t\tct state new tcp dport { 80, 443 } jump visitors\n\t}\n}\n")
+	b.WriteString("\t\tct state new meta l4proto { tcp, udp } th dport { 80, 443 } jump visitors\n\t}\n}\n")
 	return b.String(), nil
 }
 
