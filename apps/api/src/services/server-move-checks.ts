@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { FORGE_PROVIDERS, isRepoFullName, normalizeForgeUrl } from '../lib/forges.js';
 import { isImageRef, normalizeRegistryHost } from '../lib/image-ref.js';
 import { templateSchema } from '../lib/service-catalog.js';
+import { panelLinksSchema } from '../lib/panel-links.js';
 import { webRulesSchema } from '../lib/webrules.js';
 import { accountBody } from '../routes/access.js';
 import { deployCommandSchema, dockerfilePathSchema, gitRepoSchema, inlineDockerfileSchema } from '../routes/api.js';
@@ -24,13 +25,34 @@ export const mailPasswordHash = z.union([passwordHash, z.string().regex(/^\$[156
 
 const text = z.string().max(500), perms = z.array(z.string().max(40)).max(40);
 export const moveSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/);
-/** The customer a site or a mail domain belongs to. */
-export const customerShape = {
-  plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
-  client: z.object({ id: z.number().int(), name: text, slug: moveSlug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
+const count = z.number().int().nonnegative().max(1e9).nullable();
+const planShape = z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) });
+export type MovedPlan = z.infer<typeof planShape>;
+const hostname = z.string().max(253).regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/);
+/** Same rules as the page of the hosting providers module; a piece that breaks them is left out, the rest comes. */
+const brandShape = z.object({
+  product_name: z.string().trim().min(1).max(40), logo: z.string().max(140_000).regex(/^data:image\/(png|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/).nullable().catch(null), primary_color: z.string().regex(/^#[0-9a-f]{6}$/i).nullable().catch(null),
+  support_email: z.string().email().max(300).nullable().catch(null), support_url: z.string().url().max(500).startsWith('https://').nullable().catch(null), hostnames: z.array(hostname).max(5).catch([]), links: panelLinksSchema.nullable().catch(null),
+});
+const resellerShape = z.object({ max_clients: count, max_sites: count, plans: z.array(planShape).max(200), brand: brandShape.nullable().catch(null), catalog_hidden: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/)).max(500).catch([]), preview_domain: hostname.nullable().catch(null) });
+export type ResellerDoc = z.infer<typeof resellerShape>;
+const oneCustomer = {
+  plan: planShape,
+  client: z.object({ id: z.number().int(), name: text, slug: moveSlug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean(),
+    external_ref: z.string().max(200).nullable().default(null), suspended_via_parent: z.boolean().default(false) }),
   users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
     disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
+  reseller: resellerShape.nullable().default(null),
 };
+/** The customer a site or a mail domain belongs to, with the reseller they belong to (parent_kept: the name of one that is not given). */
+export const customerShape = { ...oneCustomer, parent: z.object(oneCustomer).nullable().default(null), parent_kept: text.nullable().default(null) };
+
+// ---- customers brought by themselves (server-move-customers.ts)
+/** Customers asked for in one request. */
+export const CUSTOMER_BATCH = 50;
+export const customersRequest = { clients: z.array(z.number().int().positive()).max(CUSTOMER_BATCH).optional(), platform: z.boolean().optional() };
+export const customersInventoryShape = z.object({ list: z.array(z.object({ id: z.number().int(), plan: text, people: z.number().int(), brand: text.nullable() })), platform: z.object({ brand: text.nullable(), links: z.number().int(), plans: z.number().int() }), module: z.boolean(), billed: z.number().int(), cloud: z.boolean() });
+export const platformShape = z.object({ brand: brandShape.nullable().catch(null), links: panelLinksSchema.nullable().catch(null), plans: z.array(planShape).max(1000) });
 
 // ---- the switch (server-switch.ts, server-move-apps.ts)
 const pem = z.string().max(64_000).regex(/^-----BEGIN [A-Z ]+-----[\s\S]+-----END [A-Z ]+-----\s*$/);

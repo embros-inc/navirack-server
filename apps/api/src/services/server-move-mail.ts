@@ -20,7 +20,8 @@ import { hashPassword } from './auth.js';
 import { isFull, MailboxLink, whileAlive } from './mail-backup.js';
 import { assertMailDomainFree } from './mail-domains.js';
 import { Cancelled, type JobCtx, MAIL_LIMITS, mapFolder, readAll } from './mailjobs.js';
-import { ask, askBytes, describeCustomer, linkOf, linksOf, putCustomer, putPeople, Unreachable } from './server-move.js';
+import { ask, askBytes, linkOf, Unreachable } from './server-move.js';
+import { describeCustomer, linksOf, putCustomer, putPeople } from './server-move-customers.js';
 import { customerShape, MAIL_BATCH, mailPasswordHash } from './server-move-checks.js';
 
 export const MAIL_MOVE = {

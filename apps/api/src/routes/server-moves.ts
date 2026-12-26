@@ -10,6 +10,8 @@ import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
 import { rpFor } from '../services/passkeys.js';
+import { bringCustomers } from '../services/server-move-customers.js';
+import { CUSTOMER_BATCH } from '../services/server-move-checks.js';
 import { answerMove, cancelItem, closeMove, createMoveCode, describeMove, listMoveCodes, listMoves, liveCode, MOVE_HEADER, openMove, refreshMove, revokeMoveCode, startMove } from '../services/server-move.js';
 import { appDns, cancelApp, startApps } from '../services/server-move-apps.js';
 import { startMails, stopMail } from '../services/server-move-mail.js';
@@ -65,6 +67,8 @@ export function registerServerMoves(app: FastifyInstance, ctx: Ctx) {
   });
   app.post('/api/server-moves/:id/items/:item/cancel', async (req) => cancelItem(ctx, owner(req), id.parse((req.params as any).id), id.parse((req.params as any).item)));
   // Mailboxes, by domain: copied, then followed until the DNS leads here.
+  app.post('/api/server-moves/:id/customers', async (req) => bringCustomers(ctx, owner(req), id.parse((req.params as any).id),
+    z.object({ clients: z.array(id).max(CUSTOMER_BATCH).default([]), platform: z.boolean().default(false) }).refine((b) => b.clients.length || b.platform).parse(req.body)));
   app.post('/api/server-moves/:id/mail', async (req) => startMails(ctx, owner(req), id.parse((req.params as any).id), z.object({ domains: z.array(id).min(1).max(5000) }).parse(req.body).domains));
   app.post('/api/server-moves/:id/mail/:mail/stop', async (req) => stopMail(ctx, owner(req), id.parse((req.params as any).id), id.parse((req.params as any).mail)));
   // Catalogue applications, with their data.
