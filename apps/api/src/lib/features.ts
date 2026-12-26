@@ -11,6 +11,7 @@ export const FEATURES = {
   site_mail: t('Site e-mails (SMTP)'),
   mailboxes: t('Mailboxes'),
   database: t('Database tools (export, import)'),
+  db_tools: t('phpMyAdmin and Adminer'),
   sync: t('Copy between environments'),
   web_rules: t('Web rules (redirects, protection)'),
   api_tokens: "Jetons d'API",

@@ -7,6 +7,8 @@
  *    refuses any request without the key only the panel knows;
  *  - every request is checked again: the panel session it was opened from must still be valid, and the user
  *    must still have the "database" permission on the environment (revoking it, or signing out, ends it at once);
+ *  - a tool is only offered where the hosting team added it (a site, a customer, the accounts chosen for the
+ *    whole server) or where the customer added it for themselves, each with its own container and key;
  *  - the session token sits in the address, only its hash is stored, and it ends after a few idle minutes;
  *  - the tool's pages are sandboxed (CSP sandbox without allow-same-origin): a flaw in the tool cannot act with
  *    the user's panel session, which is SameSite=Strict and never sent from such a page;
@@ -24,9 +26,10 @@ import type { Actor, Ctx } from '../app-context.js';
 import { assertSitePermission, envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, decryptSecret, HttpError, sha256 } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
-import { DB_TOOL_IDS, DB_TOOLS, getSettings, MAX_SESSION_MS, saveSettings, settingsSchema, themeVariables, TOOL_CSS, toolKey, type DbToolId, type DbToolSettings } from '../lib/db-tools.js';
+import { DB_TOOL_IDS, DB_TOOLS, getSettings, grantsFor, instanceKey, instanceOf, MAX_SESSION_MS, saveSettings, settingsSchema, themeVariables, TOOL_CSS, toolKey, type DbToolId, type Grant, type GrantScope } from '../lib/db-tools.js';
 import { NAVIRACK, type Palette } from '../services/themes.js';
 import { requireFeature } from './api.js';
+import { disabledFeatures } from '../services/branding.js';
 import { sessionCookie } from '../services/auth.js';
 import { SITE_DB_HOST } from '../services/operations.js';
 
@@ -35,12 +38,12 @@ const id = z.coerce.number().int().positive();
 /** Uploads through the tool (imports): same ceiling as the panel's own import. */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 /**
- * Requests of one customer handled at the same time by a tool; the others wait. A tool is shared by the whole
- * server: a customer's long query or import must never take the places of the others.
+ * Requests on one customer's databases handled at the same time, all tools and sites together; the others wait: the
+ * database server is shared, and a customer's long queries must never take it from the others.
  */
 const PER_CLIENT = 3;
-/** And for all customers together, by tool: below the 16 processes of Adminer (agent/dbtools.go). */
-const PER_TOOL = 12;
+/** And by container: below the 16 processes of Adminer (agent/dbtools.go). */
+const PER_INSTANCE = 12;
 const QUEUE_MS = 60_000;
 /** A page of a tool has its head within the first bytes; past this, the page goes through as it comes. */
 const HEAD_LIMIT = 256 * 1024;
@@ -154,8 +157,11 @@ export function pageInjector(stylesheet: string, toolPolicy: string): Transform 
 
 export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
-  /** Containers started (or being started) by this process: tool → where to reach it. */
-  const targets = new Map<DbToolId, Promise<{ host: string; port: number }>>();
+  /** A container: "tool:instance". Plain "tool" is the single one of 1.2.0, only ever stopped. */
+  const nameOf = (tool: DbToolId, instance: string) => (instance ? `${tool}:${instance}` : tool);
+  const partsOf = (name: string): [DbToolId, string] => { const [tool, instance = ''] = name.split(':'); return [tool as DbToolId, instance]; };
+  /** Containers started (or being started) by this process: where to reach them. */
+  const targets = new Map<string, Promise<{ host: string; port: number }>>();
 
   /** Installation state of each tool on the server: only the tools chosen by the hosting team are downloaded. */
   type ToolState = { state: 'installing' | 'installed' | 'failed'; error?: string; at: string };
@@ -177,91 +183,121 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [STATE_KEY, JSON.stringify(all)]);
     });
   }
-  /** Enabled and downloaded: what the sites are offered. A tool enabled before states existed counts as installed. */
-  async function installedTools(s: DbToolSettings): Promise<DbToolId[]> {
-    const st = await states();
-    return s.enabled.filter((k) => !st[k] || st[k]!.state === 'installed');
-  }
-  function install(tool: DbToolId) {
-    return setState(tool, { state: 'installing' }).then(() => ctx.agent.dbToolPull(tool))
+  /** Resolves once it is shown as downloading; the download goes on (several minutes on a slow line). */
+  async function install(tool: DbToolId) {
+    await setState(tool, { state: 'installing' });
+    void ctx.agent.dbToolPull(tool)
       .then(() => setState(tool, { state: 'installed' }))
       .catch((e) => setState(tool, { state: 'failed', error: String((e as Error).message).slice(0, 300) }).catch(() => {}));
   }
 
-  const markRunning = (tool: DbToolId, on: boolean) => serial(async () => {
+  const markRunning = (name: string, on: boolean) => serial(async () => {
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
     const set = new Set<string>(raw ? JSON.parse(raw) : []);
-    if (on === set.has(tool)) return;
-    if (on) set.add(tool); else set.delete(tool);
+    if (on === set.has(name)) return;
+    if (on) set.add(name); else set.delete(name);
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [RUNNING_KEY, JSON.stringify([...set])]);
   });
 
-  /** Starting and stopping a tool never overlap. */
-  const toolChain = new Map<DbToolId, Promise<unknown>>();
-  function exclusive<T>(tool: DbToolId, fn: () => Promise<T>): Promise<T> {
-    const run = (toolChain.get(tool) ?? Promise.resolve()).then(fn);
-    const last: Promise<unknown> = run.catch(() => undefined).then(() => { if (toolChain.get(tool) === last) toolChain.delete(tool); });
-    toolChain.set(tool, last);
+  /** Starting and stopping a container never overlap. */
+  const chains = new Map<string, Promise<unknown>>();
+  function exclusive<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const run = (chains.get(name) ?? Promise.resolve()).then(fn);
+    const last: Promise<unknown> = run.catch(() => undefined).then(() => { if (chains.get(name) === last) chains.delete(name); });
+    chains.set(name, last);
     return run;
   }
 
-  /** Starts the tool if needed (once at a time per tool); the agent keeps a container already running with the key. */
-  function ensureStarted(tool: DbToolId) {
-    let p = targets.get(tool);
+  /** Starts the container if needed (once at a time); the agent keeps one already running with the key. */
+  function ensureStarted(tool: DbToolId, instance: string) {
+    const name = nameOf(tool, instance);
+    let p = targets.get(name);
     if (!p) {
-      p = exclusive(tool, async () => {
-        const key = await toolKey(db, ctx.cfg.appKey);
-        const r = await ctx.agent.dbToolStart(tool, key);
-        await markRunning(tool, true);
+      p = exclusive(name, async () => {
+        const key = instanceKey(await toolKey(db, ctx.cfg.appKey), instance);
+        // Written first: a panel stopped in the middle still knows what it has to stop.
+        await markRunning(name, true);
+        const r = await ctx.agent.dbToolStart(tool, instance, key);
         return { host: r.host, port: r.port };
       });
-      targets.set(tool, p);
-      p.catch(() => { if (targets.get(tool) === p) targets.delete(tool); });
+      targets.set(name, p);
+      p.catch(() => { if (targets.get(name) === p) targets.delete(name); });
     }
     return p;
   }
 
   /** Requests being handled, by session: such a session is in use, however long the import or the query takes. */
-  const inFlight = new Map<number, { tool: DbToolId; n: number }>();
-  const working: { clientId: number; tool: DbToolId }[] = [];
-  const waiting: { clientId: number; tool: DbToolId; go: () => void }[] = [];
-  const free = (clientId: number, tool: DbToolId) =>
-    working.filter((w) => w.tool === tool && w.clientId === clientId).length < PER_CLIENT && working.filter((w) => w.tool === tool).length < PER_TOOL;
+  const inFlight = new Map<number, { name: string; n: number }>();
+  type Place = { clientId: number; name: string };
+  const working: Place[] = [];
+  const waiting: (Place & { go: () => void })[] = [];
+  const free = (p: Place) => working.filter((w) => w.clientId === p.clientId).length < PER_CLIENT && working.filter((w) => w.name === p.name).length < PER_INSTANCE;
   /** A place for this customer's request; resolves with the function that gives it back, or null after a minute. */
-  function takeSlot(clientId: number, session: number, tool: DbToolId): Promise<(() => void) | null> {
-    const f = inFlight.get(session) ?? { tool, n: 0 };
+  function takeSlot(clientId: number, session: number, name: string): Promise<(() => void) | null> {
+    const f = inFlight.get(session) ?? { name, n: 0 };
     f.n += 1; inFlight.set(session, f);
     const leave = () => { f.n -= 1; if (!f.n) inFlight.delete(session); };
-    const place = { clientId, tool };
+    const place = { clientId, name };
     let given = false;
     const give = () => {
       if (given) return;
       given = true; leave();
       working.splice(working.indexOf(place), 1);
       // The first in line that may start: a customer already at their limit does not hold back the next one.
-      const k = waiting.findIndex((w) => free(w.clientId, w.tool));
+      const k = waiting.findIndex(free);
       if (k >= 0) waiting.splice(k, 1)[0].go();
     };
-    if (free(clientId, tool)) { working.push(place); return Promise.resolve(give); }
+    if (free(place)) { working.push(place); return Promise.resolve(give); }
     return new Promise((ok) => {
-      const entry = { clientId, tool, go: () => { clearTimeout(timer); working.push(place); ok(give); } };
+      const entry = { ...place, go: () => { clearTimeout(timer); working.push(place); ok(give); } };
       const timer = setTimeout(() => { waiting.splice(waiting.indexOf(entry), 1); leave(); ok(null); }, QUEUE_MS);
       waiting.push(entry);
     });
   }
 
-  /** Stops a tool nobody uses; false when someone opened it in the meantime. */
-  function stopIfUnused(tool: DbToolId, force: boolean): Promise<boolean> {
-    return exclusive(tool, async () => {
-      if (!force) {
-        if ([...inFlight.values()].some((f) => f.tool === tool)) return false;
-        if ((await db.query(`SELECT 1 FROM db_tool_sessions WHERE tool=$1 AND closed_at IS NULL LIMIT 1`, [tool])).rows.length) return false;
-      }
-      targets.delete(tool);
-      try { await ctx.agent.dbToolStop(tool); } catch { /* already gone, or no Docker: nothing runs */ }
-      await markRunning(tool, false);
+  const allGrants = async () => (await db.query(`SELECT id, tool, scope, site_id, client_id, client_access FROM db_tool_grants`)).rows as Grant[];
+  /** The grant a user opens a tool with: the hosting team has them all, a customer those open to them. */
+  const usable = (grants: Grant[], staff: boolean) => grants.filter((g) => staff || g.client_access);
+
+  /** The containers the open sessions use. */
+  async function inUse(): Promise<Set<string>> {
+    const used = new Set([...inFlight.values()].map((f) => f.name));
+    const s = await getSettings(db);
+    const open = (await db.query(`SELECT DISTINCT ts.tool, e.site_id, st.client_id, u.role FROM db_tool_sessions ts JOIN users u ON u.id=ts.user_id
+                                    JOIN environments e ON e.id=ts.environment_id JOIN sites st ON st.id=e.site_id WHERE ts.closed_at IS NULL`)).rows;
+    for (const o of open) {
+      const g = usable(await grantsFor(db, s, o.site_id, o.client_id), o.role !== 'client').find((x) => x.tool === o.tool);
+      if (g) used.add(nameOf(o.tool, instanceOf(g)));
+    }
+    return used;
+  }
+
+  /** Stops a container nobody uses; false when someone opened it in the meantime. */
+  function stopIfUnused(name: string): Promise<boolean> {
+    return exclusive(name, async () => {
+      if ((await inUse()).has(name)) return false;
+      targets.delete(name);
+      try { await ctx.agent.dbToolStop(...partsOf(name)); } catch { return false; /* tried again in a minute */ }
+      await markRunning(name, false);
       return true;
     });
+  }
+  const runningNow = async (): Promise<string[]> => {
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
+    return raw ? JSON.parse(raw) : [];
+  };
+
+  /** A tool no site has any more leaves the server: containers, then image. */
+  async function removeUnowned() {
+    const owned = new Set((await allGrants()).map((g) => g.tool));
+    for (const [tool, st] of Object.entries(await states()) as [DbToolId, ToolState][]) {
+      if (owned.has(tool) || st.state === 'installing') continue;
+      // Forgotten only once really gone: the agent may be restarting (an update), and the scheduler tries again.
+      try { await ctx.agent.dbToolRemove(tool); } catch { continue; }
+      for (const name of (await runningNow()).filter((n) => partsOf(n)[0] === tool)) { targets.delete(name); await markRunning(name, false); }
+      if (!(await allGrants()).some((g) => g.tool === tool)) await setState(tool, null);
+      else void install(tool); // added somewhere in the meantime: its image has just gone
+    }
   }
 
   /** Scheduler (every minute): ends idle and expired sessions, removes the containers nobody uses any more. */
@@ -278,14 +314,13 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       [now.toISOString(), s.idleMinutes, MAX_SESSION_MS / 1000, busy]);
     // The audit log keeps who opened what: the ended sessions (address, cookies of the tool) are not needed for long.
     await db.query(`DELETE FROM db_tool_sessions WHERE closed_at < $1::timestamptz - interval '7 days'`, [now.toISOString()]);
-    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
-    const running: DbToolId[] = raw ? JSON.parse(raw) : [];
     const stopped: string[] = [];
-    for (const tool of running) {
+    for (const name of await runningNow()) {
       // Being started or stopped (a download can take minutes): the other tasks of the scheduler do not wait for it.
-      if (toolChain.has(tool)) continue;
-      if (await stopIfUnused(tool, !s.enabled.includes(tool))) stopped.push(tool);
+      if (chains.has(name)) continue;
+      if (await stopIfUnused(name)) stopped.push(name);
     }
+    await removeUnowned();
     return stopped;
   };
 
@@ -311,67 +346,133 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/db-tools', async (req) => {
     requireStaff(me(req));
-    const s = await getSettings(db);
-    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
-    const open = (await db.query(`SELECT tool, count(*)::int AS n FROM db_tool_sessions WHERE closed_at IS NULL GROUP BY tool`)).rows;
+    const settings = await getSettings(db);
+    const running = await runningNow();
     const st = await states();
+    const grants = (await db.query(
+      `SELECT g.id, g.tool, g.scope, g.client_access, g.site_id, COALESCE(g.client_id, s.client_id) AS client_id, s.name AS site_name, c.name AS client_name
+         FROM db_tool_grants g LEFT JOIN sites s ON s.id=g.site_id LEFT JOIN clients c ON c.id=COALESCE(g.client_id, s.client_id)
+        ORDER BY c.name, s.name, g.id`)).rows;
     return {
-      settings: s,
-      tools: DB_TOOL_IDS.map((k) => ({ id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), engines: DB_TOOLS[k].engines,
-        sizeMb: DB_TOOLS[k].sizeMb,
-        // not_installed: nothing on the server; installing: downloading; installed: offered to the sites.
-        state: !s.enabled.includes(k) ? 'not_installed' : (st[k]?.state ?? 'installed'), error: s.enabled.includes(k) ? st[k]?.error ?? null : null,
-        running: (raw ? JSON.parse(raw) : []).includes(k), openSessions: open.find((o: any) => o.tool === k)?.n ?? 0 })),
+      settings,
+      tools: DB_TOOL_IDS.map((k) => {
+        const mine = grants.filter((g: any) => g.tool === k);
+        return { id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), engines: DB_TOOLS[k].engines, sizeMb: DB_TOOLS[k].sizeMb,
+          // not_installed: nothing on the server; installing: downloading; installed: ready where it was added.
+          state: !mine.length ? 'not_installed' : (st[k]?.state ?? 'installed'), error: mine.length ? st[k]?.error ?? null : null,
+          grants: mine.map((g: any) => ({ ...g, running: running.includes(nameOf(k, instanceOf(g))) })) };
+      }),
     };
   });
 
   app.put('/api/db-tools', async (req) => {
     const a = me(req);
     requireSuperadmin(a);
-    const b = settingsSchema.parse(req.body);
-    const enabled = [...new Set(b.enabled)];
-    // The default tool is always one of the enabled ones.
-    const next: DbToolSettings = { ...b, enabled, default: enabled.includes(b.default) ? b.default : (enabled[0] ?? 'adminer') };
-    const before = await getSettings(db);
+    // What is not sent keeps its value.
+    const next = settingsSchema.parse({ ...(await getSettings(db)), ...(req.body as object ?? {}) });
     await saveSettings(db, next);
-    // Uninstalled: sessions closed, container and image removed from the server.
-    for (const tool of before.enabled.filter((x) => !next.enabled.includes(x))) {
-      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='disabled' WHERE tool=$1 AND closed_at IS NULL`, [tool]);
-      await exclusive(tool, async () => {
-        targets.delete(tool);
-        try { await ctx.agent.dbToolRemove(tool); } catch { /* no Docker or already gone */ }
-        await markRunning(tool, false);
-      });
-      await setState(tool, null);
-    }
-    // Installed: only the chosen tool is downloaded, in the background (the page shows its progress).
-    const retry = new Set((Object.entries(await states()) as [DbToolId, ToolState][]).filter(([, v]) => v.state === 'failed').map(([k]) => k));
-    for (const tool of next.enabled.filter((x) => !before.enabled.includes(x) || retry.has(x))) void install(tool);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'db_tools.updated', details: next });
     return next;
   });
 
+  /** Who adds and removes tools: the hosting team anywhere, an owner in their own account when the plan includes it. */
+  async function assertManages(a: Actor, scope: GrantScope, clientId: number | null) {
+    if (a.role === 'superadmin') return;
+    // Another customer's site or account is never said to exist.
+    if (!isStaff(a) && scope !== 'server' && a.clientId !== clientId) throw new HttpError(404, t('Not found'));
+    if (isStaff(a) || a.clientRole !== 'owner' || scope === 'server') throw new HttpError(403, t('Access denied'));
+    if (a.token) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
+    await requireFeature(db, a.clientId!, 'database');
+    await requireFeature(db, a.clientId!, 'db_tools');
+  }
+
+  const grantSchema = z.object({
+    tool: z.enum(DB_TOOL_IDS as [DbToolId, ...DbToolId[]]), clientAccess: z.boolean().optional(),
+    scope: z.enum(['site', 'client', 'server']), siteId: id.optional(), clientId: id.optional(),
+  });
+  /** Adds a tool to a site, a customer or the whole server, or changes who may open it there. */
+  app.post('/api/db-tools/grants', async (req) => {
+    const a = me(req);
+    const b = grantSchema.parse(req.body);
+    const siteId = b.scope === 'site' ? b.siteId ?? null : null, clientId = b.scope === 'client' ? b.clientId ?? null : null;
+    const target = b.scope === 'site' ? (await db.query(`SELECT client_id FROM sites WHERE id=$1`, [siteId])).rows[0]
+      : b.scope === 'client' ? (await db.query(`SELECT id AS client_id FROM clients WHERE id=$1`, [clientId])).rows[0] : { client_id: null };
+    if (!target) throw new HttpError(404, t('Not found'));
+    await assertManages(a, b.scope, target.client_id);
+    // Added by the customer: for the customer. Added by the team: for the team, unless it says otherwise.
+    const clientAccess = isStaff(a) ? b.clientAccess ?? false : true;
+    const g = (await db.query(
+      `INSERT INTO db_tool_grants (tool, scope, site_id, client_id, client_access, created_by) VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (tool, scope, COALESCE(site_id, 0), COALESCE(client_id, 0)) DO UPDATE SET client_access=EXCLUDED.client_access
+       RETURNING id, tool, scope, site_id, client_id, client_access`, [b.tool, b.scope, siteId, clientId, clientAccess, a.id])).rows[0] as Grant;
+    // Downloaded once, the first time it is added somewhere (or again after a failure); its instances share the image.
+    const st = (await states())[b.tool]?.state;
+    if (st !== 'installed' && st !== 'installing') await install(b.tool);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: target.client_id, action: 'db_tools.added', details: { tool: b.tool, scope: b.scope, siteId, clientAccess } });
+    return g;
+  });
+
+  app.delete('/api/db-tools/grants/:id', async (req) => {
+    const a = me(req);
+    const g = (await db.query(`SELECT g.*, COALESCE(g.client_id, s.client_id) AS owner, COALESCE(u.role = 'client', FALSE) AS by_client FROM db_tool_grants g
+                                 LEFT JOIN sites s ON s.id=g.site_id LEFT JOIN users u ON u.id=g.created_by WHERE g.id=$1`, [id.parse((req.params as any).id)])).rows[0] as (Grant & { owner: number | null; by_client: boolean }) | undefined;
+    // The hosting team's own additions, closed to the customer, are not theirs to see or remove.
+    if (!g || (!isStaff(a) && !g.client_access)) throw new HttpError(404, t('Not found'));
+    await assertManages(a, g.scope, g.owner);
+    const clientId = g.owner;
+    // The team added it for itself too: the customer gives up their own access, the team keeps its own.
+    if (!isStaff(a) && !g.by_client) {
+      await db.query(`UPDATE db_tool_grants SET client_access=FALSE WHERE id=$1`, [g.id]);
+      await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: 'db_tools.closed', details: { tool: g.tool, scope: g.scope, siteId: g.site_id } });
+      return { ok: true };
+    }
+    await db.query(`DELETE FROM db_tool_grants WHERE id=$1`, [g.id]);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: 'db_tools.removed', details: { tool: g.tool, scope: g.scope, siteId: g.site_id } });
+    // Its sessions end at their next request (sessionOf); its container goes now, whatever runs in it.
+    const name = nameOf(g.tool, instanceOf(g));
+    await exclusive(name, async () => {
+      targets.delete(name);
+      try { await ctx.agent.dbToolStop(g.tool, instanceOf(g)); await markRunning(name, false); } catch { /* the scheduler tries again */ }
+    });
+    await removeUnowned();
+    return { ok: true };
+  });
+
   // --- Opening from an environment ---------------------------------------------------------------
 
-  async function toolsFor(envId: number) {
+  /** What this user may open on an environment: each tool with its closest grant, once downloaded. */
+  async function toolsFor(a: Actor, env: { id: number; site_id: number; client_id: number }) {
     const s = await getSettings(db);
     const d = (await db.query(`SELECT d.engine, sv.is_local FROM databases d JOIN environments e ON e.id=d.environment_id
-                                 LEFT JOIN servers sv ON sv.id=e.server_id WHERE d.environment_id=$1`, [envId])).rows[0];
-    if (!d) return { s, d: null, tools: [] as DbToolId[] };
-    const tools = (await installedTools(s)).filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine));
-    return { s, d, tools };
+                                 LEFT JOIN servers sv ON sv.id=e.server_id WHERE d.environment_id=$1`, [env.id])).rows[0];
+    if (!d) return { s, d: null, tools: [] as Grant[], catalog: [] };
+    const st = await states();
+    const planned = isStaff(a) || !(await disabledFeatures(db as any, env.client_id)).includes('db_tools');
+    const grants = planned ? usable(await grantsFor(db, s, env.site_id, env.client_id), isStaff(a)) : [];
+    const tools = DB_TOOL_IDS.filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine) && (!st[k] || st[k]!.state === 'installed'))
+      .map((k) => grants.find((g) => g.tool === k)).filter((g): g is Grant => !!g);
+    // What can be added here, for who may add it (assertManages).
+    const manages = a.role === 'superadmin' || (!isStaff(a) && a.clientRole === 'owner' && planned && !a.token);
+    const catalog = !manages ? [] : DB_TOOL_IDS.filter((k) => (DB_TOOLS[k].engines as string[]).includes(d.engine)).map((k) => {
+      const mine = grants.filter((g) => g.tool === k);
+      return { id: k, label: DB_TOOLS[k].label, description: t(DB_TOOLS[k].description), sizeMb: DB_TOOLS[k].sizeMb,
+        state: !mine.length ? 'not_installed' : st[k]?.state ?? 'installed', error: isStaff(a) && mine.length ? st[k]?.error ?? null : null,
+        grants: mine.map((g) => ({ id: g.id, scope: g.scope, clientAccess: g.client_access })) };
+    });
+    return { s, d, tools, catalog };
   }
 
   app.get('/api/environments/:id/database/manager', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'database');
-    const { s, d, tools } = await toolsFor(env.id);
+    const { s, d, tools, catalog } = await toolsFor(a, env);
     return {
-      tools: tools.map((k) => ({ id: k, label: DB_TOOLS[k].label })),
-      default: tools.includes(s.default) ? s.default : (tools[0] ?? null),
+      catalog,
+      tools: tools.map((g) => ({ id: g.tool, label: DB_TOOLS[g.tool].label, scope: g.scope })),
       // Only on the panel's own server for now: the other servers have no port open towards the panel.
       available: !!d && tools.length > 0 && d.is_local !== false,
-      reason: !d ? 'no_database' : !tools.length ? 'disabled' : d.is_local === false ? 'remote_server' : null,
+      reason: !d ? 'no_database' : d.is_local === false ? 'remote_server' : !tools.length ? 'disabled' : null,
+      engine: d?.engine ?? null,
       idleMinutes: s.idleMinutes,
     };
   });
@@ -383,10 +484,11 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     // Only from a panel session: never with an API token or an AI access.
     if (a.token || !panelSession) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
     const b = z.object({ tool: z.enum(DB_TOOL_IDS as [DbToolId, ...DbToolId[]]).optional() }).parse(req.body ?? {});
-    const { s, d, tools } = await toolsFor(env.id);
+    const { s, d, tools } = await toolsFor(a, env);
     if (!d) throw new HttpError(404, t('This environment has no database'));
-    const tool = b.tool ?? (tools.includes(s.default) ? s.default : tools[0]);
-    if (!tool || !tools.includes(tool)) throw new HttpError(409, t('No database manager is turned on for this server: the hosting team turns it on in Server settings.'));
+    const grant = b.tool ? tools.find((g) => g.tool === b.tool) : tools[0];
+    if (!grant) throw new HttpError(409, t('No database manager was added to this site.'));
+    const tool = grant.tool;
     if (d.is_local === false) throw new HttpError(409, t('The database manager is only available for sites on the main server for now.'));
     const open = (await db.query(`SELECT count(*)::int AS n FROM db_tool_sessions WHERE user_id=$1 AND closed_at IS NULL`, [a.id])).rows[0].n;
     if (open >= 5) {
@@ -402,14 +504,14 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     await db.query(`INSERT INTO db_tool_sessions (token_hash, user_id, impersonator_id, panel_session_hash, environment_id, tool, theme, ip) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
       [sha256(token), a.id, a.impersonatorId, sha256(panelSession), env.id, tool, JSON.stringify({ ...palettes, mode: appearance?.ui_mode ?? null }), a.ip]);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'database.manager_opened', details: { tool } });
-    void ensureStarted(tool).catch(() => {});
+    void ensureStarted(tool, instanceOf(grant)).catch(() => {});
     return { url: `/dbtools/${token}/`, tool, idleMinutes: s.idleMinutes };
   });
 
   // --- The proxy -----------------------------------------------------------------------------------
 
   type Session = { id: number; user_id: number; environment_id: number; client_id: number; role: string; tool: DbToolId; cookies: Record<string, string>; theme: any;
-    db_name: string; db_user: string; password_enc: string; engine: string; env_vars: Record<string, string> | null };
+    db_name: string; db_user: string; password_enc: string; engine: string; env_vars: Record<string, string> | null; instance: string };
 
   /** The session behind a token, if it may still be used: open, recent, its panel session valid, the permission still there. */
   async function sessionOf(token: string, ip: string): Promise<Session | null> {
@@ -426,19 +528,21 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     if (!r) return null;
     const st = await getSettings(db);
     const idle = Date.now() - new Date(r.last_seen_at).getTime() > st.idleMinutes * 60_000;
-    if (idle || Date.now() - new Date(r.created_at).getTime() > MAX_SESSION_MS || !st.enabled.includes(r.tool)) {
-      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason=$2 WHERE id=$1`, [r.id, idle ? 'idle' : !st.enabled.includes(r.tool) ? 'disabled' : 'expired']);
+    // Still offered here, and to this user: removing the tool, or closing it to the customer, ends the session at once.
+    const grant = usable(await grantsFor(db, st, r.site_id, r.client_id), r.role !== 'client').find((g) => g.tool === r.tool);
+    if (idle || Date.now() - new Date(r.created_at).getTime() > MAX_SESSION_MS || !grant) {
+      await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason=$2 WHERE id=$1`, [r.id, idle ? 'idle' : !grant ? 'disabled' : 'expired']);
       return null;
     }
     const actor: Actor = { id: r.user_id, email: r.email, name: r.user_name, role: r.role, clientId: r.user_client_id, clientRole: r.client_role, impersonatorId: r.ps_impersonator, ip };
     try {
       await assertSitePermission(db, actor, r.site_id, r.client_id, 'database');
-      if (!isStaff(actor) && actor.clientId) await requireFeature(db, actor.clientId, 'database');
+      if (!isStaff(actor) && actor.clientId) for (const f of ['database', 'db_tools'] as const) await requireFeature(db, actor.clientId, f);
     } catch {
       await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='revoked' WHERE id=$1`, [r.id]);
       return null;
     }
-    return r as Session;
+    return { ...r, instance: instanceOf(grant) } as Session;
   }
 
   const ended = (reply: FastifyReply) => reply.code(410).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store')
@@ -491,7 +595,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       if (Date.now() - new Date((s as any).last_seen_at).getTime() > 60_000) await db.query(`UPDATE db_tool_sessions SET last_seen_at=now() WHERE id=$1`, [s.id]);
 
       let target: { host: string; port: number };
-      try { target = await ensureStarted(s.tool); } catch (e) {
+      try { target = await ensureStarted(s.tool, s.instance); } catch (e) {
         req.raw.resume();
         req.log.error({ err: e, tool: s.tool }, 'database manager not started');
         return reply.code(502).header('content-type', 'text/html; charset=utf-8').header('content-security-policy', SANDBOX).header('cache-control', 'no-store')
@@ -507,7 +611,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64');
       Object.assign(headers, {
         'accept-encoding': 'identity',
-        'x-navirack-key': await toolKey(db, ctx.cfg.appKey),
+        'x-navirack-key': instanceKey(await toolKey(db, ctx.cfg.appKey), s.instance),
         'x-navirack-db-driver': b64(s.engine === 'postgresql' ? 'pgsql' : 'server'),
         'x-navirack-db-server': b64(SITE_DB_HOST),
         'x-navirack-db-username': b64(s.db_user),
@@ -526,7 +630,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
         .header('content-security-policy', SANDBOX).header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').send(page(title, text, refresh));
       // Never reloaded by itself: what stopped the tool would be run again.
       const interrupted = () => page503(t('The operation was interrupted'), t('The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.'));
-      const release = await takeSlot(s.client_id, s.id, s.tool);
+      const release = await takeSlot(s.client_id, s.id, nameOf(s.tool, s.instance));
       if (!release) { req.raw.resume(); return page503(t('The database manager is busy'), t('Several operations are still running. Wait for them to end, then reload the page.')); }
       if (req.raw.destroyed && req.raw.aborted) { release(); return reply.hijack(); }
 
@@ -554,7 +658,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       if (!upstream) {
         // Just started: the tool's server takes a moment to listen.
         release();
-        targets.delete(s.tool);
+        targets.delete(nameOf(s.tool, s.instance));
         return page503(t('Starting the database manager…'), t('This takes a few seconds the first time. The page reloads on its own.'), read);
       }
 

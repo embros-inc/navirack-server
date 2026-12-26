@@ -1206,3 +1206,17 @@ CREATE TABLE IF NOT EXISTS db_tool_sessions (
   close_reason    TEXT
 );
 CREATE INDEX IF NOT EXISTS db_tool_sessions_open ON db_tool_sessions (tool, last_seen_at) WHERE closed_at IS NULL;
+-- v42: where a database manager is offered: one site, one customer, or the whole server ("server": only the
+-- accounts chosen in the setting db_tools, none at first). client_access: the customer may open it too.
+CREATE TABLE IF NOT EXISTS db_tool_grants (
+  id            SERIAL PRIMARY KEY,
+  tool          TEXT NOT NULL,
+  scope         TEXT NOT NULL CHECK (scope IN ('site','client','server')),
+  site_id       INTEGER REFERENCES sites(id) ON DELETE CASCADE,
+  client_id     INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+  client_access BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((scope='site') = (site_id IS NOT NULL) AND (scope='client') = (client_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS db_tool_grants_target ON db_tool_grants (tool, scope, COALESCE(site_id, 0), COALESCE(client_id, 0));

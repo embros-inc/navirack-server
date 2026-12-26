@@ -454,6 +454,11 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
 		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
+	// An image made with docker compose carries the project it was made for. Compose finds its containers by these
+	// labels: left as they are, a site could pass for a service of the panel's own project.
+	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
+		l["com.docker.compose."+k] = ""
+	}
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
@@ -1109,6 +1114,39 @@ func (a *Agent) imageRunsAsRoot(image string) bool {
 	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
 }
 
+// refuseRoutingLabels: a container also carries the labels of its image, which a project with its own Dockerfile
+// writes. Traefik would obey them (any domain, the panel's included), and Navirack and Coolify would take the container
+// for another one of theirs. Only the labels put by the build itself are accepted (see buildArgs).
+func (a *Agent) refuseRoutingLabels(slug, image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &labels); err != nil {
+		return fmt.Errorf("étiquettes de l'image %s : %w", image, err)
+	}
+	var bad []string
+	for k, v := range labels {
+		if (k == labelManaged && v == "true") || (k == labelEnv && v == slug) || (k == labelCoolifyManaged && (v == "true" || v == "false")) ||
+			(k == legacyLabels.managed && v == "true") || (k == legacyLabels.env && v == slug) { // built before the rename
+			continue
+		}
+		// Traefik reads its labels whatever their case.
+		for _, reserved := range []string{"traefik", "navirack", "gsm", "coolify"} {
+			if l := strings.ToLower(k); l == reserved || strings.HasPrefix(l, reserved+".") {
+				bad = append(bad, k)
+				break
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("l'image de ce projet utilise des étiquettes réservées au serveur (%s) : retirez ces lignes LABEL de son Dockerfile, puis redéployez. La version en ligne n'a pas changé", strings.Join(bad, ", "))
+}
+
 // swap starts the new container next to the running one, waits until it answers, then retires the
 // old one: Traefik serves both during the overlap (same service), so the site stays online. On any
 // failure the new container is removed and the previous version keeps serving.
@@ -1127,6 +1165,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := a.ensureNetwork(n, "", n == c.CoolifyNetwork && c.ProxyMode == "coolify"); err != nil {
 			return err
 		}
+	}
+	if err := a.refuseRoutingLabels(slug, r.Image); err != nil {
+		return err
 	}
 	volume := a.volumeName(slug)
 	if err := a.ensureVolume(volume, slug); err != nil {
