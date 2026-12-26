@@ -157,7 +157,7 @@ const systemResolver: Resolver = (host) => dnsLookup(host, { all: true, verbatim
  * `httpsOnly` (default) refuses http://. `ownAddresses` (uptime checks): the platform's servers, private or not; the
  * list of allowed hosts, meant for what customers call, then does not apply.
  */
-export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] } ): Promise<{ url: URL; address: string; family: 4 | 6 }> {
+export async function checkTarget(url: string, opts: { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] } ): Promise<{ url: URL; address: string; addresses: { address: string; family: 4 | 6 }[] }> {
   let u: URL;
   try { u = new URL(url); } catch { throw new EgressRefused(t('invalid address')); }
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && opts.httpsOnly === false)) throw new EgressRefused(t('only https:// addresses are accepted'));
@@ -170,8 +170,7 @@ export async function checkTarget(url: string, opts: { scope: EgressScope; https
   if (!addrs.length) throw new EgressRefused(t('this host cannot be resolved'), 'unresolved');
   // Every address must pass: a name that resolves to one public and one private address is refused.
   if (!allowedNames.has(host) && addrs.some((a) => !opts.ownAddresses?.includes(a.address) && !addressAllowed(a.address, opts.scope, p))) throw new EgressRefused(t('private or local address refused'));
-  const first = addrs[0];
-  return { url: u, address: first.address, family: first.family === 6 ? 6 : 4 };
+  return { url: u, address: addrs[0].address, addresses: addrs.map((a) => ({ address: a.address, family: a.family === 6 ? 6 : 4 })) };
 }
 
 /** Where the time of a request went, in ms: name, connection, encryption, then the wait for the first byte. */
@@ -180,12 +179,12 @@ export interface EgressTimings { dns: number; connect: number; tls: number; wait
 export interface EgressInit { onTimings?: (t: EgressTimings) => void; method?: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal }
 
 /**
- * fetch() to a checked address, connecting to the address that was checked (the Host header and TLS name stay the
+ * fetch() to a checked address, connecting to the addresses that were checked, one after the other (the Host header and TLS name stay the
  * host's). Redirects are returned as is, never followed. The body is cut after `maxBytes` (1 MB by default).
  */
 export async function egressFetch(url: string, init: EgressInit & { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver; ownAddresses?: string[] }): Promise<Response> {
   const began = performance.now();
-  const { url: u, address, family } = await checkTarget(url, init);
+  const { url: u, addresses } = await checkTarget(url, init);
   const resolved = performance.now();
   let connected = 0, secured = 0; // stay 0 on a connection already open
   const lib = u.protocol === 'https:' ? https : http;
@@ -195,8 +194,11 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
       protocol: u.protocol, hostname: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || undefined, path: `${u.pathname}${u.search}`, method: init.method ?? 'GET',
       headers: { ...(init.headers ?? {}), ...(init.body != null ? { 'content-length': String(Buffer.byteLength(init.body)) } : {}) },
       servername: isIP(u.hostname) ? undefined : u.hostname,
-      // The connection goes to the checked address, whatever the name resolves to now.
-      lookup: ((_h: string, o: any, cb: any) => (o?.all ? cb(null, [{ address, family }]) : cb(null, address, family))) as any,
+      // The connection goes to the checked addresses, whatever the name resolves to now. Answered later, as a real
+      // lookup does: a connection that fails at once (no route, no IPv6) would otherwise fail before anything listens
+      // to its error, and stop the whole panel.
+      lookup: ((_h: string, o: any, cb: any) => setImmediate(() => (o?.all ? cb(null, addresses) : cb(null, addresses[0].address, addresses[0].family)))) as any,
+      ...({ autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 2500 } as object),
       timeout: timeoutMs, signal: init.signal,
     }, (res) => {
       if (init.onTimings) {

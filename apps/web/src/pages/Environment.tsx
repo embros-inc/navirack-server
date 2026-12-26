@@ -30,6 +30,7 @@ const CronTab = part(() => import('./Cron'), 'CronTab');
 const MonitoringTab = part(() => import('./Monitoring'), 'MonitoringTab');
 const WordPressTab = part(() => import('./WordPress'), 'WordPressTab');
 const ImportTab = part(() => import('./Import'), 'ImportTab');
+const DatabaseImport = part(() => import('./DatabaseImport'), 'DatabaseImport');
 const EnvironmentServicesTab = part(() => import('./Services'), 'EnvironmentServicesTab');
 const EnvironmentProtection = part(() => import('./Security'), 'EnvironmentProtection');
 const EnvironmentSecurity = part(() => import('./Security'), 'EnvironmentSecurity');
@@ -111,10 +112,10 @@ export function EnvironmentPage() {
         {page === 'cron' && <CronTab envId={id} />}
         {page === 'mail' && <MailTab envId={id} />}
         {page === 'files' && <FileManager envId={id} />}
-        {page === 'database' && <DatabasePage env={e} />}
+        {page === 'database' && (sub[1] === 'import' && can('database') ? <DatabaseImport env={e} /> : <DatabasePage env={e} />)}
         {page === 'access' && <Access envId={id} />}
         {page === 'terminal' && <TerminalTab envId={id} />}
-        {page === 'import' && <ImportTab envId={id} envName={e.name} />}
+        {page === 'import' && <ImportTab env={e} view={sub[1]} />}
         {page === 'backups' && <Backups envId={id} />}
         {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
         {page === 'journal' && <SiteLogs envId={id} />}
@@ -285,7 +286,7 @@ function DatabasePage({ env }: { env: any }) {
   const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   return (
     <div className="max-w-3xl space-y-4">
-      {can('database') && <DbManagerCard envId={env.id} />}
+      {can('database') && <DbManagerCard env={env} />}
       <div className="card p-4">
           <h3 className="mb-3 text-sm font-semibold">{t('Database')}</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-sm">
@@ -296,7 +297,7 @@ function DatabasePage({ env }: { env: any }) {
           {can('database') && (
             <div className="mt-3 flex flex-wrap gap-2">
               <a className="btn-ghost" href={`/api/environments/${env.id}/database/export`} download>Exporter (.sql.gz)</a>
-              <DbImport env={env} />
+              <Link className="btn-ghost" to={`/environments/${env.id}/database/import`}>{t('Import…')}</Link>
               <button className="btn-ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>{t('Regenerate the password')}</button>
             </div>
           )}
@@ -1052,27 +1053,3 @@ function UsageCard({ env }: { env: any }) {
   );
 }
 
-function DbImport({ env }: { env: any }) {
-  const toast = useToast();
-  const input = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  async function run(file: File) {
-    let confirmName: string | undefined;
-    if (env.name === 'production') {
-      confirmName = prompt(t('Import {name} into the PRODUCTION database? Its current content will be replaced (a backup is made first).\nType “production” to confirm:', { name: file.name })) ?? '';
-      if (confirmName !== 'production') return;
-    } else if (!confirm(t('Import {name}? The current content of the database will be replaced (a backup is made first).', { name: file.name }))) return;
-    setBusy(true);
-    try {
-      await api('POST', `/environments/${env.id}/database/import?${new URLSearchParams({ filename: file.name, ...(confirmName ? { confirm: confirmName } : {}) })}`, file);
-      toast(t('Database imported. A backup of the previous state is available.'));
-      invalidateEnv(env.id);
-    } catch (e: any) { toast(e.message, 'error'); } finally { setBusy(false); }
-  }
-  return (
-    <>
-      <button className="btn-ghost" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Import en cours…' : 'Importer…'}</button>
-      <input ref={input} type="file" accept=".sql,.gz,application/sql,application/gzip" hidden aria-label={t('SQL file to import')} onChange={(e) => { const f = e.target.files?.[0]; if (f) run(f); e.target.value = ''; }} />
-    </>
-  );
-}

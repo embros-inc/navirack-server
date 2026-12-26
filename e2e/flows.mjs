@@ -27,9 +27,11 @@ try {
   await page.goto(B + '/environments/1/database');
   const [dump] = await Promise.all([page.waitForEvent('download'), page.click('a:has-text("Exporter (.sql.gz)")')]);
   if (!dump.suggestedFilename().endsWith('.sql.gz')) throw new Error('bad dump name ' + dump.suggestedFilename());
-  nextPrompt = 'production';
-  await page.setInputFiles('input[aria-label="Fichier SQL à importer"]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
-  await toast('Base importée'); ok('base : export .sql.gz, import avec confirmation et sauvegarde préalable');
+  await page.click('a:has-text("Importer") >> visible=true >> nth=-1'); await page.waitForURL('**/environments/1/database/import');
+  await page.setInputFiles('input[type=file]', { name: 'site.sql', mimeType: 'application/sql', buffer: Buffer.from('-- dump\nCREATE TABLE t (id int);\n') });
+  await page.fill('#dbi-confirm', 'production'); await page.click('button:has-text("Envoyer et importer")');
+  await page.waitForSelector('li:has-text("site.sql"):has-text("Réussi")', { timeout: 30000 }); await page.waitForSelector('button:has-text("avant cet import")'); await shot('database-import');
+  ok('base : export .sql.gz, import envoyé par morceaux, étapes, retour possible');
   step = 'wordpress';
   await page.goto(B + '/environments/1/security'); await page.click('button:has-text("Analyser maintenant")'); await page.waitForTimeout(2500);
   await page.goto(B + '/environments/1/wordpress'); await page.waitForSelector('text=Cœur, extensions et thèmes');
@@ -369,11 +371,17 @@ try {
   await page.goto(B + '/sites/2'); await page.click('button:has-text("Supprimer le site")');
   await page.fill('#confirm-name', 'API atelier'); await page.click('button:has-text("Supprimer définitivement")'); await page.waitForURL('**/sites'); ok('suppression d\'un site');
   step = 'import';
-  await page.goto(B + '/environments/1/import'); await page.waitForSelector('h2:has-text("Importer un site existant")');
+  await page.goto(B + '/environments/1/import/archive'); await page.waitForSelector('h2:has-text("Importer un site existant")');
   await page.fill('#imp-source', 'https://ancien-hebergeur.ci/dl/cpmove-vitrine.tar.gz?signature=abc'); await page.fill('#imp-confirm', 'production');
   await page.click('main button:text-is("Importer") >> visible=true'); await toast('Import lancé');
-  await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("adresses remplacées")'); await shot('import');
+  await page.waitForSelector('li:has-text("Sauvegarde complète cPanel")', { timeout: 30000 }); await page.waitForSelector('li:has-text("Adresses remplacées : ")'); await shot('import');
   ok('import d\'une sauvegarde cPanel par lien : sauvegarde de sécurité, rapport (base, adresses remplacées), lien signé masqué');
+  await page.goto(B + '/environments/1/import');
+  await page.setInputFiles('input[type=file] >> nth=0', { name: 'public_html.zip', mimeType: 'application/zip', buffer: Buffer.from('PK wp-content/') });
+  await page.setInputFiles('input[type=file] >> nth=1', { name: 'base.sql', mimeType: 'application/sql', buffer: Buffer.from('CREATE TABLE `wp_options` (id int);\n') });
+  await page.fill('#imp-confirm', 'production'); await page.click('button:has-text("Envoyer et importer")');
+  await page.waitForSelector('li:has-text("public_html.zip"):has-text("Site WordPress")', { timeout: 30000 });
+  ok('import depuis l\'ordinateur : un ZIP et un fichier SQL envoyés ensemble, adresses remplacées');
   // Private hosting providers module (resellers, white label): its flow lives in the module (navirack-pro/e2e), run only when
   // the panel under test has the module and a test licence.
   if (process.env.NAVIRACK_PRO_E2E) {

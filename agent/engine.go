@@ -497,6 +497,11 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 	l := map[string]string{
 		labelManaged: "true", labelEnv: slug, labelRole: "site", "managed-by": "navirack",
 	}
+	// An image made with docker compose carries the project it was made for. Compose finds its containers by these
+	// labels: left as they are, a site could pass for a service of the panel's own project.
+	for _, k := range []string{"project", "service", "oneoff", "config-hash", "container-number", "project.config_files", "project.working_dir"} {
+		l["com.docker.compose."+k] = ""
+	}
 	if r.RuntimeTag != "" {
 		l["navirack.runtime"] = r.RuntimeTag
 	}
@@ -630,6 +635,9 @@ func limitArgs(cpu float64, memMb, pids int) []string {
 func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFile string, r runSpec, rootUser bool) []string {
 	args := []string{"create", "--name", name, "--label-file", labelFile, "--env-file", envFile,
 		"--restart", "unless-stopped", "--stop-timeout", "20",
+		// The agent checks the site itself. With a check of the image's own, the proxy leaves the container out until its
+		// first result, 30 s by default: the site would be offline after each deployment and each restart.
+		"--no-healthcheck",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
@@ -1190,26 +1198,6 @@ func (a *Agent) ensureVolume(name, slug string) error {
 	return err
 }
 
-// refuseRoutingLabels refuses an image that carries labels a reverse proxy obeys. A container inherits its image's
-// labels, and the proxy reads them all: an image could otherwise claim the address of another customer's site.
-func (a *Agent) refuseRoutingLabels(image string) error {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
-	if err != nil {
-		return err
-	}
-	labels := map[string]string{}
-	if err := json.Unmarshal(out, &labels); err != nil {
-		return fmt.Errorf("labels of the image %s cannot be read: %v", image, err)
-	}
-	for k := range labels {
-		low := strings.ToLower(k)
-		if strings.HasPrefix(low, "traefik.") || low == "caddy" || strings.HasPrefix(low, "caddy.") || strings.HasPrefix(low, "caddy_") {
-			return fmt.Errorf("image refusée : elle porte l'étiquette de routage « %s », qui pourrait détourner l'adresse d'un autre site. Retirez-la de l'image (LABEL dans le Dockerfile)", k)
-		}
-	}
-	return nil
-}
-
 func (a *Agent) imageRunsAsRoot(image string) bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Config.User}}", image}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -1217,6 +1205,39 @@ func (a *Agent) imageRunsAsRoot(image string) bool {
 	}
 	u := strings.TrimSpace(string(out))
 	return u == "" || u == "root" || u == "0" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
+}
+
+// refuseRoutingLabels: a container also carries the labels of its image, which a project with its own Dockerfile
+// writes. Traefik would obey them (any domain, the panel's included), and Navirack and Coolify would take the container
+// for another one of theirs. Only the labels put by the build itself are accepted (see buildArgs).
+func (a *Agent) refuseRoutingLabels(slug, image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &labels); err != nil {
+		return fmt.Errorf("étiquettes de l'image %s : %w", image, err)
+	}
+	var bad []string
+	for k, v := range labels {
+		if (k == labelManaged && v == "true") || (k == labelEnv && v == slug) || (k == labelCoolifyManaged && (v == "true" || v == "false")) ||
+			(k == legacyLabels.managed && v == "true") || (k == legacyLabels.env && v == slug) { // built before the rename
+			continue
+		}
+		// Proxies read their labels whatever their case (Coolify can run Caddy, with caddy, caddy.x and caddy_0).
+		for _, reserved := range []string{"traefik", "caddy", "navirack", "gsm", "coolify"} {
+			if l := strings.ToLower(k); l == reserved || strings.HasPrefix(l, reserved+".") || strings.HasPrefix(l, "caddy_") {
+				bad = append(bad, k)
+				break
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("l'image de ce projet utilise des étiquettes réservées au serveur (%s) : retirez ces lignes LABEL de son Dockerfile, puis redéployez. La version en ligne n'a pas changé", strings.Join(bad, ", "))
 }
 
 // swap starts the new container next to the running one, waits until it answers, then retires the
@@ -1239,6 +1260,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			return err
 		}
 	}
+	if err := a.refuseRoutingLabels(slug, r.Image); err != nil {
+		return err
+	}
 	volume := a.volumeName(slug)
 	if err := a.ensureVolume(volume, slug); err != nil {
 		return err
@@ -1249,9 +1273,6 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := writePrivate(envFile, nil); err != nil {
 			return err
 		}
-	}
-	if err := a.refuseRoutingLabels(r.Image); err != nil {
-		return err
 	}
 	if err := writePrivate(labelFile, keyValueFile(siteLabels(c, slug, r))); err != nil {
 		return err
@@ -1285,6 +1306,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 			for _, l := range splitLines(string(out.Stdout) + string(out.Stderr)) {
 				j.log("  %s", l)
 			}
+			if basedirRefused(out) {
+				j.log(basedirAdvice)
+			}
 		}
 		cleanup()
 		return err
@@ -1293,12 +1317,22 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		cleanup()
 		return nil
 	}
+	// Shown to the visitor, PHP's fatal error is an answer 200: only the log says that no page works.
+	if out, err := a.run.Run(Cmd{Name: "docker", Args: []string{"logs", "--tail", "50", next}, Timeout: 30 * time.Second}); err == nil && basedirRefused(out) {
+		j.log(basedirAdvice)
+		cleanup()
+		return errors.New("PHP refuse de s'exécuter à cause de open_basedir")
+	}
 	j.log("Contrôle de santé : réponse HTTP reçue")
 	// Routes and stored settings: a live change made during the build (engineRoutes) wins over the
 	// domains this deployment was sent.
 	e := a.engine()
 	e.routesMu.Lock()
 	defer e.routesMu.Unlock()
+	if j.cancelled() { // cancelled, or removed, while this waited
+		cleanup()
+		return nil
+	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "spec.json")); err == nil {
 		var prev runSpec
 		if json.Unmarshal(raw, &prev) == nil && prev.RoutesAt > j.created {
@@ -1324,6 +1358,14 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	a.pruneImages(slug, r.Image)
 	return nil
 }
+
+// basedirRefused: the site's own open_basedir keeps PHP from the script loaded before each page (packs/php).
+func basedirRefused(logs Result) bool {
+	s := string(logs.Stdout) + string(logs.Stderr)
+	return strings.Contains(s, "open_basedir") && strings.Contains(s, "/usr/local/navirack/")
+}
+
+const basedirAdvice = "PHP refuse un fichier à cause de open_basedir (.user.ini ou .htaccess du site) : ajoutez-y « :/usr/local/navirack », ou retirez cette ligne."
 
 // switchTo retires the site's current container for its "-next" one, without a request sent to the container that stops.
 func (a *Agent) switchTo(slug string, r runSpec) error {
@@ -1595,6 +1637,17 @@ func (a *Agent) engineAction(slug, action string) error {
 		_, err := a.must(Cmd{Name: "docker", Args: []string{"restart", "-t", "20", name}, Timeout: 2 * time.Minute})
 		return err
 	case "remove":
+		// Its deployments stop, and a switch already begun ends first: it would write the routes of the removed site again.
+		e := a.engine()
+		e.mu.Lock()
+		for _, j := range e.jobs {
+			if j.Slug == slug {
+				j.cancelOnce.Do(func() { close(j.cancel) })
+			}
+		}
+		e.mu.Unlock()
+		e.routesMu.Lock()
+		defer e.routesMu.Unlock()
 		for _, n := range []string{name, name + "-next"} {
 			if s, _ := a.inspectContainer(n); s.Exists && s.Managed && s.Env == slug {
 				if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: 2 * time.Minute}); err != nil {

@@ -7,9 +7,12 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { siteDatabase } from '../services/site-database.js';
-import { uploadMaxBytes } from '../lib/resources.js';
+import { getResources, uploadMaxBytes } from '../lib/resources.js';
+import { assertDatabaseImport } from '../services/db-import.js';
+import { uploadOf } from '../services/uploads.js';
+import { assertNoImport, shownUpload } from './uploads.js';
 import { spoolRequest, type SpooledFile } from '../lib/spool.js';
-import { putBack, runBackup } from '../services/operations.js';
+import { enqueue, putBack, runBackup } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -50,6 +53,39 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.exported', details: { streamed: true } });
     const file = `${env.slug}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.sql.gz`;
     return reply.header('content-type', 'application/gzip').header('content-disposition', `attachment; filename="${file}"`).header('cache-control', 'no-store').send(dump);
+  });
+
+  // Followed import (services/db-import.ts): the export is sent first, in pieces (routes/uploads.ts, purpose « sql »).
+  app.get('/api/environments/:id/database/imports', async (req) => {
+    const env = await envFor(db, me(req), id.parse((req.params as { id: string }).id), 'database');
+    const ops = (await db.query(
+      `SELECT o.id, o.status, o.error, o.payload - 'uploadId' AS payload, o.payload->>'uploadId' AS upload_id, o.created_at, o.started_at, o.finished_at, u.name AS created_by_name, b.id AS safety_backup_id
+         FROM operations o LEFT JOIN users u ON u.id=o.requested_by LEFT JOIN backups b ON b.id=(o.payload->>'backupId')::int AND b.status='succeeded'
+        WHERE o.environment_id=$1 AND o.kind='db-import' ORDER BY o.id DESC LIMIT 10`, [env.id])).rows;
+    const up = (await db.query(`SELECT id FROM site_uploads WHERE environment_id=$1 AND purpose='sql'`, [env.id])).rows[0];
+    return {
+      max_mb: (await getResources(db)).dbImportMaxMb,
+      // Sent, in full or in part, and not imported yet.
+      upload: up ? shownUpload(await uploadOf(ctx, env.id, up.id)) : null,
+      imports: ops.map(({ payload: p, ...o }) => ({ ...o, filename: p.filename, size: p.size, replace: p.replace, addresses: p.addresses, choices: p.choices ?? null, report: p.report ?? null, progress: p.progress ?? null })),
+    };
+  });
+
+  app.post('/api/environments/:id/database/imports', async (req) => {
+    const a = me(req);
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'database');
+    const b = z.object({ upload_id: z.string().regex(/^[0-9a-f]{32}$/), replace: z.boolean().default(true), addresses: z.boolean().default(true),
+      prefix: z.string().regex(/^\w{1,40}$/).nullish(), confirm: z.string().optional() }).parse(req.body);
+    if (env.client_status !== 'active') throw new HttpError(423, t('Client suspended: its sites cannot be changed'));
+    if (env.name === 'production' && b.confirm !== 'production') throw new HttpError(422, t('Type “production” to confirm'), { confirm: 'requis' });
+    const u = await uploadOf(ctx, env.id, b.upload_id);
+    if (u.purpose !== 'sql') throw new HttpError(404, t('the file sent is no longer on the server: send it again'));
+    if (u.received !== u.size_bytes) throw new HttpError(409, t('The file is not entirely sent yet'));
+    await assertDatabaseImport(ctx, env, u.size_bytes);
+    await assertNoImport(ctx, env.id);
+    const op = await enqueue(db, env.id, 'db-import', { uploadId: u.id, filename: u.filename, size: u.size_bytes, replace: b.replace, addresses: b.addresses, prefix: b.prefix ?? null }, a.id);
+    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.import_requested', details: { file: u.filename, bytes: u.size_bytes, replace: b.replace } });
+    return { operationId: op.id };
   });
 
   /** The dump as the request's body (filename and confirm in the address), or an older JSON call ({dataBase64}). */

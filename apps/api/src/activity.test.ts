@@ -52,8 +52,13 @@ describe('activity of the top bar', () => {
     // A collaborator only sees the site shared with them; another customer sees nothing; the team sees all.
     const c = (await collab.call('GET', '/api/activity')).body;
     expect(c.active.map((i: any) => i.site_name)).toEqual(['Boutique']);
-    expect((await other.call('GET', '/api/activity')).body).toEqual({ active: [], recent: [] });
+    expect((await other.call('GET', '/api/activity')).body).toEqual({ active: [], recent: [], held: false });
     expect((await admin.call('GET', '/api/activity')).body.active.length).toBe(2);
+    // An update of the panel holds the queue: it is told, to the customer too.
+    expect(a.held).toBe(false);
+    await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ('operations-paused','update')`);
+    expect((await owner.call('GET', '/api/activity')).body.held).toBe(true);
+    await ctx.db.query(`DELETE FROM navirack_meta WHERE key='operations-paused'`);
     await drain();
     const after = (await owner.call('GET', '/api/activity')).body;
     expect(after.active).toHaveLength(0);
@@ -135,7 +140,7 @@ describe('activity of the top bar', () => {
     expect((await owner.call('POST', `/api/environments/${env.id}/import`, { source: '/import/site.zip', confirm: env.name })).status).toBeLessThan(300);
     const second = drain();
     try {
-      expect(await seen('import', 'Récupération de l\'archive')).toEqual({ step: 'Récupération de l\'archive', percent: null, done: 1, total: 7 });
+      expect(await seen('import', 'Installation des fichiers')).toEqual({ step: 'Installation des fichiers', percent: null, done: 3, total: 7 });
       await new Promise((r) => setTimeout(r, 4500));
       expect(asked).toBe(1);
     } finally { agent.importSite = importSite; agent.siteProgress = siteProgress; go(); await second; }

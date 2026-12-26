@@ -47,6 +47,9 @@ type Args struct {
 	Files       bool                         `json:"files"`
 	Database    bool                         `json:"database"`
 	Engine      engineSpec                   `json:"engine"`
+	UploadID    string                       `json:"uploadId"`
+	Offset      int64                        `json:"offset"`
+	Size        int64                        `json:"size"`
 	JobID       string                       `json:"jobId"`
 	Image       string                       `json:"image"`
 	Action      string                       `json:"action"`
@@ -55,6 +58,7 @@ type Args struct {
 	Domains     []string                     `json:"domains"`
 	Middlewares middlewares                  `json:"middlewares"`
 	Certs       []certInput                  `json:"certs"`
+	Instance    string                       `json:"instance"`
 	Key         string                       `json:"key"`
 	Firewall    fwConfig                     `json:"firewall"`
 	Capacity    capacitySettings             `json:"capacity"`
@@ -90,13 +94,15 @@ type Args struct {
 	Hashes  []string `json:"hashes"`
 	// Transfer of a site between two Navirack servers (movesource.go, movedest.go).
 	Move moveSpec `json:"move"`
+	// checkDatabase, loadDatabase: an export sent from a browser, for a site already here.
+	Load dbLoad `json:"load"`
 }
 
 const maxFile = 64 << 20
 
 // contentMethods change what a site shows without going through its WordPress, which then cannot empty its page cache.
 var contentMethods = map[string]bool{"restore": true, "restorePath": true, "wpUpdate": true, "wpRepairCore": true, "wpSetPluginActive": true, "wpConfigApply": true,
-	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true,
+	"wpSearchReplace": true, "wpMaintenance": true, "syncEnvironment": true, "importSite": true, "installApp": true, "importDatabase": true, "loadDatabase": true,
 	"movePull": true, "moveDatabase": true, "moveSettle": true,
 	"fsWrite": true, "fsDelete": true, "fsRename": true, "restoreQuarantined": true, "quarantine": true}
 
@@ -313,6 +319,26 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return a.snapshotList(x.SnapshotRef, x.Path, x.Target)
 	case "restorePath":
 		return nil, a.restorePath(x.EnvSlug, x.SnapshotRef, x.Path, x.Target)
+	case "uploadStart":
+		return nil, a.uploadStart(x.EnvSlug, x.UploadID, x.Size)
+	case "uploadPiece":
+		return a.uploadPiece(x.EnvSlug, x.UploadID, x.Offset, x.Data)
+	case "uploadDrop":
+		return nil, a.uploadDrop(x.EnvSlug, x.UploadID)
+	case "checkDatabase":
+		defer a.progress.end(x.EnvSlug)
+		return a.checkDatabase(x.EnvSlug, x.Load)
+	case "loadDatabase":
+		return a.loadDatabase(x.EnvSlug, x.Load)
+	case "importCheck":
+		defer a.progress.end(x.EnvSlug)
+		return nil, a.importCheck(x.EnvSlug, x.Import)
+	case "importForget":
+		if err := checkSlug(x.EnvSlug); err != nil {
+			return nil, err
+		}
+		a.importForget(x.EnvSlug)
+		return nil, nil
 	case "importSite":
 		return a.importSite(x.EnvSlug, x.Import)
 	case "installApp":
@@ -387,9 +413,9 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 	case "engineSvcConnect":
 		return nil, a.engineSvcConnect(x.SvcSlug, x.Connection, x.Connect)
 	case "dbToolStart":
-		return a.dbToolStart(x.Tool, x.Key)
+		return a.dbToolStart(x.Tool, x.Instance, x.Key)
 	case "dbToolStop":
-		return nil, a.dbToolStop(x.Tool)
+		return nil, a.dbToolStop(x.Tool, x.Instance)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
 	case "dbToolRemove":

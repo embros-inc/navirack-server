@@ -413,6 +413,38 @@ func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 	}
 }
 
+// A project's own Dockerfile may carry any LABEL: Traefik would obey them (another customer's domain, the panel's).
+func TestImageLabelsCannotTakeADomain(t *testing.T) {
+	for labels, ok := range map[string]bool{
+		`{"traefik.http.routers.z.rule":"Host(` + "`victim.ci`" + `)","traefik.http.routers.z.priority":"2000000000"}`: false,
+		`{"Traefik.HTTP.Routers.z.Rule":"x"}`:                 false,
+		`{"navirack.env":"victim","navirack.managed":"true"}`: false,
+		`{"gsm.env":"victim","gsm.role":"site"}`:              false,
+		`{"navirack.role":"site"}`:                            false,
+		`{"gsm.env":"boutique","gsm.managed":"true"}`:         true,
+		`{"coolify.applicationId":"3"}`:                       false,
+		`{"caddy_0":"victime.ci"}`:                            false,
+		`{"navirack.env":"boutique","navirack.managed":"true","coolify.managed":"true","org.opencontainers.image.source":"x","traefiker":"x"}`: true,
+	} {
+		a, fr, _ := newTestAgent(t)
+		d := &fakeDocker{imageLabels: labels, containers: map[string]map[string]string{"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"}}}
+		fr.docker = d.handle
+		a.engine().probe = func(url, host string) (int, error) { return 200, nil }
+		a.engine().sleep = func(time.Duration) {}
+		res, err := a.engineDeploy("boutique", validSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := waitJob(t, a, "boutique", res.JobID)
+		if (v.Status == "succeeded") != ok {
+			t.Fatalf("%s: %s %v", labels, v.Status, v.Logs)
+		}
+		if !ok && (d.containers["navirack-boutique-next"] != nil || d.containers["navirack-boutique"]["status"] != "running" || !strings.Contains(strings.Join(v.Logs, "\n"), "réservées")) {
+			t.Fatalf("%s: the previous version must stay online, and the reason be said: %v %v", labels, d.containers, v.Logs)
+		}
+	}
+}
+
 func TestIsolationRefusesForeignContainers(t *testing.T) {
 	a, fr, _ := newTestAgent(t)
 	d := &fakeDocker{containers: map[string]map[string]string{

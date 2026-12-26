@@ -18,7 +18,8 @@ export const OP_PHASES: Record<string, Record<string, string>> = {
   restore: RESTORE,
   'restore-revert': RESTORE,
   'restore-path': { ...SAFETY, files: t('Putting the files back') },
-  import: { ...SAFETY, fetch: t('Fetching the archive'), extract: t('Unpacking the archive'), files: t('Installing the files'), database: t('Importing the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
+  import: { fetch: t('Fetching the archive'), extract: t('Checking the files'), ...SAFETY, files: t('Installing the files'), database: t('Importing the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
+  'db-import': { check: t('Checking the file'), ...SAFETY, load: t('Loading the tables'), addresses: t('Adapting WordPress') },
   sync: { ...SAFETY, copy: t('Copying the files and the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
   'wp-update': { ...SAFETY, update: t('Installing the updates'), check: t('Checking the site') },
   // compare, files, dump, fetch, check, database: phases of the agent (agent/movedest.go).

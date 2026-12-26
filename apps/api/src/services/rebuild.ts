@@ -21,6 +21,7 @@ export async function queueRebuild(db: Queryable) {
   const stale = (await db.query(`UPDATE operations SET status='cancelled', finished_at=now() WHERE status='queued' AND kind <> 'restore' RETURNING id`)).rows.length;
   if (stale) {
     await db.query(`UPDATE backups SET status='failed', finished_at=now(), note=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
+    await db.query(`UPDATE site_imports SET status='failed', finished_at=now(), error=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
     await db.query(`UPDATE deployments SET status='cancelled', finished_at=now() WHERE status='queued'`);
     await db.query(`UPDATE platform_backups SET status='failed', finished_at=now(), error=$1 WHERE status='queued'`, [t('Interrupted (server restart).')]);
   }

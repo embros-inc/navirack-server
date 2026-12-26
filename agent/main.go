@@ -116,7 +116,9 @@ type Agent struct {
 
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
+	expected  sync.Map                 // size of the files being sent for an import, by path (uploads.go)
 	sites     siteLocks                // calls that replace a site's content, one at a time per site (recover.go)
+	ready     sync.Map                 // imports checked, about to replace their site (importer.go)
 	retryLock sync.Once
 	canRetry  bool // this restic can wait for a lock held by another server
 }
@@ -226,13 +228,14 @@ func main() {
 	a.recoverStart()
 	a.startRename()
 	go a.startFirewall()
+	go a.sweepUploadsLoop()
 	go a.startMetadataGuard()
 	go a.keepGrantsTight()
 	go a.watchContainers(nil)
 	go a.watchCertificates(nil)
 	go a.watchCapacity(nil)
 	go a.watchDNS(nil)
-	go a.repairCrowdSec()
+	go a.watchCrowdSec()
 	if cfg.PanelURL != "" {
 		j, err := newJoiner(a, cfg.PanelURL, cfg.PanelToken)
 		if err != nil {

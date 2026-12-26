@@ -128,6 +128,15 @@ describe('availability check settings', () => {
     await at(9 * 1440);
     expect(probed.length).toBe(n);
     expect(await state()).toBe('unknown');
+    // Turned on again: a failure from before does not count.
+    await set({ uptime_interval_min: 5 });
+    await at(9 * 1440 + 1);
+    expect(await state()).toBe('unknown');
+    await at(9 * 1440 + 2);
+    expect(await state()).toBe('down');
+    await set({ uptime_interval_min: 0 });
+    await at(9 * 1440 + 3);
+    n = probed.length;
     down = false;
     // The server's default may be off too; a site with its own interval is still watched.
     await set({ uptime_interval_min: null });

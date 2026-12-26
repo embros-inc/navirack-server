@@ -177,14 +177,17 @@ func (a *Agent) wpRaw(slug, stdin string, args ...string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	base := []string{"run", "--rm", "-i", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
+	name := toolName()
+	base := []string{"run", "--rm", "--name", name, "-i", "--volumes-from", cid, "--network", "container:" + cid, "--user", strconv.Itoa(a.cfg.SiteUID),
 		"-w", a.cfg.WebRoot, "--memory", "512m", "--cpus", "1", "--pids-limit", "256", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "managed-by=navirack-agent", a.cfg.WPCLIImage, "wp", "--path=" + a.cfg.WebRoot}
 	c := Cmd{Name: "docker", Args: append(base, args...), Timeout: 15 * time.Minute}
 	if stdin != "" {
 		c.Stdin = strings.NewReader(stdin)
 	}
-	return a.run.Run(c)
+	r, err := a.run.Run(c)
+	a.stopTool(name, err)
+	return r, err
 }
 
 func (a *Agent) wpWithSecret(slug, secret string, args ...string) error {
@@ -247,12 +250,7 @@ func (a *Agent) wpSearchReplace(slug, from, to string) (int, error) {
 	if from == "" || strings.ContainsAny(from+to, "\x00\n") {
 		return 0, errors.New("invalid search or replacement")
 	}
-	raw, err := a.wp(slug, 30*time.Minute, "search-replace", from, to, "--all-tables", "--precise", "--format=count")
-	if err != nil {
-		return 0, err
-	}
-	n, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-	return n, nil
+	return a.searchReplace(slug, 6*time.Hour, from, to, func(int) {})
 }
 
 type appSpec struct {

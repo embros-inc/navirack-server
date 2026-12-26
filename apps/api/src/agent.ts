@@ -189,6 +189,19 @@ export interface Agent {
   /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
    *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
+  /** Extracts and checks the files of an import aside, before the site is saved and replaced; importSite goes on from there. */
+  importCheck(envSlug: string, spec: ImportSpec): Promise<void>;
+  /** An export sent from a browser (uploadStart) for the database of a site already here: read to its end before anything
+   *  is touched, then loaded; WordPress follows its table prefix and its address. */
+  checkDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseCheck>;
+  loadDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseLoadReport>;
+  /** Drops what importCheck prepared. */
+  importForget(envSlug: string): Promise<void>;
+  /** Files sent in pieces to the site's server, out of its web root; "upload:<id>" then names them as a source. A piece
+   *  that does not follow the last one is not written: the size returned says where to go on from. */
+  uploadStart(envSlug: string, id: string, size: number): Promise<void>;
+  uploadPiece(envSlug: string, id: string, offset: number, data: Buffer): Promise<number>;
+  uploadDrop(envSlug: string, id: string): Promise<void>;
   /** Old server: files or export of a site, sealed for the new server. */
   moveStream(envSlug: string, method: MoveStream, move: MoveAnswer): Promise<Readable>;
   /** Old server: starts an export of the database (no dump given), says where it is at, or removes it (action drop). */
@@ -260,12 +273,14 @@ export interface Agent {
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean): Promise<void>;
 
   // Database managers (lib/db-tools.ts), on the panel's own host.
-  /** Starts the tool's container with this key (kept when it already runs with it): where the panel reaches it. */
-  dbToolStart(tool: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
-  dbToolStop(tool: string): Promise<void>;
-  /** Installs a tool: downloads its image (only the tools the hosting team chose). */
+  /** Starts the container of an instance ("site-<id>", "client-<id>", "server") with this key (kept when it already
+   *  runs with it): where the panel reaches it. */
+  dbToolStart(tool: string, instance: string, key: string): Promise<{ host: string; port: number; started: boolean }>;
+  /** Removes the container of an instance ("": the single container of 1.2.0). */
+  dbToolStop(tool: string, instance: string): Promise<void>;
+  /** Installs a tool: downloads its image, shared by all its instances. */
   dbToolPull(tool: string): Promise<void>;
-  /** Uninstalls a tool: removes its container and its image. */
+  /** Uninstalls a tool nobody has any more: removes its containers and its image. */
   dbToolRemove(tool: string): Promise<void>;
   /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
   capacityStatus(): Promise<CapacityStatus>;
@@ -319,8 +334,12 @@ export interface SiteCert { domains: string[]; issuer: string; notAfter: string;
 export interface EngineRoutesResult { applied: boolean; reason?: 'proxy' | 'undeployed' | 'legacy' }
 export interface EngineInfo { docker: string; proxyMode: 'navirack' | 'gsm' | 'coolify' | 'none'; proxyRunning: boolean; edgeNetwork: string; builder: string; sites: number }
 
-export interface ImportSpec { source: string; url: string; db: { host: string; name: string; user: string; password: string } | null }
-export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[] }
+export interface DatabaseLoad { uploadId: string; replace: boolean; addresses: boolean; prefix: string; url: string; db: SiteDatabase & { host: string } }
+/** prefix: the one the site will use, '' when a person has to choose among `prefixes`. */
+export interface DatabaseCheck { bytes: number; wordpress: boolean; prefixes: string[]; prefix: string }
+export interface DatabaseLoadReport extends DatabaseCheck { tables: number; formerPrefix?: string; oldUrl?: string; replacements: number; sqlFile?: string }
+export interface ImportSpec { source: string; dbSource?: string | null; url: string; /** What the site may take on the disk; absent: no other limit than the disk. */ maxBytes?: number; db: { host: string; name: string; user: string; password: string } | null }
+export interface ImportReport { kind: 'cpanel' | 'wordpress' | 'files'; files: number; bytes: number; sqlFile?: string; tablePrefix?: string; oldUrl?: string; replacements: number; warnings: string[]; notes?: { code: string; value?: string }[] }
 export interface HostAuthEvent { at: string; kind: 'success' | 'failure' | 'invalid_user'; user: string; ip: string; method?: string }
 export interface LogArchive { name: string; originalBytes: number; compressedBytes: number; sha256: string }
 export interface IntrusionDecision { id: string; ip: string; scenario: string; origin: string; until: string; events: number }
@@ -641,7 +660,42 @@ export class FakeAgent implements Agent {
     this.passwords.set(`${envSlug}:${spec.adminUser}`, spec.adminPassword);
     return { version };
   }
+  uploads = new Map<string, Buffer>();
+  async uploadStart(envSlug: string, id: string, _size: number) { this.uploads.set(`${envSlug}/${id}`, Buffer.alloc(0)); }
+  async uploadPiece(envSlug: string, id: string, offset: number, data: Buffer) {
+    const had = this.uploads.get(`${envSlug}/${id}`);
+    if (!had) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (offset !== had.length) return had.length;
+    this.uploads.set(`${envSlug}/${id}`, Buffer.concat([had, data]));
+    return offset + data.length;
+  }
+  async uploadDrop(envSlug: string, id: string) { this.uploads.delete(`${envSlug}/${id}`); }
   imports: { envSlug: string; spec: ImportSpec }[] = [];
+  async importCheck(envSlug: string, spec: ImportSpec) {
+    if (!spec.source.startsWith('upload:')) return;
+    const [files, base] = [spec.source, spec.dbSource].map((x) => x && this.uploads.get(`${envSlug}/${x.slice(7)}`)?.toString());
+    if (!files) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (spec.dbSource && !/CREATE TABLE/.test(base ?? '')) throw new Error(t('the database file is not an SQL export: no table found in it'));
+  }
+  async checkDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseCheck> {
+    const sql = this.uploads.get(`${envSlug}/${load.uploadId}`)?.toString();
+    if (sql === undefined) throw new Error(t('the file sent is no longer on the server: send it again'));
+    if (!/CREATE TABLE/.test(sql)) throw new Error(t('the database file is not an SQL export: no table found in it'));
+    const prefixes = [...sql.matchAll(/CREATE TABLE `(\w*)options`/g)].map((m) => m[1]!).filter((p) => sql.includes(`CREATE TABLE \`${p}posts\``)).sort();
+    const own = /\$table_prefix = '(\w+)'/.exec(this.vol(envSlug).get('/wp-config.php')?.data?.toString() ?? '')?.[1];
+    const prefix = own === undefined ? '' : load.prefix || (prefixes.includes(own) ? own : prefixes.length === 1 && load.replace ? prefixes[0]! : '');
+    return { bytes: sql.length, wordpress: own !== undefined, prefixes, prefix };
+  }
+  async loadDatabase(envSlug: string, load: DatabaseLoad): Promise<DatabaseLoadReport> {
+    const c = await this.checkDatabase(envSlug, load);
+    const sql = this.uploads.get(`${envSlug}/${load.uploadId}`)!;
+    await this.importDatabase(load.db.name, sql, load.db, envSlug);
+    const had = /\$table_prefix = '(\w+)'/.exec(this.vol(envSlug).get('/wp-config.php')?.data?.toString() ?? '')?.[1];
+    const changed = !!c.prefix && had !== c.prefix;
+    if (changed) this.vol(envSlug).write('/wp-config.php', Buffer.from(`<?php\n$table_prefix = '${c.prefix}';\n`), true);
+    return { ...c, tables: [...sql.toString().matchAll(/CREATE TABLE/g)].length, ...(changed ? { formerPrefix: had } : {}), replacements: 0 };
+  }
+  async importForget(_envSlug: string) { /* nothing kept */ }
   progress = new Map<string, { phase: string; percent: number | null }>();
   moves: { method: string; env: string; args: any }[] = [];
   /** Tests: called in place of a pull (result, or error to throw). */
@@ -663,8 +717,13 @@ export class FakeAgent implements Agent {
   async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
     this.imports.push({ envSlug, spec });
     const v = this.vol(envSlug);
+    const sent = spec.source.startsWith('upload:');
+    if (sent) {
+      await this.importCheck(envSlug, spec);
+      spec = { ...spec, source: this.uploads.get(`${envSlug}/${spec.source.slice(7)}`)!.toString().includes('wp-content') ? '/wordpress.zip' : '/site.zip' };
+    }
     const remote = spec.source.startsWith('https://');
-    if (!remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error(t('archive not found in the site'));
+    if (!sent && !remote && !v.get(spec.source.replace(/\/+$/, '') || '/')) throw new Error(t('archive not found in the site'));
     const name = spec.source.split('?')[0].split('/').pop() ?? '';
     if (!/\.(tar|tar\.gz|tgz|zip)$/i.test(name)) throw new Error(t('unknown archive format (expected: .tar, .tar.gz or .zip)'));
     const kind: ImportReport['kind'] = /^(cpmove-|backup-)/.test(name) ? 'cpanel' : /wp|wordpress/i.test(name) ? 'wordpress' : 'files';
@@ -1062,19 +1121,21 @@ export class FakeAgent implements Agent {
   dbTools = new Map<string, { host: string; port: number }>(
     (process.env.NAVIRACK_DEMO_DBTOOLS ?? '').split(',').map((x) => x.trim().split('=')).filter((x) => x.length === 2 && x[1].includes(':'))
       .map(([k, v]) => [k, { host: v.slice(0, v.lastIndexOf(':')), port: Number(v.slice(v.lastIndexOf(':') + 1)) }]));
+  /** "tool" or "tool:instance" → its key. */
   dbToolRunning = new Map<string, string>();
   dbToolPulled = new Set<string>();
-  async dbToolStart(tool: string, key: string) {
+  async dbToolStart(tool: string, instance: string, key: string) {
     const target = this.dbTools.get(tool);
     if (!target) throw new Error(t('Database managers need Docker on the server (not available in demo mode)'));
-    const started = this.dbToolRunning.get(tool) !== key;
-    this.dbToolRunning.set(tool, key);
+    const name = instance ? `${tool}:${instance}` : tool;
+    const started = this.dbToolRunning.get(name) !== key;
+    this.dbToolRunning.set(name, key);
     return { ...target, started };
   }
-  async dbToolStop(tool: string) { this.dbToolRunning.delete(tool); }
+  async dbToolStop(tool: string, instance: string) { this.dbToolRunning.delete(instance ? `${tool}:${instance}` : tool); }
   dbToolPullError: string | null = null;
   async dbToolPull(tool: string) { if (this.dbToolPullError) throw new Error(this.dbToolPullError); this.dbToolPulled.add(tool); }
-  async dbToolRemove(tool: string) { this.dbToolRunning.delete(tool); this.dbToolPulled.delete(tool); }
+  async dbToolRemove(tool: string) { for (const k of [...this.dbToolRunning.keys()]) if (k.split(':')[0] === tool) this.dbToolRunning.delete(k); this.dbToolPulled.delete(tool); }
   capacity = new FakeCapacity();
   async capacityStatus() { return this.capacity.status(); }
   async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }

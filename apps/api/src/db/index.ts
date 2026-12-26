@@ -71,7 +71,7 @@ export async function openDb(url: string): Promise<Db> {
  * Schema version of this build. Bump it whenever schema.sql changes. Migrations are idempotent and only add
  * (CREATE … IF NOT EXISTS, ADD COLUMN IF NOT EXISTS), so any older database is brought forward on start.
  */
-export const SCHEMA_VERSION = 67;
+export const SCHEMA_VERSION = 70;
 export const APP_VERSION = process.env.NAVIRACK_VERSION ?? '1.0.0';
 
 export class DowngradeError extends Error {}
@@ -94,6 +94,8 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   // done (the 1.x line brought it with its schema 37, so the version alone does not say).
   const familiesSplit = (await db.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='notification_prefs' AND column_name='in_app') AS t`)).rows[0].t;
   const hadServices = (await db.query(`SELECT to_regclass('public.service_instances') IS NOT NULL AS t`)).rows[0].t;
+  // Same for the grants of the database managers: the 1.x line brought them with its schema 42.
+  const grantsKnown = (await db.query(`SELECT to_regclass('public.db_tool_grants') IS NOT NULL AS t`)).rows[0].t;
   const sql = schemaSql()
     .split('\n')
     .filter((l) => !l.trim().startsWith('--'))
@@ -119,10 +121,28 @@ export async function migrate(db: Db): Promise<{ from: number | null; to: number
   if (from !== null) {
     await db.query(`UPDATE environments SET env_vars = jsonb_set(env_vars, '{SMTP_SECURE}', '"none"') WHERE env_vars->>'SMTP_SECURE' = 'tls'`);
   }
+  // An installed database manager used to be offered to every site. Only the sites where it was really opened keep it.
+  if (from !== null && !grantsKnown) await keepUsedDbTools(db);
   const to = Math.max(from ?? 0, SCHEMA_VERSION);
   for (const [k, v] of [['schema_version', String(to)], ['app_version', APP_VERSION]]) {
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [k, v]);
   }
   await db.query(`INSERT INTO navirack_meta (key, value) VALUES ('installed_at', now()::text) ON CONFLICT DO NOTHING`);
   return { from, to };
+}
+
+/** A site keeps the manager opened there; its customer too when someone of the customer opened it. */
+async function keepUsedDbTools(db: Db) {
+  const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key='db_tools'`)).rows[0]?.value;
+  let enabled: string[] = [];
+  try { enabled = raw ? JSON.parse(raw).enabled ?? [] : []; } catch { /* unreadable setting: nothing was offered */ }
+  if (!enabled.length) return;
+  await db.query(
+    `INSERT INTO db_tool_grants (tool, scope, site_id, client_access)
+       SELECT o.tool, 'site', o.site_id, bool_or(o.client) FROM (
+         SELECT a.details->>'tool' AS tool, e.site_id, COALESCE(u.role = 'client' AND a.impersonator_id IS NULL, FALSE) AS client
+           FROM audit_events a JOIN environments e ON e.id=a.environment_id LEFT JOIN users u ON u.id=a.actor_id
+          WHERE a.action='database.manager_opened') o
+        WHERE o.tool = ANY($1::text[]) GROUP BY o.tool, o.site_id
+     ON CONFLICT DO NOTHING`, [enabled]);
 }

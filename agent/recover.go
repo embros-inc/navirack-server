@@ -41,7 +41,7 @@ func serveUntil(srv *http.Server, serve func() error, stop <-chan os.Signal, gra
 
 // siteWrites are the calls that replace a site's files or database, or need them to stay still. One at a time per site:
 // a panel that restarted meanwhile may ask for the next one while the agent is still at the previous one.
-var siteWrites = map[string]bool{"backup": true, "restore": true, "restorePath": true, "importSite": true, "syncEnvironment": true, "wpUpdate": true, "installApp": true,
+var siteWrites = map[string]bool{"backup": true, "restore": true, "restorePath": true, "importSite": true, "importCheck": true, "importForget": true, "loadDatabase": true, "syncEnvironment": true, "wpUpdate": true, "installApp": true,
 	"movePull": true, "moveDatabase": true, "moveSettle": true}
 
 type siteLocks struct {
@@ -113,6 +113,7 @@ func (a *Agent) removeLeftovers() []string {
 // removed (it would serve visitors beside the current version for good).
 func (a *Agent) finishSwaps() []string {
 	done := []string{}
+	a.unpinRoutes() // first: it needs no Docker, and the containers may have started again with other addresses
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "label=" + labelManaged + "=true", "--format", "{{.Names}}"}, Timeout: 30 * time.Second})
 	if err != nil {
 		return done
@@ -148,7 +149,6 @@ func (a *Agent) finishSwaps() []string {
 		a.closeJob(slug, r.Image)
 		done = append(done, "deployment of "+slug+" cut short during the switch: finished, the new version is online")
 	}
-	a.unpinRoutes()
 	return done
 }
 

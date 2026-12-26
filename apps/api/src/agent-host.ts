@@ -5,7 +5,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { AgentUnreachable } from './agent.js';
-import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
+import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, DatabaseCheck, DatabaseLoad, DatabaseLoadReport, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
@@ -39,6 +39,7 @@ export type StreamTransport = (method: StreamMethod, args: Record<string, unknow
 export type UploadTransport = (method: 'fsWrite' | 'importDatabase', args: Record<string, unknown>, file: SpooledFile, timeoutMs: number) => Promise<boolean>;
 /** Largest file still sent inside a JSON call, to an agent from before uploads. */
 const INLINE_MAX = 50 * 1024 * 1024;
+const importArgs = (s: ImportSpec) => ({ source: s.source, dbSource: s.dbSource ?? '', url: s.url, maxBytes: s.maxBytes ?? 0, db: s.db ?? { host: '', name: '', user: '', password: '' } });
 
 export class HostAgent implements Agent {
   readonly name: string = 'host';
@@ -226,9 +227,14 @@ export class HostAgent implements Agent {
   }
   moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }) { return this.call<{ config: string }>('moveSettle', { envSlug, move: o }); }
   siteProgress(envSlug: string) { return this.call<{ phase: string; percent: number | null }>('siteProgress', { envSlug }, 10_000); }
-  importSite(envSlug: string, spec: ImportSpec) {
-    return this.call<ImportReport>('importSite', { envSlug, import: { source: spec.source, url: spec.url, db: spec.db ?? { host: '', name: '', user: '', password: '' } } }, 3 * 3600_000);
-  }
+  uploadStart(envSlug: string, uploadId: string, size: number) { return this.call<void>('uploadStart', { envSlug, uploadId, size }, 60_000); }
+  uploadPiece(envSlug: string, uploadId: string, offset: number, data: Buffer) { return this.call<number>('uploadPiece', { envSlug, uploadId, offset, data: data.toString('base64') }, 120_000); }
+  uploadDrop(envSlug: string, uploadId: string) { return this.call<void>('uploadDrop', { envSlug, uploadId }, 60_000); }
+  importSite(envSlug: string, spec: ImportSpec) { return this.call<ImportReport>('importSite', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
+  importCheck(envSlug: string, spec: ImportSpec) { return this.call<void>('importCheck', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
+  checkDatabase(envSlug: string, load: DatabaseLoad) { return this.call<DatabaseCheck>('checkDatabase', { envSlug, load }, 24 * 3600_000); }
+  loadDatabase(envSlug: string, load: DatabaseLoad) { return this.call<DatabaseLoadReport>('loadDatabase', { envSlug, load }, 24 * 3600_000); }
+  importForget(envSlug: string) { return this.call<void>('importForget', { envSlug }, 300_000); }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
   gitHostKeys(host: string, port: number) { return this.call<string[]>('gitHostKeys', { gitHost: host, gitPort: port }, 45_000); }
   securityTools() { return this.call<SecurityTool[]>('securityTools', {}, 120_000); }
@@ -262,8 +268,8 @@ export class HostAgent implements Agent {
   engineSvcLogs(svcSlug: string, container: string, lines: number) { return this.call<string>('engineSvcLogs', { svcSlug, container, lines }, 60_000); }
   engineSvcConnect(svcSlug: string, connection: SvcConnectionSpec, connect: boolean) { return this.call<void>('engineSvcConnect', { svcSlug, connection, connect }, 60_000); }
   // The first start may download the image.
-  dbToolStart(tool: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, key }, 660_000); }
-  dbToolStop(tool: string) { return this.call<void>('dbToolStop', { tool }, 90_000); }
+  dbToolStart(tool: string, instance: string, key: string) { return this.call<{ host: string; port: number; started: boolean }>('dbToolStart', { tool, instance, key }, 660_000); }
+  dbToolStop(tool: string, instance: string) { return this.call<void>('dbToolStop', { tool, instance }, 90_000); }
   dbToolPull(tool: string) { return this.call<void>('dbToolPull', { tool }, 960_000); }
   dbToolRemove(tool: string) { return this.call<void>('dbToolRemove', { tool }, 180_000); }
   capacityStatus() { return this.call<CapacityStatus>('capacityStatus', {}, 60_000); }

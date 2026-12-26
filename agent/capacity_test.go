@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,6 +194,16 @@ func TestProxyMissing(t *testing.T) {
 			t.Errorf("%q", state)
 		}
 	}
+	a, fr, _ := newTestAgent(t)
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			return Result{Stdout: []byte("driver failed programming external connectivity: listen udp4 0.0.0.0:443: bind: address already in use\n")}, true
+		}
+		return Result{Stdout: []byte("exited\n")}, true
+	}
+	if !a.proxyMissing() {
+		t.Error("its port was taken when the server started")
+	}
 }
 
 func TestBackupRate(t *testing.T) {
@@ -240,5 +251,60 @@ func TestCoolifyProxyWarning(t *testing.T) {
 		if a.coolifyWarning() != "" {
 			t.Error("warned without Coolify")
 		}
+	}
+}
+
+// A VPN on UDP 443: HTTP/3 is refused before anything changes. If the proxy still does not start with it (the port was
+// taken later), it starts without: the sites and the panel come before the option.
+func TestHttp3NeverKeepsTheSitesOffline(t *testing.T) {
+	a := &Agent{cfg: &Config{DataDir: t.TempDir()}}
+	a.cfg.Engine.ProxyMode = "navirack"
+	dir := filepath.Join(a.cfg.DataDir, "proxy")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\n# -proxy-limits\n"), 0o700)
+	yml := filepath.Join(dir, "traefik.yml")
+	os.WriteFile(yml, []byte("entryPoints:\n  websecure:\n    address: \":443\"\n"), 0o644)
+	starts, broken := 0, false
+	a.run = runFunc(func(c Cmd) (Result, error) {
+		if c.Name == "sh" {
+			starts++
+			if a.loadCapacity().Http3 || broken {
+				return Result{ExitCode: 125, Stderr: []byte("bind: address already in use")}, nil
+			}
+			return Result{}, nil
+		}
+		return Result{ExitCode: 1}, nil // nothing else is there
+	})
+	old := udp443Free
+	defer func() { udp443Free = old }()
+	udp443Free = func() bool { return false }
+	if _, err := a.capacityApply(capacitySettings{Http3: true}); err != errHttp3Port || starts != 0 || fileExists(a.capacityFile()) {
+		t.Fatalf("err=%v starts=%d", err, starts)
+	}
+	save := func() { os.WriteFile(a.capacityFile(), []byte(`{"http3":true,"backupMbps":100}`), 0o600) }
+	save()
+	v := capacityValues{ProxyMemoryMb: 512, UploadMinutes: 30, Http3: true}
+	err := a.applyProxy(v, true)
+	b, _ := os.ReadFile(yml)
+	if s := a.loadCapacity(); err == nil || !strings.Contains(err.Error(), "HTTP/3 was turned off") || starts != 2 || s.Http3 || s.BackupMbps != 100 || strings.Contains(string(b), "http3") {
+		t.Fatalf("err=%v starts=%d settings=%+v\n%s", err, starts, s, b)
+	}
+	// Another reason: the choice is kept.
+	save()
+	broken = true
+	if err := a.applyProxy(v, true); err == nil || !a.loadCapacity().Http3 {
+		t.Fatalf("err=%v settings=%+v", err, a.loadCapacity())
+	}
+}
+
+func TestUDPPortInUse(t *testing.T) {
+	free := udp443Free()
+	c, err := net.ListenPacket("udp", "127.0.0.1:443")
+	if err != nil {
+		t.Skip(err) // not root, or already in use
+	}
+	defer c.Close()
+	if !free || udp443Free() {
+		t.Errorf("free before: %v, a program on one address not seen: %v", free, udp443Free())
 	}
 }
