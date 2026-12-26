@@ -2,7 +2,7 @@
 Usage: python3 e2e/page-cache/test.py <address of the site container> [its name]
 The site: http://pc.test, WordPress with WooCommerce, permalinks /%postname%/, administrator boss / Essai-pc-2026, product 10
 (« Tasse », stock managed), post 11 « secret » (password x1, text CONTENU-PROTEGE), post 12 « article », posts t-cookie,
-t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, t-taken, t-big, pages « membres » and « acces » holding
+t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, t-taken, t-big (no page needed for t-big and t-ip), pages « membres » and « acces » holding
 [woocommerce_my_account], and mu-plugin.php in wp-content/mu-plugins."""
 import http.client,sys,re,urllib.parse as U,time,threading
 IP=sys.argv[1]; bad=0
@@ -83,6 +83,12 @@ if len(sys.argv)>2: # name of the container
 # extensions that take the page back, and large answers
 r=never('/t-taken/'); ok('a page an extension changes at the end is never kept unchanged',all('AVANT' not in C().g('/t-taken/')[2] for _ in range(3)),r)
 s,h,t,x=C().g('/t-big/'); ok('150 MB go out with 128 MB of memory',s==200 and len(t)==150*2**20 and h!='HIT',(s,len(t)))
+
+# visitor's address: Cloudflare is believed, nobody else, and no header that merely looks like Cloudflare's
+who=lambda **h:C().r('GET','/t-ip/',**{k.replace('__','-'):v for k,v in h.items()})[2].strip()
+ok('visitor behind Cloudflare',who(X__Forwarded__For='104.16.3.3',CF__Connecting__IP='198.51.100.7')=='198.51.100.7')
+ok('header forged without Cloudflare',who(X__Forwarded__For='203.0.113.9',CF__Connecting__IP='198.51.100.7')=='203.0.113.9')
+r=who(X__Forwarded__For='104.16.3.3',CF__Connecting__IP='198.51.100.7',CF_Connecting_IP='9.9.9.9'); ok('forged with underscores',r=='198.51.100.7',r)
 
 VARY=('date','x-navirack-cache','age')
 a=C().g('/t-plain/'); b=C().g('/t-plain/'); ok('same page, same headers',a[2]==b[2] and b[1]=='HIT' and {k:v for k,v in a[3].getheaders() if k.lower() not in VARY}=={k:v for k,v in b[3].getheaders() if k.lower() not in VARY},(a[1],b[1],len(a[2]),len(b[2]),a[3].getheaders(),b[3].getheaders()))
