@@ -41,9 +41,9 @@ export class FakeCapacity {
   host = { cpus: 4, memoryMb: 8192 };
   status(): CapacityStatus {
     const db = Math.max(512, this.host.memoryMb / 4);
-    const auto: CapacityValues = { proxyMemoryMb: Math.max(256, this.host.memoryMb / 4), proxyCpus: 0, uploadMinutes: 30, addressConns: 1000, dbMemoryMb: db, dbPoolMb: db / 2 - 128, dbConnections: Math.floor(db * 0.3), backupMbps: 0 };
-    const values: any = { ...auto, http3: this.settings.http3 };
-    for (const k of Object.keys(auto) as (keyof CapacityValues)[]) if (k !== 'dbPoolMb' && this.settings[k]) values[k] = this.settings[k];
+    const auto: CapacityValues = { proxyMemoryMb: Math.max(256, this.host.memoryMb / 4), proxyCpus: 0, uploadMinutes: 30, addressConns: 1000, dbMemoryMb: db, dbPoolMb: db / 2 - 128, dbConnections: Math.floor(db * 0.3), backupMbps: 0, http3: false };
+    const values = { ...auto };
+    for (const k of Object.keys(auto) as (keyof CapacityValues)[]) if (k !== 'dbPoolMb' && this.settings[k]) (values as any)[k] = this.settings[k];
     const services = ([['panel', 768, 8], ['postgres', 192, 16], ['mail', 512, 8], ['sftp', 128, 32]] as const).map(([key, minMb, part]) => {
       const autoMb = Math.max(minMb, this.host.memoryMb / part);
       return { key, minMb, autoMb, valueMb: this.settings.services[key] || autoMb };

@@ -72,7 +72,7 @@ describe('runtime catalog', () => {
     expect(ini('8.4')).toContain('zend_extension=opcache');
     // OpenLiteSpeed gets its own configuration: port, document root, PHP workers, .htaccess watcher.
     expect(art.dockerfile).not.toMatch(/^USER /m);
-    expect(art.files!.map((f) => f.path)).toEqual(['navirack/ols/httpd_config.conf', 'navirack/ols/vhconf.conf', 'navirack/ols/watch-htaccess.sh']);
+    expect(art.files!.map((f) => f.path)).toEqual(['navirack/ols/httpd_config.conf', 'navirack/ols/vhconf.conf', 'navirack/ols/watch-htaccess.sh', 'navirack/prepend/prepend.php']);
     const server = art.files![0].content;
     expect(server).toContain('address                *:8080');
     expect(server).toContain('disableWebAdmin          1');
@@ -82,7 +82,7 @@ describe('runtime catalog', () => {
     const fpm = buildArtifacts(php, plan, { runtime_branch: '8.5', runtime_variant: 'fpm', version_policy: 'track', pinned_patch: null, settings: {}, env_vars: {} });
     expect(fpm.dockerfile).toMatch(/^USER www-data$/m);
     expect(fpm.dockerfile).toContain('CMD ["bash", "/usr/local/navirack/fpm/start.sh"]');
-    expect(fpm.files!.map((f) => f.path)).toEqual(['navirack/fpm/nginx.conf', 'navirack/fpm/zz-navirack.conf', 'navirack/fpm/start.sh']);
+    expect(fpm.files!.map((f) => f.path)).toEqual(['navirack/fpm/nginx.conf', 'navirack/fpm/zz-navirack.conf', 'navirack/fpm/start.sh', 'navirack/prepend/prepend.php']);
     expect(fpm.files![0].content).toContain('listen 8080;');
     expect(fpm.files![0].content).toContain('root /var/www/html;');
     expect(fpm.files![0].content).toContain('try_files $uri $uri/ /index.php?$args;');
