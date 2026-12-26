@@ -9,6 +9,16 @@
 (static function () {
     $visitor = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? '';
     $peer = $_SERVER['REMOTE_ADDR'] ?? '';
+    if ($visitor !== '' && PHP_SAPI === 'litespeed') {
+        // OpenLiteSpeed gives CF_Connecting_IP, which any visitor may send, the same name as the real header.
+        $visitor = '';
+        foreach (getallheaders() as $name => $value) {
+            if (strcasecmp($name, 'CF-Connecting-IP') === 0) {
+                $visitor = $value;
+            }
+        }
+        $_SERVER['HTTP_CF_CONNECTING_IP'] = $visitor;
+    }
     if ($visitor === '' || $peer === '' || !filter_var($visitor, FILTER_VALIDATE_IP)) {
         return;
     }
