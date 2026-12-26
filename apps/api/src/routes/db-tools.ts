@@ -34,7 +34,7 @@ const id = z.coerce.number().int().positive();
 /** Uploads through the tool (imports): same ceiling as the panel's own import. */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const RUNNING_KEY = 'db_tools_running';
-const STATE_KEY = 'db_tools_state';
+export const STATE_KEY = 'db_tools_state';
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const FONT_RE = /^(gantari|bai-jamjuree|azeret-mono)-latin-[\w-]+\.woff2$/;
 

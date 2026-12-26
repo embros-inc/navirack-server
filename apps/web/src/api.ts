@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { QueryClient, useQueryClient } from '@tanstack/react-query';
+import { MutationCache, QueryClient, useQueryClient } from '@tanstack/react-query';
 import { t } from './i18n';
 import { noteServedUi } from './served-ui';
 
@@ -68,6 +68,8 @@ export const get = <T = any>(path: string) => api<T>('GET', path);
 export const post = <T = any>(path: string, body: unknown = {}) => api<T>('POST', path, body);
 
 export const queryClient = new QueryClient({
+  // An action may start a long operation: the top bar shows it at once, without waiting for its next look.
+  mutationCache: new MutationCache({ onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['activity'] }); } }),
   defaultOptions: { queries: { retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2, staleTime: 5_000, refetchOnWindowFocus: true } },
 });
 

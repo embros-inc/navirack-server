@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS operations (
 CREATE UNIQUE INDEX IF NOT EXISTS operations_one_running_per_env
   ON operations (environment_id) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS operations_queue ON operations (status, id);
+-- What just finished, for the activity of the top bar.
+CREATE INDEX IF NOT EXISTS operations_finished ON operations (finished_at);
 
 CREATE TABLE IF NOT EXISTS access_accounts (
   id             SERIAL PRIMARY KEY,

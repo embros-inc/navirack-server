@@ -109,6 +109,8 @@ type Agent struct {
 	renameOnce sync.Once
 	ren        *renameState // moving a server installed before the rename (rename.go)
 
+	progress progressBook // where the long calls on the sites are at (progress.go)
+
 	repoMu    sync.Mutex
 	repos     map[string]*sync.RWMutex // backup repositories in use (backup.go)
 	sites     siteLocks                // calls that replace a site's content, one at a time per site (recover.go)
