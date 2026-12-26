@@ -19,7 +19,12 @@ found by scrolling, had no address to share, and the menu could not say where it
     menu while you are in it, with the way back on top. There are four: a server, an environment, Security, Settings.
 - **The address is the only state**: the area, its active entry and the breadcrumb are derived from it. Entries a person
   cannot use (rights, plan, simple view) are left out of the menu, and the quick search offers the same entries.
-- On a phone, a button above the page names the current one and opens the menu of the area.
+- On a phone, a button above the page names the current subject and opens the menu of the area.
+- **An area is read on two levels** (2026-12-26). With every page in it, the menu of an environment had some twenty-five
+  entries and scrolled. The side menu now holds the subjects (ten at most), and the pages of the subject you are in are
+  tabs in the header (five at most, « More » when the window is narrow). Two layouts were compared: turning the former
+  groups into subjects gave seven tabs under « Files and data » and hid the backups; subjects named after what people
+  come to do (files, database, backups, web address…) keep the frequent pages one click away. The latter was kept.
 - **The main menu lists subjects, not tools**: hosting, domains and e-mails, customers, infrastructure, access and
   integrations, administration, customisation.
 - **Modules** get a page of their own instead of the end of someone else's: slots `client.resale` (tab of a customer) and

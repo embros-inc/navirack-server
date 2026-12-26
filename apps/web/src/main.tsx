@@ -3,7 +3,7 @@ import { Menu, Search, Sparkles, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
-import { AccountMenu, AreaButton, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
+import { AccountMenu, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
 import { ActivityIndicator, Topbar, TopbarProvider } from './components/Topbar';
 import { TodoBanner } from './components/TodoBanner';
 import { FreshPanel } from './fresh';
@@ -177,7 +177,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
       )}
       <CommandPalette open={palette} onClose={() => setPalette(false)} groups={groups} area={area} settings={isStaff(me) ? settingsArea(me, settingsInputs) : null} />
       <main className="min-w-0 flex-1">
-        <Topbar groups={groups} area={area} setSlot={setSlot} />
+        <Topbar groups={groups} area={me.require2fa ? null : area} setSlot={setSlot} onMenu={() => setOpen(true)} />
         <AnnouncementBanner />
         <PanelStatusBanner />
         <TodoBanner />
@@ -195,7 +195,7 @@ function Shell({ me, children, setSlot }: { me: Me; children: ReactNode; setSlot
             <button className="btn-ghost" onClick={() => stopImp.mutate()}>{t('Back to my account')}</button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8">{area && !me.require2fa && <AreaButton area={area} onOpen={() => setOpen(true)} />}<Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
+        <div className="mx-auto max-w-6xl px-4 py-6 lg:px-8 lg:py-8"><Suspense fallback={<Loading />}>{me.require2fa ? <ProfilePage forced /> : children}</Suspense></div>
       </main>
     </div>
     </ViewCtx.Provider>
