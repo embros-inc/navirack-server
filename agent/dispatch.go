@@ -54,6 +54,7 @@ type Args struct {
 	Subset      int                          `json:"subset"`
 	Create      bool                         `json:"create"`
 	Tool        string                       `json:"tool"`
+	Instance    string                       `json:"instance"`
 	Key         string                       `json:"key"`
 }
 
@@ -241,9 +242,9 @@ func (a *Agent) dispatch(method string, raw json.RawMessage) (interface{}, error
 	case "engineInfo":
 		return a.engineInfo()
 	case "dbToolStart":
-		return a.dbToolStart(x.Tool, x.Key)
+		return a.dbToolStart(x.Tool, x.Instance, x.Key)
 	case "dbToolStop":
-		return nil, a.dbToolStop(x.Tool)
+		return nil, a.dbToolStop(x.Tool, x.Instance)
 	case "dbToolPull":
 		return nil, a.dbToolPull(x.Tool)
 	case "dbToolRemove":

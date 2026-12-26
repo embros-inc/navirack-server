@@ -192,10 +192,11 @@ func TestImagesToPrune(t *testing.T) {
 
 // fakeDocker simulates the containers of one server for the deployment flow.
 type fakeDocker struct {
-	mu         sync.Mutex
-	containers map[string]map[string]string // name -> fields (managed, env, status)
-	images     []string
-	healthy    bool
+	imageLabels string // what the project's Dockerfile added (LABEL), as docker prints it
+	mu          sync.Mutex
+	containers  map[string]map[string]string // name -> fields (managed, env, status)
+	images      []string
+	healthy     bool
 }
 
 func (d *fakeDocker) handle(c Cmd) (Result, bool) {
@@ -229,6 +230,11 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 			c.Stdout.Write([]byte("#1 [internal] load build definition\n#2 DONE 0.1s\n"))
 		}
 		return ok, true
+	case a[0] == "image" && a[1] == "inspect" && strings.Contains(strings.Join(a, " "), ".Config.Labels"):
+		if d.imageLabels == "" {
+			return Result{Stdout: []byte("null\n")}, true
+		}
+		return Result{Stdout: []byte(d.imageLabels + "\n")}, true
 	case a[0] == "image" && a[1] == "inspect":
 		return Result{Stdout: []byte("www-data\n")}, true
 	case a[0] == "create":
@@ -392,6 +398,37 @@ func TestFailedHealthKeepsThePreviousVersion(t *testing.T) {
 	}
 	if d.containers["navirack-boutique-next"] != nil || d.containers["navirack-boutique"]["status"] != "running" {
 		t.Fatalf("previous version must stay online: %v", d.containers)
+	}
+}
+
+// A project's own Dockerfile may carry any LABEL: Traefik would obey them (another customer's domain, the panel's).
+func TestImageLabelsCannotTakeADomain(t *testing.T) {
+	for labels, ok := range map[string]bool{
+		`{"traefik.http.routers.z.rule":"Host(` + "`victim.ci`" + `)","traefik.http.routers.z.priority":"2000000000"}`: false,
+		`{"Traefik.HTTP.Routers.z.Rule":"x"}`:                 false,
+		`{"navirack.env":"victim","navirack.managed":"true"}`: false,
+		`{"gsm.env":"victim","gsm.role":"site"}`:              false,
+		`{"navirack.role":"site"}`:                            false,
+		`{"gsm.env":"boutique","gsm.managed":"true"}`:         true,
+		`{"coolify.applicationId":"3"}`:                       false,
+		`{"navirack.env":"boutique","navirack.managed":"true","coolify.managed":"true","org.opencontainers.image.source":"x","traefiker":"x"}`: true,
+	} {
+		a, fr, _ := newTestAgent(t)
+		d := &fakeDocker{imageLabels: labels, containers: map[string]map[string]string{"navirack-boutique": {"managed": "true", "env": "boutique", "status": "running"}}}
+		fr.docker = d.handle
+		a.engine().probe = func(url, host string) (int, error) { return 200, nil }
+		a.engine().sleep = func(time.Duration) {}
+		res, err := a.engineDeploy("boutique", validSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := waitJob(t, a, "boutique", res.JobID)
+		if (v.Status == "succeeded") != ok {
+			t.Fatalf("%s: %s %v", labels, v.Status, v.Logs)
+		}
+		if !ok && (d.containers["navirack-boutique-next"] != nil || d.containers["navirack-boutique"]["status"] != "running" || !strings.Contains(strings.Join(v.Logs, "\n"), "réservées")) {
+			t.Fatalf("%s: the previous version must stay online, and the reason be said: %v %v", labels, d.containers, v.Logs)
+		}
 	}
 }
 
