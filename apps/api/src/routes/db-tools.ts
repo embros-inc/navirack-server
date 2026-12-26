@@ -14,6 +14,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
+import { PassThrough, Transform } from 'node:stream';
 import { createReadStream, existsSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,16 @@ const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError
 const id = z.coerce.number().int().positive();
 /** Uploads through the tool (imports): same ceiling as the panel's own import. */
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+/**
+ * Requests of one customer handled at the same time by a tool; the others wait. A tool is shared by the whole
+ * server: a customer's long query or import must never take the places of the others.
+ */
+const PER_CLIENT = 3;
+/** And for all customers together, by tool: below the 16 processes of Adminer (agent/dbtools.go). */
+const PER_TOOL = 12;
+const QUEUE_MS = 60_000;
+/** A page of a tool has its head within the first bytes; past this, the page goes through as it comes. */
+const HEAD_LIMIT = 256 * 1024;
 const RUNNING_KEY = 'db_tools_running';
 export const STATE_KEY = 'db_tools_state';
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -110,12 +121,33 @@ export function injectIntoPage(html: string, stylesheet: string, toolPolicy: str
   const nonce = /'nonce-([A-Za-z0-9+/=_-]+)'/.exec(toolPolicy)?.[1];
   const shim = `<script${nonce ? ` nonce="${nonce}"` : ''}>${SHIM}</script>`;
   // First: right after <head>, else after <html>, else after the doctype; never before the doctype (quirks mode).
-  const first = /<head(\s[^>]*)?>/i.exec(html) ?? /<html(\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+  const first = /<head(\s[^>]{0,500})?>/i.exec(html) ?? /<html(\s[^>]{0,500})?>/i.exec(html) ?? /<!doctype[^>]{0,500}>/i.exec(html);
   const at = first ? first.index + first[0].length : 0;
   html = html.slice(0, at) + shim + html.slice(at);
   // Last in the head: before </head>, else before <body>, else at the end.
   const end = /<\/head>/i.exec(html) ?? /<body[\s>]/i.exec(html);
   return end ? html.slice(0, end.index) + stylesheet + html.slice(end.index) : html + stylesheet;
+}
+
+/**
+ * The same on a page that passes through: only its beginning is held, never the whole page (a query can answer
+ * hundreds of megabytes). Bytes are kept as they are (latin1 both ways): what is added is plain ASCII.
+ */
+export function pageInjector(stylesheet: string, toolPolicy: string): Transform {
+  let head: string | null = '';
+  return new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      if (head === null) return done(null, chunk);
+      head += chunk.toString('latin1');
+      let out: string | null = null;
+      if (/<\/head>|<body[\s>]/i.test(head)) out = injectIntoPage(head, stylesheet, toolPolicy);
+      else if (head.length > HEAD_LIMIT) out = head;
+      if (out === null) return done();
+      head = null;
+      done(null, Buffer.from(out, 'latin1'));
+    },
+    flush(done) { done(null, head ? Buffer.from(injectIntoPage(head, stylesheet, toolPolicy), 'latin1') : undefined); },
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -131,10 +163,19 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [STATE_KEY])).rows[0]?.value;
     return raw ? JSON.parse(raw) : {};
   }
-  async function setState(tool: DbToolId, st: Omit<ToolState, 'at'> | null) {
-    const all = await states();
-    if (st) all[tool] = { ...st, at: new Date().toISOString() }; else delete all[tool];
-    await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [STATE_KEY, JSON.stringify(all)]);
+  // One change at a time: the tools share the stored values.
+  let stateChain: Promise<unknown> = Promise.resolve();
+  function serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = stateChain.then(fn);
+    stateChain = run.catch(() => undefined);
+    return run;
+  }
+  function setState(tool: DbToolId, st: Omit<ToolState, 'at'> | null): Promise<void> {
+    return serial(async () => {
+      const all = await states();
+      if (st) all[tool] = { ...st, at: new Date().toISOString() }; else delete all[tool];
+      await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [STATE_KEY, JSON.stringify(all)]);
+    });
   }
   /** Enabled and downloaded: what the sites are offered. A tool enabled before states existed counts as installed. */
   async function installedTools(s: DbToolSettings): Promise<DbToolId[]> {
@@ -147,48 +188,103 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       .catch((e) => setState(tool, { state: 'failed', error: String((e as Error).message).slice(0, 300) }).catch(() => {}));
   }
 
-  async function markRunning(tool: DbToolId, on: boolean) {
+  const markRunning = (tool: DbToolId, on: boolean) => serial(async () => {
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
     const set = new Set<string>(raw ? JSON.parse(raw) : []);
     if (on === set.has(tool)) return;
     if (on) set.add(tool); else set.delete(tool);
     await db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [RUNNING_KEY, JSON.stringify([...set])]);
+  });
+
+  /** Starting and stopping a tool never overlap. */
+  const toolChain = new Map<DbToolId, Promise<unknown>>();
+  function exclusive<T>(tool: DbToolId, fn: () => Promise<T>): Promise<T> {
+    const run = (toolChain.get(tool) ?? Promise.resolve()).then(fn);
+    const last: Promise<unknown> = run.catch(() => undefined).then(() => { if (toolChain.get(tool) === last) toolChain.delete(tool); });
+    toolChain.set(tool, last);
+    return run;
   }
 
   /** Starts the tool if needed (once at a time per tool); the agent keeps a container already running with the key. */
   function ensureStarted(tool: DbToolId) {
     let p = targets.get(tool);
     if (!p) {
-      p = (async () => {
+      p = exclusive(tool, async () => {
         const key = await toolKey(db, ctx.cfg.appKey);
         const r = await ctx.agent.dbToolStart(tool, key);
         await markRunning(tool, true);
         return { host: r.host, port: r.port };
-      })();
+      });
       targets.set(tool, p);
       p.catch(() => { if (targets.get(tool) === p) targets.delete(tool); });
     }
     return p;
   }
 
-  async function stopTool(tool: DbToolId) {
-    targets.delete(tool);
-    try { await ctx.agent.dbToolStop(tool); } catch { /* already gone, or no Docker: nothing runs */ }
-    await markRunning(tool, false);
+  /** Requests being handled, by session: such a session is in use, however long the import or the query takes. */
+  const inFlight = new Map<number, { tool: DbToolId; n: number }>();
+  const working: { clientId: number; tool: DbToolId }[] = [];
+  const waiting: { clientId: number; tool: DbToolId; go: () => void }[] = [];
+  const free = (clientId: number, tool: DbToolId) =>
+    working.filter((w) => w.tool === tool && w.clientId === clientId).length < PER_CLIENT && working.filter((w) => w.tool === tool).length < PER_TOOL;
+  /** A place for this customer's request; resolves with the function that gives it back, or null after a minute. */
+  function takeSlot(clientId: number, session: number, tool: DbToolId): Promise<(() => void) | null> {
+    const f = inFlight.get(session) ?? { tool, n: 0 };
+    f.n += 1; inFlight.set(session, f);
+    const leave = () => { f.n -= 1; if (!f.n) inFlight.delete(session); };
+    const place = { clientId, tool };
+    let given = false;
+    const give = () => {
+      if (given) return;
+      given = true; leave();
+      working.splice(working.indexOf(place), 1);
+      // The first in line that may start: a customer already at their limit does not hold back the next one.
+      const k = waiting.findIndex((w) => free(w.clientId, w.tool));
+      if (k >= 0) waiting.splice(k, 1)[0].go();
+    };
+    if (free(clientId, tool)) { working.push(place); return Promise.resolve(give); }
+    return new Promise((ok) => {
+      const entry = { clientId, tool, go: () => { clearTimeout(timer); working.push(place); ok(give); } };
+      const timer = setTimeout(() => { waiting.splice(waiting.indexOf(entry), 1); leave(); ok(null); }, QUEUE_MS);
+      waiting.push(entry);
+    });
+  }
+
+  /** Stops a tool nobody uses; false when someone opened it in the meantime. */
+  function stopIfUnused(tool: DbToolId, force: boolean): Promise<boolean> {
+    return exclusive(tool, async () => {
+      if (!force) {
+        if ([...inFlight.values()].some((f) => f.tool === tool)) return false;
+        if ((await db.query(`SELECT 1 FROM db_tool_sessions WHERE tool=$1 AND closed_at IS NULL LIMIT 1`, [tool])).rows.length) return false;
+      }
+      targets.delete(tool);
+      try { await ctx.agent.dbToolStop(tool); } catch { /* already gone, or no Docker: nothing runs */ }
+      await markRunning(tool, false);
+      return true;
+    });
   }
 
   /** Scheduler (every minute): ends idle and expired sessions, removes the containers nobody uses any more. */
   ctx.dbToolsIdle = async (now = new Date()) => {
     const s = await getSettings(db);
+    // The panel stopped during a download (the agent gives up after 15 minutes): offer to try again.
+    for (const [tool, st] of Object.entries(await states()) as [DbToolId, ToolState][]) {
+      if (st.state === 'installing' && now.getTime() - Date.parse(st.at) > 20 * 60_000) await setState(tool, { state: 'failed', error: t('The installation was interrupted.') });
+    }
+    const busy = [...inFlight.keys()];
+    if (busy.length) await db.query(`UPDATE db_tool_sessions SET last_seen_at=$1 WHERE id = ANY($2::int[]) AND closed_at IS NULL`, [now.toISOString(), busy]);
     await db.query(`UPDATE db_tool_sessions SET closed_at=$1, close_reason='idle'
-                     WHERE closed_at IS NULL AND (last_seen_at < $1::timestamptz - make_interval(mins => $2) OR created_at < $1::timestamptz - make_interval(secs => $3))`,
-      [now.toISOString(), s.idleMinutes, MAX_SESSION_MS / 1000]);
+                     WHERE closed_at IS NULL AND NOT (id = ANY($4::int[])) AND (last_seen_at < $1::timestamptz - make_interval(mins => $2) OR created_at < $1::timestamptz - make_interval(secs => $3))`,
+      [now.toISOString(), s.idleMinutes, MAX_SESSION_MS / 1000, busy]);
+    // The audit log keeps who opened what: the ended sessions (address, cookies of the tool) are not needed for long.
+    await db.query(`DELETE FROM db_tool_sessions WHERE closed_at < $1::timestamptz - interval '7 days'`, [now.toISOString()]);
     const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [RUNNING_KEY])).rows[0]?.value;
     const running: DbToolId[] = raw ? JSON.parse(raw) : [];
     const stopped: string[] = [];
     for (const tool of running) {
-      const open = (await db.query(`SELECT 1 FROM db_tool_sessions WHERE tool=$1 AND closed_at IS NULL LIMIT 1`, [tool])).rows.length;
-      if (!open || !s.enabled.includes(tool)) { await stopTool(tool); stopped.push(tool); }
+      // Being started or stopped (a download can take minutes): the other tasks of the scheduler do not wait for it.
+      if (toolChain.has(tool)) continue;
+      if (await stopIfUnused(tool, !s.enabled.includes(tool))) stopped.push(tool);
     }
     return stopped;
   };
@@ -241,9 +337,11 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     // Uninstalled: sessions closed, container and image removed from the server.
     for (const tool of before.enabled.filter((x) => !next.enabled.includes(x))) {
       await db.query(`UPDATE db_tool_sessions SET closed_at=now(), close_reason='disabled' WHERE tool=$1 AND closed_at IS NULL`, [tool]);
-      targets.delete(tool);
-      try { await ctx.agent.dbToolRemove(tool); } catch { /* no Docker or already gone */ }
-      await markRunning(tool, false);
+      await exclusive(tool, async () => {
+        targets.delete(tool);
+        try { await ctx.agent.dbToolRemove(tool); } catch { /* no Docker or already gone */ }
+        await markRunning(tool, false);
+      });
       await setState(tool, null);
     }
     // Installed: only the chosen tool is downloaded, in the background (the page shows its progress).
@@ -310,7 +408,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
 
   // --- The proxy -----------------------------------------------------------------------------------
 
-  type Session = { id: number; user_id: number; environment_id: number; tool: DbToolId; cookies: Record<string, string>; theme: any;
+  type Session = { id: number; user_id: number; environment_id: number; client_id: number; role: string; tool: DbToolId; cookies: Record<string, string>; theme: any;
     db_name: string; db_user: string; password_enc: string; engine: string; env_vars: Record<string, string> | null };
 
   /** The session behind a token, if it may still be used: open, recent, its panel session valid, the permission still there. */
@@ -352,6 +450,12 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     sub.removeAllContentTypeParsers();
     sub.addContentTypeParser('*', (_req, _payload, done) => done(null, undefined));
 
+    // One spelling only. The router also accepts an encoded one (/%64btools/…), but the panel's headers, the logs
+    // and the path sent to the tool are decided on the address as received.
+    sub.addHook('onRequest', async (req, reply) => {
+      if (!req.url.startsWith(`/dbtools/${(req.params as any).token}`)) { req.raw.resume(); return reply.code(404).send('Not found'); }
+    });
+
     sub.all('/dbtools/:token', async (req, reply) => reply.redirect(`/dbtools/${(req.params as any).token}/`));
 
     sub.all('/dbtools/:token/*', async (req, reply) => {
@@ -389,13 +493,16 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       let target: { host: string; port: number };
       try { target = await ensureStarted(s.tool); } catch (e) {
         req.raw.resume();
+        req.log.error({ err: e, tool: s.tool }, 'database manager not started');
         return reply.code(502).header('content-type', 'text/html; charset=utf-8').header('content-security-policy', SANDBOX).header('cache-control', 'no-store')
-          .send(page(t('Database manager unavailable'), t('It could not be started: {value}', { value: String((e as Error).message).replace(/[<>&]/g, '') })));
+          .send(page(t('Database manager unavailable'), s.role === 'client' ? t('It could not be started. Try again in a minute or ask your host.') : t('It could not be started: {value}', { value: String((e as Error).message).replace(/[<>&]/g, '') })));
       }
 
-      const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
       const headers: Record<string, string> = {};
       for (const h of PASS_REQUEST) { const v = req.headers[h]; if (typeof v === 'string') headers[h] = v; }
+      const read = req.method === 'GET' || req.method === 'HEAD';
+      // A read is sent without a body: announcing one would leave the tool waiting for it.
+      if (read) { delete headers['content-length']; delete headers['content-type']; }
       const password = decryptSecret(ctx.cfg.appKey, s.password_enc);
       const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64');
       Object.assign(headers, {
@@ -415,22 +522,58 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       const declared = Number(req.headers['content-length'] ?? 0);
       if (declared > MAX_UPLOAD_BYTES) { req.raw.resume(); throw new HttpError(413, t('File too large (64 MB max): import it over SSH.')); }
 
-      const upstream = await new Promise<http.IncomingMessage | null>((ok, ko) => {
-        const out = http.request({ host: target.host, port: target.port, method: req.method, path: '/' + rest + qs, headers, timeout: 600_000 }, ok);
-        out.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN' || e.code === 'ECONNRESET') ? ok(null) : ko(e));
-        out.on('timeout', () => out.destroy(new Error('timeout')));
-        let sent = 0;
-        req.raw.on('data', (c: Buffer) => { sent += c.length; if (sent > MAX_UPLOAD_BYTES) { out.destroy(new Error(t('File too large (64 MB max): import it over SSH.'))); req.raw.destroy(); } });
-        if (req.method === 'GET' || req.method === 'HEAD') { req.raw.resume(); out.end(); } else req.raw.pipe(out);
-      });
+      const page503 = (title: string, text: string, refresh = false) => reply.code(503).header('content-type', 'text/html; charset=utf-8')
+        .header('content-security-policy', SANDBOX).header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').send(page(title, text, refresh));
+      // Never reloaded by itself: what stopped the tool would be run again.
+      const interrupted = () => page503(t('The operation was interrupted'), t('The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.'));
+      const release = await takeSlot(s.client_id, s.id, s.tool);
+      if (!release) { req.raw.resume(); return page503(t('The database manager is busy'), t('Several operations are still running. Wait for them to end, then reload the page.')); }
+      if (req.raw.destroyed && req.raw.aborted) { release(); return reply.hijack(); }
+
+      let upstream: http.IncomingMessage | null;
+      try {
+        upstream = await new Promise<http.IncomingMessage | null>((ok, ko) => {
+          // The address goes on exactly as received (already encoded), after the session's part.
+          const path = req.url.slice(base.length - 1);
+          const out = http.request({ host: target.host, port: target.port, method: req.method, path, headers, timeout: 600_000 }, ok);
+          // The place is given back when the tool has finished, not when the browser leaves: the query still runs.
+          out.on('close', release);
+          out.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') ? ok(null) : ko(e));
+          out.on('timeout', () => out.destroy(new Error('timeout')));
+          let sent = 0;
+          req.raw.on('data', (c: Buffer) => { sent += c.length; if (sent > MAX_UPLOAD_BYTES) { out.destroy(new Error(t('File too large (64 MB max): import it over SSH.'))); req.raw.destroy(); } });
+          // The browser left in the middle of a file: nothing is run from half of it.
+          req.raw.on('aborted', () => { if (!req.raw.complete) out.destroy(new Error('aborted')); });
+          if (read) { req.raw.resume(); out.end(); } else req.raw.pipe(out);
+        });
+      } catch (e) {
+        release();
+        req.log.warn({ err: e, tool: s.tool }, 'database manager request failed');
+        return interrupted();
+      }
       if (!upstream) {
         // Just started: the tool's server takes a moment to listen.
+        release();
         targets.delete(s.tool);
-        return reply.code(503).header('content-type', 'text/html; charset=utf-8').header('content-security-policy', SANDBOX).header('cache-control', 'no-store')
-          .header('referrer-policy', 'no-referrer').send(page(t('Starting the database manager…'), t('This takes a few seconds the first time. The page reloads on its own.'), true));
+        return page503(t('Starting the database manager…'), t('This takes a few seconds the first time. The page reloads on its own.'), read);
       }
 
-      if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      // Both policies apply: the tool's own, and the sandbox that keeps it away from the panel's session.
+      const own = upstream.headers['content-security-policy'];
+      const html = String(upstream.headers['content-type'] ?? '').startsWith('text/html');
+      const body = html ? pageInjector(`<link rel="stylesheet" href="${base}navirack-theme.css">`, String(own ?? '')) : new PassThrough();
+      // Wired before anything else is awaited: the tool can stop at any moment, and the browser must not wait for ever.
+      const from = upstream;
+      from.on('error', (e) => body.destroy(e));
+      body.on('error', () => { /* the answer is cut, the browser sees it */ });
+      // The browser left: the rest of the answer is dropped as it comes, and the place given back at its end.
+      body.on('close', () => { if (!from.readableEnded) { from.unpipe(body); from.resume(); } });
+      from.pipe(body);
+
+      try {
+        if (applySetCookies(jar, upstream.headers['set-cookie'])) await db.query(`UPDATE db_tool_sessions SET cookies=$2 WHERE id=$1`, [s.id, JSON.stringify(jar)]);
+      } catch (e) { body.destroy(); throw e; }
+      if (body.destroyed) return interrupted();
       reply.code(upstream.statusCode ?? 502);
       for (const h of PASS_RESPONSE) {
         const v = upstream.headers[h];
@@ -440,20 +583,10 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
           reply.header('location', loc.startsWith('/') && !loc.startsWith(base) ? base + loc.slice(1) : loc);
         } else reply.header(h, v as string);
       }
-      // Both policies apply: the tool's own, and the sandbox that keeps it away from the panel's session.
-      const own = upstream.headers['content-security-policy'];
       reply.header('content-security-policy', own ? [String(own), SANDBOX] : SANDBOX);
       reply.header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('x-robots-tag', 'noindex, nofollow');
-      const type = String(upstream.headers['content-type'] ?? '');
-      if (type.startsWith('text/html')) {
-        const chunks: Buffer[] = [];
-        for await (const c of upstream) chunks.push(c as Buffer);
-        let html = Buffer.concat(chunks).toString('utf8');
-        html = injectIntoPage(html, `<link rel="stylesheet" href="${base}navirack-theme.css">`, String(own ?? ''));
-        reply.removeHeader('content-length');
-        return reply.header('cache-control', 'no-store').send(html);
-      }
-      return reply.send(upstream);
+      if (html) reply.removeHeader('content-length').header('cache-control', 'no-store');
+      return reply.send(body);
     });
   });
 }

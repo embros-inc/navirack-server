@@ -12,6 +12,7 @@ import { toolKey } from './lib/db-tools.js';
 // A stand-in for the Adminer container: same contract (key header, database headers), echoes what it receives.
 const seen: { headers: http.IncomingHttpHeaders; url: string; body: string }[] = [];
 let expectedKey = '';
+const waiting: (() => void)[] = [];
 const tool = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
@@ -20,6 +21,16 @@ const tool = http.createServer((req, res) => {
     if (req.headers['x-navirack-key'] !== expectedKey) { res.writeHead(403); return res.end('Forbidden'); }
     const h = (n: string) => Buffer.from(String(req.headers[`x-navirack-db-${n}`] ?? ''), 'base64').toString();
     if (req.url!.startsWith('/?go=')) { res.writeHead(302, { location: '/?server=mariadb&db=x' }); return res.end(); }
+    if (req.url === '/huge') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.write('<html><head></head><body>é');
+      const piece = Buffer.alloc(1024 * 1024, 'x'); let n = 0;
+      const more = () => { while (n < 60) { n++; if (!res.write(piece)) return res.once('drain', more); } res.end('</body></html>'); };
+      return more();
+    }
+    if (req.url === '/slow') { waiting.push(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('done'); }); return; }
+    if (req.url === '/dies') { res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': `a=${Math.random()}; path=/` }); res.write('<html><head>'); setTimeout(() => req.socket.destroy(), 20); return; }
+    if (req.url === '/reset') return req.socket.destroy();
     if (req.url === '/download') { res.writeHead(200, { 'content-type': 'application/sql', 'content-disposition': 'attachment; filename="x.sql"' }); return res.end('CREATE TABLE x (id int);'); }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': ['adminer_sid=abc123; path=/; HttpOnly'],
       'content-security-policy': "script-src 'self' 'nonce-x'" });
@@ -94,6 +105,12 @@ describe('installing a manager', () => {
     agent.dbToolPullError = null;
     await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin', 'adminer'], default: 'phpmyadmin', idleMinutes: 15 });
     expect((await installed()).tools[0].state).toBe('installed');
+    // The panel stopped during a download: after 20 minutes it is shown as interrupted, with a way to try again.
+    await ctx.db.query(`UPDATE navirack_meta SET value=$1 WHERE key='db_tools_state'`, [JSON.stringify({ adminer: { state: 'installing', at: new Date().toISOString() }, phpmyadmin: { state: 'installed', at: new Date().toISOString() } })]);
+    await ctx.dbToolsIdle(new Date(Date.now() + 5 * 60_000));
+    expect((await admin.call('GET', '/api/db-tools')).body.tools[0].state).toBe('installing');
+    await ctx.dbToolsIdle(new Date(Date.now() + 21 * 60_000));
+    expect((await admin.call('GET', '/api/db-tools')).body.tools[0].state).toBe('failed');
     // Uninstalling both: nothing left on the server, the sites see the manager as off.
     await admin.call('PUT', '/api/db-tools', { enabled: [], default: 'adminer', idleMinutes: 15 });
     expect(agent.dbToolPulled.size).toBe(0);
@@ -154,6 +171,83 @@ describe('database managers', () => {
     expect(css.body).toContain('#menu{');
     const audit = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='database.manager_opened'`)).rows;
     expect(audit.at(-1).details).toEqual({ tool: 'adminer' });
+  });
+
+  it('lets a huge page through without keeping it, and passes the address exactly as received', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const base = await app.listen({ port: 0, host: '127.0.0.1' });
+    let size = 0, start = '';
+    await new Promise<void>((ok, ko) => http.get(base + o.body.url + 'huge', (r) => {
+      r.on('data', (c: Buffer) => { size += c.length; if (start.length < 4000) start += c.toString('utf8', 0, 4000); });
+      r.on('end', ok); r.on('error', ko);
+    }).on('error', ko));
+    expect(size).toBeGreaterThan(60 * 1024 * 1024);
+    expect(start).toContain('navirack-theme.css"></head><body>é');
+    await owner.raw(`${o.body.url}?edit=a%20b%0Ac&x=%2F`);
+    expect(seen.at(-1)!.url).toBe('/?edit=a%20b%0Ac&x=%2F');
+    // An operation cut short is never shown as "starting", which would hide that it did not finish.
+    const cut = await owner.raw(`${o.body.url}reset`, { method: 'POST', payload: 'a=1', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    expect(cut.statusCode).toBe(503);
+    expect(cut.body).toContain("L'opération a été interrompue");
+    expect(cut.body).not.toContain('http-equiv');
+    // Nor is a page that stopped the tool loaded again and again by itself.
+    const crash = await owner.raw(`${o.body.url}reset`);
+    expect(crash.statusCode).toBe(503);
+    expect(crash.body).not.toContain('http-equiv');
+    // The tool stops while the panel saves its cookie: the browser gets an end, not a page that loads for ever.
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = async (q: string, p?: unknown[]) => { if (q.includes('SET cookies')) await new Promise((r) => setTimeout(r, 120)); return query(q, p); };
+    try {
+      const dead = await Promise.race([owner.raw(`${o.body.url}dies`).then((r: any) => r.statusCode), new Promise((r) => setTimeout(() => r('hangs'), 3000))]);
+      expect(dead).toBe(503);
+    } finally { ctx.db.query = query; }
+  });
+
+  it('answers one spelling of its address only, so that the sandbox and the hidden session always apply', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const token = o.body.url.split('/')[2], before = seen.length;
+    const other = token[0].charCodeAt(0).toString(16);
+    for (const url of [`/%64btools/${token}/?z=${o.body.url}`, `/%64btools/${token}`, `/dbtools/%${other}${token.slice(1)}/?z=${o.body.url}`]) {
+      const r = await owner.raw(url);
+      expect([url, r.statusCode]).toEqual([url, 404]);
+      expect([r.headers['content-type'], r.body]).toEqual(['text/plain; charset=utf-8', 'Not found']);
+    }
+    expect(seen.length).toBe(before); // the tool saw nothing
+    const { loggedUrl } = await import('./lib/logged-url.js');
+    expect(loggedUrl(`${o.body.url}?db=a%20b`)).toBe('/dbtools/***/?db=a%20b');
+    expect(loggedUrl('/hooks/k/secret/push')).toBe('/hooks/k/***/push');
+    expect(loggedUrl('/api/sites?q=100%25')).toBe('/api/sites?q=100%25');
+    for (const url of [`/%64btools/${token}/?z=${o.body.url}`, `/%2564btools/${token}/`, `/%2fdbtools%2f${token}`]) expect(loggedUrl(url)).not.toContain(token);
+  });
+
+  it('gives the place back when a read announces a body, or when its cookie cannot be saved', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const within = (p: Promise<any>) => Promise.race([p.then((r) => r.statusCode), new Promise((r) => setTimeout(() => r('hangs'), 3000))]);
+    expect(await within(owner.raw(o.body.url, { method: 'GET', payload: 'a=1', headers: { 'content-type': 'text/plain' } }))).toBe(200);
+    expect(seen.at(-1)!.headers['content-length']).toBeUndefined();
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = async (q: string, p?: unknown[]) => { if (q.includes('SET cookies')) throw new Error('database away'); return query(q, p); };
+    await query(`UPDATE db_tool_sessions SET cookies='{}'`);
+    try { for (let i = 0; i < 4; i++) expect(await within(owner.raw(`${o.body.url}dies`))).toBe(500); } finally { ctx.db.query = query; }
+    expect(await within(owner.raw(o.body.url))).toBe(200);
+  });
+
+  it('a customer has three requests at a time, and a session at work never counts as idle', async () => {
+    const o = await owner.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const calls = [1, 2, 3, 4].map(() => owner.raw(`${o.body.url}slow`));
+    const until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
+    await until(() => waiting.length === 3);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(waiting.length).toBe(3); // the fourth waits its turn
+    // Half an hour later the import still runs: neither its session nor the container goes.
+    expect(await ctx.dbToolsIdle(new Date(Date.now() + 30 * 60_000))).not.toContain('adminer');
+    expect(agent.dbToolRunning.has('adminer')).toBe(true);
+    waiting.shift()!();
+    await until(() => waiting.length === 3);
+    expect(waiting.length).toBe(3);
+    for (const w of waiting.splice(0)) w();
+    expect((await Promise.all(calls)).map((r: any) => r.body)).toEqual(['done', 'done', 'done', 'done']);
+    await ctx.db.query(`UPDATE db_tool_sessions SET last_seen_at=now()`);
   });
 
   it('needs the "database" permission, and a panel session (no API token)', async () => {

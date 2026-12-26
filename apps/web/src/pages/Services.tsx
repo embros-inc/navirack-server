@@ -461,6 +461,7 @@ export function ServicePage() {
         </Panel>
       </div>
       {s.notes && <p className="mt-4 text-sm text-stone-600">{s.notes}</p>}
+      {s.can_manage && <p className="mt-4 text-sm text-stone-600">{t('The data of a service is kept on the server but is not part of the backups of the sites yet. Export what matters from the application itself.')}</p>}
       {s.can_manage && s.status !== 'deploying' && <LogsPanel s={s} />}
       {s.can_manage && (
         <section className="mt-8 rounded-xl border border-red-200 bg-red-50/40 p-4">

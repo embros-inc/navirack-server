@@ -107,6 +107,7 @@ import { registerOAuth } from './routes/oauth.js';
 import { registerAiDeploy } from './routes/ai-deploy.js';
 import { registerAiApprovals } from './routes/ai-approvals.js';
 import { clientIpPolicy, dockerGateways } from './lib/client-ip.js';
+import { loggedUrl } from './lib/logged-url.js';
 
 export interface BuildOptions {
   cfg?: Partial<Config>;
@@ -202,8 +203,8 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Who the client is: trusted proxies, never the Docker gateway, Cloudflare's CF-Connecting-IP (lib/client-ip.ts).
   const clientIp = clientIpPolicy(cfg.trustProxy, cfg.trustProxyExplicit ?? [], cfg.dockerGateways ?? (process.env.VITEST ? [] : dockerGateways()));
   const app = Fastify({
-    // Never log the hook secret carried in /hooks/k/<secret>/… paths.
-    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: String(r.url).replace(/^\/hooks\/k\/[^/]+/, '/hooks/k/***'), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
+    // Never log the secrets carried in the addresses: /hooks/k/<secret>/…, /dbtools/<session>/…
+    logger: opts.logger ? { serializers: { req: (r: any) => ({ method: r.method, url: loggedUrl(String(r.url)), ip: r.ip }) } } : false, trustProxy: clientIp.trust, bodyLimit: 2 * 1024 * 1024 });
   // Every route, as registered: the isolation matrix test walks this list so a new route cannot skip it.
   const routes: { method: string; url: string }[] = [];
   app.addHook('onRoute', (r) => { for (const m of [r.method].flat()) if (m !== 'HEAD') routes.push({ method: m, url: r.url }); });
@@ -228,7 +229,7 @@ export async function buildApp(opts: BuildOptions = {}) {
     // The version that answered: its absence tells an open page that the proxy answers for a restarting panel.
     if (req.url.startsWith('/api/')) reply.header('x-navirack-version', APP_VERSION);
     // Database managers (routes/db-tools.ts) set their own, sandboxed, policy.
-    if (req.url.startsWith('/dbtools/')) return payload;
+    if (req.routeOptions.url?.startsWith('/dbtools/') && req.url.startsWith('/dbtools/')) return payload;
     reply.header('referrer-policy', 'same-origin');
     reply.header('x-frame-options', 'SAMEORIGIN');
     reply.header('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
