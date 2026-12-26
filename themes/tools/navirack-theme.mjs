@@ -1496,6 +1496,7 @@ var fr = {
   "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
   'The table of connections is nearly full ({count} of {size}): raise "Connections followed by the server" before the sites stop answering': "La table des connexions est presque pleine ({count} sur {size}) : augmentez \xAB Connexions suivies par le serveur \xBB avant que les sites ne r\xE9pondent plus",
   "The connections followed by the server must be between {min} and {max}, a third of its memory": "Les connexions suivies par le serveur doivent \xEAtre entre {min} et {max}, soit un tiers de sa m\xE9moire",
+  "Uploads longer than 60 seconds are cut by Coolify's proxy. In Coolify, open Servers > your server > Proxy, add this line under \u201Ccommand\u201D, then restart the proxy: {line}": "Le proxy de Coolify coupe les envois de plus de 60 secondes. Dans Coolify, ouvrez Servers > votre serveur > Proxy, ajoutez cette ligne sous \xAB command \xBB, puis red\xE9marrez le proxy : {line}",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
   "DNS servers": "Serveurs DNS",
   "{servers} not answering": "{servers} ne r\xE9pond pas",
