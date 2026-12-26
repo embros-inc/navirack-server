@@ -27,6 +27,8 @@ export const resourceSchema = z.object({
   busyMemPct: int(50, 100, 92),
   // Large downloads (files, database exports) running at the same time for one client.
   transfersPerClient: int(1, 20, 2),
+  // An update of the panel lets the operations in progress finish, up to this long (read by deploy/navirack, wait_idle).
+  updateWaitMin: int(1, 10_080, 120),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
   uptimeMin: int(1, 60, 5),

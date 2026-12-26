@@ -28,12 +28,13 @@ interface Info {
   panel: { version: string; schema: number };
   version: string; previousVersion: string; rollbackAvailable: boolean; mode: 'source' | 'image'; image: string;
   source: { dir: string; channel?: 'tags' | 'branch'; tag?: string; branch: string; remote: string; commit: string; subject: string; date: string } | null;
-  running: Run | null; runs: Run[]; check: Check | null;
+  running: Run | null; runs: Run[]; check: Check | null; waitMinutes?: number;
 }
 
 /** 1.2.0 → v1.2.0 (release); src-<commit> as it is. */
 export const fmtVersion = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 const fmtDur = (s: number) => (s < 60 ? t('{s} s', { s }) : t('{m} min {s} s', { m: Math.floor(s / 60), s: String(s % 60).padStart(2, '0') }));
+const fmtWait = (m: number) => (m < 60 ? t('{n} min', { n: m }) : m % 60 ? t('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 }) : `${m / 60} h`);
 const fmtWhen = (unix: number) => new Date(unix * 1000).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 const rtf = new Intl.RelativeTimeFormat('fr', { numeric: 'auto' });
 function ago(iso: string) {
@@ -241,7 +242,7 @@ export function UpdateDialog({ action, d, running, onClose, onStarted }: { actio
                   {tags && c?.releases?.length ? <><p>{t('New versions since {v}:', { v: fmtVersion(d.version) })}</p><Releases releases={c.releases} /></>
                     : <p>{d.mode === 'source' ? t('{n} change(s) of the {branch} branch will be installed.', { n: behind, branch: c?.branch ?? d.source?.branch ?? '' }) : t('The latest image will be downloaded and installed.')}</p>}
                   <ul className="space-y-1.5 pt-1">
-                    {[t('The panel database is saved first.'), t('Running deploys and backups are allowed to finish.'), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
+                    {[t('The panel database is saved first.'), t('Running deploys, backups and imports are allowed to finish: the update waits for them, up to {d} (set in the background work of the server).', { d: fmtWait(d.waitMinutes ?? 120) }), t('The panel restarts: it is unreachable for one or two minutes. Sites stay online.'), t('If the new version does not start, the previous one comes back automatically with its data.')].map((x) => (
                       <li key={x} className="flex gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />{x}</li>
                     ))}
                   </ul>

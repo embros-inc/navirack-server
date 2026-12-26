@@ -304,7 +304,7 @@ Les sites (conteneurs `navirack-<site>` ou applications Coolify) et leurs volume
 `navirack update` ne touche jamais aux sites (conteneurs, fichiers, bases des sites) : seul le panneau change. Dans l'ordre :
 
 1. nouvelle image construite (ou téléchargée) pendant que l'ancienne version continue de tourner ; un échec ici ne change rien ;
-2. attente de la fin des opérations en cours (déploiement, sauvegarde, restauration, import), 30 minutes au plus (`NAVIRACK_UPDATE_WAIT`, en minutes) ;
+2. attente de la fin des opérations en cours (déploiement, sauvegarde, restauration, import), 2 heures au plus par défaut (réglable dans le panneau : serveur > Travail en arrière-plan ; ou `NAVIRACK_UPDATE_WAIT`, en minutes) ;
 3. export de la base du panneau dans `/var/lib/navirack/backups/pre-update/` (5 derniers gardés, à part des exports quotidiens) et copie des fichiers de la pile ;
 4. redémarrage sur la nouvelle version, qui met le schéma à niveau elle-même ;
 5. si elle ne répond pas en 2 minutes : fichiers, version et données d'avant remis en place automatiquement.
