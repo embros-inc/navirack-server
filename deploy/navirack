@@ -848,6 +848,23 @@ sync_sources() {
   g reset -q --hard FETCH_HEAD || die "réalignement des sources impossible : rien n'a changé (position précédente : $keep)."
 }
 
+# Proxy limits of install.sh for the servers installed before them: more memory, and uploads longer than a minute.
+# One proxy restart (about a second), only when something changed.
+upgrade_proxy_limits() {
+  [ "${NAVIRACK_PROXY:-}" = coolify ] && return 0
+  f="$NAVIRACK_DATA/proxy/traefik.yml"; run="$NAVIRACK_DATA/proxy/run.sh"; changed=0
+  [ -f "$f" ] && [ -f "$run" ] || return 0
+  if grep -q -- '--memory 160m --memory-swap 160m' "$run"; then
+    sed -i 's/--memory 160m --memory-swap 160m/--memory 512m --memory-swap 512m -e GOMEMLIMIT=400MiB/' "$run" && changed=1
+  fi
+  if ! grep -q 'readTimeout:' "$f"; then
+    awk '{ print } /^    address: ":(80|443)"$/ { print "    transport:\n      respondingTimeouts:\n        readTimeout: 30m" }' "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && changed=1
+    rm -f "$f.tmp"
+  fi
+  [ "$changed" = 1 ] || return 0
+  sh "$run" >/dev/null 2>&1 || warn "le proxy ne redémarre pas : navirack proxy start"
+}
+
 cmd_update() {
   target=${1:-latest}
   prev=$NAVIRACK_VERSION
@@ -922,6 +939,7 @@ cmd_update() {
   # The sites' shared network (MariaDB joins it at start); the agent moves the sites still on the former one (gsm-edge).
   if grep -q '^NAVIRACK_EDGE_NET=gsm-edge$' "$NAVIRACK_HOME/stack.env"; then set_env NAVIRACK_EDGE_NET navirack-edge; NAVIRACK_EDGE_NET=navirack-edge; fi
   docker network inspect "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null 2>&1 || docker network create --label navirack.managed=true "${NAVIRACK_EDGE_NET:-navirack-edge}" >/dev/null || true
+  upgrade_proxy_limits
   # SFTP gateway (stack.yml, service sftp): where Docker keeps the sites' volumes on this server.
   grep -q '^NAVIRACK_DOCKER_VOLUMES=' "$NAVIRACK_HOME/stack.env" || set_env NAVIRACK_DOCKER_VOLUMES "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)/volumes"
   set_env NAVIRACK_PREVIOUS_VERSION "$prev"; set_env NAVIRACK_PREVIOUS_BACKUP "$LAST_BACKUP"
