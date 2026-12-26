@@ -6,6 +6,8 @@
  * - ssh to the host: failures read from the host's log (monitoring ingestion);
  * - wordpress: failed logins (POST /wp-login.php answered 200) read by each server's agent from its proxy access log.
  *
+ * Each source can be turned off. On a server updated from before the bans, wordpress and ssh to the host start off.
+ *
  * A ban lasts the configured time, longer for an address banned again within 7 days (×4 each time, up to a week).
  * Addresses of the allowlist, private ones, those of the servers, of Cloudflare's proxies (a ban there would cut every site behind it) and
  * of a team member who signed in in the last 24 hours are never banned automatically. The panel refuses a banned
@@ -24,9 +26,10 @@ export const BAN_SOURCES = ['panel', 'sftp', 'ssh', 'host-ssh', 'wordpress', 'ma
 export type BanSource = typeof BAN_SOURCES[number];
 
 const rule = (failures: number, windowMin: number) => z.object({
+  on: z.boolean().default(true),
   failures: z.number().int().min(3).max(1000).default(failures),
   windowMin: z.number().int().min(1).max(1440).default(windowMin),
-}).default({ failures, windowMin });
+}).default({ on: true, failures, windowMin });
 
 export const banSettingsSchema = z.object({
   enabled: z.boolean().default(true),
@@ -157,7 +160,7 @@ export async function recordFailure(db: Queryable, source: Exclude<BanSource, 'm
   await db.query(`INSERT INTO ip_failures (ip, source, count, detail) VALUES ($1,$2,$3,$4)`, [ip, source, Math.max(1, Math.min(10_000, count)), detail?.slice(0, 200) ?? null]);
   const r = settings[source];
   const n = (await db.query(`SELECT COALESCE(sum(count),0)::int AS n FROM ip_failures WHERE ip=$1 AND source=$2 AND at > now() - make_interval(mins => $3::int)`, [ip, source, r.windowMin])).rows[0].n;
-  if (n < r.failures) return null;
+  if (!r.on || n < r.failures) return null;
   if (await protectedAddress(db, ip)) return null;
   // Sign-ins on the sites: every visitor of a site just moved here comes from the old server until its DNS is changed.
   // The panel and the file accounts are not reached through it: they stay guarded.
@@ -180,7 +183,9 @@ export async function ingestServerFailures(ctx: Ctx, now: Date) {
     if (!s.is_local && !ctx.hub.online(s.id)) continue;
     const key = `cursor:web-auth:${s.id}`;
     const cur = (await ctx.db.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [key])).rows[0];
-    const since = cur ? new Date(cur.last_run) : new Date(now.getTime() - 5 * 60_000);
+    // After a long stop, what happened meanwhile is not taken for failures of this minute.
+    const oldest = now.getTime() - settings.wordpress.windowMin * 60_000;
+    const since = new Date(cur ? Math.max(oldest, new Date(cur.last_run).getTime()) : now.getTime() - 5 * 60_000);
     const list = await agentOfServer(ctx, s).webAuthFailures(since).catch(() => null);
     if (!list) continue;
     for (const f of list) { await recordFailure(ctx.db, 'wordpress', f.ip, f.count, f.host); n++; }

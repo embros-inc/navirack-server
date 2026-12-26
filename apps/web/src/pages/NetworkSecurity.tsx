@@ -101,12 +101,13 @@ export function IpBans({ owner }: { owner: boolean }) {
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!owner} checked={rules.enabled} onChange={(e) => setRules({ ...rules, enabled: e.target.checked })} />{t('Ban automatically')}</label>
             <table className="text-left">
               <thead className="text-xs text-stone-500"><tr><th className="pr-3">{t('Where')}</th><th className="pr-3">{t('Failures')}</th><th>{t('Within (min)')}</th></tr></thead>
-              <tbody>{RULES.map((k) => <tr key={k}><td className="py-1 pr-3">{SOURCES[k]}</td><td className="pr-3">{rule(k, 'failures', 3, 1000)}</td><td>{rule(k, 'windowMin', 1, 1440)}</td></tr>)}</tbody>
+              <tbody>{RULES.map((k) => <tr key={k}><td className="py-1 pr-3"><label className="flex items-center gap-2"><input type="checkbox" disabled={!owner || !rules.enabled} checked={rules[k].on} onChange={(e) => setRules({ ...rules, [k]: { ...rules[k], on: e.target.checked } })} />{SOURCES[k]}</label></td><td className="pr-3">{rule(k, 'failures', 3, 1000)}</td><td>{rule(k, 'windowMin', 1, 1440)}</td></tr>)}</tbody>
             </table>
             <div className="flex flex-wrap items-end gap-4">
               <div><label className="label" htmlFor="ban-min">{t('First ban (min)')}</label><input id="ban-min" type="number" className="input w-24" min={5} max={10080} disabled={!owner} value={rules.banMin} onChange={(e) => setRules({ ...rules, banMin: Number(e.target.value) })} /></div>
               <div><label className="label" htmlFor="ban-max">{t('Longest ban (min)')}</label><input id="ban-max" type="number" className="input w-28" min={60} max={525600} disabled={!owner} value={rules.maxBanMin} onChange={(e) => setRules({ ...rules, maxBanMin: Number(e.target.value) })} /></div>
             </div>
+            <p className="text-xs text-stone-500">{t('An address banned for WordPress or the SSH of the server no longer reaches any site of the server. With a load balancer or a CDN other than Cloudflare in front of your sites, add its addresses on the right first.')}</p>
             <p className="text-xs text-stone-500">{t('Banned again within 7 days: four times longer each time, up to the longest ban.')}</p>
           </div>
           <div>

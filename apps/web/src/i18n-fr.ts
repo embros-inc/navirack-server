@@ -2186,6 +2186,7 @@ export const fr: Record<string, string> = {
   "Within (min)": "En (min)",
   "First ban (min)": "Premier bannissement (min)",
   "Longest ban (min)": "Bannissement le plus long (min)",
+  "An address banned for WordPress or the SSH of the server no longer reaches any site of the server. With a load balancer or a CDN other than Cloudflare in front of your sites, add its addresses on the right first.": "Une adresse bannie pour WordPress ou le SSH du serveur n'atteint plus aucun site du serveur. Si un répartiteur ou un CDN autre que Cloudflare est placé devant vos sites, ajoutez d'abord ses adresses à droite.",
   "Banned again within 7 days: four times longer each time, up to the longest ban.": "Banni de nouveau dans les 7 jours : quatre fois plus longtemps à chaque fois, jusqu'au bannissement le plus long.",
   "Never banned automatically (one address or network per line)": "Jamais bannies automatiquement (une adresse ou un réseau par ligne)",
   "Your servers, Cloudflare's proxies and the addresses a team member signed in from in the last 24 hours are never banned automatically either.": "Vos serveurs, les relais de Cloudflare et les adresses d'où un membre de l'équipe s'est connecté dans les dernières 24 heures ne sont jamais bannis automatiquement non plus.",
