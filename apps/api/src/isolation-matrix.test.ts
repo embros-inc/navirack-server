@@ -69,6 +69,7 @@ const PUBLIC: [string, string][] = [
   ['GET /api/version', 'version'],
   ['GET /api/setup', 'first-run setup state'],
   ['POST /api/setup', 'first-run setup, refused once an admin exists'],
+  ['POST /transfer/v1/call', 'another Navirack server taking sites, only answers messages sealed with a transfer code'],
   ['GET /*', 'web interface files'],
 ];
 const isPublic = (method: string, url: string) => PUBLIC.some(([p]) => {

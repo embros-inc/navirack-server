@@ -21,6 +21,8 @@ export const OP_PHASES: Record<string, Record<string, string>> = {
   import: { ...SAFETY, fetch: t('Fetching the archive'), extract: t('Unpacking the archive'), files: t('Installing the files'), database: t('Importing the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
   sync: { ...SAFETY, copy: t('Copying the files and the database'), addresses: t('Replacing the addresses'), check: t('Checking the site') },
   'wp-update': { ...SAFETY, update: t('Installing the updates'), check: t('Checking the site') },
+  // compare, files, dump, fetch, check, database: phases of the agent (agent/movedest.go).
+  'move-copy': { compare: t('Comparing the files of the two servers'), files: t('Copying the files'), dump: t('Export of the database on the old server'), fetch: t('Copying the database'), check: t('Checking the database received'), database: t('Loading the database'), settle: t('Settings of the site'), deploy: t('Starting the site') },
   'app-install': { ...SAFETY, install: t('Installing the application'), check: t('Checking the site') },
 };
 
