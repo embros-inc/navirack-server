@@ -12,7 +12,8 @@ import { uploadError } from './agent-text.js';
 /** Small enough for any proxy in front of the panel (Cloudflare: 100 MB) and for a slow line. */
 export const PIECE_BYTES = 8 * 1024 * 1024;
 
-export type UploadPurpose = 'files' | 'database';
+/** files, database: the two halves of a site to import. sql: the database alone, for a site already here. */
+export type UploadPurpose = 'files' | 'database' | 'sql';
 export interface SiteUpload { id: string; environment_id: number; purpose: UploadPurpose; filename: string; size_bytes: number; received: number; modified_ms: number }
 
 const row = (r: any): SiteUpload => ({ ...r, size_bytes: Number(r.size_bytes), received: Number(r.received), modified_ms: Number(r.modified_ms) });

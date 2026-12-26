@@ -300,7 +300,7 @@ func TestToolOverTimeIsStopped(t *testing.T) {
 	fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("abc123\n")}, c.Args[0] == "ps" }
 	slow := &slowRunner{Runner: fr}
 	a.run = slow
-	if _, err := a.searchReplace("boutique", time.Minute, "a", "b"); err == nil {
+	if _, err := a.searchReplace("boutique", time.Minute, "a", "b", func(int) {}); err == nil {
 		t.Fatal("no error")
 	}
 	if len(slow.removed) != 1 || !strings.HasPrefix(slow.removed[0], "navirack-tool-") {

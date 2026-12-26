@@ -31,6 +31,8 @@ export const resourceSchema = z.object({
   uploadMaxMb: int(1, 102_400, 1024),
   // An update of the panel lets the operations in progress finish, up to this long (read by deploy/navirack, wait_idle).
   updateWaitMin: int(1, 10_080, 120),
+  // Largest database export sent for an import, in MB: sent in pieces and kept on the site's server until it is loaded.
+  dbImportMaxMb: int(1, 10_485_760, 51_200),
   // Periodic jobs, in minutes.
   hostSampleMin: int(1, 60, 1),
   uptimeMin: int(0, 1440, 5),

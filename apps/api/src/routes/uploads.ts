@@ -10,38 +10,46 @@ import { assertSitePermission, envFor, isStaff } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { uploadError } from '../services/agent-text.js';
-import { dropUpload, PIECE_BYTES, setReceived, startUpload, uploadOf, type SiteUpload } from '../services/uploads.js';
+import { dropUpload, PIECE_BYTES, setReceived, startUpload, uploadOf, type SiteUpload, type UploadPurpose } from '../services/uploads.js';
+import { assertDatabaseImport } from '../services/db-import.js';
 import { assertImportable } from './imports.js';
 
 const id = z.coerce.number().int().positive();
-const NAMES = { files: /\.(zip|tar|tar\.gz|tgz)$/i, database: /\.(sql|sql\.gz|gz|zip)$/i };
-const shown = (u: SiteUpload) => ({ id: u.id, purpose: u.purpose, filename: u.filename, size: u.size_bytes, received: u.received, piece_bytes: PIECE_BYTES });
+const SQL = /\.(sql|sql\.gz|gz|zip)$/i;
+const NAMES = { files: /\.(zip|tar|tar\.gz|tgz)$/i, database: SQL, sql: SQL };
+export const shownUpload = (u: SiteUpload) => ({ id: u.id, purpose: u.purpose, filename: u.filename, size: u.size_bytes, received: u.received, piece_bytes: PIECE_BYTES });
 
 export function registerUploads(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
   async function load(req: FastifyRequest) {
     const a: Actor | null | undefined = req.actor;
     if (!a) throw new HttpError(401, t('Not signed in'));
-    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'files');
-    await assertSitePermission(db, a, env.site_id, env.client_id, 'database');
+    const env = await envFor(db, a, id.parse((req.params as { id: string }).id), 'database');
     if (env.client_status !== 'active') throw new HttpError(423, 'Client suspendu : fichiers en lecture seule');
     return { a, env };
   }
+  /** The database alone asks for no right on the files. */
+  const allow = async (a: Actor, env: any, purpose: UploadPurpose) => {
+    if (purpose !== 'sql') await assertSitePermission(db, a, env.site_id, env.client_id, 'files');
+  };
   const uploadId = (req: FastifyRequest) => z.string().regex(/^[0-9a-f]{32}$/).parse((req.params as { uploadId: string }).uploadId);
 
   app.post('/api/environments/:id/uploads', async (req) => {
     const { a, env } = await load(req);
     const b = z.object({
-      purpose: z.enum(['files', 'database']), filename: z.string().trim().min(1).max(255).refine((n) => !/[\0-\x1f/\\]/.test(n)),
+      purpose: z.enum(['files', 'database', 'sql']), filename: z.string().trim().min(1).max(255).refine((n) => !/[\0-\x1f/\\]/.test(n)),
       size: z.number().int().positive(), modified: z.number().int().min(0),
     }).parse(req.body);
-    assertImportable(env);
+    await allow(a, env, b.purpose);
+    if (b.purpose === 'sql') await assertDatabaseImport(ctx, env, b.size); else assertImportable(env);
     if (!NAMES[b.purpose].test(b.filename)) {
       throw new HttpError(422, b.purpose === 'files' ? t('Files of the site: a .zip, .tar.gz or .tar archive is expected') : t('Database: a .sql, .sql.gz or .zip file is expected'));
     }
-    if (!isStaff(a) && b.size > env.disk_mb * 1048576) throw new HttpError(422, t('this file is larger than the disk space of the plan: leave the mailboxes and the old backups out of it, or choose a larger plan'));
+    if (!isStaff(a) && b.size > env.disk_mb * 1048576) {
+      throw new HttpError(422, b.purpose === 'sql' ? t('this file is larger than the disk space of the plan: choose a larger plan') : t('this file is larger than the disk space of the plan: leave the mailboxes and the old backups out of it, or choose a larger plan'));
+    }
     await assertNoImport(ctx, env.id);
-    return shown(await startUpload(ctx, env, a.id, b));
+    return shownUpload(await startUpload(ctx, env, a.id, b));
   });
 
   const receiving = new Set<string>();
@@ -52,6 +60,7 @@ export function registerUploads(app: FastifyInstance, ctx: Ctx) {
     scope.put('/api/environments/:id/uploads/:uploadId/piece', { bodyLimit: PIECE_BYTES }, async (req) => {
       const { a, env } = await load(req);
       const u = await uploadOf(ctx, env.id, uploadId(req));
+      await allow(a, env, u.purpose);
       const { offset } = z.object({ offset: z.coerce.number().int().min(0) }).parse(req.query);
       const body = req.body as Readable | undefined;
       if (typeof body?.pipe !== 'function') throw new HttpError(415, t('Send the file as application/octet-stream'));
@@ -61,7 +70,7 @@ export function registerUploads(app: FastifyInstance, ctx: Ctx) {
       receiving.add(u.id); inMemory.set(a.id, mine + 1);
       try {
         const piece = await readPiece(body, Math.min(PIECE_BYTES, u.size_bytes - offset));
-        return shown(await setReceived(ctx, u, await toAgent(() => ctx.agent.uploadPiece(env.slug, u.id, offset, piece)).catch((e) => { throw uploadError(e, 503); /* 503: sent again */ })));
+        return shownUpload(await setReceived(ctx, u, await toAgent(() => ctx.agent.uploadPiece(env.slug, u.id, offset, piece)).catch((e) => { throw uploadError(e, 503); /* 503: sent again */ })));
       } finally {
         receiving.delete(u.id);
         const left = inMemory.get(a.id)! - 1;
@@ -71,9 +80,11 @@ export function registerUploads(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.delete('/api/environments/:id/uploads/:uploadId', async (req) => {
-    const { env } = await load(req);
+    const { a, env } = await load(req);
+    const u = await uploadOf(ctx, env.id, uploadId(req));
+    await allow(a, env, u.purpose);
     await assertNoImport(ctx, env.id);
-    await dropUpload(ctx, env.slug, await uploadOf(ctx, env.id, uploadId(req)));
+    await dropUpload(ctx, env.slug, u);
     return { ok: true };
   });
 }
@@ -99,5 +110,5 @@ async function toAgent<T>(send: () => Promise<T>): Promise<T> {
 
 /** An import reads the files sent: they do not change under it. */
 export async function assertNoImport(ctx: Ctx, envId: number) {
-  if ((await ctx.db.query(`SELECT 1 FROM site_imports WHERE environment_id=$1 AND status IN ('queued','running')`, [envId])).rows.length) throw new HttpError(409, t('An import is already running on this environment'));
+  if ((await ctx.db.query(`SELECT 1 FROM operations WHERE environment_id=$1 AND kind IN ('import','db-import') AND status IN ('queued','running')`, [envId])).rows.length) throw new HttpError(409, t('An import is already running on this environment'));
 }

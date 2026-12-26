@@ -54,10 +54,12 @@ var addressForms = []struct{ slash, colon string }{
 	{`%2f`, `%3a`},
 }
 
-// addressPass is one replacement. aside: it only puts a longer address out of the way, or back.
+// addressPass is one replacement. aside: it only puts a longer address out of the way, or back. hits is how many the
+// export holds, to tell how far the work is.
 type addressPass struct {
 	from, to string
 	aside    bool
+	hits     int
 }
 
 // goesOn tells how an address goes on right after a match, when it does: what was found is only the start of a longer
@@ -94,7 +96,7 @@ func asideKey(key string) string { return "~" + key[1:] }
 // already at the new address stay as they are.
 func passesFor(from, to, stand, rest string, at foundAddress) []addressPass {
 	var out []addressPass
-	put := func(from, to string) { out = append(out, addressPass{from, to, true}) }
+	put := func(from, to string) { out = append(out, addressPass{from: from, to: to, aside: true}) }
 	for _, m := range at.more {
 		put(from+m, stand+m)
 	}
@@ -104,11 +106,20 @@ func passesFor(from, to, stand, rest string, at foundAddress) []addressPass {
 			put(stand+rest+m, from+rest+m)
 		}
 	}
-	out = append(out, addressPass{from, to, false})
+	out = append(out, addressPass{from: from, to: to})
 	if len(at.more) > 0 || at.moved {
 		put(stand, from)
 	}
 	return out
+}
+
+func weighed(passes []addressPass, hits int) []addressPass {
+	for i := range passes {
+		if !passes[i].aside {
+			passes[i].hits = hits
+		}
+	}
+	return passes
 }
 
 // addressKey is an address without its scheme and its trailing slash: "example.com/blog".
@@ -143,8 +154,8 @@ const maxAddress = 4096
 
 // foundAddress is what a dump holds of an address in one form.
 type foundAddress struct {
-	any       bool
-	plain     bool     // in http
+	any       int
+	plain     int      // in http
 	more      []string // how it goes on where it is the start of a longer address
 	moved     bool     // already followed by what the new address adds to it
 	movedMore []string // how it goes on after that
@@ -203,9 +214,12 @@ func findAddresses(r io.Reader, keys []string, newKey string) (map[string][]foun
 				if at > 0 && block[at-1] == '\\' {
 					continue
 				}
-				nd.at.any = true
-				if bytes.HasSuffix(bytes.ToLower(block[max(0, at-len(nd.pre)):at]), bytes.ToLower(nd.pre)) {
-					nd.at.plain = true
+				// Whole in what was kept: counted with the block before.
+				if from > kept {
+					nd.at.any++
+					if bytes.EqualFold(block[max(0, at-len(nd.pre)):at], nd.pre) {
+						nd.at.plain++
+					}
 				}
 				// Near the end of the block, what follows is not known yet: this place is read again with the next one.
 				after := block[from:min(len(block), from+maxAddress/4)]
@@ -248,7 +262,7 @@ func everyForm(at []foundAddress) (all foundAddress) {
 // the pass of the domain would reach the address of a folder first: this one needs its own pass at the same step.
 func nestedForm(found []foundAddress, i int) bool {
 	for j := i + 1; j <= 2; j++ {
-		if found[j].any {
+		if found[j].any > 0 {
 			return true
 		}
 	}
@@ -263,12 +277,12 @@ func addressPasses(oldKeys []string, newKey string, found map[string][]foundAddr
 	for i, f := range addressForms {
 		slashes := func(s string) string { return strings.ReplaceAll(s, "/", f.slash) }
 		enc := func(key string) string { return f.slash + f.slash + slashes(key) }
-		http := false
+		http := 0
 		for _, k := range oldKeys {
-			if !found[k][i].any && !(strings.Contains(k, "/") && nestedForm(found[k], i)) {
+			if found[k][i].any == 0 && !(strings.Contains(k, "/") && nestedForm(found[k], i)) {
 				continue
 			}
-			http = http || found[k][i].plain
+			http += found[k][i].plain
 			if k == newKey {
 				continue
 			}
@@ -277,11 +291,11 @@ func addressPasses(oldKeys []string, newKey string, found map[string][]foundAddr
 				at.more = addOnce(at.more, goesOn(added))
 				at.moved = at.moved || rest != ""
 			}
-			out = append(out, passesFor(enc(k), enc(newKey), enc(asideKey(k)), slashes(rest), at)...)
+			out = append(out, weighed(passesFor(enc(k), enc(newKey), enc(asideKey(k)), slashes(rest), at), found[k][i].any)...)
 		}
-		if http {
+		if http > 0 {
 			longer := foundAddress{more: everyForm(found[newKey]).more}
-			out = append(out, passesFor("http"+f.colon+enc(newKey), "https"+f.colon+enc(newKey), "http"+f.colon+enc(asideKey(newKey)), "", longer)...)
+			out = append(out, weighed(passesFor("http"+f.colon+enc(newKey), "https"+f.colon+enc(newKey), "http"+f.colon+enc(asideKey(newKey)), "", longer), http)...)
 		}
 	}
 	return out
@@ -450,19 +464,23 @@ func (a *Agent) replaceAddresses(slug, dump string, size int64, olds []string, n
 	if err != nil {
 		return 0, err
 	}
-	total := 0
 	passes := addressPasses(keys, newKey, found)
 	if len(passes) > maxPasses {
 		return 0, errors.New("the database names too many addresses that start like the old one")
 	}
 	// WP-CLI runs the wp-config.php of the site: one made to wait must not hold the server's queue of heavy work.
 	end := time.Now().Add(20*time.Minute + time.Duration(len(passes))*atLeast(size, 2<<20))
-	for i, p := range passes {
-		step(i, len(passes))
-		n, err := a.searchReplace(slug, max(time.Until(end), time.Second), p.from, p.to)
+	all, before, total := 0, 0, 0
+	for _, p := range passes {
+		all += p.hits
+	}
+	for _, p := range passes {
+		step(before, all)
+		n, err := a.searchReplace(slug, max(time.Until(end), time.Second), p.from, p.to, func(done int) { step(before+min(max(done, 0), p.hits), all) })
 		if err != nil {
 			return total, err
 		}
+		before += p.hits
 		if !p.aside {
 			total += n
 		}

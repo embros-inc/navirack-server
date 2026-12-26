@@ -1630,7 +1630,18 @@ var fr = {
   "its HTTPS certificate is not valid": "son certificat HTTPS n'est pas valide",
   "the connection failed": "la connexion a \xE9chou\xE9",
   "HTTP/3 needs UDP port 443, which another program of this server uses (often a VPN). Nothing was changed.": "HTTP/3 a besoin du port UDP 443, utilis\xE9 par un autre programme de ce serveur (souvent un VPN). Rien n'a \xE9t\xE9 chang\xE9.",
-  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement."
+  "HTTP/3 was turned off: the web entrance does not start with it on this server. The sites answer normally.": "HTTP/3 a \xE9t\xE9 \xE9teint : l'entr\xE9e web ne d\xE9marre pas avec lui sur ce serveur. Les sites r\xE9pondent normalement.",
+  "this file is larger than the disk space of the plan: choose a larger plan": "ce fichier est plus gros que l'espace disque du forfait : choisissez un forfait plus grand",
+  "the file has an error at line {line}: {detail}": "le fichier contient une erreur \xE0 la ligne {line} : {detail}",
+  "the database file holds no WordPress with this prefix": "le fichier de la base de donn\xE9es ne contient pas de WordPress avec ce pr\xE9fixe",
+  "the database file holds several WordPress sites: choose one": "le fichier de la base de donn\xE9es contient plusieurs sites WordPress : choisissez-en un",
+  "This file holds several WordPress sites: choose the one to use": "Ce fichier contient plusieurs sites WordPress : choisissez celui \xE0 utiliser",
+  "Checking the file": "V\xE9rification du fichier",
+  "Loading the tables": "Chargement des tables",
+  "Adapting WordPress": "Adaptation de WordPress",
+  "This file is larger than the limit set for database imports ({max} MB): the administrator of the server can raise it in Server > Resources": "Ce fichier d\xE9passe la limite r\xE9gl\xE9e pour l'import des bases de donn\xE9es ({max} Mo) : l'administrateur du serveur peut l'augmenter dans Serveur > Ressources",
+  "The file is not entirely sent yet": "Le fichier n'est pas encore enti\xE8rement envoy\xE9",
+  "Client suspended: its sites cannot be changed": "Client suspendu : ses sites ne peuvent pas \xEAtre modifi\xE9s"
 };
 
 // apps/api/src/lib/i18n.ts

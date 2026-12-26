@@ -5,7 +5,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { AgentUnreachable } from './agent.js';
-import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
+import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, DatabaseCheck, DatabaseLoad, DatabaseLoadReport, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
@@ -232,6 +232,8 @@ export class HostAgent implements Agent {
   uploadDrop(envSlug: string, uploadId: string) { return this.call<void>('uploadDrop', { envSlug, uploadId }, 60_000); }
   importSite(envSlug: string, spec: ImportSpec) { return this.call<ImportReport>('importSite', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
   importCheck(envSlug: string, spec: ImportSpec) { return this.call<void>('importCheck', { envSlug, import: importArgs(spec) }, 24 * 3600_000); }
+  checkDatabase(envSlug: string, load: DatabaseLoad) { return this.call<DatabaseCheck>('checkDatabase', { envSlug, load }, 24 * 3600_000); }
+  loadDatabase(envSlug: string, load: DatabaseLoad) { return this.call<DatabaseLoadReport>('loadDatabase', { envSlug, load }, 24 * 3600_000); }
   importForget(envSlug: string) { return this.call<void>('importForget', { envSlug }, 300_000); }
   systemStatus() { return this.call<SystemStatus | null>('systemStatus', {}, 600_000); }
   gitHostKeys(host: string, port: number) { return this.call<string[]>('gitHostKeys', { gitHost: host, gitPort: port }, 45_000); }

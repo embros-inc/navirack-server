@@ -507,6 +507,7 @@ func (a *Agent) restoreScoped(slug, ref, dbName, dbUser, dbPassword string, t *T
 		}
 		defer f.Close()
 		var r io.Reader = f
+		load := a.importAs
 		if len(o.Tables) == 0 {
 			// The whole database: emptied first, so that tables, views and routines created since the backup do
 			// not stay (the restore brings back exactly that moment). Only with a complete dump; the panel has
@@ -514,8 +515,8 @@ func (a *Agent) restoreScoped(slug, ref, dbName, dbUser, dbPassword string, t *T
 			if complete, err := dumpIsComplete(f); err != nil {
 				return err
 			} else if complete {
-				if err := a.recreateDatabase(dbName); err != nil {
-					return err
+				load = func(dbName, user, password string, r io.Reader) error {
+					return a.loadAlone(sqlLimit, dbName, user, password, r)
 				}
 			}
 		}
@@ -533,7 +534,7 @@ func (a *Agent) restoreScoped(slug, ref, dbName, dbUser, dbPassword string, t *T
 		} else {
 			r = a.progress.file(slug, "database", f)
 		}
-		if err := a.importAs(dbName, dbUser, dbPassword, r); err != nil {
+		if err := load(dbName, dbUser, dbPassword, r); err != nil {
 			return err
 		}
 	}
