@@ -12,8 +12,10 @@ export interface MessageMeta { uid: number; size: number; flags: string[]; inter
 export interface MailboxSession {
   listFolders(): Promise<FolderInfo[]>;
   ensureFolder(path: string): Promise<void>;
-  /** Metadata of every message of a folder, in batches (no command is pending while the caller works). */
-  listMessages(folder: string): AsyncIterable<MessageMeta>;
+  /** Metadata of every message of a folder (only those past a UID when it is given), in batches (no command is pending while the caller works). */
+  listMessages(folder: string, after?: number): AsyncIterable<MessageMeta>;
+  /** Where a folder is at, without reading its messages: how many, the next UID, and the value that makes them meaningful. */
+  folderStatus(folder: string): Promise<{ messages: number; uidNext: number; uidValidity: string }>;
   /** The UIDs of a folder mean something only for this value: a new one makes every UID known before void. */
   uidValidity(folder: string): Promise<string>;
   /** Raw RFC 5322 source of one message, streamed. Must be fully consumed before the next call. */
@@ -62,10 +64,11 @@ export class MemoryMailboxSession implements MailboxSession {
   constructor(private store: MemoryStore, private opts: { failOn?: (folder: string, uid: number) => boolean } = {}) {}
   async listFolders() { return [...this.store.folders].map(([path, f]) => ({ path, delimiter: '/', specialUse: f.specialUse })); }
   async ensureFolder(path: string) { this.store.folder(path); }
-  async *listMessages(folder: string): AsyncIterable<MessageMeta> {
+  async folderStatus(folder: string) { const f = this.store.folder(folder); return { messages: f.messages.length, uidNext: f.next, uidValidity: String(f.validity) }; }
+  async *listMessages(folder: string, after = 0): AsyncIterable<MessageMeta> {
     const f = this.store.folders.get(folder);
     if (!f) return;
-    for (const m of [...f.messages]) yield { uid: m.uid, size: m.raw.length, flags: [...m.flags], internalDate: m.date, messageId: messageIdOf(m.raw) };
+    for (const m of f.messages.filter((x) => x.uid > after)) yield { uid: m.uid, size: m.raw.length, flags: [...m.flags], internalDate: m.date, messageId: messageIdOf(m.raw) };
   }
   async uidValidity(folder: string) { return String(this.store.folder(folder).validity); }
   async fetchRaw(folder: string, uid: number) {
@@ -104,14 +107,20 @@ export class ImapMailboxSession implements MailboxSession {
   }
   async listFolders() {
     const list = await this.client.list();
-    return list.filter((f) => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')).map((f) => ({ path: f.path, delimiter: f.delimiter || '/', specialUse: f.specialUse }));
+    return list.filter((f) => ![...f.flags].some((x) => /^\\(noselect|nonexistent)$/i.test(x))).map((f) => ({ path: f.path, delimiter: f.delimiter || '/', specialUse: f.specialUse }));
   }
   async ensureFolder(path: string) {
     try { await this.client.mailboxCreate(path); } catch { /* already exists */ }
   }
-  async *listMessages(folder: string): AsyncIterable<MessageMeta> {
+  async folderStatus(folder: string) {
+    const s = await this.client.status(folder, { messages: true, uidNext: true, uidValidity: true });
+    if (!s) throw new Error(`dossier ${folder} illisible`);
+    return { messages: s.messages ?? 0, uidNext: Number(s.uidNext ?? 0), uidValidity: String(s.uidValidity ?? '') };
+  }
+  async *listMessages(folder: string, after = 0): AsyncIterable<MessageMeta> {
     await this.open(folder);
-    const uids = ((await this.client.search({ all: true }, { uid: true })) || []) as number[];
+    // "n:*" always holds the last message, even below n.
+    const uids = (((await this.client.search(after ? { uid: `${after + 1}:*` } : { all: true }, { uid: true })) || []) as number[]).filter((u) => u > after).sort((a, b) => a - b);
     for (let i = 0; i < uids.length; i += 200) {
       const batch: MessageMeta[] = [];
       for await (const m of this.client.fetch(uids.slice(i, i + 200).join(','), { uid: true, size: true, flags: true, internalDate: true, envelope: true }, { uid: true })) {

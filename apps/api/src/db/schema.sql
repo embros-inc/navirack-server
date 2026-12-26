@@ -1590,7 +1590,7 @@ CREATE TABLE IF NOT EXISTS mail_backup_items (
 CREATE INDEX IF NOT EXISTS mail_backup_items_list ON mail_backup_items (archive_id, received_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS mail_backup_items_hash ON mail_backup_items (archive_id, hash);
 ALTER TABLE mail_jobs DROP CONSTRAINT IF EXISTS mail_jobs_kind_check;
-ALTER TABLE mail_jobs ADD CONSTRAINT mail_jobs_kind_check CHECK (kind IN ('export','import_imap','import_file','backup','restore'));
+ALTER TABLE mail_jobs ADD CONSTRAINT mail_jobs_kind_check CHECK (kind IN ('export','import_imap','import_file','backup','restore','move'));
 -- Hours of one customer's mailboxes (NULL: the platform schedule), or no automatic backup at all.
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_hours INTEGER[];
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS mail_backup_off BOOLEAN NOT NULL DEFAULT FALSE;
@@ -1787,3 +1787,42 @@ CREATE TABLE IF NOT EXISTS mail_queue_recipients (
 );
 CREATE INDEX IF NOT EXISTS mail_queue_recipients_queue ON mail_queue_recipients (queue_id, domain);
 CREATE INDEX IF NOT EXISTS mail_queue_recipients_due ON mail_queue_recipients (next_at) WHERE status = 'queued';
+
+-- v74: mail domains brought from another server (services/server-move-mail.ts): copied a first time, then followed until the
+-- DNS leads here.
+CREATE TABLE IF NOT EXISTS move_mails (
+  id              SERIAL PRIMARY KEY,
+  move_id         INTEGER NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+  remote_id       INTEGER NOT NULL,              -- the mail domain on the old server
+  domain          TEXT NOT NULL,
+  mail_domain_id  INTEGER REFERENCES mail_domains(id) ON DELETE SET NULL,
+  status          TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','copying','following','waiting','done','failed','cancelled')),
+  next_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  tries           INTEGER NOT NULL DEFAULT 0,
+  box_tries       INTEGER NOT NULL DEFAULT 0,    -- looks in a row where one of its mailboxes did not go on
+  asked           BOOLEAN NOT NULL DEFAULT TRUE, -- somebody asked for it, and it was not prepared since
+  first_copied_at TIMESTAMPTZ,
+  last_pass_at    TIMESTAMPTZ,
+  mx_since        TIMESTAMPTZ,                   -- since when incoming mail is seen to come here
+  closing         BOOLEAN NOT NULL DEFAULT FALSE, -- the look under way is the last one
+  settled         JSONB NOT NULL DEFAULT '{}',   -- aliases and catch-all as last written here, and what was said once
+  notes           JSONB NOT NULL DEFAULT '[]',
+  error           TEXT,
+  created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (move_id, remote_id)
+);
+CREATE TABLE IF NOT EXISTS move_mailboxes (
+  move_mail_id INTEGER NOT NULL REFERENCES move_mails(id) ON DELETE CASCADE,
+  mailbox_id   INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
+  remote_id    INTEGER NOT NULL,
+  seen         TEXT,                              -- settings as last read on the old server; NULL: here before, or not yet taken by the mail server
+  held_password TEXT,                             -- suspended on the old server: open here only until its first copy, then with this hash
+  copied_at    TIMESTAMPTZ,
+  looked_at    TIMESTAMPTZ,
+  folders      JSONB NOT NULL DEFAULT '{}',       -- how far each folder of the old mailbox was copied
+  messages     INTEGER NOT NULL DEFAULT 0,
+  bytes        BIGINT NOT NULL DEFAULT 0,
+  errors       JSONB NOT NULL DEFAULT '[]',
+  PRIMARY KEY (move_mail_id, mailbox_id)
+);

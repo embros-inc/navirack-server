@@ -1715,7 +1715,31 @@ var fr = {
   "Removed from the queue": "Retir\xE9 de la file d'attente",
   "Its content is no longer here: not sent": "Son contenu n'est plus l\xE0 : non envoy\xE9",
   "This domain belongs to the hosting team: ask them to open its mailboxes": "Ce domaine appartient \xE0 l'\xE9quipe d'h\xE9bergement : demandez-lui d'ouvrir ses bo\xEEtes",
-  "Domain {value} not verified for sending yet: publish its DKIM record (E-mails page of the site) or point it to this server": "Domaine {value} pas encore v\xE9rifi\xE9 pour l'envoi : ajoutez son enregistrement DKIM (page E-mails du site) ou faites-le pointer vers ce serveur"
+  "Domain {value} not verified for sending yet: publish its DKIM record (E-mails page of the site) or point it to this server": "Domaine {value} pas encore v\xE9rifi\xE9 pour l'envoi : ajoutez son enregistrement DKIM (page E-mails du site) ou faites-le pointer vers ce serveur",
+  "Mailboxes are still being brought from the old server: wait until their DNS leads here, or stop them first": "Des bo\xEEtes mail sont encore reprises de l'ancien serveur : attendez que leur DNS m\xE8ne ici, ou arr\xEAtez-les d'abord",
+  "This customer is private on this server: only they can bring their mail here": "Ce client est priv\xE9 sur ce serveur : lui seul peut y faire venir ses e-mails",
+  "{address}: the mail server did not take its size or its rules ({reason}); tried again at the next check": "{address} : le serveur de messagerie n'a pas pris sa taille ou ses r\xE8gles ({reason}) ; nouvel essai \xE0 la prochaine v\xE9rification",
+  "This mail domain is no longer on the old server": "Ce domaine de messagerie n'est plus sur l'ancien serveur",
+  "This mailbox is no longer on the old server": "Cette bo\xEEte mail n'est plus sur l'ancien serveur",
+  "The old server sent messages this server cannot read": "L'ancien serveur a envoy\xE9 des messages que ce serveur ne peut pas lire",
+  "This server has no mail server: install it first": "Ce serveur n'a pas de serveur de messagerie : installez-le d'abord",
+  "Some of these mail domains are no longer in the list: read it again": "Certains de ces domaines ne sont plus dans la liste : relisez-la",
+  "This domain already belongs to another customer of this server": "Ce domaine appartient d\xE9j\xE0 \xE0 un autre client de ce serveur",
+  "Waiting for its turn": "En attente de son tour",
+  "The old server described this mail domain in a way this version does not understand ({where})": "L'ancien serveur a d\xE9crit ce domaine de messagerie d'une fa\xE7on que cette version ne comprend pas ({where})",
+  "{address}: its automatic reply, filters or spam rules could not be taken": "{address} : son r\xE9pondeur, ses filtres ou ses r\xE8gles antispam n'ont pas pu \xEAtre repris",
+  "{address}: its password could not be taken, set a new one": "{address} : son mot de passe n'a pas pu \xEAtre repris, d\xE9finissez-en un nouveau",
+  "This mail domain was deleted from this server": "Ce domaine de messagerie a \xE9t\xE9 supprim\xE9 de ce serveur",
+  "The signature key of {domain} could not be read": "La cl\xE9 de signature de {domain} n'a pas pu \xEAtre lue",
+  "{address} is already an alias here: its mailbox was not created": "{address} est d\xE9j\xE0 un alias ici : sa bo\xEEte n'a pas \xE9t\xE9 cr\xE9\xE9e",
+  "{address} was already on this server: its messages are added, its password and settings stay as they are": "{address} \xE9tait d\xE9j\xE0 sur ce serveur : ses messages sont ajout\xE9s, son mot de passe et ses r\xE9glages restent tels quels",
+  "{address} delivers to mailboxes that are not here yet: bring their domain too": "{address} distribue \xE0 des bo\xEEtes qui ne sont pas encore ici : reprenez aussi leur domaine",
+  "the mailbox is full on this server: raise its size, the copy then goes on": "la bo\xEEte est pleine sur ce serveur : augmentez sa taille, la copie continuera ensuite",
+  "more than {n} messages could not be copied": "plus de {n} messages n'ont pas pu \xEAtre copi\xE9s",
+  "Already brought by another import of the same server: {names}": "D\xE9j\xE0 repris par un autre import du m\xEAme serveur : {names}",
+  "{address} is no longer on the old server: what was copied of it stays here": "{address} n'est plus sur l'ancien serveur : ce qui en a \xE9t\xE9 copi\xE9 reste ici",
+  "{address} was already on this server: it still delivers where it did": "{address} \xE9tait d\xE9j\xE0 sur ce serveur : il distribue toujours aux m\xEAmes bo\xEEtes",
+  "this mailing list is not on this server": "cette liste de diffusion n'est pas sur ce serveur"
 };
 
 // apps/api/src/lib/i18n.ts

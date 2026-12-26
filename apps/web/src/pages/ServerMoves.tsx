@@ -2,13 +2,15 @@
  * Settings > Change of server: the code that lets another Navirack take the sites of this one (old server), and the
  * import of the sites of another Navirack (new server): what is there, what to take, where each copy is at.
  */
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
-import { ArrowLeft, CircleAlert, ExternalLink, Info, Lock } from 'lucide-react';
+import { ArrowLeft, CircleAlert, ExternalLink, Globe, Info, Lock, Mail } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, ProgressLine, Status, useToast, type WorkProgress } from '../components/ui';
+import { SectionTabs } from '../components/SectionTabs';
+import { mailBusy, MoveMailPart, type MoveMail } from './ServerMoveMail';
 import { t } from '../i18n';
 
 // ---------------------------------------------------------------------------------------------------- old server
@@ -161,7 +163,7 @@ interface MoveItem {
 }
 interface Move {
   id: number; name: string; version: string; inventory_at: string; closed_at: string | null; others: { mailboxes: number; services: number; team: number };
-  clients: { id: number; name: string; private: boolean }[]; sites: MoveSite[]; items: MoveItem[];
+  clients: { id: number; name: string; private: boolean }[]; sites: MoveSite[]; items: MoveItem[]; mail: MoveMail;
 }
 const underWay = (i?: MoveItem) => !!i && ['queued', 'running', 'waiting', 'switching'].includes(i.status);
 
@@ -169,7 +171,7 @@ export function TransferInSettings() {
   const [params, setParams] = useSearchParams();
   const id = Number(params.get('move') ?? 0);
   const open = (n: number | null) => setParams(n ? { move: String(n) } : {});
-  return id > 0 ? <MovePage key={id} id={id} onBack={() => open(null)} /> : <MoveList onOpen={open} />;
+  return id > 0 ? <MovePage key={id} id={id} part={params.get('part') === 'mail' ? 'mail' : 'sites'} onBack={() => open(null)} /> : <MoveList onOpen={open} />;
 }
 
 function MoveList({ onOpen }: { onOpen: (id: number) => void }) {
@@ -290,10 +292,10 @@ function SiteRow({ moveId, s, item, checked, onToggle, closed, onCancel, cancell
   );
 }
 
-function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
+function MovePage({ id, part, onBack }: { id: number; part: 'sites' | 'mail'; onBack: () => void }) {
   const toast = useToast();
   const key = ['server-moves', id];
-  const q = useQuery<Move>({ queryKey: key, queryFn: () => get(`/server-moves/${id}`), refetchInterval: (x) => (x.state.data?.items.some(underWay) ? 3000 : false) });
+  const q = useQuery<Move>({ queryKey: key, queryFn: () => get(`/server-moves/${id}`), refetchInterval: (x) => (x.state.data?.items.some(underWay) || x.state.data?.mail.domains.some((d) => mailBusy(d.item)) ? 3000 : false) });
   // What is not here yet is ticked at first; only what the person changes is kept here.
   const [choice, setChoice] = useState<Record<number, boolean>>({});
   const [closing, setClosing] = useState(false);
@@ -306,6 +308,7 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
   const refresh = useMutation({ mutationFn: () => post(`/server-moves/${id}/refresh`), onSuccess: () => { again(); toast(t('List up to date')); } });
   const cancel = useMutation({ mutationFn: (i: MoveItem) => post(`/server-moves/${id}/items/${i.id}/cancel`), onSuccess: again });
   const close = useMutation({ mutationFn: () => post(`/server-moves/${id}/close`), onSuccess: () => { setClosing(false); again(); queryClient.invalidateQueries({ queryKey: ['server-moves'] }); } });
+  const tabs = useMemo(() => [{ key: 'sites', label: t('Sites'), to: `?move=${id}`, icon: Globe }, { key: 'mail', label: t('E-mail'), to: `?move=${id}&part=mail`, icon: Mail }], [id]);
   if (!q.data) return <Loading error={q.error} />;
   const m = q.data;
   const closed = !!m.closed_at;
@@ -319,16 +322,16 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
   const busy = m.items.filter(underWay).length;
   const hidden = m.clients.filter((c) => c.private);
   const groups = m.clients.filter((c) => !c.private).map((c) => ({ ...c, sites: m.sites.filter((s) => s.client_id === c.id) }));
-  const empty = groups.filter((g) => !g.sites.length).length;
+  const empty = groups.filter((g) => !g.sites.length && !m.mail.domains.some((d) => d.client_id === g.id)).length;
   // What cannot be taken comes first: the person sees it before starting anything.
   const shown = groups.filter((g) => g.sites.length).sort((a, b) => Number(b.sites.some((s) => s.blocker)) - Number(a.sites.some((s) => s.blocker)));
   const blocked = m.sites.filter((s) => s.blocker && !['switched', 'switching'].includes(itemOf.get(s.id)?.status ?? '')).length;
   const ready = m.items.filter((i) => i.status === 'copied' && i.environment_id);
   const left = [
     hidden.length > 0 && t('Private customers, which only they can open: {names}. They must first turn private mode off on the old server.', { names: hidden.map((c) => c.name).join(', ') }),
-    m.others.mailboxes > 0 && t('{n} mailbox(es)', { n: m.others.mailboxes }),
+    m.others.mailboxes > 0 && (m.mail.known ? t('{n} mailbox(es) of private customers', { n: m.others.mailboxes }) : t('{n} mailbox(es)', { n: m.others.mailboxes })),
     m.others.services > 0 && t('{n} application(s) or database(s) of the catalogue', { n: m.others.services }),
-    empty > 0 && t('{n} customer(s) without a site', { n: empty }),
+    empty > 0 && t('{n} customer(s) without a site or mailbox', { n: empty }),
     m.others.team > 0 && t('{n} account(s) of your team', { n: m.others.team }),
   ].filter(Boolean);
 
@@ -344,9 +347,9 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
           {!closed && <button className="btn-ghost" disabled={refresh.isPending} onClick={() => refresh.mutate()}>{refresh.isPending ? t('Reading the old server…') : t('Read the list again')}</button>}
         </div>
         {closed ? <p className="mt-3 text-sm text-stone-600">{t('This import is closed: the two servers are no longer linked. What was copied stays here.')}</p>
-          : <p className="mt-3 max-w-prose text-sm text-stone-600">{t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.')}</p>}
+          : <p className="mt-3 max-w-prose text-sm text-stone-600">{part === 'mail' ? t('Sites and mailboxes are brought separately: start with the ones you want.') : t('The sites stay online on the old server during the copy. Here, each one opens on a trial address; its e-mails and scheduled tasks stay off so that nothing is sent twice. Its automatic backups are off too: the old server still makes them.')}</p>}
         <ErrorBox error={refresh.error} />
-        {blocked > 0 && <p className="mt-3 flex items-start gap-2 text-sm text-amber-800"><CircleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('{n} site(s) cannot be taken as they are: the reason is written under each one.', { n: blocked })}</p>}
+        {part === 'sites' && blocked > 0 && <p className="mt-3 flex items-start gap-2 text-sm text-amber-800"><CircleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0" />{t('{n} site(s) cannot be taken as they are: the reason is written under each one.', { n: blocked })}</p>}
         {left.length > 0 && (
           <div className="mt-4 border-t border-stone-100 pt-4 text-sm text-stone-700">
             <p className="font-medium">{t('Not taken by this import')}</p>
@@ -355,7 +358,10 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
         )}
       </section>
 
-      {!m.sites.length ? <Empty>{t('This server has no site to take.')}</Empty> : (
+      <SectionTabs tabs={tabs} active={part} label={t('What to bring')} />
+      {part === 'mail' && <MoveMailPart moveId={id} mail={m.mail} clients={groups} closed={closed} onChange={again} />}
+
+      {part === 'sites' && (!m.sites.length ? <Empty>{t('This server has no site to take.')}</Empty> : (
         <section className="card" aria-labelledby="move-sites">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-3">
             <h2 id="move-sites" className="text-base font-semibold">{t('Sites')}</h2>
@@ -389,9 +395,9 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
             </div>
           )}
         </section>
-      )}
+      ))}
 
-      {!closed && ready.length > 1 && (
+      {part === 'sites' && !closed && ready.length > 1 && (
         <section className="card flex flex-wrap items-center justify-between gap-3 p-5 text-sm">
           <p className="max-w-prose text-stone-600">{t('Checked the copies? Put them in service here one by one, or all together.')}</p>
           <button className="btn-ghost" onClick={() => { live.reset(); setSwitching(ready); }}>{t('Put {n} sites in service', { n: ready.length })}</button>
@@ -416,14 +422,14 @@ function MovePage({ id, onBack }: { id: number; onBack: () => void }) {
         <div className="mt-4 flex justify-end gap-2"><button className="btn-ghost" onClick={() => setBacking(null)}>{t('Cancel')}</button>
           <button className="btn-danger" disabled={back.isPending} onClick={() => back.mutate(backing!)}>{t('Give back')}</button></div>
       </Modal>
-      {!closed && !busy && (
+      {!closed && !busy && !m.mail.domains.some((d) => d.item && ['queued', 'copying', 'following', 'waiting'].includes(d.item.status)) && (
         <section className="flex flex-wrap items-center justify-between gap-3 text-sm text-stone-600">
-          <p className="max-w-prose">{t('Finished with this server? Closing the import forgets the code. The sites copied stay here.')}</p>
+          <p className="max-w-prose">{t('Finished with this server? Closing the import forgets the code. The sites and mailboxes copied stay here.')}</p>
           <button className="btn-ghost" onClick={() => { close.reset(); setClosing(true); }}>{t('Close the import')}</button>
         </section>
       )}
       <Modal open={closing} onClose={() => setClosing(false)} title={t('Close this import?')}>
-        <p className="text-sm text-stone-600">{t('The sites copied stay here. To bring them up to date or take others later, you will need a new code.')}</p>
+        <p className="text-sm text-stone-600">{t('The sites and mailboxes copied stay here. To bring them up to date or take others later, you will need a new code.')}</p>
         <ErrorBox error={close.error} />
         <div className="mt-4 flex justify-end gap-2"><button className="btn-ghost" onClick={() => setClosing(false)}>{t('Cancel')}</button>
           <button className="btn-primary" disabled={close.isPending} onClick={() => close.mutate()}>{t('Close the import')}</button></div>

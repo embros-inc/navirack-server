@@ -95,7 +95,7 @@ const KIND: Record<string, string> = {
   import: t('Site import'), 'db-import': t('Database import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
   'move-prepare': t('Import from another Navirack'), 'move-copy': t('Import from another Navirack'), 'move-switch': t('Switch to this server'),
 };
-const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore') };
+const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore'), move: t('Import from another Navirack') };
 const PANEL_KIND: Record<string, string> = { update: t('Navirack update'), rollback: t('Navirack rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') };
 export function activityLabel(i: ActivityItem): string {
   switch (i.type) {
