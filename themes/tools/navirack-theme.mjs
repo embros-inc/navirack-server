@@ -1038,7 +1038,12 @@ var fr = {
   "It could not be started: {value}": "Il n'a pas pu d\xE9marrer : {value}",
   "File too large (64 MB max): import it over SSH.": "Fichier trop volumineux (64 Mo max) : importez-le par SSH.",
   "Starting the database manager\u2026": "D\xE9marrage du gestionnaire de base de donn\xE9es\u2026",
-  "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la premi\xE8re fois. La page se recharge toute seule."
+  "This takes a few seconds the first time. The page reloads on its own.": "Cela prend quelques secondes la premi\xE8re fois. La page se recharge toute seule.",
+  "It could not be started. Try again in a minute or ask your host.": "Il n'a pas pu d\xE9marrer. R\xE9essayez dans une minute ou contactez votre h\xE9bergeur.",
+  "The database manager is busy": "L'outil de base de donn\xE9es est occup\xE9",
+  "Several operations of this account are still running. Wait for them to end, then reload the page.": "Plusieurs op\xE9rations de ce compte sont encore en cours. Attendez leur fin, puis rechargez la page.",
+  "The operation was interrupted": "L'op\xE9ration a \xE9t\xE9 interrompue",
+  "The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.": "L'outil s'est arr\xEAt\xE9 avant la fin (fichier trop gros ou op\xE9ration trop longue). V\xE9rifiez les donn\xE9es avant de recommencer."
 };
 
 // apps/api/src/lib/i18n.ts

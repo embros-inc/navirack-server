@@ -3,8 +3,9 @@ package main
 // Database managers (Adminer, phpMyAdmin) started on demand for the panel.
 //
 // One container per tool for the whole server, started when someone opens it from the panel and removed
-// by the panel after a few idle minutes. No published port, no domain: it joins the panel's network
-// (the panel proxies it, after checking the user) and the sites' network (to reach the shared MariaDB).
+// by the panel after a few idle minutes. No published port, no domain: it joins a network of its own, shared with
+// the panel only (the panel proxies it, after checking the user), and the sites' network (to reach the shared
+// MariaDB). It never joins the network of the panel's database, nor Coolify's.
 // Every request must carry the key the panel chose when it started the container: anything else on
 // these networks, a site container for instance, gets 403 (see dbtools/*/).
 
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,18 +36,29 @@ type dbToolSpec struct {
 	// Args after the image (command), and the mounts of the integration files (dir: their folder on the host).
 	Mounts  func(dir string) []string
 	Command []string
+	Env     map[string]string
 }
+
+// Memory a tool may use, and what one request may: an import is read whole by the tool. A ceiling, not a reservation.
+var dbToolMemMb = func() int {
+	if n, err := strconv.Atoi(os.Getenv("AGENT_DBTOOL_MEMORY_MB")); err == nil && n >= 128 {
+		return n
+	}
+	return 768
+}()
 
 var dbTools = map[string]dbToolSpec{
 	"adminer": {
-		Image: env("AGENT_ADMINER_IMAGE", "adminer:6.3.2"), Port: 8080, MemMb: 96,
+		Image: env("AGENT_ADMINER_IMAGE", "adminer:6.3.2"), Port: 8080, MemMb: dbToolMemMb,
 		Mounts: func(dir string) []string {
 			return []string{"--mount", "type=bind,src=" + dir + ",dst=/navirack,readonly", "--entrypoint", "php"}
 		},
-		Command: []string{"-d", "display_errors=0", "-d", "expose_php=0", "-S", "0.0.0.0:8080", "-t", "/var/www/html", "/navirack/navirack.php"},
+		Command: []string{"-d", "display_errors=0", "-d", "expose_php=0", "-d", "memory_limit=224M", "-d", "mysqlnd.net_read_timeout=600", "-S", "0.0.0.0:8080", "-t", "/var/www/html", "/navirack/navirack.php"},
+		// PHP's own server handles one request at a time without this: one long query would make everybody wait.
+		Env: map[string]string{"PHP_CLI_SERVER_WORKERS": "16"},
 	},
 	"phpmyadmin": {
-		Image: env("AGENT_PHPMYADMIN_IMAGE", "phpmyadmin:5.2.3"), Port: 80, MemMb: 160, RootUser: true,
+		Image: env("AGENT_PHPMYADMIN_IMAGE", "phpmyadmin:5.2.3"), Port: 80, MemMb: dbToolMemMb, RootUser: true,
 		Mounts: func(dir string) []string {
 			return []string{"--mount", "type=bind,src=" + dir + ",dst=/navirack,readonly",
 				"--mount", "type=bind,src=" + filepath.Join(dir, "navirack.ini") + ",dst=/usr/local/etc/php/conf.d/zz-navirack.ini,readonly",
@@ -58,9 +71,20 @@ var dbToolKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
 
 func dbToolContainer(tool string) string { return "navirack-dbtool-" + tool }
 
-func dbToolKeyHash(key string) string {
-	h := sha256.Sum256([]byte("navirack-dbtool:" + key))
-	return hex.EncodeToString(h[:8])
+// dbToolHash identifies what a container was started with: the key, the image, the settings and the integration files.
+// After an agent update that changes them, the next opening replaces the container.
+func dbToolHash(tool, key string) string {
+	s, h := dbTools[tool], sha256.New()
+	fmt.Fprintf(h, "navirack-dbtool:%s|%s|%d|%v|%v|", key, s.Image, s.MemMb, s.Command, s.Env)
+	_ = fs.WalkDir(dbToolFiles, "dbtools/"+tool, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := dbToolFiles.ReadFile(p)
+			fmt.Fprintf(h, "%s:%d:", p, len(b))
+			h.Write(b)
+		}
+		return err
+	})
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 type dbToolResult struct {
@@ -89,22 +113,32 @@ func (a *Agent) writeDbToolFiles(tool string) (string, error) {
 	return dir, err
 }
 
-// panelNetwork: the network the panel container is on, other than the sites' network.
-func (a *Agent) panelNetwork() (string, error) {
-	if n := os.Getenv("AGENT_PANEL_NETWORK"); n != "" {
-		return n, nil
-	}
-	r, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`, a.cfg.PanelContainer}, Timeout: 20 * time.Second})
+// dbToolNetwork: the network between the panel and the tools, and nothing else (no way out: --internal). The panel is
+// attached again at each start: updating it creates a new container.
+const dbToolNetwork = "navirack-dbtools"
+
+func (a *Agent) ensureDbToolNetwork() error {
+	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"network", "inspect", "-f", `{{index .Labels "` + labelManaged + `"}}|{{range .Containers}}{{.Name}} {{end}}`, dbToolNetwork}, Timeout: 20 * time.Second})
 	if err != nil {
-		return "", fmt.Errorf("panel container %s not found: %w", a.cfg.PanelContainer, err)
+		return err
 	}
-	edge := a.ecfg().EdgeNetwork
-	for _, n := range strings.Fields(string(r)) {
-		if n != edge {
-			return n, nil
+	attached := ""
+	if r.ExitCode != 0 {
+		if _, err := a.must(Cmd{Name: "docker", Args: []string{"network", "create", "--internal", "--label", labelManaged + "=true", dbToolNetwork}, Timeout: 30 * time.Second}); err != nil {
+			return err
 		}
+	} else {
+		label, names, _ := strings.Cut(strings.TrimSpace(string(r.Stdout)), "|")
+		if label != "true" {
+			return fmt.Errorf("isolation: network %s was not created by Navirack, it is left untouched", dbToolNetwork)
+		}
+		attached = " " + names + " "
 	}
-	return "", errors.New("the panel container has no network of its own")
+	if strings.Contains(attached, " "+a.cfg.PanelContainer+" ") {
+		return nil
+	}
+	_, err = a.must(Cmd{Name: "docker", Args: []string{"network", "connect", dbToolNetwork, a.cfg.PanelContainer}, Timeout: 30 * time.Second})
+	return err
 }
 
 func dbToolRunArgs(tool string, s dbToolSpec, dir, envFile, keyHash, network string) []string {
@@ -115,7 +149,7 @@ func dbToolRunArgs(tool string, s dbToolSpec, dir, envFile, keyHash, network str
 		"--env-file", envFile, "--restart", "no", "--stop-timeout", "5",
 		"--log-opt", "max-size=2m", "--log-opt", "max-file=1",
 		"--network", network, "--network-alias", name}
-	args = append(args, limitArgs(0.5, s.MemMb, 128)...)
+	args = append(args, limitArgs(1, s.MemMb, 128)...)
 	args = append(args, capArgs(s.RootUser)...)
 	if s.RootUser {
 		args = append(args, "--cap-add", "NET_BIND_SERVICE")
@@ -134,7 +168,7 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 	if !dbToolKeyRe.MatchString(key) {
 		return dbToolResult{}, errors.New("invalid key")
 	}
-	name, hash := dbToolContainer(tool), dbToolKeyHash(key)
+	name, hash := dbToolContainer(tool), dbToolHash(tool, key)
 	r, err := a.run.Run(Cmd{Name: "docker", Args: []string{"inspect", "-f",
 		`{{index .Config.Labels "` + labelManaged + `"}}|{{index .Config.Labels "navirack.dbtool.key"}}|{{.State.Status}}`, name}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -146,6 +180,9 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 			return dbToolResult{}, fmt.Errorf("isolation: container %s was not created by Navirack, it is left untouched", name)
 		}
 		if f[1] == hash && f[2] == "running" {
+			if err := a.ensureDbToolNetwork(); err != nil {
+				return dbToolResult{}, err
+			}
 			return dbToolResult{Host: name, Port: s.Port}, nil
 		}
 		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
@@ -157,15 +194,18 @@ func (a *Agent) dbToolStart(tool, key string) (dbToolResult, error) {
 		return dbToolResult{}, err
 	}
 	envFile := filepath.Join(a.cfg.DataDir, "dbtools", tool+".env")
-	if err := writePrivate(envFile, keyValueFile(map[string]string{"NAVIRACK_DBADMIN_KEY": key})); err != nil {
+	vars := map[string]string{"NAVIRACK_DBADMIN_KEY": key}
+	for k, v := range s.Env {
+		vars[k] = v
+	}
+	if err := writePrivate(envFile, keyValueFile(vars)); err != nil {
 		return dbToolResult{}, err
 	}
-	network, err := a.panelNetwork()
-	if err != nil {
+	if err := a.ensureDbToolNetwork(); err != nil {
 		return dbToolResult{}, err
 	}
 	// The first start may download the image: up to 10 minutes.
-	if _, err := a.must(Cmd{Name: "docker", Args: dbToolRunArgs(tool, s, dir, envFile, hash, network), Timeout: 10 * time.Minute}); err != nil {
+	if _, err := a.must(Cmd{Name: "docker", Args: dbToolRunArgs(tool, s, dir, envFile, hash, dbToolNetwork), Timeout: 10 * time.Minute}); err != nil {
 		return dbToolResult{}, err
 	}
 	if _, err := a.must(Cmd{Name: "docker", Args: []string{"network", "connect", a.ecfg().EdgeNetwork, name}, Timeout: time.Minute}); err != nil {
