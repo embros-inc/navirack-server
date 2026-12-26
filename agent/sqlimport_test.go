@@ -29,7 +29,7 @@ func TestSQLFilter(t *testing.T) {
 		"CREATE DATABASE /*!32312 IF NOT EXISTS*/ `old_wp` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;",
 		"/*!40000 DROP DATABASE IF EXISTS `old_wp`*/;", "USE `old_wp`;", "use old_wp;", "CREATE DATABASE `old_wp`;USE `old_wp`;",
 		"SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '';", "SET @@SESSION.SQL_LOG_BIN= 0;", "SET @MYSQLDUMP_TEMP_LOG_BIN = @@SESSION.SQL_LOG_BIN;",
-		"SET GLOBAL max_allowed_packet=1073741824;",
+		"SET GLOBAL max_allowed_packet=1073741824;", "SET SQL_LOG_BIN=0;",
 	} {
 		if got := filtered(t, "\xef\xbb\xbf"+line+"\nSELECT 1;\n"); got != "\nSELECT 1;\n" {
 			t.Errorf("%s: kept as %q", line, got)
@@ -50,7 +50,7 @@ func TestSQLFilter(t *testing.T) {
 		}
 	}
 	// What a comment holds opens nothing.
-	for _, c := range []string{"-- don't;\n", "# don't\n", "/* don't; */\n", "/*'tis*/\n", "/*My comment, it's\nUSE y;\n*/\n", "/*M!100000 SET x='y' */;\n", "/**/", "--\n"} {
+	for _, c := range []string{"-- don't;\n", "# don't\n", "/* don't; */\n", "/*'tis*/\n", "/*My comment, it's\nUSE y;\n*/\n", "/*M!100000 SET x='y' */;\n", "/**/", "--\n", strings.Repeat("-- a long header; it's\n", 400)} {
 		if got := filtered(t, c+"USE x;\nSELECT 1;\n"); got != c+"\nSELECT 1;\n" {
 			t.Errorf("after %q: %q", c, got)
 		}
@@ -121,6 +121,8 @@ func TestImportAccountReal(t *testing.T) {
 	if err := load(one, "INSERT INTO impx1xone.other VALUES (1);\n"); err != nil {
 		t.Fatalf("the earlier grant was expected to reach it: %v", err)
 	}
+	ask("CREATE USER imp_reader@'%'; GRANT SELECT ON `imp_1_one`.* TO imp_reader@'%'")
+	defer ask("DROP USER imp_reader@'%'")
 	for i, want := range []int{1, 0} {
 		if n, err := a.tightenGrants(); err != nil || n != want {
 			t.Fatalf("pass %d: %d, %v", i, n, err)
@@ -135,10 +137,22 @@ func TestImportAccountReal(t *testing.T) {
 	// Objects of the administrator, left by an import of an earlier version.
 	ask("USE imp_1_one; CREATE DEFINER=root@localhost PROCEDURE p() SELECT 1; CREATE DEFINER=root@localhost VIEW `-v 2` AS SELECT 1; " +
 		"CREATE DEFINER=root@localhost TRIGGER tr2 AFTER INSERT ON t FOR EACH ROW SET @x=1; CREATE DEFINER=root@localhost EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1")
-	if n, err := a.claimDatabase(one, one, "pw-"+one); err != nil || n != 4 {
+	// Two of them out of reach of the site, one broken: none of them holds the others back, nor stays.
+	ask("USE imp_1_one; CREATE DEFINER=root@localhost VIEW a_out AS SELECT x FROM imp_2_two.other; CREATE TABLE gone (y INT); CREATE DEFINER=root@localhost VIEW b_gone AS SELECT y FROM gone; DROP TABLE gone; " +
+		"CREATE DEFINER=root@localhost VIEW c_ok AS SELECT id AS n FROM t; CREATE DEFINER=root@localhost VIEW b_on_c AS SELECT n FROM c_ok")
+	if n, err := a.claimDatabase(one, one, "pw-"+one); err != nil || n != 8 {
 		t.Fatalf("%d, %v", n, err)
 	}
 	mine("claim")
+	if got := ask("SELECT CONCAT((SELECT SUM(n) FROM imp_1_one.b_on_c),(SELECT GROUP_CONCAT(Select_priv,Insert_priv) FROM mysql.db WHERE User='imp_reader'))"); got != "3YN" {
+		t.Fatal(got)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "agent", "claimed", one+"-*.sql")); len(kept) != 1 {
+		t.Fatal(kept)
+	} else if b, _ := os.ReadFile(kept[0]); !strings.Contains(string(b), "`imp_2_two`.`other`") || !strings.Contains(string(b), "b_gone") {
+		t.Fatalf("definitions not kept: %s", b)
+	}
+	ask("DROP VIEW imp_1_one.b_on_c, imp_1_one.c_ok")
 	if got := ask("SELECT CONCAT((SELECT COUNT(*) FROM imp_1_one.t),' ',(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='imp_1_one'),' ',(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='imp_1_one'))"); got != "2 2 2 1 1" {
 		t.Fatal(got)
 	}

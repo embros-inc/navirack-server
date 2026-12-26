@@ -354,6 +354,11 @@ func (a *Agent) restore(slug, ref, dbName, dbUser, dbPassword string, create boo
 	if dbName != "" && dbPassword == "" {
 		return errNoAccount // before anything is emptied
 	}
+	if dbName != "" {
+		if err := a.signIn(dbName, dbUser, dbPassword); err != nil {
+			return err
+		}
+	}
 	if create {
 		if err := checkSlug(slug); err != nil {
 			return err

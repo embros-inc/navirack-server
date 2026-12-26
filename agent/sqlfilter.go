@@ -18,7 +18,7 @@ const (
 
 var (
 	// Statements about the server the dump comes from: its databases, its settings, its replication.
-	sqlForeign = regexp.MustCompile(`(?is)^` + sqlOpen + `(?:(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b|SET\s+(?:GLOBAL\s|@@GLOBAL\.|@@SESSION\.SQL_LOG_BIN\b|@MYSQLDUMP_TEMP_LOG_BIN\b))`)
+	sqlForeign = regexp.MustCompile(`(?is)^` + sqlOpen + `(?:(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b|SET\s+(?:GLOBAL\s|@@GLOBAL\.|(?:@@SESSION\.|SESSION\s+)?SQL_LOG_BIN\b|@MYSQLDUMP_TEMP_LOG_BIN\b))`)
 	sqlUse     = regexp.MustCompile(`(?is)^USE\s+(` + sqlName + `)\s*\W*$`)
 	sqlAlterDB = regexp.MustCompile(`(?is)^(` + sqlOpen + `ALTER\s+(?:DATABASE|SCHEMA)\s+)` + sqlName + `(\s+(?:DEFAULT\s+)?(?:CHARACTER|CHARSET|COLLATE)\b)`)
 	// The account that owns a view, a trigger, a routine or an event: the one that runs the import, always.
@@ -109,7 +109,7 @@ func (f *sqlFilter) take(part []byte) {
 				continue // the delimiter it sets may well hold the current one
 			}
 			f.finish(true)
-		} else if c == '\n' && f.holding && f.in == 0 && i+1-from+len(f.held) < 4096 {
+		} else if c == '\n' && f.holding && f.in == 0 && i+1-from+len(f.held) < sqlHeld {
 			flush(i + 1)
 			if !isDelimiterLine(f.held) {
 				continue
