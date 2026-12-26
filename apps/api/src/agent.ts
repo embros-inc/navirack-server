@@ -160,6 +160,9 @@ export interface Agent {
   engineDbRemove(envSlug: string, kind: 'redis' | 'postgresql'): Promise<void>;
   /** Docker version, proxy mode (navirack: navirack-proxy, "gsm" from an agent older than the rename; coolify: Coolify's proxy routes the sites) and state. */
   engineInfo(): Promise<EngineInfo>;
+  /** What the proxy, the shared database and the backups may use (lib/capacity.ts); changing it restarts the proxy (about a second). */
+  capacityStatus(): Promise<CapacityStatus>;
+  capacityApply(settings: CapacitySettings): Promise<CapacityStatus>;
 
   // Panel self-update (local host only).
   /** Installed version, followed branch and commit (installation from the sources), rollback possible, current and past runs. */
@@ -205,6 +208,7 @@ export interface IntrusionDecision { id: string; ip: string; scenario: string; o
 
 import { Readable } from 'node:stream';
 import type { TargetSpec } from './lib/backup-targets.js';
+import { FakeCapacity, type CapacitySettings, type CapacityStatus } from './lib/capacity.js';
 import { t } from './lib/i18n.js';
 
 export interface SystemStatus {
@@ -709,6 +713,10 @@ export class FakeAgent implements Agent {
     const from = offset >= 0 && offset <= buf.length ? offset : 0;
     return { ...d, log: buf.subarray(from).toString() };
   }
+
+  capacity = new FakeCapacity();
+  async capacityStatus() { return this.capacity.status(); }
+  async capacityApply(settings: CapacitySettings) { return this.capacity.apply(settings); }
 
   async engineInfo(): Promise<EngineInfo> {
     return { docker: 'simulation', proxyMode: 'navirack', proxyRunning: true, edgeNetwork: 'navirack-edge', builder: '', sites: [...this.engine.values()].filter((c) => c.state === 'running').length };

@@ -95,6 +95,7 @@ export function serverArea(me: Me, s: any): Area {
         s.is_local && { to: `${base}/health`, label: t('Resource history'), icon: Gauge, keywords: 'cpu memory disk metrics graph' },
       ]],
       [t('Configuration'), [
+        reachable && { to: `${base}/capacity`, label: t('Capacity'), icon: Gauge, keywords: 'limits connections visitors proxy database memory upload performance' },
         s.is_local && { to: `${base}/resources`, label: t('Background work'), icon: Cpu, keywords: 'resources queue limits frequency' },
         { to: `${base}/email`, label: t('E-mail sending'), icon: Mail, keywords: 'smtp relay' },
       ]],

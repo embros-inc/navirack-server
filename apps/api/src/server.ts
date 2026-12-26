@@ -18,6 +18,7 @@ import { RelayMailer } from './services/mail-relay.js';
 import { registerAuth } from './routes/auth.js';
 import { registerApi } from './routes/api.js';
 import { setupExtensions, type ExtensionOptions } from './extensions/loader.js';
+import { registerCapacity } from './routes/capacity.js';
 import { registerServers } from './routes/servers.js';
 import { registerServices } from './routes/services.js';
 import { registerExports } from './routes/exports.js';
@@ -246,6 +247,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerDns(app, ctx);
   registerCerts(app, ctx);
   registerServers(app, ctx);
+  registerCapacity(app, ctx);
   registerServices(app, ctx);
   registerExports(app, ctx);
   registerOAuth(app, ctx);

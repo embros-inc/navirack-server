@@ -1021,4 +1021,12 @@ export const fr: Record<string, string> = {
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affiché à la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est déjà utilisée par un autre compte",
   "this panel is already set up": "ce panneau est déjà configuré",
+  "Proxy memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de l'entrée web : entre {min} Mo et la mémoire du serveur ({max} Mo)",
+  "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entrée web : entre 0,1 et ceux du serveur ({max})",
+  "Database memory: between {min} MB and the server's memory ({max} MB)": "Mémoire de la base de données : entre {min} Mo et la mémoire du serveur ({max} Mo)",
+  "This server's agent is too old for this page: update it first": "L'agent de ce serveur est trop ancien pour cette page : mettez-le d'abord à jour",
+  "upload time must be between 1 minute and 7 days": "L'envoi le plus long doit être compris entre 1 minute et 7 jours",
+  "connections per address must be at least 20, or no limit": "Il faut au moins 20 connexions par adresse, ou aucune limite",
+  "database connections must be between 10 and 100000": "Les connexions à la base de données doivent être entre 10 et 100000",
+  "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas installé : la limite par adresse n'est pas appliquée",
 };
