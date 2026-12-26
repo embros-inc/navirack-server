@@ -128,3 +128,52 @@ func TestRemovedDuringTheSwitch(t *testing.T) {
 		t.Fatalf("left behind: %v", d.containers)
 	}
 }
+
+// A site's own open_basedir forbids the script loaded before each page. With PHP's errors shown to visitors, that fatal
+// error is an answer 200: the health check alone would put the broken version online.
+func TestSiteThatForbidsNavirackScriptStaysOnItsVersion(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	d := &fakeDocker{containers: map[string]map[string]string{"navirack-boutique": siteCt("old", "running")}}
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "logs" {
+			return Result{Stderr: []byte("PHP Warning:  Unknown: open_basedir restriction in effect. File(/usr/local/navirack/prepend/prepend.php) is not within the allowed path(s): (/var/www/html)\n")}, true
+		}
+		return d.handle(c)
+	}
+	a.engine().probe = func(string, string) (int, error) { return 200, nil }
+	a.engine().sleep = func(time.Duration) {}
+	res, err := a.engineDeploy("boutique", validSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t, a, "boutique", res.JobID)
+	if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "/usr/local/navirack") {
+		t.Fatalf("%s: %v", v.Status, v.Logs)
+	}
+	if d.containers["navirack-boutique"]["image"] != "old" || d.containers["navirack-boutique-next"] != nil {
+		t.Fatalf("containers: %v", d.containers)
+	}
+}
+
+func TestRemovedDuringTheBuild(t *testing.T) {
+	a, fr, _ := newTestAgent(t)
+	a.cfg.Engine.RoutesDir = t.TempDir()
+	d := &fakeDocker{containers: map[string]map[string]string{"navirack-boutique": siteCt("old", "running")}}
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "build" {
+			if err := a.engineAction("boutique", "remove"); err != nil {
+				t.Error(err)
+			}
+		}
+		return d.handle(c)
+	}
+	a.engine().probe = func(string, string) (int, error) { return 200, nil }
+	a.engine().sleep = func(time.Duration) {}
+	res, err := a.engineDeploy("boutique", validSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := waitJob(t, a, "boutique", res.JobID); v.Status == "succeeded" || len(d.containers) != 0 || onDisk(filepath.Join(a.cfg.Engine.RoutesDir, "site-boutique.yml")) {
+		t.Fatalf("%s: %v", v.Status, d.containers)
+	}
+}
