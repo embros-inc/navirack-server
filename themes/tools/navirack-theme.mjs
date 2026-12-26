@@ -1496,7 +1496,15 @@ var fr = {
   "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
   "DNS servers": "Serveurs DNS",
-  "{servers} not answering": "{servers} ne r\xE9pond pas"
+  "{servers} not answering": "{servers} ne r\xE9pond pas",
+  "The installation was interrupted.": "L'installation a \xE9t\xE9 interrompue.",
+  "It could not be started. Try again in a minute or ask your host.": "Il n'a pas pu d\xE9marrer. R\xE9essayez dans une minute ou contactez votre h\xE9bergeur.",
+  "The database manager is busy": "L'outil de base de donn\xE9es est occup\xE9",
+  "Several operations of this account are still running. Wait for them to end, then reload the page.": "Plusieurs op\xE9rations de ce compte sont encore en cours. Attendez leur fin, puis rechargez la page.",
+  "The operation was interrupted": "L'op\xE9ration a \xE9t\xE9 interrompue",
+  "The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.": "L'outil s'est arr\xEAt\xE9 avant la fin (fichier trop gros ou op\xE9ration trop longue). V\xE9rifiez les donn\xE9es avant de recommencer.",
+  "Services still run on this server": "Des services tournent encore sur ce serveur",
+  "This site has its own services ({names}): remove them first, their data is not in the backups of the site": "Ce site a ses propres services ({names}) : supprimez-les d'abord, leurs donn\xE9es ne sont pas dans les sauvegardes du site"
 };
 
 // apps/api/src/lib/i18n.ts

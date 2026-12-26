@@ -1381,6 +1381,8 @@ cmd_uninstall() {
     say "Désinstallation en conservant les données ($NAVIRACK_DATA)."
     confirm "Continuer ?" || { say "Annulé."; exit 1; }
     dc down --remove-orphans --rmi all >/dev/null 2>&1 || dc down --remove-orphans
+    # Database tools (phpMyAdmin, Adminer) and their network: started by the panel, they hold no data.
+    docker ps -aq --filter label=navirack.role=dbtool 2>/dev/null | while read -r c; do docker rm -f "$c" >/dev/null 2>&1; done; docker network rm navirack-dbtools >/dev/null 2>&1 || true
     stop_agent
     remove_programs
     ok "Panneau désinstallé. Données conservées dans $NAVIRACK_DATA."
@@ -1419,6 +1421,8 @@ cmd_uninstall() {
     fi
   fi
   dc down --remove-orphans --volumes --rmi all >/dev/null 2>&1 || dc down --remove-orphans --volumes || true
+  # Database tools (phpMyAdmin, Adminer) and their network: started by the panel, they hold no data.
+  docker ps -aq --filter label=navirack.role=dbtool 2>/dev/null | while read -r c; do docker rm -f "$c" >/dev/null 2>&1; done; docker network rm navirack-dbtools >/dev/null 2>&1 || true
   # Navirack's proxy reads its configuration from the data folder: it goes with it (the sites are no longer published).
   proxy_is_ours && docker rm -f "$(proxy_ctr)" >/dev/null 2>&1 && warn "Proxy Navirack retiré : les sites ne sont plus publiés."
   stop_agent

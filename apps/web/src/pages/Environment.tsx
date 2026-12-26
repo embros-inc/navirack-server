@@ -2,7 +2,7 @@ import { RegistryAccess } from '../components/RegistryAccess';
 import { AuditChanges, otherDetails } from '../components/AuditChanges';
 import { RestoreDialog } from '../components/RestoreDialog';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { DbManagerButton } from './DbTools';
+import { DbManagerCard } from './DbTools';
 const TerminalTab = lazy(() => import('./Terminal').then((m) => ({ default: m.TerminalTab })));
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
@@ -276,7 +276,8 @@ function DatabasePage({ env }: { env: any }) {
   const [secret, setSecret] = useState<any>(null);
   const reset = useMutation({ mutationFn: () => post(`/environments/${env.id}/database/reset-password`), onSuccess: setSecret, onError: (e: any) => toast(e.message, 'error') });
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-3xl space-y-4">
+      {can('database') && <DbManagerCard envId={env.id} />}
       <div className="card p-4">
           <h3 className="mb-3 text-sm font-semibold">{t('Database')}</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-sm">
@@ -286,7 +287,6 @@ function DatabasePage({ env }: { env: any }) {
           </dl>
           {can('database') && (
             <div className="mt-3 flex flex-wrap gap-2">
-              <DbManagerButton envId={env.id} />
               <a className="btn-ghost" href={`/api/environments/${env.id}/database/export`} download>Exporter (.sql.gz)</a>
               <DbImport env={env} />
               <button className="btn-ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>{t('Regenerate the password')}</button>

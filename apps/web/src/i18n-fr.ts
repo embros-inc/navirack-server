@@ -2798,4 +2798,12 @@ export const fr: Record<string, string> = {
   "Everything automatic": "Tout en automatique",
   "MB": "Mo",
   "DNS servers": "Serveurs DNS",
+  "Install only the managers you want to offer: nothing is downloaded before. They open from a site's Database page, through the panel, with no port and no domain, and only run while someone uses them.": "Installez seulement les outils que vous voulez proposer : rien n'est téléchargé avant. Ils s'ouvrent depuis la page « Base de données » d'un site, à travers le panneau, sans port ni domaine, et ne tournent que pendant leur utilisation.",
+  "See and edit the data": "Voir et modifier les données",
+  "Opens in a new tab, already signed in to the database of this site only.": "S'ouvre dans un nouvel onglet, déjà connecté à la base de ce site uniquement.",
+  "The database manager is only available for sites on the main server for now.": "L'outil de base de données n'est disponible, pour l'instant, que pour les sites du serveur principal.",
+  "Choose a tool to install. It is installed once and then serves every site of the server, with no port and no domain opened.": "Choisissez un outil à installer. Il s'installe une seule fois et sert ensuite à tous les sites du serveur, sans ouvrir de port ni de domaine.",
+  "No database tool is installed yet. Ask a super administrator or your host to install phpMyAdmin or Adminer.": "Aucun outil n'est encore installé. Demandez à un super administrateur ou à votre hébergeur d'installer phpMyAdmin ou Adminer.",
+  "Install {tool}": "Installer {tool}",
+  "The data of a service is kept on the server but is not part of the backups of the sites yet. Export what matters from the application itself.": "Les données d'un service restent sur le serveur, mais elles ne font pas encore partie des sauvegardes des sites. Exportez ce qui compte depuis l'application elle-même.",
 };

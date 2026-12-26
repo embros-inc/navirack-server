@@ -1495,4 +1495,12 @@ export const fr: Record<string, string> = {
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas installé : la limite par adresse n'est pas appliquée",
   "DNS servers": "Serveurs DNS",
   "{servers} not answering": "{servers} ne répond pas",
+  "The installation was interrupted.": "L'installation a été interrompue.",
+  "It could not be started. Try again in a minute or ask your host.": "Il n'a pas pu démarrer. Réessayez dans une minute ou contactez votre hébergeur.",
+  "The database manager is busy": "L'outil de base de données est occupé",
+  "Several operations of this account are still running. Wait for them to end, then reload the page.": "Plusieurs opérations de ce compte sont encore en cours. Attendez leur fin, puis rechargez la page.",
+  "The operation was interrupted": "L'opération a été interrompue",
+  "The database manager stopped before the end (file too large, or operation too long). Check the data before trying again.": "L'outil s'est arrêté avant la fin (fichier trop gros ou opération trop longue). Vérifiez les données avant de recommencer.",
+  "Services still run on this server": "Des services tournent encore sur ce serveur",
+  "This site has its own services ({names}): remove them first, their data is not in the backups of the site": "Ce site a ses propres services ({names}) : supprimez-les d'abord, leurs données ne sont pas dans les sauvegardes du site",
 };
