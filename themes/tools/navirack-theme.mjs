@@ -1810,7 +1810,8 @@ var fr = {
   "Its reseller is suspended on this server: it was added suspended too": "Son revendeur est suspendu sur ce serveur : il a \xE9t\xE9 ajout\xE9 suspendu lui aussi",
   "\u201C{reseller}\u201D is no longer a reseller here: \u201C{name}\u201D was added as a customer of yours": "\xAB {reseller} \xBB n'est plus revendeur ici : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 comme client direct",
   "It now belongs to its reseller \u201C{reseller}\u201D here too": "Il d\xE9pend maintenant de son revendeur \xAB {reseller} \xBB ici aussi",
-  "It is a customer of yours here, not of its reseller \u201C{reseller}\u201D": "C'est un client direct ici, il ne d\xE9pend pas de son revendeur \xAB {reseller} \xBB"
+  "It is a customer of yours here, not of its reseller \u201C{reseller}\u201D": "C'est un client direct ici, il ne d\xE9pend pas de son revendeur \xAB {reseller} \xBB",
+  "brand": "marque"
 };
 
 // apps/api/src/lib/i18n.ts

@@ -149,6 +149,28 @@ async function putBrand(q: Queryable, clientId: number | null, b: BrandDoc, link
   return true;
 }
 
+const directNote = (reseller: string) => t('It is a customer of yours here, not of its reseller “{reseller}”', { reseller });
+const astrayNote = (ref: string) => t('Its number in the billing system of its reseller ({ref}) was left out: here it could be mistaken for a number of yours', { ref });
+const formerNote = (reseller: string, name: string) => t('“{reseller}” is no longer a reseller here: “{name}” was added as a customer of yours', { reseller, name });
+
+interface Brought { clients?: Record<string, { notes: string[]; error?: string }>; platform?: { at: string; notes: string[] } }
+
+/**
+ * Writes what there is to say about a customer in the imports given. What was said before stays (an address to change, a
+ * domain to set again), but for what is settled since. Read again here, in the transaction: two requests may run at once.
+ */
+async function sayOf(q: Queryable, moves: number[], remote: number, x: Said, error?: string) {
+  for (const m of (await q.query(`SELECT id, brought FROM moves WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [moves])).rows) {
+    const was = (m.brought as Brought).clients?.[remote]?.notes ?? [];
+    const now = { notes: [...new Set([...was.filter((n) => !x.settled.includes(n)), ...x.notes])], ...(error ? { error } : {}) };
+    await q.query(`UPDATE moves SET brought = brought || jsonb_build_object('clients', COALESCE(brought->'clients','{}'::jsonb) || $2::jsonb) WHERE id=$1`, [m.id, JSON.stringify({ [remote]: now })]);
+  }
+}
+/** The same, from the copy of a site, a mail domain or an application: its own report says the rest. */
+async function settle(q: Queryable, source: string, remote: number, settled: string[]) {
+  if (settled.length) await sayOf(q, (await q.query(`SELECT id FROM moves WHERE source=$1 AND brought->'clients' ? $2`, [source, String(remote)])).rows.map((m) => m.id), remote, { notes: [], settled });
+}
+
 /** What makes a customer a reseller: given once, so that what the team changes here afterwards stands. */
 async function putReseller(q: Queryable, item: From, remote: number, clientId: number, r: ResellerDoc, out: Said) {
   const { known, remember } = linksOf(q, item.source);
@@ -196,7 +218,7 @@ async function putClient(q: Queryable, item: From, d: OneCustomer, under: Under,
     if (s !== d.client.slug) out.notes.push(t('A customer with the same short name was already here: “{name}” was added beside it', { name: d.client.name }));
     // A number given by a reseller's own billing system means another customer to the platform's: it never changes hands.
     const astray = d.client.external_ref !== null && under.had && under.id === null;
-    if (astray) out.notes.push(t('Its number in the billing system of its reseller ({ref}) was left out: here it could be mistaken for a number of yours', { ref: d.client.external_ref! }));
+    if (astray) out.notes.push(astrayNote(d.client.external_ref!));
     const ref = astray ? null : await freeRef(q, d.client.external_ref, under.id, out.notes);
     const viaParent = under.id !== null && (d.client.status === 'suspended' ? d.client.suspended_via_parent : under.suspended);
     if (under.suspended && d.client.status === 'active') out.notes.push(t('Its reseller is suspended on this server: it was added suspended too'));
@@ -219,7 +241,7 @@ async function putParent(q: Queryable, item: From, d: OneCustomer, name: string,
   if (parent.made) await putPeople(q, item, d, parent.id, null, about.notes);
   const row = (await q.query(`SELECT is_reseller, status FROM clients WHERE id=$1`, [parent.id])).rows[0];
   if (row.is_reseller) return { id: parent.id, suspended: row.status === 'suspended', had: true };
-  out.notes.push(t('“{reseller}” is no longer a reseller here: “{name}” was added as a customer of yours', { reseller: d.client.name, name }));
+  out.notes.push(formerNote(d.client.name, name));
   return none;
 }
 
@@ -242,16 +264,22 @@ export async function putCustomer(q: Queryable, item: From, d: Pick<CustomerDoc,
       const c = (await q.query(`SELECT parent_id, is_reseller, external_ref FROM clients WHERE id=$1`, [before])).rows[0];
       const p = c.parent_id || c.is_reseller || c.external_ref ? null : await putParent(q, item, d.parent, name, said(), about);
       if (p?.id && !p.suspended) {
-        await q.query(`UPDATE clients SET parent_id=$2, external_ref=$3 WHERE id=$1`, [before, p.id, await freeRef(q, d.client.external_ref, p.id, notes)]);
+        const ref = await freeRef(q, d.client.external_ref, p.id, notes);
+        await q.query(`UPDATE clients SET parent_id=$2, external_ref=$3 WHERE id=$1`, [before, p.id, ref]);
         await remember('under', d.client.id, before);
-        settled.push(keptNote(d.parent.client.name, name));
+        const from = d.parent.client.name;
+        settled.push(keptNote(from, name), directNote(from), formerNote(from, name), ...(d.client.external_ref ? [astrayNote(d.client.external_ref)] : []));
         notes.push(t('It now belongs to its reseller “{reseller}” here too', { reseller: d.parent.client.name }));
-      } else if (!c.parent_id) notes.push(t('It is a customer of yours here, not of its reseller “{reseller}”', { reseller: d.parent.client.name }));
+      } else if (!c.parent_id) notes.push(directNote(d.parent.client.name));
     }
     if (resellers) resellers.set(d.parent.client.id, about);
     else notes.push(...about.notes.map((n) => `${d.parent!.client.name} : ${n}`));
   } else if (d.parent_kept && !before) notes.push(keptNote(d.parent_kept, name));
   const { id } = await putClient(q, item, { ...d, users: [] }, before ? { id: null, suspended: false, had: under.had } : under, out);
+  if (!resellers) {
+    await settle(q, item.source, d.client.id, settled);
+    if (d.parent) await settle(q, item.source, d.parent.client.id, about.settled);
+  }
   return id;
 }
 const NO_RESELLER: ResellerDoc = { max_clients: null, max_sites: null, plans: [], brand: null, catalog_hidden: [], preview_domain: null, refused: [] };
@@ -274,8 +302,6 @@ export async function putPeople(q: Queryable, item: From, d: Pick<CustomerDoc, '
 }
 
 // ---------------------------------------------------------------- new server: the tab
-
-interface Brought { clients?: Record<string, { notes: string[]; error?: string }>; platform?: { at: string; notes: string[] } }
 
 /** Which customers of the list are here, and what there is to say about each. */
 export async function describeCustomers(ctx: Ctx, m: any) {
@@ -304,10 +330,7 @@ export async function bringCustomers(ctx: Ctx, a: Actor, moveId: number, b: { cl
   const answer = z.object({ customers: z.array(z.unknown()).max(CUSTOMER_BATCH), platform: platformShape.nullable() })
     .safeParse(await ask(link, 'customers', { clients: b.clients, platform: b.platform }).catch((e) => { throw e instanceof Unreachable ? new HttpError(502, e.message) : e; }));
   if (!answer.success) throw new HttpError(422, t('The old server described its customers in a way this version does not understand ({where})', { where: answer.error.issues[0].path.join('.') }));
-  const out: NonNullable<Brought['clients']> = {};
-  // What was said before stays (an address to change, a domain to set again), but for what is settled since.
-  const say = (id: number, x: Said) => { const was = (out[id] ?? (m.brought as Brought).clients?.[id])?.notes ?? []; out[id] = { notes: [...new Set([...was.filter((n) => !x.settled.includes(n)), ...x.notes])] }; };
-  const fail = (id: number, error: string) => { out[id] = { notes: (out[id] ?? (m.brought as Brought).clients?.[id])?.notes ?? [], error }; };
+  const errors = new Map<number, string>(), done = new Set<number>();
   const wanted = new Set(b.clients);
   const locked = <T>(fn: (q: Queryable) => Promise<T>) => ctx.db.tx(async (q) => { await q.query(`SELECT pg_advisory_xact_lock(hashtext('server-move'))`); return fn(q); });
   for (const raw of answer.data.customers) {
@@ -320,13 +343,15 @@ export async function bringCustomers(ctx: Ctx, a: Actor, moveId: number, b: { cl
       await locked(async (q) => {
         const clientId = await putCustomer(q, from, d.data, x.notes, x.settled, resellers);
         await putPeople(q, from, d.data, clientId, null, x.notes);
+        for (const [r, about] of resellers) if (about.notes.length || about.settled.length) await sayOf(q, [moveId], r, about);
+        await sayOf(q, [moveId], id, x);
         await audit(q, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId, action: 'move.customer_brought', details: { move: moveId, name: d.data.client.name } });
       });
-      say(id, x);
-      for (const [r, about] of resellers) if (about.notes.length || about.settled.length) say(r, about);
-    } catch (e) { fail(id, (e as Error).message); }
+      done.add(id);
+    } catch (e) { errors.set(id, (e as Error).message); }
   }
-  for (const id of wanted) if (!out[id]) fail(id, t('This customer is no longer on the old server, or has become private'));
+  for (const id of wanted) if (!done.has(id) && !errors.has(id)) errors.set(id, t('This customer is no longer on the old server, or has become private'));
+  for (const [id, error] of errors) await locked((q) => sayOf(q, [moveId], id, said(), error));
   let platform: Brought['platform'];
   if (answer.data.platform) {
     const p = answer.data.platform, notes: string[] = [];
@@ -343,7 +368,6 @@ export async function bringCustomers(ctx: Ctx, a: Actor, moveId: number, b: { cl
     });
     platform = { at: new Date().toISOString(), notes };
   }
-  await ctx.db.query(`UPDATE moves SET brought = brought || jsonb_build_object('clients', COALESCE(brought->'clients','{}'::jsonb) || $2::jsonb) || $3::jsonb WHERE id=$1`, [moveId, JSON.stringify(out), JSON.stringify(platform ? { platform } : {})]);
-  const failed = Object.entries(out).filter(([, v]) => v.error).map(([id]) => names.get(Number(id)) ?? id);
-  return { brought: [...wanted].filter((id) => !out[id].error).length, failed };
+  if (platform) await ctx.db.query(`UPDATE moves SET brought = brought || $2::jsonb WHERE id=$1`, [moveId, JSON.stringify({ platform })]);
+  return { brought: done.size, failed: [...errors.keys()].map((id) => names.get(id) ?? String(id)) };
 }

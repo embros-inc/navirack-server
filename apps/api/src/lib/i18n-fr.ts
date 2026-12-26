@@ -1809,4 +1809,5 @@ export const fr: Record<string, string> = {
   "“{reseller}” is no longer a reseller here: “{name}” was added as a customer of yours": "« {reseller} » n'est plus revendeur ici : « {name} » a été ajouté comme client direct",
   "It now belongs to its reseller “{reseller}” here too": "Il dépend maintenant de son revendeur « {reseller} » ici aussi",
   "It is a customer of yours here, not of its reseller “{reseller}”": "C'est un client direct ici, il ne dépend pas de son revendeur « {reseller} »",
+  "brand": "marque",
 };
