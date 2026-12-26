@@ -18,6 +18,8 @@ export interface MailServer {
   ping(): Promise<{ ok: boolean; detail?: string }>;
   /** Accounts changed in the panel (password, suspension, aliases): what the server remembers of them is dropped. */
   accountsChanged(): Promise<void>;
+  /** Whether the server ever heard of this account: one suspended before its first message has nothing to open. */
+  hasAccount?(address: string): Promise<boolean>;
   /** Opens the messages of a hosted mailbox with the panel's own credential (never the user's password). */
   openMailbox(address: string): Promise<MailboxSession>;
   /** Installs (or removes, with null) the account's panel-managed Sieve script and makes it the active one. */
@@ -123,6 +125,7 @@ export class StalwartMailServer implements MailServer {
     if (!domainId) return null;
     return (await this.manage(['x:Account/query', { filter: { name: address.slice(0, at), domainId } }]))[0].ids[0] ?? null;
   }
+  async hasAccount(address: string) { return (await this.findAccount(address)) !== null; }
   /** Id of the account; signing in as it makes Stalwart create its copy when it has none yet. */
   private async accountId(address: string): Promise<string> {
     const known = await this.findAccount(address);

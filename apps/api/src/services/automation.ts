@@ -246,6 +246,12 @@ export async function schedulerTick(ctx: Ctx, now = new Date(), opts: { fetcher?
     const sw = await import('./server-switch.js');
     if (await sw.reopenAbandoned(ctx, now) + await sw.settleSwitched(ctx, now)) ran.push('moved-sites');
   }
+  // Mailboxes brought from another server: the next look at the old ones, until the DNS leads here.
+  if (await due(ctx.db, 'moved-mail', min, now)) {
+    ran.push('moved-mail');
+    const { runMailMoves } = await import('./server-move-mail.js');
+    await slow('moved-mail', () => runMailMoves(ctx, now));
+  }
   // Panel backup (database and secrets): checked every 10 minutes so that its hour is never missed.
   if (await due(ctx.db, 'panel-backup', 10 * min, now)) {
     ran.push('panel-backup');

@@ -196,7 +196,7 @@ async function needDisk(bytes: number) {
 }
 
 /** Keeps the job alive during a long call to the agent (a silent job is queued again after five minutes). */
-async function whileAlive<T>(jc: JobCtx, p: Promise<T>): Promise<T> {
+export async function whileAlive<T>(jc: JobCtx, p: Promise<T>): Promise<T> {
   const timer = setInterval(() => { void jc.ctx.db.query(`UPDATE mail_jobs SET heartbeat_at=now() WHERE id=$1`, [jc.job.id]).catch(() => undefined); }, 30_000);
   try { return await p; } finally { clearInterval(timer); }
 }
@@ -224,13 +224,13 @@ async function whenServerAnswers<T>(jc: JobCtx, attempt: () => Promise<T>, total
   }
 }
 
-const isFull = (e: unknown) => /quota|over limit/i.test(imapReason(e));
+export const isFull = (e: unknown) => /quota|over limit/i.test(imapReason(e));
 
 /**
  * The connection to a mailbox during a job. The mail server may restart in the middle: what failed is then tried once
  * more on a new connection, as soon as the server answers again. Without this, every message left would count as unread.
  */
-class MailboxLink {
+export class MailboxLink {
   private session: MailboxSession | null = null;
   constructor(private jc: JobCtx, private address: string) {}
 

@@ -18,6 +18,28 @@ export const passwordHash = z.string().max(500).refine((h) => {
   return !!m && Number(m[1]) <= 131_072 && Number(m[2]) <= 10 && Number(m[3]) <= 8;
 });
 
+/** Of a mailbox: ours, or one brought from cPanel (the crypt formats its import takes, at their usual cost). */
+export const mailPasswordHash = z.union([passwordHash, z.string().regex(/^\$[156]\$[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{20,120}$/)]);
+
+const text = z.string().max(500), perms = z.array(z.string().max(40)).max(40);
+export const moveSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,80}$/);
+/** The customer a site or a mail domain belongs to. */
+export const customerShape = {
+  plan: z.looseObject({ id: z.number().int(), name: text, max_sites: z.number().int().nullable(), cpu_limit: z.coerce.number().positive().max(1024), memory_mb: z.number().int().positive(), disk_mb: z.number().int().positive(), php_memory_max: z.string().regex(/^\d{1,6}[KMG]?$/i) }),
+  client: z.object({ id: z.number().int(), name: text, slug: moveSlug, status: z.enum(['active', 'suspended']), disabled_features: z.array(text).nullable(), mail_backup_hours: z.array(z.number().int().min(0).max(23)).nullable(), mail_backup_off: z.boolean() }),
+  users: z.array(z.object({ id: z.number().int(), email: z.string().email().max(300), name: text, password_hash: passwordHash, client_role: z.enum(['owner', 'collaborator']), totp_secret: z.string().max(200).nullable(), totp_confirmed: z.boolean(),
+    disabled: z.boolean(), member_preset: text.nullable(), all_sites: z.boolean(), all_sites_permissions: perms, mail_access: z.boolean(), permissions: perms.nullable(), passkeys: z.boolean().catch(false) })).max(5000),
+};
+
+/** Requests about mail (server-move-mail.ts). */
+export const MAIL_OPS = ['mail', 'mailFolders', 'mailList', 'mailRead'] as const;
+/** Messages asked for in one request. */
+export const MAIL_BATCH = 100;
+export const mailRequest = {
+  mail: z.number().int().positive().optional(), folder: z.string().max(1000).optional(), after: z.number().int().nonnegative().optional(),
+  uids: z.array(z.number().int().positive()).min(1).max(MAIL_BATCH).optional(),
+};
+
 const hour = z.number().int().min(0).max(23);
 export const envColumns: Record<string, z.ZodType> = {
   version_policy: z.enum(['track', 'pin']), pinned_patch: z.string().regex(/^[0-9A-Za-z.+-]{1,40}$/), git_repo: gitRepoSchema,

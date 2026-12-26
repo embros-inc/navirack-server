@@ -59,7 +59,7 @@ export async function runMailJobsOnce(ctx: Ctx): Promise<number> {
     try {
       job = (await ctx.db.query(
         `UPDATE mail_jobs SET status='running', started_at=COALESCE(started_at, now()), heartbeat_at=now()
-          WHERE id = (SELECT id FROM mail_jobs WHERE status='queued' ORDER BY (kind='backup' AND created_by IS NULL), id LIMIT 1)
+          WHERE id = (SELECT id FROM mail_jobs WHERE status='queued' ORDER BY (kind IN ('backup','move') AND created_by IS NULL), id LIMIT 1)
             AND NOT EXISTS (SELECT 1 FROM mail_jobs WHERE status='running') RETURNING *`)).rows[0];
     } catch { return 0; } // another worker took it (unique index on the running job)
     if (!job) return 0;
@@ -116,7 +116,8 @@ async function runJob(ctx: Ctx, job: any) {
       if (!force && now - last < 1000) return;
       last = now;
       const r = (await ctx.db.query(`UPDATE mail_jobs SET progress=$2, heartbeat_at=now() WHERE id=$1 RETURNING status`, [job.id, JSON.stringify(progress)])).rows[0];
-      if (r?.status === 'cancelled') throw new Cancelled(t('cancelled'));
+      // Started again meanwhile, or its mailbox deleted: the row is gone.
+      if (!r || r.status === 'cancelled') throw new Cancelled(t('cancelled'));
     },
     error(e) { progress.errors = Number(progress.errors) + 1; if (errors.length < MAIL_LIMITS.maxErrors) errors.push({ ...e, error: e.error.slice(0, 300) }); },
   };
@@ -128,6 +129,7 @@ async function runJob(ctx: Ctx, job: any) {
     if (job.kind === 'export') report = await runExport(jc, dir);
     else if (job.kind === 'import_imap') report = await runImapImport(jc);
     else if (job.kind === 'backup') report = await (await import('./mail-backup.js')).runMailBackup(jc);
+    else if (job.kind === 'move') report = await (await import('./server-move-mail.js')).runMailMove(jc);
     else if (job.kind === 'restore') report = await (await import('./mail-backup.js')).runMailRestore(jc);
     else report = await runFileImport(jc, dir);
   } catch (e) {
@@ -139,6 +141,10 @@ async function runJob(ctx: Ctx, job: any) {
                          WHERE id=$1 AND status IN ('running','cancelled')`,
       [job.id, status, error, JSON.stringify({ ...report, errors }), JSON.stringify(progress)]);
     await rm(dir, { recursive: true, force: true });
+  }
+  if (job.kind === 'move') {
+    await (await import('./server-move-mail.js')).afterMailJob(ctx, job);
+    if (!job.created_by && !progress.messages) return; // the hourly look that found nothing
   }
   await audit(ctx.db, { actorId: job.created_by, clientId: job.client_id, action: `mail.${AUDIT_NAME[job.kind] ?? 'import'}_${status}`,
     details: { address: mailbox?.address ?? null, job_id: job.id, messages: progress.messages, errors: progress.errors, ...(error ? { error } : {}) } });
@@ -297,7 +303,7 @@ export async function importOne(jc: Pick<JobCtx, 'progress'>, target: MailboxSes
   return true;
 }
 
-async function readAll(s: Readable, max: number): Promise<Buffer> {
+export async function readAll(s: Readable, max: number): Promise<Buffer> {
   const chunks: Buffer[] = []; let n = 0;
   for await (const c of s) { n += (c as Buffer).length; if (n > max) { s.destroy(); throw new Error(t('message over {value} MB', { value: Math.round(max / 1048576) })); } chunks.push(c as Buffer); }
   return Buffer.concat(chunks);
