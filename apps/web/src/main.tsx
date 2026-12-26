@@ -1,10 +1,10 @@
 import { lazy, StrictMode, Suspense, useContext, useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Menu, Search, Sparkles, X } from 'lucide-react';
+import { Loader2, Menu, Search, Sparkles, X } from 'lucide-react';
 import { CommandPalette } from './components/CommandPalette';
 import { NotificationBell } from './components/Notifications';
 import { AnnouncementBanner } from './components/Announcements';
 import { AccountMenu, AreaNav, AreaNavLoading, buildNav, SideNav } from './components/Navigation';
-import { ActivityIndicator, Topbar, TopbarProvider } from './components/Topbar';
+import { ActivityIndicator, releaseName, Topbar, TopbarProvider, useActivity } from './components/Topbar';
 import { TodoBanner } from './components/TodoBanner';
 import { FreshPanel } from './fresh';
 import '@fontsource/bai-jamjuree/600.css';
@@ -74,24 +74,40 @@ const ThemesPage = page(() => import('./pages/Themes'), 'ThemesPage');
 const SettingsPage = page(() => import('./pages/Settings'), 'SettingsPage');
 const UpdatesPage = page(() => import('./pages/Updates'), 'UpdatesPage');
 const UpdateDialog = page(() => import('./pages/Updates'), 'UpdateDialog');
-const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 
-/** Installed version at the top of the menu and, when a newer one exists, the button that opens the update dialog. */
+/**
+ * Installed version at the top of the menu and, when a newer one exists, the button that opens the update dialog.
+ * While an update runs, whoever started it, the button opens its follow-up instead: nothing to start again.
+ */
 function VersionLine({ version, behind, latest, canUpdate }: { version: string; behind: number; latest: string | null; canUpdate: boolean }) {
   const [open, setOpen] = useState(false);
   const info = useQuery({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), enabled: open, retry: false });
+  const run = useActivity().data?.active.find((i) => i.type === 'panel' && (i.kind === 'update' || i.kind === 'rollback'));
+  const running = run?.target ?? null;
+  // The files of this version are gone once the panel has restarted: the follow-up is loaded before.
+  useEffect(() => {
+    if (!running) return;
+    void import('./pages/Updates').catch(() => undefined);
+    return () => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); };
+  }, [running]);
   const tagged = /^\d+\.\d+\.\d+$/.test(version);
   return (
     <div className="mt-2 flex items-center gap-2">
       <NavLink to="/updates" className="rounded-sm font-mono text-[11.5px] text-shell-muted hover:text-shell-ink" title={t('Installed version')}>{releaseName(version)}</NavLink>
-      {behind > 0 && canUpdate && (
+      {run && (
+        <button onClick={() => setOpen(true)} title={t('Follow the progress')}
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm bg-white/10 px-1.5 py-px text-[11px] font-semibold text-shell-ink ring-1 ring-shell-line transition-colors duration-150 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
+          <Loader2 aria-hidden className="h-3 w-3 animate-spin motion-reduce:animate-none" />{run.kind === 'rollback' ? t('Rollback in progress') : t('Update in progress')}
+        </button>
+      )}
+      {!run && behind > 0 && canUpdate && (
         <button onClick={() => setOpen(true)} title={latest && tagged ? t('Update to {v}', { v: releaseName(latest) }) : t('{n} new change(s) available', { n: behind })}
           className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm bg-brand-600 px-1.5 py-px text-[11px] font-semibold text-brand-ink transition-transform duration-150 ease-out-quick hover:bg-brand-hover active:scale-[.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500">
           <Sparkles aria-hidden className="h-3 w-3" />{t('Update')}
         </button>
       )}
-      {behind > 0 && !canUpdate && <NavLink to="/updates" className="text-[11px] font-semibold text-brand-500">{t('Update available')}</NavLink>}
-      {open && info.data && <Suspense fallback={null}><UpdateDialog action="update" d={info.data} onClose={() => setOpen(false)} /></Suspense>}
+      {!run && behind > 0 && !canUpdate && <NavLink to="/updates" className="text-[11px] font-semibold text-brand-500">{t('Update available')}</NavLink>}
+      {open && <Suspense fallback={null}><UpdateDialog action={run?.kind === 'rollback' ? 'rollback' : 'update'} d={info.data} running={running} onClose={() => setOpen(false)} /></Suspense>}
     </div>
   );
 }

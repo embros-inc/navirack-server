@@ -1,14 +1,19 @@
 /**
  * What is under way, for the « in progress » indicator of the top bar: queued and running operations (deploys,
- * backups, scans, updates…) and services being installed, plus what finished in the last half hour. Each item only
- * reaches someone who may see its site: the team sees everything, a client owner its own sites, a collaborator the
- * sites shared with them.
+ * backups, scans, updates…), services and tools being installed, work on mailboxes, and the update of the panel
+ * itself, plus what finished in the last half hour. Each item only reaches someone who may see it: the team sees
+ * everything except the sites and mailboxes of private clients, a client owner their own, a collaborator the sites
+ * shared with them (and the mailboxes when they have the mail access).
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PanelUpdateRun } from '../agent.js';
 import type { Actor, Ctx } from '../app-context.js';
-import { isStaff } from '../app-context.js';
+import { isStaff, notPrivateSql } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
+import { DB_TOOLS, type DbToolId } from '../lib/db-tools.js';
+import { latestPanelRun } from '../services/panel-runs.js';
+import { STATE_KEY as DB_TOOLS_STATE } from './db-tools.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 
@@ -17,7 +22,8 @@ const RECENT_MINUTES = 30;
 
 export interface ActivityItem {
   key: string;
-  type: 'operation' | 'service';
+  /** operation: on a site or the server; service, tool: being installed; mail, mail-import: mailboxes; panel: Navirack's own update. */
+  type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'panel';
   kind: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   error: string | null;
@@ -29,13 +35,45 @@ export interface ActivityItem {
   deployment_id: number | null;
   service_id: number | null;
   service_name: string | null;
+  /** What the item is about when it is not a site: mailbox address, tool, version. */
+  subject: string | null;
+  /** Id its page is opened with: mail domain, import, server of a tool, run of the panel. */
+  target: string | null;
+  /** Steps of a panel run. */
+  progress: { done: number; total: number; step: string } | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
 }
 
+/** The run of the panel (update, rollback, address) with the step it is at. */
+function panelItem(run: PanelUpdateRun): ActivityItem {
+  const steps = run.steps.filter((s) => s.state !== 'skipped');
+  const at = (unix: number) => new Date(unix * 1000).toISOString();
+  return {
+    key: `panel-${run.id}`, type: 'panel', kind: run.action, status: run.state === 'interrupted' ? 'failed' : run.state, error: run.state === 'failed' ? run.message || null : null,
+    environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null,
+    subject: run.to || null, target: run.id,
+    progress: steps.length ? { done: steps.filter((s) => s.state === 'done').length, total: steps.length, step: steps.find((s) => s.state === 'running')?.title ?? '' } : null,
+    created_at: at(run.startedAt), started_at: at(run.startedAt), finished_at: run.finishedAt ? at(run.finishedAt) : null,
+  };
+}
+
 export function registerActivity(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
+
+  /** Database managers being downloaded (their state is a value of navirack_meta, see db-tools.ts). */
+  async function toolItems() {
+    const raw = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [DB_TOOLS_STATE])).rows[0]?.value;
+    const states = raw ? JSON.parse(raw) as Record<string, { state: string; error?: string; at: string }> : {};
+    const shown = Object.entries(states).filter(([k, s]) => k in DB_TOOLS && Date.now() - new Date(s.at).getTime() < RECENT_MINUTES * 60_000);
+    if (!shown.length) return [];
+    const local = (await db.query(`SELECT id FROM servers WHERE is_local LIMIT 1`)).rows[0]?.id;
+    return shown.map(([k, s]) => ({
+      key: `tool-${k}`, type: 'tool' as const, kind: 'tool-install', status: s.state === 'installing' ? 'running' as const : s.state === 'failed' ? 'failed' as const : 'succeeded' as const,
+      error: s.error ?? null, subject: DB_TOOLS[k as DbToolId].label, target: local ? String(local) : null, created_at: s.at, started_at: s.at, finished_at: s.state === 'installing' ? null : s.at,
+    }));
+  }
 
   app.get('/api/activity', async (req) => {
     const a = me(req);
@@ -56,12 +94,12 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
          LEFT JOIN sites s ON s.id = e.site_id
          LEFT JOIN clients c ON c.id = s.client_id
         WHERE (o.status IN ('queued','running') OR o.finished_at > now() - ($1::int * interval '1 minute'))
-          AND ${staff ? 'TRUE' : `o.environment_id IS NOT NULL AND ${scope}`}
+          AND ${staff ? `(s.id IS NULL OR ${notPrivateSql('s.client_id')})` : `o.environment_id IS NOT NULL AND ${scope}`}
         ORDER BY (o.status IN ('queued','running')) DESC, COALESCE(o.finished_at, o.created_at) DESC
         LIMIT 40`, params)).rows;
 
     const svcParams: unknown[] = [RECENT_MINUTES];
-    let svcScope = 'TRUE';
+    let svcScope = notPrivateSql('i.client_id');
     if (!staff) { svcParams.push(a.clientId ?? 0); svcScope = `i.client_id = $2`; }
     const services = (await db.query(
       `SELECT i.id, i.name, i.status, i.last_error, i.created_at, i.updated_at, i.environment_id, i.client_id,
@@ -79,15 +117,39 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const allowed = (clientId: number | null, siteId: number | null) =>
       !ai || ((!ai.clientIds.length || (clientId != null && ai.clientIds.includes(clientId))) && (!ai.siteIds.length || (siteId != null && ai.siteIds.includes(siteId))));
 
+    const none = { environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null, subject: null, target: null, progress: null };
+
+    // Mailboxes: what a person asked for (the nightly backups would fill the list every night).
+    const mail = ai || !(staff || a.clientRole === 'owner' || a.mailAccess) ? [] : (await db.query(
+      `SELECT j.id, j.kind, j.status, j.error, j.created_at, j.started_at, j.finished_at, m.address, m.domain_id, c.name AS client_name
+         FROM mail_jobs j JOIN mailboxes m ON m.id = j.mailbox_id JOIN clients c ON c.id = j.client_id
+        WHERE (j.status IN ('queued','running') OR j.finished_at > now() - ($1::int * interval '1 minute'))
+          AND j.created_by IS NOT NULL AND ${staff ? notPrivateSql('j.client_id') : 'j.client_id = $2'}
+        ORDER BY (j.status IN ('queued','running')) DESC, j.id DESC LIMIT 20`, staff ? [RECENT_MINUTES] : [RECENT_MINUTES, a.clientId ?? 0])).rows;
+
+    const team = staff && !ai;
+    const imports = !team ? [] : (await db.query(
+      `SELECT id, label, status, error, created_at, finished_at FROM mail_migrations
+        WHERE status IN ('queued','running') OR (status IN ('done','failed','cancelled') AND finished_at > now() - ($1::int * interval '1 minute'))
+        ORDER BY id DESC LIMIT 10`, [RECENT_MINUTES])).rows;
+    const tools = !team ? [] : await toolItems();
+    const run = team ? await latestPanelRun(ctx) : null;
+
     const items: ActivityItem[] = [
+      ...(run && (run.state === 'running' || (run.finishedAt ?? run.startedAt) * 1000 > Date.now() - RECENT_MINUTES * 60_000) ? [panelItem(run)] : []),
+      ...tools.map((x) => ({ ...none, ...x })),
+      ...imports.map((m: any): ActivityItem => ({ ...none, key: `mailimport-${m.id}`, type: 'mail-import', kind: 'mail-import', status: m.status === 'done' ? 'succeeded' : m.status, error: m.error ?? null,
+        subject: m.label, target: String(m.id), created_at: m.created_at, started_at: m.created_at, finished_at: m.finished_at })),
+      ...mail.map((j: any): ActivityItem => ({ ...none, key: `mail-${j.id}`, type: 'mail', kind: j.kind, status: j.status, error: j.error ?? null, client_name: j.client_name,
+        subject: j.address, target: String(j.domain_id), created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at })),
       ...ops.filter((o: any) => allowed(o.client_id, o.site_id)).map((o: any): ActivityItem => ({
-        key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
+        ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,
         deployment_id: o.deployment_id ?? null, service_id: null, service_name: null,
         created_at: o.created_at, started_at: o.started_at, finished_at: o.finished_at,
       })),
       ...services.filter((s: any) => allowed(s.client_id, s.site_id)).map((s: any): ActivityItem => ({
-        key: `svc-${s.id}`, type: 'service', kind: 'service-install', status: s.status === 'deploying' ? 'running' : s.status === 'failed' ? 'failed' : 'succeeded',
+        ...none, key: `svc-${s.id}`, type: 'service', kind: 'service-install', status: s.status === 'deploying' ? 'running' : s.status === 'failed' ? 'failed' : 'succeeded',
         error: s.status === 'failed' ? s.last_error ?? null : null,
         environment_id: s.environment_id, environment_name: s.environment_name, site_id: s.site_id, site_name: s.site_name, client_name: s.client_name,
         deployment_id: null, service_id: s.id, service_name: s.name,
