@@ -57,6 +57,7 @@ import { registerAccess } from './routes/access.js';
 import { registerAutomation } from './routes/automation.js';
 import { registerSecurity } from './routes/security.js';
 import { registerFiles } from './routes/files.js';
+import { registerServerMoves } from './routes/server-moves.js';
 import { registerManage } from './routes/manage.js';
 import { registerProfile } from './routes/profile.js';
 import { registerDomains, type Resolver } from './routes/domains.js';
@@ -315,6 +316,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerAiDeploy(app, ctx, { resolver: opts.resolver });
   registerAiApprovals(app, ctx);
   registerMcp(app, ctx);
+  registerServerMoves(app, ctx);
   // Private modules (e.g. hosting providers): loaded only when present and licensed; the core works the same without.
   ctx.extensions = await setupExtensions(app, ctx, opts.extensions);
   await applyCatalogOverrides(ctx);

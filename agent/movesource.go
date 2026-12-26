@@ -62,7 +62,7 @@ type moveItem struct {
 	Offset int64  `json:"o,omitempty"`
 	Length int64  `json:"n,omitempty"`
 	Size   int64  `json:"s"`
-	Mtime  int64  `json:"m"`
+	Mtime  int64  `json:"m,string"` // nanoseconds do not fit a number of the panel, which reads the request
 	Whole  bool   `json:"w,omitempty"`
 }
 

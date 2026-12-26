@@ -51,6 +51,17 @@ export async function assertDomainsFree(q: Queryable, publicUrl: string, domains
   if (services.length) throw new HttpError(409, t('This domain is already used by another service'));
 }
 
+/** Among these domains, the ones assertDomainsFree would refuse. */
+export async function domainsInUse(q: Queryable, publicUrl: string, domains: string[]): Promise<Set<string>> {
+  const list = [...new Set(domains.map(normalizeHost))];
+  if (!list.length) return new Set();
+  const reserved = reservedHosts(publicUrl);
+  const rows = (await q.query(
+    `SELECT lower(d) AS domain FROM environments e, jsonb_array_elements_text(e.domains) d WHERE lower(d) = ANY($1::text[])
+     UNION SELECT lower(domain) FROM service_instances WHERE status <> 'removed' AND lower(domain) = ANY($1::text[])`, [list])).rows;
+  return new Set([...list.filter((d) => reserved.has(d)), ...rows.map((r: { domain: string }) => r.domain)]);
+}
+
 export interface DomainConflict { domain: string; reason: 'reserved' | 'shared'; environments: number[]; services: number[] }
 
 /**

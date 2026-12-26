@@ -1105,8 +1105,11 @@ async function createEnvironment(ctx: Ctx, a: Actor, site: any, client: any, o: 
     return e;
   });
   if (pack.id === 'php') {
-    const dbName = `navirack_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48);
-    const user = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
+    // A site taken from another server keeps the names it had there: one of them may be the one this site would get.
+    const taken = async (name: string, user: string) => (await ctx.db.query(`SELECT 1 FROM databases WHERE name=$1 OR username=$2`, [name, user])).rows.length > 0;
+    const base = `navirack_${env.id}_${site.slug.replace(/-/g, '_')}`.slice(0, 48), baseUser = `u${env.id}_${site.slug.replace(/-/g, '').slice(0, 10)}`;
+    let dbName = base, user = baseUser;
+    for (let n = 2; await taken(dbName, user); n++) { dbName = `${base}_${n}`; user = `${baseUser}_${n}`; }
     const pw = randomPassword(24);
     try { await ctx.agent.createDatabase(dbName, user, pw); } catch (e) {
       await ctx.db.query(`DELETE FROM environments WHERE id=$1`, [env.id]); // nothing exists for it on the server yet

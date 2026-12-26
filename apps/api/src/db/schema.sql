@@ -1613,3 +1613,62 @@ CREATE INDEX IF NOT EXISTS mail_outbox_queue ON mail_outbox (id) WHERE status = 
 -- Measurements arrive in time order: a few kilobytes of BRIN index are enough to find the old ones to purge.
 CREATE INDEX IF NOT EXISTS uptime_checks_at ON uptime_checks USING brin (at);
 CREATE INDEX IF NOT EXISTS usage_samples_at ON usage_samples USING brin (at);
+
+-- v67: moving sites from one Navirack server to another (services/server-move.ts)
+-- Old server: codes given to a new server. The secret never crosses the network; the first server to use a code is the only one.
+CREATE TABLE IF NOT EXISTS move_codes (
+  id           SERIAL PRIMARY KEY,
+  code_id      TEXT NOT NULL UNIQUE,
+  secret_enc   TEXT NOT NULL,
+  peer_hash    TEXT,
+  peer_name    TEXT,
+  peer_at      TIMESTAMPTZ,
+  revoked_at   TIMESTAMPTZ,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  last_used_at TIMESTAMPTZ,
+  last_ip      TEXT,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- New server: the servers sites are taken from.
+CREATE TABLE IF NOT EXISTS moves (
+  id           SERIAL PRIMARY KEY,
+  url          TEXT NOT NULL,
+  code_id      TEXT NOT NULL,
+  secret_enc   TEXT,                          -- NULL once closed
+  peer_enc     TEXT,
+  source       TEXT NOT NULL,                 -- identity of the old installation
+  name         TEXT NOT NULL,
+  version      TEXT NOT NULL,
+  inventory    JSONB NOT NULL DEFAULT '{}',
+  inventory_at TIMESTAMPTZ,
+  closed_at    TIMESTAMPTZ,
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS move_items (
+  id             SERIAL PRIMARY KEY,
+  move_id        INTEGER NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+  remote_env     INTEGER NOT NULL,
+  label          TEXT NOT NULL,
+  environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL,
+  status         TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','waiting','copied','failed','cancelled')),
+  -- What is held back until the switch (domains, scheduled tasks, mail…), as it was on the old server.
+  held           JSONB NOT NULL DEFAULT '{}',
+  report         JSONB NOT NULL DEFAULT '{}',
+  state          JSONB NOT NULL DEFAULT '{}', -- where the copy is at
+  tries          INTEGER NOT NULL DEFAULT 0,
+  error          TEXT,
+  created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  copied_at      TIMESTAMPTZ,
+  UNIQUE (move_id, remote_env)
+);
+-- What was already created here for an object of the old installation: a second move finds it again.
+CREATE TABLE IF NOT EXISTS move_links (
+  source    TEXT NOT NULL,
+  kind      TEXT NOT NULL,
+  remote_id INTEGER NOT NULL,
+  local_id  INTEGER NOT NULL,
+  PRIMARY KEY (source, kind, remote_id)
+);

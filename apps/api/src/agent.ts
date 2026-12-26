@@ -58,6 +58,15 @@ export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string
 export interface DatabaseAccount { user: string; password: string }
 export interface SiteDatabase extends DatabaseAccount { name: string }
 
+/** Transfer of a site between two Navirack servers (services/server-move.ts, agent/movesource.go, agent/movedest.go). */
+export type MoveStream = 'moveList' | 'moveFiles' | 'moveDumpRead';
+/** Old server: how the answer is sealed (key in base64), and what is asked for. */
+export interface MoveAnswer { key: string; context: string; items?: unknown[]; dump?: string; offset?: number }
+/** New server: where the agent reads from, and for how many seconds one call may work. */
+export interface MoveFrom { key: string; url: string; id: string; peer: string; remote: number; sliceS: number }
+export interface MoveDump { id: string; state: 'running' | 'ready' | 'failed' | 'none'; size: number; hash: string; error?: string }
+export interface MovePull { done: boolean; files: number; bytes: number; copied: number; received: number; left: number; deleted: number; skipped: number; changed: number; unreadable: string[] }
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
@@ -177,6 +186,16 @@ export interface Agent {
   /** Imports a cPanel full backup or a site archive (tar, tar.gz, zip) read from the site (path) or an https:// URL:
    *  safe extraction, web root replaced, SQL dump imported, wp-config.php pointed at the new database, URLs rewritten. */
   importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport>;
+  /** Old server: files or export of a site, sealed for the new server. */
+  moveStream(envSlug: string, method: MoveStream, move: MoveAnswer): Promise<Readable>;
+  /** Old server: starts an export of the database (no dump given), says where it is at, or removes it (action drop). */
+  moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }): Promise<MoveDump>;
+  /** New server: the site's volume, then its files and database, taken from the old one; not done: to be called again. */
+  moveVolume(envSlug: string): Promise<void>;
+  movePull(envSlug: string, from: MoveFrom): Promise<MovePull>;
+  moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }): Promise<{ done: boolean; dump: string; bytes: number }>;
+  /** New server: database settings of wp-config.php, and the address the site answers on until the switch ('' to remove it). */
+  moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }): Promise<{ config: string }>;
   /** Where the long call under way on a site is at (backup, restore, import); phase '' when there is none. */
   siteProgress(envSlug: string): Promise<{ phase: string; percent: number | null }>;
   /** [P-1] Host system state, read on the host (not in the panel container):
@@ -621,6 +640,22 @@ export class FakeAgent implements Agent {
   }
   imports: { envSlug: string; spec: ImportSpec }[] = [];
   progress = new Map<string, { phase: string; percent: number | null }>();
+  moves: { method: string; env: string; args: any }[] = [];
+  /** Tests: called in place of a pull (result, or error to throw). */
+  onMovePull: ((envSlug: string, from: MoveFrom) => Partial<MovePull>) | null = null;
+  async moveStream(envSlug: string, method: MoveStream, move: MoveAnswer) { this.moves.push({ method, env: envSlug, args: move }); return Readable.from([Buffer.from(`${method} ${envSlug}`)]); }
+  async moveDump(envSlug: string, o: { dbName: string | null; kind: string; action: string; dump: string }) { this.moves.push({ method: 'moveDump', env: envSlug, args: o }); return { id: o.dump || 'a'.repeat(32), state: 'ready' as const, size: 10, hash: 'h' }; }
+  async moveVolume(envSlug: string) { this.moves.push({ method: 'moveVolume', env: envSlug, args: null }); this.vol(envSlug); }
+  async movePull(envSlug: string, from: MoveFrom) {
+    this.moves.push({ method: 'movePull', env: envSlug, args: from });
+    return { done: true, files: 3, bytes: 3000, copied: 3, received: 3000, left: 0, deleted: 0, skipped: 0, changed: 0, unreadable: [], ...this.onMovePull?.(envSlug, from) };
+  }
+  async moveDatabase(envSlug: string, kind: string, db: SiteDatabase | null, from: MoveFrom & { dump?: string }) {
+    this.moves.push({ method: 'moveDatabase', env: envSlug, args: { kind, db, from } });
+    if (db) this.databases.add(db.name);
+    return { done: true, dump: 'a'.repeat(32), bytes: 1000 };
+  }
+  async moveSettle(envSlug: string, o: { before: Record<string, string>; after: Record<string, string>; home: string }) { this.moves.push({ method: 'moveSettle', env: envSlug, args: o }); return { config: 'changed' }; }
   async siteProgress(envSlug: string) { return this.progress.get(envSlug) ?? { phase: '', percent: null }; }
   async importSite(envSlug: string, spec: ImportSpec): Promise<ImportReport> {
     this.imports.push({ envSlug, spec });
