@@ -50,7 +50,7 @@ describe('history exports', () => {
     await ctx.db.query(`INSERT INTO host_logins (at, username, ip, method) SELECT now() - (n || ' seconds')::interval, 'user' || n, '203.0.113.9', 'password' FROM generate_series(1, 2500) n`);
     const j = JSON.parse((await admin.call('GET', '/api/exports/host_logins?format=json')).body);
     expect([j.length, new Set(j.map((x: any) => x.id)).size]).toEqual([2500, 2500]);
-    const lines = (await admin.call('GET', '/api/exports/host_logins')).body.trim().split('\r\n');
+    const lines = (await admin.call('GET', '/api/exports/host_logins')).body.slice(0, -2).split('\r\n');
     expect([lines.length, lines.filter((l: string) => l.startsWith('id,')).length]).toEqual([2501, 0]); // the BOM comes first
     expect(lines[0].slice(1)).toMatch(/^id,at,username/);
     const e = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='export.downloaded' ORDER BY id DESC LIMIT 1`)).rows[0].details;

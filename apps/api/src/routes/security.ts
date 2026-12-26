@@ -102,19 +102,6 @@ export function registerSecurity(app: FastifyInstance, ctx: Ctx) {
     return scanSettings({ ...env, scan_mode: b.mode, scan_hours: hours }, a);
   });
 
-  app.get('/api/security', async (req) => {
-    const a = me(req);
-    const scope = isStaff(a) ? 'AND NOT c.private' : 'AND s.client_id = $1';
-    const params = isStaff(a) ? [] : [a.clientId];
-    const findings = (await db.query(
-      `SELECT f.*, e.slug AS environment, e.name AS environment_name, s.name AS site, c.name AS client
-         FROM findings f JOIN environments e ON e.id=f.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-        WHERE f.status IN ('open','fixing') ${scope}
-        ORDER BY f.priority, f.detected_at DESC LIMIT 500`, params)).rows;
-    const byPriority = Object.fromEntries(['P0', 'P1', 'P2', 'P3'].map((p) => [p, findings.filter((f) => f.priority === p).length]));
-    return { byPriority, findings };
-  });
-
   app.get('/api/environments/:id/security', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'view');
