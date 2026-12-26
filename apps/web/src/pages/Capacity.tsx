@@ -4,7 +4,7 @@ import { api, get, queryClient } from '../api';
 import { Loading, useToast } from '../components/ui';
 import { t } from '../i18n';
 
-type Key = 'proxyMemoryMb' | 'proxyCpus' | 'uploadMinutes' | 'addressConns' | 'dbMemoryMb' | 'dbConnections' | 'backupMbps';
+type Key = 'proxyMemoryMb' | 'proxyCpus' | 'uploadMinutes' | 'addressConns' | 'dbMemoryMb' | 'dbConnections' | 'backupMbps' | 'trackedConns';
 type Field = { key: Key; label: string; hint: string; unit: string; min: number; step?: number; needs: 'proxy' | 'database' | null; unlimited?: boolean };
 
 const FIELDS: Field[] = [
@@ -15,6 +15,7 @@ const FIELDS: Field[] = [
   { key: 'dbMemoryMb', label: t('Shared database: memory'), hint: t('More memory keeps more data at hand and speeds up the sites.'), unit: t('MB'), min: 256, needs: 'database' },
   { key: 'dbConnections', label: t('Shared database: connections'), hint: t('Pages that may query it at the same time, all sites together.'), unit: '', min: 10, needs: 'database' },
   { key: 'backupMbps', label: t('Backups: upload rate'), hint: t('Automatic: no limit. Set it if backups slow the connection of a small server.'), unit: 'Mbit/s', min: 1, needs: null },
+  { key: 'trackedConns', label: t('Connections followed by the server'), hint: t('When this table is full, no site answers any more. Automatic: sized to the memory.'), unit: '', min: 65536, needs: null },
 ];
 /** Navirack's own services, as the agent names them (agent/capacity_services.go). */
 const SERVICES: Record<string, string> = {
@@ -44,7 +45,7 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
   const d = q.data;
   const services: { key: string; minMb: number; autoMb: number; valueMb: number }[] = d.services ?? [];
   const servicesOf = (x: any): Record<string, number> => x.services ?? {};
-  const shown = FIELDS.filter((f) => !f.needs || d[f.needs]);
+  const shown = FIELDS.filter((f) => (!f.needs || d[f.needs]) && d.values[f.key] !== undefined);
   const text = (f: Field, v: number) => (f.key === 'proxyCpus' || f.key === 'backupMbps' ? v <= 0 : v < 0) ? t('no limit') : `${nf.format(v)} ${f.unit}`.trim();
   const addresses = trusted.split(/[\s,]+/).filter(Boolean);
   const flags = ['http3', 'bbrOff'];
