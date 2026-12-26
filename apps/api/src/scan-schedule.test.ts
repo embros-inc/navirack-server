@@ -83,6 +83,20 @@ describe('local backups rotation', () => {
     expect(rotationKeeps(list.slice(0, 1), { daily: 1, weekly: 0, monthly: 0 })).toEqual(new Set([1]));
   });
 
+  it('without a rotation chosen by an administrator, never removes a backup the plan still keeps', async () => {
+    await ctx.db.query(`DELETE FROM backups WHERE environment_id=$1`, [envA]);
+    for (let d = 1; d <= 60; d++) {
+      await ctx.db.query(`INSERT INTO backups (environment_id, kind, status, snapshot_ref, created_at, retain_until) VALUES ($1,'scheduled','succeeded',$2, now() - make_interval(days => $3::int), now() - make_interval(days => $3::int) + interval '30 days')`,
+        [envA, `old-${d}`, d]);
+    }
+    await applyRetention(ctx, new Date());
+    const left = (await ctx.db.query(`SELECT count(*) FILTER (WHERE retain_until > now())::int AS due, count(*)::int AS n FROM backups WHERE environment_id=$1 AND status='succeeded'`, [envA])).rows[0];
+    expect(left.due).toBe(29);
+    expect(left.n).toBeGreaterThanOrEqual(29);
+    expect(left.n).toBeLessThan(40); // older ones follow the rotation
+    await ctx.db.query(`DELETE FROM backups WHERE environment_id=$1`, [envA]);
+  });
+
   it('applies on the server disk when no external storage is set, configurable by the owner', async () => {
     expect((await admin.call('GET', '/api/backup-rotation')).body).toMatchObject({ rotation: { daily: 7, weekly: 4, monthly: 3 }, default_storage: 'local' });
     expect((await admin.call('PUT', '/api/backup-rotation', { daily: 0, weekly: 0, monthly: 0 })).status).toBe(422);

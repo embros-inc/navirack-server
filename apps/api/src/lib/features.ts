@@ -16,6 +16,7 @@ export const FEATURES = {
   api_tokens: "Jetons d'API",
   webhooks: 'Webhooks sortants',
   dns: t('DNS management (Cloudflare or server DNS)'),
+  services: t('Services (databases, applications from the catalogue)'),
   ai_agents: t('AI agents (AI accesses, MCP server)'),
 } as const;
 export type Feature = keyof typeof FEATURES;

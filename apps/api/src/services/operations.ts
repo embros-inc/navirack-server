@@ -349,8 +349,8 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     engineJob = handle.deploymentRef;
     await setDeployment(ctx, env, depId, { orchestrator_ref: handle.deploymentRef, image_tag: handle.imageTag ?? imageTag });
     let seen = 0;
-    // Longest build allowed on this server (30 min by default).
-    const timeoutMin = Math.min(240, Math.max(5, Number(env.build_timeout_min) || 30));
+    // Longest build allowed on this server (45 min by default).
+    const timeoutMin = Math.min(240, Math.max(5, Number(env.build_timeout_min) || 45));
     const deadline = Date.now() + timeoutMin * 60_000;
     let lostSince = 0;
     for (;;) {

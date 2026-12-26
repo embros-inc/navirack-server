@@ -65,6 +65,11 @@ export const localRotationSchema = z.object({
 export type LocalRotation = z.infer<typeof localRotationSchema>;
 export const LOCAL_ROTATION_DEFAULTS: LocalRotation = { daily: 7, weekly: 4, monthly: 3 };
 
+/** Whether an administrator saved a rotation: until then, the plan's number of days is a minimum (applyRetention). */
+export async function localRotationChosen(db: Queryable): Promise<boolean> {
+  return (await db.query(`SELECT 1 FROM navirack_meta WHERE key=$1`, [LOCAL_ROTATION_KEY])).rows.length > 0;
+}
+
 export async function getLocalRotation(db: Queryable): Promise<LocalRotation> {
   try {
     const v = (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [LOCAL_ROTATION_KEY])).rows[0]?.value;
@@ -117,7 +122,8 @@ const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target
 
 /**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
- * number of days, or the rotation for those stored on the server's disk; safety backups of a restore that is still to decide are kept. Expired snapshots are
+ * number of days, or the rotation for those stored on the server's disk (as long as nobody saved a rotation, a backup
+ * still within the plan's number of days stays, whatever the default rotation says); safety backups of a restore that is still to decide are kept. Expired snapshots are
  * forgotten on their destination so the space is really freed. The latest successful backup of a site never
  * expires, nor the latest one that did not fail its restore test: when the new ones fail, or stop (customer suspended,
  * backups switched off), it is the only way back.
@@ -146,13 +152,14 @@ export async function applyRetention(ctx: Ctx, now: Date) {
        AND NOT (id = ANY($2)) AND ${free}`, [now.toISOString(), keep]);
   // Rotation on the server's disk.
   const rotation = await getLocalRotation(ctx.db);
-  const local = (await ctx.db.query(`SELECT b.id, b.environment_id, b.created_at FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
+  const chosen = await localRotationChosen(ctx.db);
+  const local = (await ctx.db.query(`SELECT b.id, b.environment_id, b.created_at, b.retain_until FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
   const byEnv = new Map<number, any[]>();
   for (const b of local) byEnv.set(b.environment_id, [...(byEnv.get(b.environment_id) ?? []), b]);
   const drop: number[] = [];
   for (const list of byEnv.values()) {
     const kept = rotationKeeps(list, rotation);
-    for (const b of list) if (!kept.has(b.id) && !keep.includes(b.id)) drop.push(b.id);
+    for (const b of list) if ((chosen || (b.retain_until && new Date(b.retain_until) < now)) && !kept.has(b.id) && !keep.includes(b.id)) drop.push(b.id);
   }
   if (drop.length) {
     await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1)

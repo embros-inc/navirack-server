@@ -8,16 +8,17 @@ import type { Ctx } from '../app-context.js';
 import { audit } from '../lib/core.js';
 import { envRecipients, queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
-import { egressFetch, type EgressTimings } from '../lib/egress.js';
+import { egressFetch, EgressRefused, type EgressTimings } from '../lib/egress.js';
 
 const PARALLEL = 5;
-export type HttpProbe = (url: string, timeoutMs: number) => Promise<{ status: number; ms: number; timings?: EgressTimings }>;
+export type HttpProbe = (url: string, timeoutMs: number, ownAddresses?: string[]) => Promise<{ status: number; ms: number; timings?: EgressTimings }>;
 
-export const defaultProbe: HttpProbe = async (url, timeoutMs) => {
+export const defaultProbe: HttpProbe = async (url, timeoutMs, ownAddresses = []) => {
   const t = Date.now();
   let timings: EgressTimings | undefined;
-  // A site's domain is typed by its owner: it may only point to an allowed target (never the panel's own network).
-  const r = await egressFetch(url, { method: 'GET', timeoutMs, headers: { 'user-agent': 'Navirack-uptime/1.0' }, scope: 'customer', onTimings: (x) => { timings = x; } });
+  // A site's domain is typed by its owner: it may only point to an allowed target (never the panel's own network), or to
+  // the platform's own servers, which a local DNS can give under their private address.
+  const r = await egressFetch(url, { method: 'GET', timeoutMs, headers: { 'user-agent': 'Navirack-uptime/1.0' }, scope: 'customer', ownAddresses, onTimings: (x) => { timings = x; } });
   const ms = Date.now() - t; // the first byte: the size of the page does not count
   await r.body?.cancel();
   return { status: r.status, ms, timings };
@@ -36,6 +37,7 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
              WHEN (SELECT NOT u.ok FROM uptime_checks u WHERE u.environment_id=e.id ORDER BY u.at DESC LIMIT 1) THEN 1
              ELSE COALESCE(e.uptime_interval_min, $2::int) END - 20))`,
     [now.toISOString(), defaultIntervalMin])).rows;
+  const own = (await ctx.db.query(`SELECT agent_ip, public_ip FROM servers`)).rows.flatMap((s: any) => [s.agent_ip, s.public_ip]).filter(Boolean) as string[];
   let checked = 0;
   const check = async (e: any) => {
     const domain = (e.domains as string[]).find((d) => !d.endsWith('.localhost'));
@@ -43,10 +45,17 @@ export async function checkUptime(ctx: Ctx, probe: HttpProbe = defaultProbe, now
     checked++;
     let ok = false, status: number | null = null, ms: number | null = null, error: string | null = null, p: EgressTimings | undefined;
     try {
-      ({ status, ms, timings: p } = await probe(`https://${domain}/`, 10_000));
+      ({ status, ms, timings: p } = await probe(`https://${domain}/`, 10_000, own));
       ok = status < 500; // 401/403 (protected site) or 3xx count as up: the server answers
       if (!ok) error = `HTTP ${status}`;
-    } catch (err) { error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200); }
+    } catch (err) {
+      // The panel may not go there (private network): that says nothing about the site, so nobody is told it is down.
+      if (err instanceof EgressRefused && err.kind === 'policy') {
+        await ctx.db.query(`UPDATE environments SET uptime_last_check=$2, uptime_state='unknown' WHERE id=$1`, [e.id, now.toISOString()]);
+        return;
+      }
+      error = (err as Error).name === 'TimeoutError' ? t('timed out (10 s)') : (err as Error).message.slice(0, 200);
+    }
     await ctx.db.query(`INSERT INTO uptime_checks (environment_id, at, ok, status, ms, error, dns_ms, connect_ms, tls_ms, wait_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
       [e.id, now.toISOString(), ok, status, ms, error, ...(p ? [p.dns, p.connect, p.tls, p.wait].map(Math.round) : [null, null, null, null])]);
     await ctx.db.query(`UPDATE environments SET uptime_last_check=$2 WHERE id=$1`, [e.id, now.toISOString()]);

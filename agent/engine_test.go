@@ -23,12 +23,12 @@ func TestSiteLabelsNativeProxy(t *testing.T) {
 		"traefik.http.services.navirack-boutique.loadbalancer.server.port":       "8080",
 		"traefik.http.routers.navirack-boutique-http.rule":                       "Host(`boutique.ci`) || Host(`www.boutique.ci`) || Host(`boutique.localhost`)",
 		"traefik.http.routers.navirack-boutique-http.entrypoints":                "web",
-		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts,navirack-boutique-compress,navirack-boutique-retry",
+		"traefik.http.routers.navirack-boutique-http.middlewares":                "navirack-waf@file,navirack-boutique-https,navirack-boutique-hsts,navirack-boutique-retry",
 		"traefik.http.routers.navirack-boutique-https.rule":                      "Host(`boutique.ci`) || Host(`www.boutique.ci`)",
 		"traefik.http.routers.navirack-boutique-https.entrypoints":               "websecure",
 		"traefik.http.routers.navirack-boutique-https.tls":                       "true",
 		"traefik.http.routers.navirack-boutique-https.tls.certresolver":          "navirackle",
-		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts,navirack-boutique-compress,navirack-boutique-retry",
+		"traefik.http.routers.navirack-boutique-https.middlewares":               "navirack-waf@file,navirack-boutique-hsts,navirack-boutique-retry",
 		"traefik.http.middlewares.navirack-boutique-https.redirectscheme.scheme": "https",
 	}
 	for k, v := range want {
@@ -48,7 +48,7 @@ func TestSiteLabelsInterconnectAndNoDomain(t *testing.T) {
 	if l["coolify.managed"] != "false" {
 		t.Fatal("next to Coolify a site container says it is not Coolify's (its image label would say otherwise)")
 	}
-	if l["traefik.http.routers.navirack-vitrine-http.middlewares"] != "navirack-vitrine-compress,navirack-vitrine-retry" {
+	if l["traefik.http.routers.navirack-vitrine-http.middlewares"] != "navirack-vitrine-retry" {
 		t.Fatal("no chain: the deployment retry alone")
 	}
 	if n := extraNetworks(c); len(n) != 2 || n[0] != "navirack-edge" || n[1] != "coolify" {
@@ -195,6 +195,8 @@ type fakeDocker struct {
 	containers map[string]map[string]string // name -> fields (managed, env, status)
 	images     []string
 	healthy    bool
+	// imageLabels: labels every image carries, as JSON.
+	imageLabels string
 	// releaseExit: exit code of `docker start -a` (the release command); execs: commands run with `docker exec`.
 	releaseExit int
 	execs       []string
@@ -231,6 +233,11 @@ func (d *fakeDocker) handle(c Cmd) (Result, bool) {
 			c.Stdout.Write([]byte("#1 [internal] load build definition\n#2 DONE 0.1s\n"))
 		}
 		return ok, true
+	case a[0] == "image" && a[1] == "inspect" && strings.Contains(a[3], "Labels"):
+		if d.imageLabels == "" {
+			return Result{Stdout: []byte("null\n")}, true
+		}
+		return Result{Stdout: []byte(d.imageLabels + "\n")}, true
 	case a[0] == "image" && a[1] == "inspect":
 		return Result{Stdout: []byte("www-data\n")}, true
 	case a[0] == "create":

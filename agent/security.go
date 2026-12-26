@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,7 +57,22 @@ type manyScan struct {
 type scanRoot struct {
 	slug string
 	host string // the volume's directory on the host (to hash the files found)
-	seen string // the same directory as clamscan names it (the host path, or its mount in the container)
+	seen string // the same directory as clamscan names it, drawn at random for each run (see nameRoots)
+}
+
+// nameRoots gives every root a name drawn at random for this run. ClamAV prints line breaks in file names as they
+// are, so a customer can write a whole line of its output: without a name nobody can guess, such a line could
+// point at a file of another site of the same run and have it quarantined.
+func nameRoots(roots []scanRoot, parent string) error {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	run := hex.EncodeToString(b)
+	for i := range roots {
+		roots[i].seen = fmt.Sprintf("%s/%s-%s", parent, run, roots[i].slug)
+	}
+	return nil
 }
 
 // scanMalwareMany scans several environments of this server in one ClamAV run: the signatures (about 1 GB in
@@ -119,9 +136,21 @@ func (a *Agent) clamscan(roots []scanRoot) ([]byte, error) {
 	var r Result
 	var err error
 	if _, lerr := lookPath("clamscan"); lerr == nil {
+		// Links in a private folder: clamscan follows those named on its command line, and prints the names given.
+		dir, derr := os.MkdirTemp(a.cfg.DataDir, "antivirus-")
+		if derr != nil {
+			return nil, derr
+		}
+		defer os.RemoveAll(dir) // removes the links, never what they point to
+		if err := nameRoots(roots, dir); err != nil {
+			return nil, err
+		}
 		args := append([]string{}, clamscanOpts...)
 		for _, x := range roots {
-			args = append(args, x.host)
+			if err := os.Symlink(x.host, x.seen); err != nil {
+				return nil, err
+			}
+			args = append(args, x.seen)
 		}
 		r, err = a.run.Run(Cmd{Name: "clamscan", Args: args, Timeout: 6 * time.Hour, Background: true})
 	} else {
@@ -142,10 +171,18 @@ func (a *Agent) clamscan(roots []scanRoot) ([]byte, error) {
 	return r.Stdout, nil
 }
 
+// clamavLock: one antivirus container at a time, since each run first removes the one a restarted agent left behind.
+var clamavLock sync.Mutex
+
 // clamavContainer scans the roots in a container removed at the end: volumes mounted read-only, one processor at
 // most and a low CPU weight so the sites stay served first. freshclam runs first when the signatures are older
 // than freshclamEvery (the image ships a set, copied into the volume on first use).
 func (a *Agent) clamavContainer(roots []scanRoot) (Result, error) {
+	clamavLock.Lock()
+	defer clamavLock.Unlock()
+	if err := nameRoots(roots, "/scan"); err != nil {
+		return Result{}, err
+	}
 	stamp := filepath.Join(a.cfg.DataDir, "clamav-updated")
 	fresh := "0"
 	if st, err := os.Stat(stamp); err != nil || time.Since(st.ModTime()) > freshclamEvery {
@@ -153,9 +190,10 @@ func (a *Agent) clamavContainer(roots []scanRoot) (Result, error) {
 	}
 	args := []string{"run", "--rm", "--name", "navirack-antivirus", "--label", "navirack.role=antivirus",
 		"--cpus", "1", "--cpu-shares", "128", "--security-opt", "no-new-privileges",
+		// Short of memory, the scan is what the kernel stops, never a site.
+		"--memory", "2g", "--oom-score-adj", "1000",
 		"-e", "FRESH=" + fresh, "-v", clamavVolume + ":/var/lib/clamav"}
 	for i := range roots {
-		roots[i].seen = "/scan/" + roots[i].slug
 		args = append(args, "-v", roots[i].host+":"+roots[i].seen+":ro")
 	}
 	script := `[ "$FRESH" = 1 ] && { freshclam --stdout --quiet >&2 || echo "freshclam failed: scanning with the signatures in place" >&2; }; exec clamscan ` + strings.Join(clamscanOpts, " ") + ` /scan`

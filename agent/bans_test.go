@@ -71,7 +71,7 @@ func TestWebAuthFailuresFromAccessLog(t *testing.T) {
 	lines := []string{
 		`198.51.100.4 - - [19/Dec/2026:21:00:01 +0000] "POST /wp-login.php HTTP/2.0" 200 4523 "-" "curl/8" 101 "boutique-prod@docker" "http://172.18.0.5:80" 12ms`,
 		`198.51.100.4 - - [19/Dec/2026:21:00:03 +0000] "POST /wp-login.php HTTP/2.0" 200 4523 "-" "curl/8" 102 "boutique-prod@docker" "http://172.18.0.5:80" 12ms`,
-		`198.51.100.4 - - [19/Dec/2026:21:00:05 +0000] "POST /xmlrpc.php HTTP/1.1" 200 400 "-" "x" 103 "boutique-prod@docker" "http://172.18.0.5:80" 5ms`,
+		`198.51.100.4 - - [19/Dec/2026:21:00:05 +0000] "POST /xmlrpc.php HTTP/1.1" 200 400 "-" "x" 103 "boutique-prod@docker" "http://172.18.0.5:80" 5ms`,        // Jetpack, the app: no telling a failure
 		`203.0.113.9 - - [19/Dec/2026:21:00:06 +0000] "POST /wp-login.php HTTP/2.0" 302 0 "-" "Mozilla" 104 "boutique-prod@docker" "http://172.18.0.5:80" 30ms`,  // success
 		`203.0.113.9 - - [19/Dec/2026:21:00:07 +0000] "GET /wp-login.php HTTP/2.0" 200 4523 "-" "Mozilla" 105 "boutique-prod@docker" "http://172.18.0.5:80" 8ms`, // page view
 		`2001:db8::5 - - [19/Dec/2026:21:00:09 +0000] "POST /blog/wp-login.php?redirect_to=x HTTP/2.0" 200 4523 "-" "x" 106 "blog@file" "http://x" 9ms`,
@@ -81,7 +81,7 @@ func TestWebAuthFailuresFromAccessLog(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%+v", got)
 	}
-	if got[0].IP != "198.51.100.4" || got[0].Count != 3 || got[0].Host != "boutique-prod" || got[0].Last != "2026-12-19T21:00:05Z" {
+	if got[0].IP != "198.51.100.4" || got[0].Count != 2 || got[0].Host != "boutique-prod" || got[0].Last != "2026-12-19T21:00:03Z" {
 		t.Fatalf("%+v", got[0])
 	}
 	if got[1].IP != "2001:db8::5" || got[1].Count != 1 || got[1].Host != "blog" {
@@ -127,11 +127,11 @@ func TestWebAuthFailuresBehindCloudflare(t *testing.T) {
 			`,"RouterName":"shop@docker","StartUTC":"2026-12-20T02:00:00.123Z"` + h + `}`
 	}
 	lines := []string{
-		j("104.16.0.10", "198.51.100.30", "/wp-login.php", 200),     // through Cloudflare: the visitor
-		j("2606:4700::6810:1", "198.51.100.30", "/xmlrpc.php", 200), // Cloudflare over IPv6, same visitor
-		j("203.0.113.66", "198.51.100.99", "/wp-login.php", 200),    // straight to the server: the header is a lie
-		j("162.158.1.1", "", "/wp-login.php", 200),                  // Cloudflare without the header: stays Cloudflare
-		j("198.51.100.31", "", "/wp-login.php", 302),                // success
+		j("104.16.0.10", "198.51.100.30", "/wp-login.php", 200),       // through Cloudflare: the visitor
+		j("2606:4700::6810:1", "198.51.100.30", "/wp-login.php", 200), // Cloudflare over IPv6, same visitor
+		j("203.0.113.66", "198.51.100.99", "/wp-login.php", 200),      // straight to the server: the header is a lie
+		j("162.158.1.1", "", "/wp-login.php", 200),                    // Cloudflare without the header: stays Cloudflare
+		j("198.51.100.31", "", "/wp-login.php", 302),                  // success
 		`{"broken json`,
 	}
 	got := webAuthFailuresFrom(lines)

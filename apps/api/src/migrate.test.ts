@@ -11,6 +11,23 @@ describe('migrations and recovery', () => {
     await db.close();
   });
 
+  it('services stay off for the plans of an installation from before them, once', async () => {
+    const db = await openDb('pglite:memory');
+    await migrate(db);
+    await db.query(`INSERT INTO plans (name, disabled_features) VALUES ('Ancien', '{ai_agents}')`);
+    const off = async () => (await db.query(`SELECT disabled_features AS d FROM plans WHERE name='Ancien'`)).rows[0].d;
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents']);
+    await db.query(`DROP TABLE service_instances CASCADE`);
+    await db.query(`UPDATE navirack_meta SET value='41' WHERE key='schema_version'`);
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents', 'services']);
+    await db.query(`UPDATE plans SET disabled_features='{ai_agents}' WHERE name='Ancien'`);
+    await migrate(db);
+    expect(await off()).toEqual(['ai_agents']);
+    await db.close();
+  });
+
   it('refuses to start an older version on newer data', async () => {
     const db = await openDb('pglite:memory');
     await migrate(db);

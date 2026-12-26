@@ -167,6 +167,8 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
       const presented = cred.publicKey.trim().split(/\s+/).slice(0, 2).join(' ');
       ok = (row.public_keys as string[]).some((k) => k.trim().split(/\s+/).slice(0, 2).join(' ') === presented);
     }
+    // An SSH client offers all its keys one after the other: a key that is not the account's is no guess at a secret.
+    if (!ok && cred.password == null) { await record(false, 'identifiants invalides'); return null; }
     if (!ok) {
       const failed = row.failed_logins + 1;
       await db.query(`UPDATE access_accounts SET failed_logins=$2::int, locked_until = CASE WHEN $2::int >= $3::int THEN now() + ($4 || ' minutes')::interval ELSE locked_until END WHERE id=$1`,

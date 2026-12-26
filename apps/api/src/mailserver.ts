@@ -213,10 +213,6 @@ export class StalwartMailServer implements MailServer {
   async ping() { try { const r = await fetch(`${this.base}/healthz/ready`, { signal: AbortSignal.timeout(10_000) }); return { ok: r.ok, detail: `HTTP ${r.status}` }; } catch (e) { return { ok: false, detail: (e as Error).message }; } }
 
   /**
-   * First start: gives a new Stalwart its host name and the panel's accounts. Returns 'restart' when the container must
-   * be restarted for it to apply, 'ready' when it was already done.
-   */
-  /**
    * Stalwart's own limits suit a handful of mailboxes: 5 connections a second from one address (the webmail is one
    * address for all its users), 10 messages per connection, 25 messages an hour from a domain to one mailbox (the
    * messages of a contact form), 16 IMAP connections per mailbox (three devices). Those meant against unknown senders
@@ -237,6 +233,10 @@ export class StalwartMailServer implements MailServer {
     return out;
   }
 
+  /**
+   * First start: gives a new Stalwart its host name and the panel's accounts. Returns 'restart' when the container must
+   * be restarted for it to apply, 'ready' when it was already done.
+   */
   async setup(s: StalwartSetup): Promise<'restart' | 'ready'> {
     let first: any;
     try { first = (await this.manage(['x:Bootstrap/get', { ids: ['singleton'] }]))[0].list[0]; } catch { first = null; }

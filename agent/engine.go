@@ -197,6 +197,8 @@ type runSpec struct {
 	// Deploy commands of this deployment only (hooks.go): not kept in spec.json.
 	ReleaseCommand    string `json:"-"`
 	PostDeployCommand string `json:"-"`
+	// pinnedTo: address the routes send visitors to during a switch, instead of the site's Docker service. Never stored.
+	pinnedTo string
 }
 
 var (
@@ -537,9 +539,10 @@ func siteLabels(c EngineConfig, slug string, r runSpec) map[string]string {
 			}
 			out = append(out, m)
 		}
-		return strings.Join(append(out, svc+"-compress", svc+"-retry"), ",")
+		return strings.Join(append(out, svc+"-retry"), ",")
 	}
-	l["traefik.http.middlewares."+svc+"-compress.compress.includedcontenttypes"] = strings.Join(compressTypes, ",")
+	// No compression here (Navirack's own proxy has it, routes.go): Coolify's proxy may still be Traefik v2, which does
+	// not know includedcontenttypes and ignores a container altogether when one of its labels is unknown.
 	l["traefik.http.middlewares."+svc+"-retry.retry.attempts"] = retryAttempts
 	l["traefik.http.middlewares."+svc+"-retry.retry.initialinterval"] = retryInterval
 	// HTTP router: every domain; the https-redirect middleware only applies when an HTTPS router exists.
@@ -1187,6 +1190,26 @@ func (a *Agent) ensureVolume(name, slug string) error {
 	return err
 }
 
+// refuseRoutingLabels refuses an image that carries labels a reverse proxy obeys. A container inherits its image's
+// labels, and the proxy reads them all: an image could otherwise claim the address of another customer's site.
+func (a *Agent) refuseRoutingLabels(image string) error {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{json .Config.Labels}}", image}, Timeout: 20 * time.Second})
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	if err := json.Unmarshal(out, &labels); err != nil {
+		return fmt.Errorf("labels of the image %s cannot be read: %v", image, err)
+	}
+	for k := range labels {
+		low := strings.ToLower(k)
+		if strings.HasPrefix(low, "traefik.") || low == "caddy" || strings.HasPrefix(low, "caddy.") || strings.HasPrefix(low, "caddy_") {
+			return fmt.Errorf("image refusée : elle porte l'étiquette de routage « %s », qui pourrait détourner l'adresse d'un autre site. Retirez-la de l'image (LABEL dans le Dockerfile)", k)
+		}
+	}
+	return nil
+}
+
 func (a *Agent) imageRunsAsRoot(image string) bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{.Config.User}}", image}, Timeout: 20 * time.Second})
 	if err != nil {
@@ -1226,6 +1249,9 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 		if err := writePrivate(envFile, nil); err != nil {
 			return err
 		}
+	}
+	if err := a.refuseRoutingLabels(r.Image); err != nil {
+		return err
 	}
 	if err := writePrivate(labelFile, keyValueFile(siteLabels(c, slug, r))); err != nil {
 		return err
@@ -1290,13 +1316,45 @@ func (a *Agent) swap(j *job, slug string, r runSpec) error {
 	if err := writePrivate(filepath.Join(dir, "spec.json"), b); err != nil {
 		return err
 	}
-	if err := a.takePlace(slug); err != nil {
+	if err := a.switchTo(slug, r); err != nil {
 		return err
 	}
 	j.log("Bascule du trafic terminée")
 	a.runPostDeploy(j, containerName(slug), r)
 	a.pruneImages(slug, r.Image)
 	return nil
+}
+
+// switchTo retires the site's current container for its "-next" one, without a request sent to the container that stops.
+func (a *Agent) switchTo(slug string, r runSpec) error {
+	e, c := a.engine(), a.ecfg()
+	if st, _ := a.inspectContainer(containerName(slug)); !st.Exists || !c.fileRoutes() || len(r.Domains) == 0 {
+		return a.takePlace(slug)
+	}
+	ip, err := a.addressOn(containerName(slug)+"-next", c.EdgeNetwork)
+	if err != nil || ip == "" {
+		return a.takePlace(slug)
+	}
+	pinned := r
+	pinned.pinnedTo = "http://" + ip + ":" + strconv.Itoa(r.Port)
+	if err := a.writeRoutes(slug, pinned); err != nil {
+		return err
+	}
+	e.sleep(routesSettle)
+	err = a.takePlace(slug)
+	if err == nil {
+		e.sleep(routesSettle)
+	}
+	if werr := a.writeRoutes(slug, r); err == nil {
+		err = werr
+	}
+	return err
+}
+
+// addressOn: address of a container on a network, empty when it has none.
+func (a *Agent) addressOn(name, network string) (string, error) {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
+	return strings.TrimSpace(string(out)), err
 }
 
 // takePlace replaces the site's current container, if any, with its "-next" one.
@@ -1338,8 +1396,7 @@ func (a *Agent) waitHealthy(j *job, name, network string, r runSpec) error {
 			return fmt.Errorf("le conteneur s'est arrêté au démarrage (état %s)", st.Status)
 		}
 		if st.Status == "running" {
-			out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "-f", `{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`, name}, Timeout: 20 * time.Second})
-			ip := strings.TrimSpace(string(out))
+			ip, err := a.addressOn(name, network)
 			if err == nil && ip != "" {
 				code, perr := e.probe("http://"+ip+":"+strconv.Itoa(r.Port)+r.HealthPath, host)
 				if perr == nil && code > 0 && code < 500 {

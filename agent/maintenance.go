@@ -72,6 +72,15 @@ func noControlText(s string) bool {
 	return true
 }
 
+// cloudflareClient matches the requests that come from Cloudflare's proxies.
+var cloudflareClient = func() string {
+	c := make([]string, 0, len(cloudflareRanges))
+	for _, n := range cloudflareRanges {
+		c = append(c, "ClientIP(`"+n.String()+"`)")
+	}
+	return "(" + strings.Join(c, " || ") + ")"
+}()
+
 // maintenanceRule matches the site's hosts except the allowed addresses.
 func maintenanceRule(hostRule string, allow []string) string {
 	if len(allow) == 0 {
@@ -80,6 +89,9 @@ func maintenanceRule(hostRule string, allow []string) string {
 	ips := make([]string, 0, len(allow))
 	for _, a := range allow {
 		ips = append(ips, "ClientIP(`"+a+"`)")
+		if net.ParseIP(a) != nil { // behind Cloudflare the visitor is in a header, trusted from its addresses only
+			ips = append(ips, "("+cloudflareClient+" && Header(`Cf-Connecting-Ip`, `"+a+"`))")
+		}
 	}
 	return "(" + hostRule + ") && !(" + strings.Join(ips, " || ") + ")"
 }

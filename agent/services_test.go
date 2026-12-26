@@ -113,6 +113,15 @@ type svcDocker struct {
 	mu         sync.Mutex
 	containers map[string]map[string]string
 	connected  []string
+	// imageLabels: labels every image carries, as JSON.
+	imageLabels string
+}
+
+func orNull(s string) string {
+	if s == "" {
+		return "null"
+	}
+	return s
 }
 
 func (d *svcDocker) handle(c Cmd) (Result, bool) {
@@ -136,6 +145,8 @@ func (d *svcDocker) handle(c Cmd) (Result, bool) {
 			d.connected = append(d.connected, strings.Join(a[2:], " "))
 		}
 		return Result{}, true
+	case a[0] == "image" && a[1] == "inspect" && strings.Contains(a[3], "Labels"):
+		return Result{Stdout: []byte(orNull(d.imageLabels) + "\n")}, true
 	case a[0] == "image" && a[1] == "inspect":
 		return Result{Stdout: []byte("\n")}, true
 	case a[0] == "inspect":
@@ -190,6 +201,24 @@ func TestSvcApplyStartsConnectsAndKeepsSecretsOff(t *testing.T) {
 	f := filepath.Join(a.cfg.DataDir, "services", "svc-umami-ab12cd", "db.env")
 	if st, err := os.Stat(f); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatal(st, err)
+	}
+}
+
+// An image that carries routing labels could take the address of another customer's site: nothing is started.
+func TestSvcApplyRefusesImagesWithRoutes(t *testing.T) {
+	for _, l := range []string{`{"Traefik.http.routers.x.rule":"Host(` + "`victime.ci`" + `)"}`, `{"traefik.enable":"true"}`, `{"caddy":"victime.ci"}`} {
+		a, fr, _ := newTestAgent(t)
+		d := &svcDocker{containers: map[string]map[string]string{}, imageLabels: l}
+		fr.docker = d.handle
+		a.engine().sleep = func(time.Duration) {}
+		res, err := a.engineSvcApply("svc-umami-ab12cd", validSvc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := waitJob(t, a, "svc-umami-ab12cd", res.JobID)
+		if v.Status != "failed" || !strings.Contains(strings.Join(v.Logs, "\n"), "étiquette de routage") || len(d.containers) != 0 {
+			t.Fatalf("%s accepted: %s %v %v", l, v.Status, v.Logs, d.containers)
+		}
 	}
 }
 

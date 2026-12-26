@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Box, Boxes, Plus, Server as ServerIcon, Share2, Code2, Container, Copy, ExternalLink, Eye, EyeOff, FileCode2, Globe, Link2, Lock, RefreshCw, RotateCw, Search, Trash2, Unlink } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
 import { ConfirmByName, Empty, ErrorBox, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
-import { isStaff, useMe } from '../me';
+import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
 import { ServiceTrail, SiteTrail } from '../components/Crumbs';
 
@@ -52,7 +52,7 @@ function CopyButton({ value }: { value: string }) {
 // ---------- list page ----------
 export function ServicesPage() {
   const me = useMe();
-  const canInstall = isStaff(me) || me.clientRole === 'owner';
+  const canInstall = isStaff(me) || (me.clientRole === 'owner' && hasFeature(me, 'services'));
   const catalog = useQuery({ queryKey: ['service-catalog'], queryFn: () => get('/service-catalog') });
   const list = useQuery({ queryKey: ['services'], queryFn: () => get('/services'), refetchInterval: (q) => (q.state.data?.services?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
   const [cat, setCat] = useState('all');
@@ -627,6 +627,7 @@ function ScopePanel({ s }: { s: any }) {
 
 // ---------- the Services tab of an environment ----------
 export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canEdit: boolean }) {
+  const me = useMe();
   const toast = useToast();
   const q = useQuery({ queryKey: ['services', 'env', envId], queryFn: () => get(`/environments/${envId}/resources`), refetchInterval: (qq) => (qq.state.data?.attached?.some((s: any) => s.status === 'deploying') ? 2000 : false) });
   const [picker, setPicker] = useState(false);
@@ -664,7 +665,7 @@ export function EnvironmentServicesTab({ envId, canEdit }: { envId: number; canE
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-4 py-3">
           <div className="min-w-0"><h2 className="text-sm font-semibold">{t('Services of this site')}</h2>
             <p className="text-sm text-stone-600">{t('A database, a cache, a search engine… added here is private to this site: only its network reaches it.')}</p></div>
-          {canEdit && d.available_engine && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
+          {canEdit && hasFeature(me, 'services') && d.available_engine && <button className="btn-primary" onClick={() => setPicker(true)}><Plus className="h-4 w-4" />{t('Add a service')}</button>}
         </div>
         {d.attached.length === 0 && !legacy.data?.services?.length ? <div className="px-4 py-6 text-sm text-stone-500">{t('No service yet.')}</div> : (
           <ul className="divide-y divide-stone-100">
