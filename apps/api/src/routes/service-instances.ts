@@ -673,7 +673,10 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     try {
       await ctx.agent.engineSvcAction(row.slug, 'purge');
       // A site that never received the variables has nothing to be redeployed for.
-      for (const c of conns) await disconnect(a, row, c, !c.pending_redeploy);
+      for (const c of conns) {
+        // Deployments refused for now (frozen after an incident): the service is gone all the same, the next one takes the change.
+        try { await disconnect(a, row, c, !c.pending_redeploy); } catch (e) { if (!(e instanceof HttpError)) throw e; }
+      }
     } catch (e) {
       const err = e instanceof HttpError ? e : engineError(e);
       await db.query(`UPDATE service_instances SET status='failed', last_error=$2, updated_at=now() WHERE id=$1`, [row.id, err.message]);
