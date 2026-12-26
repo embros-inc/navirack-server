@@ -397,6 +397,15 @@ try {
     await page.goto(B + '/environments/1/files'); await page.waitForSelector('main');
     await new Promise((r) => mod.close(r)); }
   ok('module : installé depuis son adresse, secret montré une fois, activé, porte dérobée refusée, lien dans le menu');
+  step = 'client without owner';
+  await page.goto(B + '/clients'); await page.click('button:has-text("Nouveau client")');
+  await page.locator('[role=dialog] input').first().fill('Atelier Yao'); await page.locator('[role=dialog] select').selectOption({ index: 1 });
+  await page.click('[role=dialog] button:has-text("Créer")'); await page.waitForSelector('text=créé, sans propriétaire'); await page.click('a:has-text("Ouvrir la fiche du client")');
+  await page.waitForSelector('text=pas encore de propriétaire'); await shot('client-no-owner');
+  if ((await page.locator('main form select').inputValue()) !== 'owner') throw new Error('first user is not the owner by default');
+  await page.fill('main form input >> nth=0', 'Yao Kouassi'); await page.fill('main form input[type=email]', 'yao@atelier.ci'); await page.click('main form button:has-text("Inviter")');
+  await page.waitForSelector('tr:has-text("Yao Kouassi") >> text=Propriétaire'); await page.waitForSelector('text=pas encore de propriétaire', { state: 'detached' });
+  ok('client créé sans propriétaire, propriétaire invité ensuite depuis sa fiche');
   step = 'dns';
   await page.goto(B + '/dns'); await page.fill('#cf-label', 'Cloudflare Kouadio'); await page.fill('#cf-token', 'jeton-cloudflare-de-demonstration');
   await page.click('button:has-text("Connecter")'); await toast('Compte Cloudflare connecté');
