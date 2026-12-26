@@ -50,10 +50,11 @@ const (
 
 // EngineConfig is read from the agent's environment (agent.env, written by install.sh).
 type EngineConfig struct {
-	EdgeNetwork    string // network shared by the proxy and the site containers
-	ProxyMode      string // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
-	CoolifyNetwork string // Coolify's proxy network (interconnection mode)
-	EntryHTTP      string // Traefik entrypoint names and certificate resolver
+	DNS            []string // DNS servers of the containers; empty: those of the machine (resolver.go)
+	EdgeNetwork    string   // network shared by the proxy and the site containers
+	ProxyMode      string   // navirack: Navirack's own proxy (navirack-proxy); coolify: Coolify's proxy routes the sites; none
+	CoolifyNetwork string   // Coolify's proxy network (interconnection mode)
+	EntryHTTP      string   // Traefik entrypoint names and certificate resolver
 	EntryHTTPS     string
 	CertResolver   string
 	RoutesDir      string // proxy's watched directory (file provider): live routes of the sites (Navirack's proxy only)
@@ -589,6 +590,7 @@ func siteCreateArgs(c EngineConfig, slug, name, image, volume, envFile, labelFil
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"--mount", "type=volume,src=" + volume + ",dst=" + r.VolumePath,
 		"--network", privateNetwork(slug), "--network-alias", "site"}
+	args = append(args, dnsArgs(c.DNS)...)
 	args = append(args, limitArgs(r.CPU, r.MemoryMb, sitePids(r.MemoryMb))...)
 	args = append(args, capArgs(rootUser)...)
 	return append(args, image)
@@ -784,6 +786,7 @@ func (a *Agent) ecfg() EngineConfig {
 		c.RoutesDir = filepath.Join(a.cfg.DataDir, "proxy", "dynamic") // mounted in navirack-proxy by install.sh
 	}
 	a.adoptLegacyEngine(&c)
+	c.DNS = a.resolver().siteDNS()
 	return c
 }
 

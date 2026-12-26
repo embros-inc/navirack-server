@@ -1032,4 +1032,6 @@ export const fr: Record<string, string> = {
   "connections per address must be at least 20, or no limit": "Il faut au moins 20 connexions par adresse, ou aucune limite",
   "database connections must be between 10 and 100000": "Les connexions à la base de données doivent être entre 10 et 100000",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas installé : la limite par adresse n'est pas appliquée",
+  "DNS servers": "Serveurs DNS",
+  "{servers} not answering": "{servers} ne répond pas",
 };

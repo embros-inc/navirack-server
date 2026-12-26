@@ -12,7 +12,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import type { ServerLoad } from '../lib/placement.js';
-import { HostAgent } from '../agent-host.js';
+import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -119,6 +119,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     return {
       server: publicServer(s),
       host: host.status === 'fulfilled' ? host.value : null,
+      dns: host.status === 'fulfilled' ? dnsSummary(host.value) : null,
       system: system.status === 'fulfilled' ? system.value : null,
       error: fail ? (fail.reason as Error).message : null,
     };
