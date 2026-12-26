@@ -108,7 +108,8 @@ func (a *Agent) runningServices() (map[string]runningService, error) {
 
 // applyServices gives each running service its ceiling. An update of Navirack creates the containers again with the
 // ceilings of the stack files: the watch puts these back within a minute.
-func (a *Agent) applyServices(h capacityHost, set map[string]int) []error {
+// keepHigher: as for the shared database, a ceiling raised by hand stays when the service is on automatic.
+func (a *Agent) applyServices(h capacityHost, set map[string]int, keepHigher bool) []error {
 	running, err := a.runningServices()
 	if err != nil {
 		return []error{fmt.Errorf("services: %w", err)}
@@ -117,6 +118,9 @@ func (a *Agent) applyServices(h capacityHost, set map[string]int) []error {
 	for _, s := range sharedServices {
 		r, want := running[s.Key], s.value(h, set)
 		if r.id == "" || r.mem == want {
+			continue
+		}
+		if keepHigher && set[s.Key] == 0 && (r.mem == 0 || r.mem > want && (h.MemoryMb <= 0 || r.mem <= h.MemoryMb)) {
 			continue
 		}
 		m := strconv.Itoa(want) + "m"

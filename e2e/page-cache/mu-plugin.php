@@ -8,5 +8,14 @@ add_action('template_redirect', function () {
   if ($p === 't-vary') { header('Vary: Cookie'); }
   if ($p === 't-json') { header('Content-Type: application/json'); }
   if ($p === 't-500') { status_header(503); }
+  if ($p === 't-taken') {
+    add_action('wp_footer', function () { echo 'AVANT'; });
+    add_action('shutdown', function () { $h = ''; while (ob_get_level()) { $h = ob_get_clean() . $h; } echo str_replace('AVANT', 'APRES', $h); }, 0);
+  }
+  if ($p === 't-big') {
+    status_header(200); ini_set('memory_limit', '128M'); header('Content-Type: application/octet-stream');
+    for ($i = 0; $i < 150; $i++) { echo str_repeat('x', 1048576); }
+    exit;
+  }
   if ($p === 't-flush') { echo 'x'; ob_flush(); flush(); }
 });

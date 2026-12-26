@@ -37,6 +37,11 @@ const (
 	dnsStale     = time.Hour        // an expired answer is still given when every server is silent
 	dnsCacheMax  = 20_000
 	dnsInFlight  = 2048
+	dnsTCPMax    = 256 // connections, apart from the questions: idle ones must not take their place
+	dnsPerClient = 128 // questions at once from one container
+	dnsTCPClient = 16
+	dnsCacheMem  = 32 << 20
+	dnsKeepMax   = 4096 // larger answers are not remembered
 	dnsMsgMax    = 65535
 )
 
@@ -69,15 +74,18 @@ type dnsResolver struct {
 	mu    sync.Mutex
 	ups   []*dnsUpstream
 	cache map[string]dnsAnswer
+	mem   int // bytes held by cache
 	sem   chan struct{}
-	port  string // of the servers asked; 53, overridden in tests
+	tcp   chan struct{}
+	busy  map[string]int // by client: one site must not take the DNS of the others
+	port  string         // of the servers asked; 53, overridden in tests
 
 	listen  atomic.Value // string: address served, "" when not running
 	reached atomic.Bool  // a container really gets answers from it: a firewall of the machine may be in the way
 }
 
 func newDNSResolver() *dnsResolver {
-	r := &dnsResolver{cache: map[string]dnsAnswer{}, sem: make(chan struct{}, dnsInFlight), port: "53"}
+	r := &dnsResolver{cache: map[string]dnsAnswer{}, sem: make(chan struct{}, dnsInFlight), tcp: make(chan struct{}, dnsTCPMax), busy: map[string]int{}, port: "53"}
 	r.listen.Store("")
 	return r
 }
@@ -271,25 +279,34 @@ func dnsAged(a dnsAnswer, id []byte, now time.Time) []byte {
 
 func (r *dnsResolver) remember(key string, msg []byte, now time.Time) {
 	ttl := dnsTTL(msg)
-	if ttl <= 0 {
+	if ttl <= 0 || len(msg) > dnsKeepMax {
 		return
 	}
+	size := len(key) + len(msg) + 128 // and the entry itself
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.cache) >= dnsCacheMax {
-		// The expired ones first, then any: one site asking for many names must not take the memory of the machine.
-		for k, a := range r.cache {
-			if now.After(a.expires) {
-				delete(r.cache, k)
-			}
-		}
-		for k := range r.cache {
-			if len(r.cache) < dnsCacheMax*9/10 {
-				break
-			}
+	drop := func(k string) {
+		if a, ok := r.cache[k]; ok {
+			r.mem -= len(k) + len(a.msg) + 128
 			delete(r.cache, k)
 		}
 	}
+	drop(key)
+	if len(r.cache) >= dnsCacheMax || r.mem+size > dnsCacheMem {
+		// The expired ones first, then any: one site asking for many names must not take the memory of the machine.
+		for k, a := range r.cache {
+			if now.After(a.expires) {
+				drop(k)
+			}
+		}
+		for k := range r.cache {
+			if len(r.cache) < dnsCacheMax*9/10 && r.mem < dnsCacheMem*9/10 {
+				break
+			}
+			drop(k)
+		}
+	}
+	r.mem += size
 	r.cache[key] = dnsAnswer{msg: slices.Clone(msg), at: now, expires: now.Add(ttl)}
 }
 
@@ -461,6 +478,34 @@ func dnsClientAllowed(a net.Addr) bool {
 	return err == nil && netsContain(dnsClients, ap.Addr().Unmap())
 }
 
+// enter counts what a client has in progress, "tcp " before the address for its connections; false: too much already.
+func (r *dnsResolver) enter(slots chan struct{}, client string, limit int) (leave func(), ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.busy[client] >= limit {
+		return nil, false
+	}
+	select {
+	case slots <- struct{}{}:
+	default:
+		return nil, false
+	}
+	r.busy[client]++
+	return func() {
+		<-slots
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.busy[client]--; r.busy[client] <= 0 {
+			delete(r.busy, client)
+		}
+	}, true
+}
+
+func dnsClient(a net.Addr) string {
+	host, _, _ := net.SplitHostPort(a.String())
+	return host
+}
+
 // serve answers on one address until stop, UDP and TCP.
 func (r *dnsResolver) serve(addr string, stop <-chan struct{}) error {
 	pc, err := net.ListenPacket("udp", addr)
@@ -474,24 +519,23 @@ func (r *dnsResolver) serve(addr string, stop <-chan struct{}) error {
 	}
 	host, _, _ := net.SplitHostPort(addr)
 	r.listen.Store(host)
-	go func() { <-stop; r.listen.Store(""); pc.Close(); ln.Close() }()
+	go func() { <-stop; r.listen.CompareAndSwap(host, ""); pc.Close(); ln.Close() }()
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			select {
-			case r.sem <- struct{}{}:
-			default:
+			leave, ok := (func())(nil), false
+			if dnsClientAllowed(c.RemoteAddr()) {
+				leave, ok = r.enter(r.tcp, "tcp "+dnsClient(c.RemoteAddr()), dnsTCPClient)
+			}
+			if !ok {
 				c.Close()
 				continue
 			}
 			go func() {
-				defer func() { c.Close(); <-r.sem }()
-				if !dnsClientAllowed(c.RemoteAddr()) {
-					return
-				}
+				defer func() { c.Close(); leave() }()
 				for {
 					_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 					q, err := readDNSFrame(c)
@@ -516,14 +560,13 @@ func (r *dnsResolver) serve(addr string, stop <-chan struct{}) error {
 			if err != nil || !dnsClientAllowed(from) {
 				continue
 			}
-			select {
-			case r.sem <- struct{}{}:
-			default:
+			leave, ok := r.enter(r.sem, dnsClient(from), dnsPerClient)
+			if !ok {
 				continue // flooded: the client asks again
 			}
 			q := slices.Clone(buf[:n])
 			go func() {
-				defer func() { <-r.sem }()
+				defer leave()
 				if m := r.answer(q, "udp"); m != nil {
 					_, _ = pc.WriteTo(m, from)
 				}
@@ -577,6 +620,9 @@ func (r *dnsResolver) siteDNS() []string {
 		if a, err := netip.ParseAddr(u.addr); err == nil && !a.IsLoopback() && len(out) < 3 {
 			out = append(out, u.addr)
 		}
+	}
+	if len(out) < 2 { // nothing to answer while the agent restarts, or after going back to a version without this
+		return nil
 	}
 	return out
 }

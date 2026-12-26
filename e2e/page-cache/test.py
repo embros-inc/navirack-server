@@ -1,8 +1,8 @@
 """Page cache of WordPress (packs/php/images/cache/page-cache.php) against a real site: what is personal is never kept.
-Usage: python3 e2e/page-cache/test.py <address of the site container>
+Usage: python3 e2e/page-cache/test.py <address of the site container> [its name]
 The site: http://pc.test, WordPress with WooCommerce, permalinks /%postname%/, administrator boss / Essai-pc-2026, product 10
 (« Tasse », stock managed), post 11 « secret » (password x1, text CONTENU-PROTEGE), post 12 « article », posts t-cookie,
-t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, pages « membres » and « acces » holding
+t-session, t-const, t-nocache, t-vary, t-json, t-500, t-plain, t-taken, t-big, pages « membres » and « acces » holding
 [woocommerce_my_account], and mu-plugin.php in wp-content/mu-plugins."""
 import http.client,sys,re,urllib.parse as U,time,threading
 IP=sys.argv[1]; bad=0
@@ -59,7 +59,32 @@ r=L.r('POST','/wp-json/wp/v2/comments',{'post':12,'content':'bravo%d'%time.time(
 primed('/product/tasse/'); r=L.r('POST','/wp-json/wp/v2/settings',{'title':'PC2%d'%time.time()},**{'X-WP-Nonce':N}); ok('setting forgets',r[0]==200 and C().g('/product/tasse/')[1]=='MISS',r[0])
 primed('/product/tasse/'); r=L.r('POST','/wp-json/wc/v3/products/10',{'stock_quantity':str(int(time.time())%1000+1)},**{'X-WP-Nonce':N}); ok('stock forgets',r[0]==200 and C().g('/product/tasse/')[1]=='MISS',r[0])
 primed('/product/tasse/'); C().g('/cart/'); A.g('/?add-to-cart=10'); ok('a buyer does not empty it',C().g('/product/tasse/')[1]=='HIT')
+# wp-admin, comment form, scheduled post, WP-CLI: scripts other than the front page
+P='/product/tasse/'; gone=lambda: C().g(P)[1]=='MISS'
+def fields(page):
+    return dict(re.findall(r'<input[^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']',page))
+primed(P); L.g('/wp-admin/edit.php'); ok('opening the administration empties nothing',C().g(P)[1]=='HIT')
+l=L.g('/wp-admin/edit.php')[2]; inline=re.search(r'name="_inline_edit" value="([0-9a-f]+)"',l).group(1)
+primed(P); r=L.r('POST','/wp-admin/admin-ajax.php',{'action':'inline-save','_inline_edit':inline,'post_ID':12,'post_type':'post','post_title':'RAPIDE%d'%time.time(),'_status':'publish','post_name':'article','post_view':'list','comment_status':'open','screen':'edit-post'},Referer='http://pc.test/wp-admin/edit.php')
+ok('quick edit forgets',r[0]==200 and 'RAPIDE' in r[2] and gone() and 'RAPIDE' in C().g('/article/')[2],(r[0],r[2][:200]))
+q=fields(L.g('/wp-admin/options-general.php')[2]); mark='TITRE%d'%time.time()
+primed(P); r=L.r('POST','/wp-admin/options.php',{**{k:v for k,v in q.items() if k in ('_wpnonce','siteurl','home','new_admin_email','admin_email','start_of_week')},'option_page':'general','action':'update','blogname':mark,'date_format':'Y-m-d','time_format':'H:i','timezone_string':'UTC'},Referer='http://pc.test/wp-admin/options-general.php')
+ok('settings page forgets',gone() and mark in C().g(P)[2],r[0])
+time.sleep(16); c=C(); primed(P); r=c.r('POST','/wp-comments-post.php',{'comment_post_ID':12,'author':'Zoe','email':'zoe@pc.test','comment':'attente%d'%time.time()}); ok('a comment waiting for approval empties nothing',r[0]==302 and C().g(P)[1]=='HIT',r[0])
+primed(P); r=L.r('POST','/wp-comments-post.php',{'comment_post_ID':12,'comment':'direct%d'%time.time()}); ok('comment form forgets',r[0]==302 and gone(),r[0])
+if len(sys.argv)>2: # name of the container
+    import subprocess
+    wp=lambda *a:subprocess.run(['docker','exec','-u','www-data',sys.argv[2],'wp','--path=/var/www/html',*a],capture_output=True,text=True)
+    t=time.strftime('%Y-%m-%dT%H:%M:%S',time.gmtime(time.time()+65)); mark='PROGRAMME%d'%time.time()
+    r=L.r('POST','/wp-json/wp/v2/posts',{'title':mark,'status':'future','date_gmt':t},**{'X-WP-Nonce':N}); ok('scheduled','"future"' in r[2],r[2][:150])
+    time.sleep(62); primed(P); time.sleep(5); wp('--exec=define("DOING_CRON",true);','transient','set','doing_cron','1234.5'); r=C().r('POST','/wp-cron.php?doing_wp_cron=1234.5'); time.sleep(3); ok('scheduled post forgets',gone(),r[:3])
+    mark='CLI%d'%time.time(); primed(P); r=wp('option','update','blogname',mark); ok('WP-CLI forgets',mark in C().g(P)[2],r.stderr[-200:])
+    primed(P); r=wp('cron','event','run','--all'); ok('scheduled tasks without a change empty nothing',C().g(P)[1]=='HIT',r.stderr[-200:])
+# extensions that take the page back, and large answers
+r=never('/t-taken/'); ok('a page an extension changes at the end is never kept unchanged',all('AVANT' not in C().g('/t-taken/')[2] for _ in range(3)),r)
+s,h,t,x=C().g('/t-big/'); ok('150 MB go out with 128 MB of memory',s==200 and len(t)==150*2**20 and h!='HIT',(s,len(t)))
+
 VARY=('date','x-navirack-cache','age')
-a=C().g('/t-plain/'); b=C().g('/t-plain/'); ok('same page, same headers',a[2]==b[2] and b[1]=='HIT' and {k:v for k,v in a[3].getheaders() if k.lower() not in VARY}=={k:v for k,v in b[3].getheaders() if k.lower() not in VARY})
+a=C().g('/t-plain/'); b=C().g('/t-plain/'); ok('same page, same headers',a[2]==b[2] and b[1]=='HIT' and {k:v for k,v in a[3].getheaders() if k.lower() not in VARY}=={k:v for k,v in b[3].getheaders() if k.lower() not in VARY},(a[1],b[1],len(a[2]),len(b[2]),a[3].getheaders(),b[3].getheaders()))
 print('bad',bad)
 sys.exit(1 if bad else 0)
