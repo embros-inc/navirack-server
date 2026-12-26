@@ -48,7 +48,8 @@ type moveSpec struct {
 	URL    string `json:"url"`
 	ID     string `json:"id"`
 	Peer   string `json:"peer"`
-	Remote int    `json:"remote"` // environment number on the old server
+	Remote int    `json:"remote"` // environment number on the old server (with Volume: service number)
+	Volume string `json:"volume"` // a volume of a catalogue service instead of the files of a site
 	SliceS int    `json:"sliceS"`
 	// moveSettle: database settings before and after, address the site answers on until the switch.
 	Before map[string]string `json:"before"`
@@ -164,7 +165,7 @@ func (a *Agent) openMove(method string, x *Args) (io.ReadCloser, int64, error) {
 	if len(m.Items) > moveMaxItems {
 		return nil, 0, errors.New("too many files in one request")
 	}
-	vol, err := a.volumePath(x.EnvSlug)
+	vol, uid, err := a.moveRoot(x, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -175,7 +176,7 @@ func (a *Agent) openMove(method string, x *Args) (io.ReadCloser, int64, error) {
 	r, err := sealedPipe(m.Key, m.Context, func(w io.Writer) error {
 		defer root.Close()
 		if method == "moveList" {
-			return writeMoveList(w, root, a.cfg.SiteUID)
+			return writeMoveList(w, root, uid)
 		}
 		buf := make([]byte, sealChunk)
 		for _, it := range m.Items {

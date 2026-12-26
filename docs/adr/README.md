@@ -30,3 +30,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0024](0024-switching-a-site-to-another-server.md) | Switching a copied site: last copy, relay by the old server, way back | Accepted (schema 68) |
 | [0025](0025-mail-sent-by-the-server-itself.md) | Mail sent by the server itself, without an SMTP provider | Accepted (schema 73) |
 | [0026](0026-moving-mailboxes.md) | Moving mailboxes between two servers | Accepted (schema 74) |
+| [0027](0027-moving-catalogue-applications.md) | Moving catalogue applications, with the sites that use them | Accepted (schema 75) |

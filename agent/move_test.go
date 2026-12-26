@@ -112,11 +112,12 @@ func newOldServer(t *testing.T, a *Agent) *oldServer {
 		}
 		var q struct {
 			Op, Nonce, Peer, Kind, Action, Dump string
-			Env                                 int
+			Env, Svc                            int
+			Volume                              string
 			Offset                              int64
 			Items                               []moveItem
 		}
-		if err := json.Unmarshal(b, &q); err != nil || q.Env != 4 || q.Peer != strings.Repeat("p", 40) {
+		if err := json.Unmarshal(b, &q); err != nil || (q.Env != 4 && q.Svc != 4) || q.Peer != strings.Repeat("p", 40) {
 			writeJSON(w, 403, reply{Error: "refused"})
 			return
 		}
@@ -124,6 +125,9 @@ func newOldServer(t *testing.T, a *Agent) *oldServer {
 			o.ops(q.Op)
 		}
 		x := Args{EnvSlug: "boutique", Move: moveSpec{Key: o.key, Context: "answer|" + q.Nonce, Items: q.Items, Dump: q.Dump, Offset: q.Offset}}
+		if q.Svc != 0 {
+			x.EnvSlug, x.SvcSlug, x.Move.Volume = "", "svc-n8n-ab12cd", q.Volume
+		}
 		if q.Op == "dump" {
 			d, err := o.a.moveDumpCall("boutique", o.db, q.Kind, q.Action, q.Dump)
 			if err != nil {
@@ -252,7 +256,7 @@ func TestMoveFilesMakesTheSameTree(t *testing.T) {
 	os.RemoveAll(filepath.Join(to, "wp-content"))
 	os.Symlink(outside, filepath.Join(to, "wp-content"))
 
-	r, err := dst.movePull("boutique", o.spec())
+	r, err := dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +272,7 @@ func TestMoveFilesMakesTheSameTree(t *testing.T) {
 	write(t, from, "index.php", "<?php echo 'v2';", 0o644)
 	os.Chmod(filepath.Join(from, "wp-content/empty"), 0o644)
 	os.Remove(filepath.Join(from, "bin/run"))
-	r, err = dst.movePull("boutique", o.spec())
+	r, err = dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()})
 	if err != nil || r.Copied != 1 || r.Deleted != 1 {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -290,7 +294,7 @@ func TestMoveFilesGoesOnAfterCuts(t *testing.T) {
 			o.limit.Store(20 << 20)
 		}
 	}
-	r, err := dst.movePull("boutique", o.spec())
+	r, err := dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()})
 	if err != nil || !r.Done {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -319,7 +323,7 @@ func TestMoveFilesGoesOnAfterCuts(t *testing.T) {
 	if done, err := p.fetchAll(needs, time.Now().Add(-time.Second)); err != nil || done {
 		t.Fatal(done, err)
 	}
-	if r, err = dst.movePull("boutique", spec); err != nil || !r.Done {
+	if r, err = dst.movePull(&Args{EnvSlug: "boutique", Move: spec}); err != nil || !r.Done {
 		t.Fatalf("%v %+v", err, r)
 	}
 	sameTree(t, from, to)
@@ -337,7 +341,7 @@ func TestMoveFilesWhileTheSiteWrites(t *testing.T) {
 			write(t, from, "log.txt", "one\ntwo\n", 0o644)
 		}
 	}
-	r, err := dst.movePull("boutique", o.spec())
+	r, err := dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()})
 	if err != nil || !r.Done {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -354,7 +358,7 @@ func TestMoveFilesWhileTheSiteWrites(t *testing.T) {
 			}
 		}
 	}
-	if r, err = dst.movePull("boutique", o.spec()); err != nil || !r.Done {
+	if r, err = dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()}); err != nil || !r.Done {
 		t.Fatalf("%v %+v", err, r)
 	}
 	sameTree(t, from, to)
@@ -391,7 +395,7 @@ func TestMoveRefusesAHostileList(t *testing.T) {
 			line, _ := json.Marshal(moveEntry{Name: []byte(name), Type: "l", Link: []byte("/etc")})
 			w.Write(sealed(t, key, "answer|"+q.Nonce, append(append(list, '\n'), line...)))
 		}))
-		_, err := dst.movePull("boutique", moveSpec{Key: key, URL: srv.URL, ID: "t1", Peer: strings.Repeat("p", 40)})
+		_, err := dst.movePull(&Args{EnvSlug: "boutique", Move: moveSpec{Key: key, URL: srv.URL, ID: "t1", Peer: strings.Repeat("p", 40)}})
 		srv.Close()
 		if err == nil {
 			t.Fatalf("%q accepted", name)
@@ -460,13 +464,13 @@ func TestMoveStopsWhenRefused(t *testing.T) {
 	o, _, dst, _, _ := moveSetup(t)
 	spec := o.spec()
 	spec.Key = bytes.Repeat([]byte{1}, 32)
-	_, err := dst.movePull("boutique", spec)
+	_, err := dst.movePull(&Args{EnvSlug: "boutique", Move: spec})
 	var p permanentError
 	if !errors.As(err, &p) || o.requests.Load() != 1 {
 		t.Fatal(err, o.requests.Load())
 	}
 	t.Setenv("AGENT_SSRF_ALLOW", "")
-	if _, err := dst.movePull("boutique", o.spec()); err == nil || !strings.Contains(err.Error(), "refused") {
+	if _, err := dst.movePull(&Args{EnvSlug: "boutique", Move: o.spec()}); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatal("private address reached", err)
 	}
 }
@@ -547,5 +551,94 @@ func TestMoveReceiveStopsAtTheAnnouncedSize(t *testing.T) {
 	}
 	if fi, _ := f.Stat(); fi.Size() > 1500 {
 		t.Fatal(fi.Size())
+	}
+}
+
+// svcVolumes answers for the volumes and containers of one service, kept in folders.
+func svcVolumes(slug, dir string, running *bool) func(c Cmd) (Result, bool) {
+	return func(c Cmd) (Result, bool) {
+		a := strings.Join(c.Args, " ")
+		out := func(s string) (Result, bool) { return Result{Stdout: []byte(s + "\n")}, true }
+		switch {
+		case strings.HasPrefix(a, "volume ls"):
+			return out(svcVolumeName(slug, "data"))
+		case strings.HasPrefix(a, "volume create"):
+			return out("")
+		case strings.HasPrefix(a, "volume inspect"):
+			name := c.Args[len(c.Args)-1]
+			switch {
+			case !strings.HasPrefix(name, svcVolumeName(slug, "")):
+				return Result{ExitCode: 1}, true
+			case strings.Contains(a, "Mountpoint"):
+				return out(dir)
+			case strings.Contains(a, "Labels"):
+				return out(slug)
+			}
+			return out(name)
+		case strings.HasPrefix(a, "ps -a"):
+			if *running {
+				return out(svcContainerName(slug, "app"))
+			}
+			return out("")
+		case strings.HasPrefix(a, "inspect") || strings.HasPrefix(a, "container inspect"):
+			return out(`{"exists":true}`)
+		}
+		return Result{}, false
+	}
+}
+
+func TestMoveServiceVolume(t *testing.T) {
+	o, site, dst, df, _ := moveSetup(t)
+	from, to, stopped := t.TempDir(), t.TempDir(), false
+	src := o.a.run.(*fakeRunner)
+	src.docker, df.docker = svcVolumes("svc-n8n-ab12cd", from, &stopped), svcVolumes("svc-n8n-ff00ff", to, &stopped)
+	write(t, from, "pgdata/base/1", "rows", 0o600)
+	write(t, from, "config", "{}", 0o644)
+	os.Chmod(filepath.Join(from, "pgdata"), 0o700)
+	write(t, to, "config", "of a former copy", 0o644)
+	write(t, site, "index.php", "the site", 0o644)
+	spec := o.spec()
+	spec.Volume = "data"
+	r, err := dst.movePull(&Args{SvcSlug: "svc-n8n-ff00ff", Move: spec})
+	if err != nil || !r.Done || r.Files != 2 {
+		t.Fatalf("%v %+v", err, r)
+	}
+	sameTree(t, from, to)
+	for _, bad := range []string{"../x", "other volume", "/data"} {
+		spec.Volume = bad
+		if _, err := dst.movePull(&Args{SvcSlug: "svc-n8n-ff00ff", Move: spec}); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	spec.Volume = "data"
+	if _, err := dst.movePull(&Args{SvcSlug: "boutique", Move: spec}); err == nil {
+		t.Fatal("a site taken for a service")
+	}
+}
+
+func TestServiceRoutesRelayThenGo(t *testing.T) {
+	a, _, _ := newTestAgent(t)
+	dir := t.TempDir()
+	a.cfg.Engine.RoutesDir = dir
+	m := middlewares{Relay: &relaySpec{To: "203.0.114.9", Token: strings.Repeat("t", 40)}}
+	r, err := a.engineSvcRoutes("svc-n8n-ab12cd", []string{"n8n.exemple.ci"}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Applied {
+		t.Fatal("not applied")
+	}
+	f := routeFile(a.ecfg(), "svc-n8n-ab12cd")
+	if b, err := os.ReadFile(f); err != nil || !strings.Contains(string(b), "203.0.114.9") {
+		t.Fatal(err, string(b))
+	}
+	if _, err := a.engineSvcRoutes("svc-n8n-ab12cd", []string{"n8n.exemple.ci"}, middlewares{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Fatal("the route file is still there")
+	}
+	if _, err := a.engineSvcRoutes("boutique", nil, m); err == nil {
+		t.Fatal("a site taken for a service")
 	}
 }

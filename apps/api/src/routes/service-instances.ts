@@ -29,6 +29,7 @@ import { defaultServicesDir, SCREENSHOT } from '../lib/service-catalog.js';
 import { createDeployment } from '../services/operations.js';
 import { normalizeDomain } from './domains.js';
 import { assertDomainsFree } from '../lib/domain-claims.js';
+import { APP_FREE, appLocked, lockedMessage } from '../lib/moved.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -36,6 +37,8 @@ const id = z.coerce.number().int().positive();
 const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 const ALIAS = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const RESERVED_ALIASES = new Set(['site', 'localhost', 'db', 'database']);
+/** Names of a site's own network that no service may take. */
+export const aliasReserved = (alias: string) => RESERVED_ALIASES.has(alias) || alias.startsWith('navirack');
 
 type Scope = 'environment' | 'client' | 'server';
 const canManageClient = (a: Actor, clientId: number | null) => isStaff(a) || (clientId !== null && a.clientId === clientId && a.clientRole === 'owner');
@@ -46,8 +49,26 @@ const SELECT = `SELECT i.*, s.name AS server_name, c.name AS client_name, se.nam
   FROM service_instances i JOIN servers s ON s.id=i.server_id LEFT JOIN clients c ON c.id=i.client_id
   LEFT JOIN environments se ON se.id=i.environment_id LEFT JOIN sites ss ON ss.id=se.site_id`;
 
-const sumsOf = (vars: Record<string, unknown>) => Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, createHash('sha256').update(String(v)).digest('hex')]));
-const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'service';
+export const sumsOf = (vars: Record<string, unknown>) => Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, createHash('sha256').update(String(v)).digest('hex')]));
+export const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'service';
+
+async function serviceConnections(q: Queryable, instanceId: number) {
+  return (await q.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id, si.client_id, cl.private AS client_private
+    FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id JOIN clients cl ON cl.id=si.client_id WHERE sc.instance_id=$1 ORDER BY sc.id`, [instanceId])).rows;
+}
+
+export async function serviceSpec(ctx: Ctx, row: any, tpl: ServiceTemplate, vals: Record<string, string>) {
+  return buildSpec(tpl, vals, row.domain, (await serviceConnections(ctx.db, row.id)).map((c: any) => ({ envSlug: c.env_slug, alias: c.alias })), ctx.cfg.publicUrl ?? '');
+}
+
+/** Creates the containers of a service again, as a job of its server. */
+export async function applyService(ctx: Ctx, row: any, tpl: ServiceTemplate, vals: Record<string, string>, localImages = false): Promise<string> {
+  const spec = await serviceSpec(ctx, row, tpl, vals);
+  if (row.domain) await ctx.db.query(`UPDATE service_instances SET held_domains = array_append(array_remove(held_domains, $2), $2) WHERE id=$1`, [row.id, row.domain]);
+  const { jobId } = await ctx.agent.engineSvcApply(row.slug, { ...spec, ...(localImages && { localImages }) });
+  await ctx.db.query(`UPDATE service_instances SET status='deploying', last_job=$2, last_error=NULL, updated_at=now() WHERE id=$1`, [row.id, jobId]);
+  return jobId;
+}
 
 export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
@@ -82,17 +103,15 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (disk >= p.services_disk_mb) throw new HttpError(409, t('The services already use {n} MB of the {max} MB of disk of your plan: free some space, or ask your host', { n: disk, max: p.services_disk_mb }));
   }
 
-  async function load(a: Actor, sid: number, manage: boolean) {
+  async function load(a: Actor, sid: number, manage: boolean, away = false) {
     const row = (await db.query(`${SELECT} WHERE i.id=$1 AND i.status <> 'removed'`, [sid])).rows[0];
     if (!row || !canView(a, row) || await hiddenFromStaff(db, a, row.client_id) || (await reachOf(a))?.services.has(row.id) === false) throw notFound('Service');
     if (manage && !canManage(a, row)) throw forbidden();
+    if (manage && !away && appLocked(row.moved)) throw new HttpError(409, lockedMessage(row.moved));
     return row;
   }
 
-  async function connectionsOf(instanceId: number) {
-    return (await db.query(`SELECT sc.id, sc.environment_id, sc.alias, sc.env_keys, e.slug AS env_slug, e.name AS env_name, si.name AS site_name, si.id AS site_id, si.client_id, cl.private AS client_private
-      FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id JOIN clients cl ON cl.id=si.client_id WHERE sc.instance_id=$1 ORDER BY sc.id`, [instanceId])).rows;
-  }
+  const connectionsOf = (instanceId: number) => serviceConnections(db, instanceId);
 
   /** Follows the running job: when someone looks, and every minute (servicesTick). */
   async function refresh(row: any) {
@@ -133,7 +152,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     await db.query(`UPDATE service_instances SET status='failed', last_error=$1, updated_at=now() WHERE status='deploying' AND last_job IS NULL AND updated_at < now() - interval '10 minutes'`, [t('The installation was interrupted: redeploy the service')]);
     // A suspended customer: their services stop, and come back with them. A failed one may still have containers running.
     const move = (await db.query(`SELECT i.*, c.status AS client_status FROM service_instances i JOIN clients c ON c.id=i.client_id
-      WHERE (c.status <> 'active' AND i.status IN ('running','failed')) OR (c.status='active' AND i.suspended)`)).rows;
+      WHERE ((c.status <> 'active' AND i.status IN ('running','failed')) OR (c.status='active' AND i.suspended)) AND ${APP_FREE.replace('moved', 'i.moved')}`)).rows;
     for (const r of move) {
       const stop = r.client_status !== 'active';
       if (!(await reserve(db, r))) continue;
@@ -171,7 +190,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
    * is written in the same step. release puts everything back when the agent refused.
    */
   async function reserve(q: Queryable, row: any, domain: string | null = row.domain): Promise<boolean> {
-    return (await q.query(`UPDATE service_instances SET status='deploying', last_job=NULL, domain=$3, updated_at=now() WHERE id=$1 AND status=$2 AND domain IS NOT DISTINCT FROM $4 RETURNING id`, [row.id, row.status, domain, row.domain])).rows.length > 0;
+    return (await q.query(`UPDATE service_instances SET status='deploying', last_job=NULL, domain=$3, updated_at=now() WHERE id=$1 AND status=$2 AND domain IS NOT DISTINCT FROM $4 AND ${APP_FREE} RETURNING id`, [row.id, row.status, domain, row.domain])).rows.length > 0;
   }
   const release = (row: any) => db.query(`UPDATE service_instances SET status=$2, last_job=$3, domain=$4, updated_at=now() WHERE id=$1 AND status='deploying' AND last_job IS NULL`, [row.id, row.status, row.last_job, row.domain]);
   const busy = () => new HttpError(409, t('Wait for the end of the installation'));
@@ -187,14 +206,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     await db.query(`UPDATE service_instances SET status='running', updated_at=now() WHERE id=$1`, [row.id]);
   }
 
-  async function apply(row: any, tpl: ServiceTemplate, vals: Record<string, string>) {
-    const conns = await connectionsOf(row.id);
-    const spec = buildSpec(tpl, vals, row.domain, conns.map((c: any) => ({ envSlug: c.env_slug, alias: c.alias })), ctx.cfg.publicUrl ?? '');
-    if (row.domain) await db.query(`UPDATE service_instances SET held_domains = array_append(array_remove(held_domains, $2), $2) WHERE id=$1`, [row.id, row.domain]);
-    const { jobId } = await ctx.agent.engineSvcApply(row.slug, spec);
-    await db.query(`UPDATE service_instances SET status='deploying', last_job=$2, last_error=NULL, updated_at=now() WHERE id=$1`, [row.id, jobId]);
-    return jobId;
-  }
+  const apply = (row: any, tpl: ServiceTemplate, vals: Record<string, string>) => applyService(ctx, row, tpl, vals);
 
   async function checkDomain(domain: string, exceptId: number | null) {
     if (!DOMAIN.test(domain)) throw new HttpError(422, t('Invalid domain name'));
@@ -218,7 +230,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const base = o.alias ?? slugify(row.template_id ?? row.name).slice(0, 30);
     const taken = new Set<string>((await db.query(`SELECT alias FROM service_connections WHERE environment_id=$1`, [env.id])).rows.map((r: any) => r.alias));
     let alias = base;
-    for (let i = 2; taken.has(alias) || RESERVED_ALIASES.has(alias) || alias.startsWith('navirack'); i++) {
+    for (let i = 2; taken.has(alias) || aliasReserved(alias); i++) {
       if (o.alias) throw new HttpError(409, t('This name is already used on the site network'));
       alias = `${base}-${i}`;
     }
@@ -286,7 +298,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     }
     return {
       id: row.id, slug: row.slug, name: row.name, source: row.source, template_id: row.template_id, status: row.status, last_error: manage ? row.last_error : null,
-      domain: row.domain, url: row.domain ? `https://${row.domain}` : null, client_id: row.client_id, client_name: row.client_name,
+      moved: appLocked(row.moved) ? { state: row.moved.state, message: lockedMessage(row.moved) } : null, domain: row.domain, url: row.domain ? `https://${row.domain}` : null, client_id: row.client_id, client_name: row.client_name,
       scope: row.scope, environment_id: row.environment_id, environment_label: row.environment_id ? `${row.env_site_name} · ${row.env_name}` : null,
       server_id: row.server_id, server_name: row.server_name, created_at: row.created_at,
       containers: tpl.containers.map((c) => ({ name: c.name, image: c.image, memory_mb: c.memory_mb ?? 256 })),
@@ -414,7 +426,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/services/:id/job', async (req) => {
     const a = me(req);
     // The installation log can show addresses and settings of the service: its managers only.
-    const row = await load(a, id.parse((req.params as any).id), true);
+    const row = await load(a, id.parse((req.params as any).id), true, true);
     if (!row.last_job) return { status: 'none', logs: [] };
     const fresh = await refresh(row);
     try { const j = await ctx.agent.engineSvcJob(row.slug, row.last_job); return { status: j.status, logs: j.logs, service_status: fresh.status }; }
@@ -546,7 +558,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/services/:id/logs', async (req) => {
     const a = me(req);
-    const row = await load(a, id.parse((req.params as any).id), true);
+    const row = await load(a, id.parse((req.params as any).id), true, true);
     const q = z.object({ container: z.string().max(40).optional(), lines: z.coerce.number().int().min(10).max(1000).default(200) }).parse(req.query ?? {});
     const tpl = row.template as ServiceTemplate;
     const container = q.container ?? tpl.web?.container ?? tpl.containers[0].name;
@@ -582,6 +594,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const row = await refresh(await load(a, id.parse((req.params as any).id), false));
     if (!isStaff(a) && a.clientRole !== 'owner') throw forbidden();
     const b = z.object({ environment_id: id, alias: z.string().regex(ALIAS).optional(), prefix: z.string().max(30).optional(), redeploy: z.boolean().default(true) }).parse(req.body);
+    if (appLocked(row.moved)) throw new HttpError(409, lockedMessage(row.moved));
     const env = await envFor(db, a, b.environment_id, 'settings');
     if (row.status === 'deploying' || row.status === 'failed') throw new HttpError(409, t('The service must be installed first'));
     // Not while its containers are being created again: they would join the sites of the list read before.
@@ -595,6 +608,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     const row = await refresh(await load(a, id.parse((req.params as any).id), false));
     const c = (await db.query(`SELECT sc.*, e.slug AS env_slug, si.client_id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.id=$1 AND sc.instance_id=$2`, [id.parse((req.params as any).cid), row.id])).rows[0];
     if (!c) throw notFound('Connexion');
+    if (appLocked(row.moved)) throw new HttpError(409, lockedMessage(row.moved));
     await envFor(db, a, c.environment_id, 'settings');
     if (!isStaff(a) && a.clientRole !== 'owner') throw forbidden();
     if (row.scope === 'environment') throw new HttpError(409, t('This service is private to this site: remove it, or share it first'));
@@ -667,7 +681,9 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
 
   app.delete('/api/services/:id', async (req) => {
     const a = me(req);
-    const row = await load(a, id.parse((req.params as any).id), true);
+    const row = await load(a, id.parse((req.params as any).id), true, true);
+    // Between two servers: not while something is being copied, closed or put in service.
+    if (row.moved?.state === 'closing' || (await db.query(`SELECT 1 FROM move_services WHERE instance_id=$1 AND status IN ('queued','copying','waiting','switching')`, [row.id])).rows.length) throw new HttpError(409, t('This application is being transferred: wait until it is over, or stop the copy first'));
     const b = z.object({ confirm: z.string() }).parse(req.body ?? {});
     if (b.confirm !== row.name) throw new HttpError(422, t('Type “{name}” to confirm', { name: row.name }));
     const conns = (await db.query(`SELECT sc.*, e.slug AS env_slug, si.client_id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id JOIN sites si ON si.id=e.site_id WHERE sc.instance_id=$1`, [row.id])).rows;
@@ -678,10 +694,14 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
     if (!(await db.query(`UPDATE service_instances SET status='deploying', last_job=NULL, updated_at=now() WHERE id=$1 AND (status <> 'deploying' OR last_job IS NOT NULL) RETURNING id`, [row.id])).rows.length) throw busy();
     try {
       await ctx.agent.engineSvcAction(row.slug, 'purge');
+      if (row.moved) {
+        await ctx.agent.engineSvcRoutes(row.slug, [], { labels: {}, chain: [] });
+        await ctx.agent.engineCert(row.slug, []).catch(() => undefined); // none without Navirack's own proxy
+      }
       // A site that never received the variables has nothing to be redeployed for.
       for (const c of conns) {
         // Deployments refused for now (frozen after an incident): the service is gone all the same, the next one takes the change.
-        try { await disconnect(a, row, c, !c.pending_redeploy); } catch (e) { if (!(e instanceof HttpError)) throw e; }
+        try { await disconnect(a, row, c, !c.pending_redeploy && !row.moved); } catch (e) { if (!(e instanceof HttpError)) throw e; }
       }
     } catch (e) {
       const err = e instanceof HttpError ? e : engineError(e);
