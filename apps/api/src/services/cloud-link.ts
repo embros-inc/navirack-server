@@ -13,6 +13,7 @@
  *
  * Nothing is sent when the variables are absent: a self-hosted panel stays fully independent.
  */
+import { followPanelRun } from './panel-runs.js';
 import type { Ctx } from '../app-context.js';
 import { APP_VERSION, type Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
@@ -91,6 +92,7 @@ export async function applyCommand(ctx: Ctx, c: CloudCommand, hooks: CloudLinkHo
       if (check.channel === 'tags' && wanted && check.latest !== wanted) return done(false, `version ${wanted} is not the newest release reachable here (${check.latest || 'none'})`);
       if (check.diverged) return done(false, 'local changes on the sources: the update would lose them');
       const run = await ctx.agent.panelUpdateStart('update', 'Navirack Cloud');
+      followPanelRun(ctx, run);
       await audit(ctx.db, { action: 'panel.update_started', details: { run: run.id, from: run.from, via: 'navirack-cloud', command: c.id } });
       return done(true, `update ${run.id} started`);
     }

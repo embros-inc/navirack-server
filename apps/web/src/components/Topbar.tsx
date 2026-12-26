@@ -80,9 +80,10 @@ export function Topbar({ groups, area, setSlot, onMenu }: { groups: NavGroup[]; 
 
 // ---------------------------------------------------------------------------------------------------- activity
 export interface ActivityItem {
-  key: string; type: 'operation' | 'service'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
+  key: string; type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
   environment_id: number | null; environment_name: string | null; site_id: number | null; site_name: string | null; client_name: string | null;
   deployment_id: number | null; service_id: number | null; service_name: string | null;
+  subject: string | null; target: string | null; progress: { done: number; total: number; step: string } | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 }
 
@@ -90,13 +91,28 @@ const KIND: Record<string, string> = {
   deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: t('Backup'), restore: t('Restore'),
   'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
-  import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'),
+  import: t('Site import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
 };
-export const activityLabel = (i: ActivityItem) => i.type === 'service' ? t('Installing {name}', { name: i.service_name ?? '' }) : KIND[i.kind] ?? i.kind;
+const MAIL_KIND: Record<string, string> = { export: t('Mailbox export'), import_imap: t('Mailbox import'), import_file: t('Mailbox import'), backup: t('Mailbox backup'), restore: t('Mailbox restore') };
+const PANEL_KIND: Record<string, string> = { update: t('Navirack update'), rollback: t('Navirack rollback'), domain: t('New address of the panel'), 'domain-forget': t('Former address removed') };
+export function activityLabel(i: ActivityItem): string {
+  switch (i.type) {
+    case 'service': return t('Installing {name}', { name: i.service_name ?? '' });
+    case 'tool': return t('Installing {name}', { name: i.subject ?? '' });
+    case 'mail': return MAIL_KIND[i.kind] ?? i.kind;
+    case 'mail-import': return t('Import of mailboxes');
+    case 'panel': return PANEL_KIND[i.kind] ?? i.kind;
+    default: return KIND[i.kind] ?? i.kind;
+  }
+}
 
 /** Where a click on an item lands: the page that follows that operation. */
 export function activityHref(i: ActivityItem): string {
+  if (i.type === 'panel') return `/updates?run=${i.target}`;
   if (i.type === 'service') return `/services/${i.service_id}`;
+  if (i.type === 'tool') return i.target ? `/servers/${i.target}/database-managers` : '/servers';
+  if (i.type === 'mail-import') return `/mail/import/${i.target}`;
+  if (i.type === 'mail') return i.kind === 'backup' || i.kind === 'restore' ? '/mail/backups' : `/mail/${i.target}`;
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
   if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'scan-server' ? '/security/antivirus' : '/security';
   switch (i.kind) {
@@ -108,6 +124,9 @@ export function activityHref(i: ActivityItem): string {
     default: return e;
   }
 }
+
+/** 1.2.0 → v1.2.0 (release); src-<commit> as it is. */
+export const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 
 const hhmm = (d: string | null) => (d ? new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -135,6 +154,9 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
   const active = q.data?.active ?? [];
   const recent = q.data?.recent ?? [];
   const n = active.length;
+  const panel = active.find((i) => i.type === 'panel');
+  // The update of the panel is said by its name: it concerns the whole server, and the panel restarts at its end.
+  const label = panel ? (n > 1 ? t('{name} and {n} other(s)', { name: activityLabel(panel), n: n - 1 }) : activityLabel(panel)) : n ? t('{n} in progress', { n }) : '';
   const failedRecently = recent.some((r) => r.status === 'failed');
   const btn = compact
     ? `relative rounded-md p-1.5 text-shell-muted hover:bg-white/10 hover:text-shell-ink`
@@ -142,9 +164,10 @@ export function ActivityIndicator({ compact = false }: { compact?: boolean }) {
   return (
     <div ref={box} className="relative">
       <button type="button" className={`${btn} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500`} aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
-        onClick={() => setOpen((o) => !o)} aria-label={n ? t('{n} in progress', { n }) : t('Recent activity')}>
+        onClick={() => setOpen((o) => !o)} aria-label={panel ? t('{name}, in progress', { name: label }) : label || t('Recent activity')}>
         {n ? <Loader2 aria-hidden className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <History aria-hidden className={compact ? 'h-5 w-5' : 'h-4 w-4'} />}
-        {!compact && <span>{n ? t('{n} in progress', { n }) : t('Activity')}</span>}
+        {!compact && <span>{label || t('Activity')}</span>}
+        {!compact && panel?.progress && <span className="tabular-nums">{Math.min(panel.progress.done + 1, panel.progress.total)}/{panel.progress.total}</span>}
         {compact && n > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-brand-ink">{n}</span>}
         {!n && failedRecently && <span aria-hidden className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-red-600" />}
       </button>
@@ -174,7 +197,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function Row({ i, onGo }: { i: ActivityItem; onGo: () => void }) {
-  const where = [i.site_name, i.environment_name].filter(Boolean).join(' · ') || i.client_name || '';
+  const where = [i.site_name, i.environment_name].filter(Boolean).join(' · ') || [i.type === 'tool' ? null : i.type === 'panel' && i.subject ? releaseName(i.subject) : i.subject, i.client_name].filter(Boolean).join(' · ');
   const state = {
     running: [t('In progress'), 'text-amber-700', Loader2],
     queued: [t('Waiting'), 'text-stone-500', Clock],
@@ -192,6 +215,12 @@ function Row({ i, onGo }: { i: ActivityItem; onGo: () => void }) {
           <span className="block text-sm font-medium leading-snug">{activityLabel(i)}</span>
           {where && <span className="block truncate text-xs text-stone-500">{where}</span>}
           <span className="mt-0.5 block text-xs"><span className={`font-semibold ${tone}`}>{label}</span><span className="text-stone-500"> · {when}</span></span>
+          {i.status === 'running' && i.progress && (
+            <span className="mt-1.5 block">
+              <span className="block text-xs text-stone-600">{t('Step {n} of {total}', { n: Math.min(i.progress.done + 1, i.progress.total), total: i.progress.total })}{i.progress.step && ` : ${i.progress.step}`}</span>
+              <span aria-hidden className="mt-1 block h-1 overflow-hidden rounded-full bg-stone-100"><span className="block h-full rounded-full bg-brand-600 transition-[width] duration-500 ease-out-quick" style={{ width: `${Math.max(4, Math.round((i.progress.done / i.progress.total) * 100))}%` }} /></span>
+            </span>
+          )}
           {i.status === 'failed' && i.error && <span className="mt-0.5 block line-clamp-2 text-xs text-red-700">{i.error}</span>}
         </span>
         <ChevronRight aria-hidden className="mt-1 h-4 w-4 shrink-0 text-stone-300" />
