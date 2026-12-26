@@ -64,6 +64,7 @@ var fr = {
   "Agent binary missing from this image": "Binaire de l'agent absent de cette image",
   "agent: timed out ({method})": "agent : d\xE9lai d\xE9pass\xE9 ({method})",
   "agent: token refused (AGENT_TOKEN)": "agent : jeton refus\xE9 (AGENT_TOKEN)",
+  "database account missing: update the panel, then try again": "compte de la base absent : mettez le panneau \xE0 jour, puis r\xE9essayez",
   "agent: unreadable answer ({value})": "agent : r\xE9ponse illisible ({value})",
   "AI agent access is turned off on this platform (AI_ACCESS=off)": "L'acc\xE8s des agents IA est d\xE9sactiv\xE9 sur cette plateforme (AI_ACCESS=off)",
   "AI assistant not configured (ANTHROPIC_API_KEY)": "Assistant IA non configur\xE9 (ANTHROPIC_API_KEY)",

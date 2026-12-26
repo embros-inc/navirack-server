@@ -35,6 +35,9 @@ export interface SyncAccess { dbHost: string; dbUser: string; dbPassword: string
 /** Result of a restore drill (agent/verify.go). */
 export type VerifyResult = { files: number; bytes: number; dumpBytes: number; dumpTables: number; imported: boolean; tables: number; durationMs: number; detail: string };
 
+/** The account of a site on the database server: it reaches that site's database only. */
+export interface DatabaseAccount { user: string; password: string }
+
 export interface Agent {
   readonly name: string;
   createDatabase(name: string, user: string, password: string): Promise<void>;
@@ -97,8 +100,8 @@ export interface Agent {
   termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
-  /** Imports a SQL file (plain or gzip) into the environment database. */
-  importDatabase(dbName: string, data: Buffer): Promise<void>;
+  /** Runs a SQL file (plain or gzip) in the environment database, with the site's own account. */
+  importDatabase(dbName: string, data: Buffer, account: DatabaseAccount): Promise<void>;
   /** Last lines of the site's access log, error log or application output (docker logs). */
   logs(envSlug: string, kind: 'access' | 'error' | 'app', lines: number): Promise<string[]>;
   /** WP-CLI: `wp core check-update`, `wp plugin|theme list --update=available`. */
@@ -498,7 +501,10 @@ export class FakeAgent implements Agent {
     return { output, closed: s.closed && !output, code: 0 };
   }
   async dumpDatabaseStream(dbName: string) { return Readable.from([await this.dumpDatabase(dbName)]); }
-  async importDatabase(dbName: string, data: Buffer) {
+  /** Account of the last import. */
+  importedAs: DatabaseAccount | null = null;
+  async importDatabase(dbName: string, data: Buffer, account: DatabaseAccount) {
+    this.importedAs = account;
     if (this.failNextImport) { this.failNextImport = false; throw new Error('ERROR 1064 (42000) at line 3: syntax error'); }
     const { gunzipSync } = await import('node:zlib');
     this.dumps.set(dbName, data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data);

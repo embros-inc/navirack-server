@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor } from '../app-context.js';
-import { audit, HttpError } from '../lib/core.js';
+import { audit, decryptSecret, HttpError } from '../lib/core.js';
 import { putBack, runBackup } from '../services/operations.js';
 import { t } from '../lib/i18n.js';
 
@@ -59,7 +59,8 @@ export function registerDatabase(app: FastifyInstance, ctx: Ctx) {
     const full = (await db.query(`SELECT e.*, s.client_id, p.backup_retention_days FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE e.id=$1`, [env.id])).rows[0];
     try { await runBackup(ctx, full, pre.id); } catch (e) { throw new HttpError(409, t('Prior backup failed, import cancelled: {value}', { value: (e as Error).message })); }
     try {
-      await ctx.agent.importDatabase(name, data);
+      const acc = (await db.query(`SELECT username, password_enc FROM databases WHERE environment_id=$1`, [env.id])).rows[0];
+      await ctx.agent.importDatabase(name, data, { user: acc.username, password: decryptSecret(ctx.cfg.appKey, acc.password_enc) });
     } catch (e) {
       const pending = await putBack(ctx, env, pre.id, name);
       await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'database.import_failed', details: { file: b.filename, error: (e as Error).message } });
