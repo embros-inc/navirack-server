@@ -10,7 +10,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router';
 import {
-  Activity, AppWindow, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, Construction, Container, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag, FolderInput, FolderOpen, Gauge,
+  Activity, AppWindow, ArrowLeftRight, BadgeCheck, Ban, BellRing, Blocks, Bug, Clock, Cog, Construction, Container, CopyMinus, Cpu, Database, DatabaseBackup, FileLock2, Files, Flag, FolderInput, FolderOpen, Gauge,
   Globe, Hammer, HardDrive, KeyRound, LayoutGrid, Link2, ListChecks, Mail, Palette, Puzzle, Rocket, Route, Scale, ScanSearch, ShieldCheck, ShoppingBag, SlidersHorizontal,
   Sparkles, SquareTerminal, Stamp, TextSearch, Wrench,
   type LucideIcon,
@@ -83,6 +83,10 @@ export function settingsArea(me: Me, { simple = false, updatesBehind = 0, licenc
       ]],
       [t('Updates'), Sparkles, [
         { to: '/updates', label: t('Updates'), icon: Sparkles, badge: updatesBehind, badgeTone: 'accent', badgeTitle: t('{n} new change(s) available', { n: updatesBehind }), keywords: 'version release rollback' },
+      ]],
+      [t('Change of server'), ArrowLeftRight, [
+        owner && { to: '/settings/import', label: t('Import from another Navirack'), icon: FolderInput, keywords: 'migrate move transfer server sites code' },
+        owner && { to: '/settings/transfer', label: t('Transfer to another Navirack'), icon: ArrowLeftRight, keywords: 'migrate move server export code' },
       ]],
       [t('Modules and licence'), Puzzle, [
         !simple && { to: '/modules', label: t('Modules'), icon: Puzzle, keywords: 'extensions' },

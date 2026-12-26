@@ -290,6 +290,9 @@ export async function refreshMove(ctx: Ctx, id: number) {
   return { ok: true };
 }
 
+/** What the site runs on, as the person reads it. */
+const typeOf = (ctx: Ctx, s: Inventory['sites'][number]) => (s.build_mode && s.build_mode !== 'pack' ? 'Docker' : s.wordpress ? `WordPress · PHP ${s.runtime_branch}` : `${ctx.packs.get(s.runtime_pack)?.name ?? s.runtime_pack} ${s.runtime_branch}`);
+
 /** Why a site cannot be taken (null: it can). */
 function blockerOf(ctx: Ctx, s: Inventory['sites'][number]): string | null {
   const pack = ctx.packs.get(s.runtime_pack);
@@ -326,7 +329,7 @@ export async function describeMove(ctx: Ctx, id: number) {
   return {
     id: m.id, name: m.name, url: m.url, version: m.version, created_at: m.created_at, inventory_at: m.inventory_at, closed_at: m.closed_at, others: inv.others,
     clients: inv.clients.filter((c) => !c.reseller || inv.sites.some((s) => s.client_id === c.id)),
-    sites: inv.sites.map((s) => ({ ...s, blocker: blockerOf(ctx, s) ?? (live.has(s.id) ? ALREADY_LIVE : null), taken_domains: live.has(s.id) ? [] : s.domains.filter((d) => taken.has(d.toLowerCase())), here: already.get(s.id) ?? null })),
+    sites: inv.sites.map((s) => ({ ...s, type: typeOf(ctx, s), blocker: blockerOf(ctx, s) ?? (live.has(s.id) ? ALREADY_LIVE : null), taken_domains: live.has(s.id) ? [] : s.domains.filter((d) => taken.has(d.toLowerCase())), here: already.get(s.id) ?? null })),
     items: items.map((i: any) => ({ id: i.id, remote_env: i.remote_env, label: i.label, environment_id: i.environment_id, status: i.status, error: i.error, report: i.report, domains: i.held.domains ?? [],
       trial: i.env_domains?.[0] ?? null, copied_at: i.copied_at, progress: shownPhase('move-copy', i.progress) })),
   };
@@ -417,9 +420,21 @@ type SiteDoc = z.infer<typeof siteShape>;
 
 const itemRow = async (q: Queryable, id: number) => (await q.query(`SELECT i.*, m.source, m.url, m.code_id, m.secret_enc, m.peer_enc, m.name AS server FROM move_items i JOIN moves m ON m.id=i.move_id WHERE i.id=$1`, [id])).rows[0];
 
+/** What the agents say in English about what the person can act on, in the words of the panel. */
+function inWords(m: string): string {
+  const room = /not enough free disk space (on this server|to export the database) \((\d+) MB needed, (\d+) MB free\)/.exec(m);
+  if (room) {
+    return room[1] === 'on this server' ? t('Not enough free disk space on this server: {needed} MB needed, {free} MB free', { needed: room[2], free: room[3] })
+      : t('Not enough free disk space on the old server to export the database: {needed} MB needed, {free} MB free', { needed: room[2], free: room[3] });
+  }
+  if (/old server unreachable/.test(m)) return t('The old server cannot be reached');
+  if (/keeps losing the export|the database received is not the one sent|export of the database is not complete/.test(m)) return t('The export of the database did not arrive whole: start the copy again');
+  return m;
+}
+
 /** Records why an item stopped: the old server out of reach is asked again, later and later. */
 async function setback(ctx: Ctx, item: any, e: unknown, by: number | null) {
-  const message = String((e as Error).message).slice(0, 1000);
+  const message = inWords(String((e as Error).message)).slice(0, 1000);
   if (e instanceof Unreachable && item.tries + 1 < MAX_TRIES) {
     const r = (await ctx.db.query(`UPDATE move_items SET status='waiting', tries=tries+1, error=$2 WHERE id=$1 AND status <> 'cancelled' RETURNING id, environment_id`, [item.id, message])).rows[0];
     if (r) await queueItem(ctx.db, r, by, Math.min(2 ** item.tries, 60));
