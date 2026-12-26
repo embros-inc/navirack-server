@@ -163,14 +163,20 @@ export async function checkTarget(url: string, opts: { scope: EgressScope; https
   return { url: u, address: first.address, family: first.family === 6 ? 6 : 4 };
 }
 
-export interface EgressInit { method?: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal }
+/** Where the time of a request went, in ms: name, connection, encryption, then the wait for the first byte. */
+export interface EgressTimings { dns: number; connect: number; tls: number; wait: number }
+
+export interface EgressInit { onTimings?: (t: EgressTimings) => void; method?: string; headers?: Record<string, string>; body?: string | Buffer; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal }
 
 /**
  * fetch() to a checked address, connecting to the address that was checked (the Host header and TLS name stay the
  * host's). Redirects are returned as is, never followed. The body is cut after `maxBytes` (1 MB by default).
  */
 export async function egressFetch(url: string, init: EgressInit & { scope: EgressScope; httpsOnly?: boolean; resolver?: Resolver }): Promise<Response> {
+  const began = performance.now();
   const { url: u, address, family } = await checkTarget(url, init);
+  const resolved = performance.now();
+  let connected = 0, secured = 0; // stay 0 on a connection already open
   const lib = u.protocol === 'https:' ? https : http;
   const timeoutMs = init.timeoutMs ?? 10_000, maxBytes = init.maxBytes ?? 1_000_000;
   return new Promise<Response>((resolve, reject) => {
@@ -182,6 +188,10 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
       lookup: ((_h: string, o: any, cb: any) => (o?.all ? cb(null, [{ address, family }]) : cb(null, address, family))) as any,
       timeout: timeoutMs, signal: init.signal,
     }, (res) => {
+      if (init.onTimings) {
+        const now = performance.now(), c = connected || resolved, s = secured || c;
+        init.onTimings({ dns: resolved - began, connect: c - resolved, tls: s - c, wait: now - s });
+      }
       // The body as a web stream, cut after maxBytes; cancelling it (or reading it to the end) closes the socket.
       let seen = 0, closed = false;
       const stream = new ReadableStream<Uint8Array>({
@@ -207,6 +217,11 @@ export async function egressFetch(url: string, init: EgressInit & { scope: Egres
       try {
         resolve(new Response(nullBody ? null : stream, { status: status >= 200 && status <= 599 ? status : 502, headers }));
       } catch (e) { reject(e); }
+    });
+    req.on('socket', (s) => {
+      if (!s.connecting) return;
+      s.once('connect', () => { connected = performance.now(); });
+      s.once('secureConnect', () => { secured = performance.now(); });
     });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error(t('timed out')), { name: 'TimeoutError' })), timeoutMs);
     req.on('close', () => clearTimeout(timer));

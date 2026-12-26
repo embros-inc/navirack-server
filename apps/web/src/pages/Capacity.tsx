@@ -4,7 +4,7 @@ import { api, get, queryClient } from '../api';
 import { Loading, useToast } from '../components/ui';
 import { t } from '../i18n';
 
-type Key = 'proxyMemoryMb' | 'proxyCpus' | 'uploadMinutes' | 'addressConns' | 'dbMemoryMb' | 'dbConnections' | 'backupMbps';
+type Key = 'proxyMemoryMb' | 'proxyCpus' | 'uploadMinutes' | 'addressConns' | 'dbMemoryMb' | 'dbConnections' | 'backupMbps' | 'trackedConns';
 type Field = { key: Key; label: string; hint: string; unit: string; min: number; step?: number; needs: 'proxy' | 'database' | null; unlimited?: boolean };
 
 const FIELDS: Field[] = [
@@ -15,6 +15,7 @@ const FIELDS: Field[] = [
   { key: 'dbMemoryMb', label: t('Shared database: memory'), hint: t('More memory keeps more data at hand and speeds up the sites.'), unit: t('MB'), min: 256, needs: 'database' },
   { key: 'dbConnections', label: t('Shared database: connections'), hint: t('Pages that may query it at the same time, all sites together.'), unit: '', min: 10, needs: 'database' },
   { key: 'backupMbps', label: t('Backups: upload rate'), hint: t('Automatic: no limit. Set it if backups slow the connection of a small server.'), unit: 'Mbit/s', min: 1, needs: null },
+  { key: 'trackedConns', label: t('Connections followed by the server'), hint: t('When this table is full, no site answers any more. Automatic: sized to the memory.'), unit: '', min: 65536, needs: null },
 ];
 /** Navirack's own services, as the agent names them (agent/capacity_services.go). */
 const SERVICES: Record<string, string> = {
@@ -44,12 +45,13 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
   const d = q.data;
   const services: { key: string; minMb: number; autoMb: number; valueMb: number }[] = d.services ?? [];
   const servicesOf = (x: any): Record<string, number> => x.services ?? {};
-  const shown = FIELDS.filter((f) => !f.needs || d[f.needs]);
+  const shown = FIELDS.filter((f) => (!f.needs || d[f.needs]) && d.values[f.key] !== undefined);
   const text = (f: Field, v: number) => (f.key === 'proxyCpus' || f.key === 'backupMbps' ? v <= 0 : v < 0) ? t('no limit') : `${nf.format(v)} ${f.unit}`.trim();
   const addresses = trusted.split(/[\s,]+/).filter(Boolean);
-  const changed = services.some((x) => (servicesOf(form)[x.key] ?? 0) !== (servicesOf(d.settings)[x.key] ?? 0)) || shown.some((f) => form[f.key] !== d.settings[f.key]) || addresses.join() !== d.settings.trustedAddresses.join();
+  const flags = ['http3', 'bbrOff'];
+  const changed = services.some((x) => (servicesOf(form)[x.key] ?? 0) !== (servicesOf(d.settings)[x.key] ?? 0)) || shown.some((f) => form[f.key] !== d.settings[f.key]) || flags.some((k) => !!form[k] !== !!d.settings[k]) || addresses.join() !== d.settings.trustedAddresses.join();
   const manual = shown.filter((f) => d.settings[f.key] !== 0).length + services.filter((x) => servicesOf(d.settings)[x.key]).length;
-  const proxyRestart = d.proxy && (['proxyMemoryMb', 'proxyCpus', 'uploadMinutes'] as Key[]).some((k) => form[k] !== d.settings[k]);
+  const proxyRestart = d.proxy && (['proxyMemoryMb', 'proxyCpus', 'uploadMinutes'] as Key[]).some((k) => form[k] !== d.settings[k]) || d.proxy && flags.some((k) => !!form[k] !== !!d.settings[k]);
   return (
     <section className="card mb-6 p-4" aria-labelledby="capacity-title">
       <h3 id="capacity-title" className="text-sm font-semibold">{t('Capacity')}</h3>
@@ -93,6 +95,16 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
               <textarea id="cap-trusted" className="input mt-1 h-20 w-full font-mono" value={trusted} onChange={(e) => setTrusted(e.target.value)} placeholder="203.0.113.0/24" />
               <p className="mt-1 text-xs text-stone-500">{t('Load balancer, CDN other than Cloudflare, large office. One address or network per line.')}</p>
             </div>}
+            {d.proxy && d.values.bbrOff !== undefined && <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={!form.bbrOff} onChange={(e) => setForm({ ...form, bbrOff: !e.target.checked })} />
+              <span>{t('Better speed on unstable networks (BBR)')}
+                <span className="block text-xs text-stone-500">{t('For visitors on mobile networks, which lose packets. Applies to the whole server, when its system offers it.')}</span></span>
+            </label>}
+            {d.proxy && d.values.http3 !== undefined && <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={!!form.http3} onChange={(e) => setForm({ ...form, http3: e.target.checked })} />
+              <span>{t('Faster protocol for mobile visitors (HTTP/3)')}
+                <span className="block text-xs text-stone-500">{t('Opens port 443 in UDP: allow it in the firewall too, and at your host. Browsers that cannot use it keep HTTP/2. Of no use behind Cloudflare, which already does it.')}</span></span>
+            </label>}
           </fieldset>
           {services.length > 0 && <fieldset disabled={!canEdit} className="border-t border-stone-200 pt-3">
             <legend className="float-left w-full text-sm font-medium">{t("Memory of Navirack's own services")}</legend>
@@ -122,7 +134,7 @@ export function CapacitySection({ serverId, canEdit }: { serverId: number; canEd
             {proxyRestart && <p className="text-xs text-amber-800">{t('Saving restarts the web entrance: the sites do not answer for about a second.')}</p>}
             <div className="flex flex-wrap gap-2">
               <button type="submit" className="btn-primary" disabled={!changed || save.isPending}>{save.isPending ? t('Saving…') : t('Save')}</button>
-              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : k === 'services' ? {} : 0]))); }}>{t('Everything automatic')}</button>
+              <button type="button" className="btn-ghost" onClick={() => { setForm(Object.fromEntries(Object.keys(form).map((k) => [k, k === 'trustedAddresses' ? form[k] : k === 'services' ? {} : k === 'http3' ? form[k] : k === 'bbrOff' ? false : 0]))); }}>{t('Everything automatic')}</button>
             </div>
           </> : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
         </form>

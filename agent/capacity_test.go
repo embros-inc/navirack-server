@@ -96,14 +96,14 @@ func TestInstallerAsksTheAgent(t *testing.T) {
 
 func TestProxyStaticConfig(t *testing.T) {
 	old := "entryPoints:\n  web:\n    address: \":80\"\n  websecure:\n    address: \":443\"\nproviders:\n"
-	got := proxyStaticConfig(old, 45)
+	got := proxyStaticConfig(old, 45, false)
 	if strings.Count(got, "    transport:\n      respondingTimeouts:\n        readTimeout: 45m\n") != 2 {
 		t.Fatalf("not added:\n%s", got)
 	}
-	if again := proxyStaticConfig(got, 45); again != got {
+	if again := proxyStaticConfig(got, 45, false); again != got {
 		t.Error("not stable")
 	}
-	if strings.Count(proxyStaticConfig(got, 90), "readTimeout: 90m") != 2 {
+	if strings.Count(proxyStaticConfig(got, 90, false), "readTimeout: 90m") != 2 {
 		t.Error("not changed")
 	}
 }
@@ -203,5 +203,42 @@ func TestBackupRate(t *testing.T) {
 	os.WriteFile(a.capacityFile(), []byte(`{"backupMbps":100}`), 0o600)
 	if got := strings.Join(a.backupRateArgs(), " "); got != "--limit-upload 12207" {
 		t.Error(got)
+	}
+}
+
+func TestHttp3(t *testing.T) {
+	yml := "entryPoints:\n  web:\n    address: \":80\"\n  websecure:\n    address: \":443\"\nproviders:\n"
+	base := proxyStaticConfig(yml, 30, false)
+	on := proxyStaticConfig(base, 30, true)
+	if strings.Count(on, "    address: \":443\"\n    http3: {}\n    transport:") != 1 || strings.Count(on, "http3") != 1 {
+		t.Errorf("on:\n%s", on)
+	}
+	if proxyStaticConfig(on, 30, true) != on || proxyStaticConfig(on, 30, false) != base {
+		t.Error("turning it on twice, or off, must leave the rest as it was")
+	}
+	if a := proxyLimitArgs(capacityValues{ProxyMemoryMb: 512, Http3: true}); !strings.HasSuffix(a, " -p 443:443/udp") {
+		t.Error(a)
+	}
+	if a := proxyLimitArgs(capacityValues{ProxyMemoryMb: 512}); strings.Contains(a, "udp") {
+		t.Error(a)
+	}
+}
+
+func TestCoolifyProxyWarning(t *testing.T) {
+	a := &Agent{cfg: &Config{DataDir: t.TempDir()}}
+	for out, warned := range map[string]bool{
+		`traefik:v3.6 ["--ping=true"]`: true,
+		`traefik:v3.6 ["--entrypoints.https.transport.respondingTimeouts.readTimeout=30m"]`: false,
+		`lucaslorentz/caddy-docker-proxy:2.8-alpine null`:                                   false,
+	} {
+		a.run = runFunc(func(Cmd) (Result, error) { return Result{Stdout: []byte(out)}, nil })
+		a.cfg.Engine.ProxyMode = "coolify"
+		if (a.coolifyWarning() != "") != warned {
+			t.Errorf("%s: warned = %v", out, !warned)
+		}
+		a.cfg.Engine.ProxyMode = "navirack"
+		if a.coolifyWarning() != "" {
+			t.Error("warned without Coolify")
+		}
 	}
 }

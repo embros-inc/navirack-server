@@ -29,7 +29,10 @@ type capacitySettings struct {
 	TrustedAddresses []string `json:"trustedAddresses"` // never limited: load balancer, CDN, office…
 	DbMemoryMb       int      `json:"dbMemoryMb"`
 	DbConnections    int      `json:"dbConnections"`
-	BackupMbps       int      `json:"backupMbps"` // upload rate of the backups
+	BackupMbps       int      `json:"backupMbps"`   // upload rate of the backups
+	TrackedConns     int      `json:"trackedConns"` // the kernel's table of connections (conntrack.go)
+	Http3            bool     `json:"http3"`        // HTTP/3 on UDP 443, beside HTTP/2
+	BbrOff           bool     `json:"bbrOff"`       // keep the system's own congestion control (congestion.go)
 	// Services: memory ceilings (MB) of Navirack's own services, by key (sharedServices).
 	Services map[string]int `json:"services"`
 }
@@ -44,6 +47,9 @@ type capacityValues struct {
 	DbPoolMb      int     `json:"dbPoolMb"`
 	DbConnections int     `json:"dbConnections"`
 	BackupMbps    int     `json:"backupMbps"`
+	TrackedConns  int     `json:"trackedConns"`
+	Http3         bool    `json:"http3"`
+	BbrOff        bool    `json:"bbrOff"`
 }
 
 type capacityHost struct {
@@ -96,6 +102,7 @@ func autoCapacity(h capacityHost) capacityValues {
 		DbMemoryMb:    db,
 		DbPoolMb:      dbPool(db),
 		DbConnections: dbConns(db),
+		TrackedConns:  max(minTracked, mem*100), // 1/32 of the memory when the table is full
 	}
 }
 
@@ -116,6 +123,7 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 	set(&v.UploadMinutes, s.UploadMinutes)
 	set(&v.AddressConns, s.AddressConns)
 	set(&v.BackupMbps, s.BackupMbps)
+	set(&v.TrackedConns, s.TrackedConns)
 	if s.ProxyCpus > 0 {
 		v.ProxyCpus = s.ProxyCpus
 		if h.CPUs > 0 { // the machine may have been given fewer since: Docker would refuse to start the proxy
@@ -126,6 +134,7 @@ func (s capacitySettings) resolve(h capacityHost) capacityValues {
 		v.DbMemoryMb, v.DbPoolMb, v.DbConnections = s.DbMemoryMb, dbPool(s.DbMemoryMb), dbConns(s.DbMemoryMb)
 	}
 	set(&v.DbConnections, s.DbConnections)
+	v.Http3, v.BbrOff = s.Http3, s.BbrOff
 	return v
 }
 
@@ -150,6 +159,8 @@ func (s capacitySettings) validate(h capacityHost) error {
 		return errors.New("database connections must be between 10 and 100000")
 	case s.BackupMbps < 0 || s.BackupMbps > 1_000_000:
 		return errors.New("backup rate must be a positive number of Mbit/s")
+	case s.TrackedConns != 0 && (s.TrackedConns < minTracked || s.TrackedConns > mem*1000):
+		return fmt.Errorf("tracked connections must be between %d and %d (a third of the memory)", minTracked, mem*1000)
 	case len(s.TrustedAddresses) > 500:
 		return errors.New("at most 500 trusted addresses")
 	}
@@ -180,6 +191,9 @@ func proxyLimitArgs(v capacityValues) string {
 	if v.ProxyCpus > 0 {
 		s += " --cpus " + strconv.FormatFloat(v.ProxyCpus, 'f', -1, 64)
 	}
+	if v.Http3 {
+		s += " -p 443:443/udp"
+	}
 	return s
 }
 
@@ -194,6 +208,7 @@ func proxyLimitsLine(bin, dataDir string) string {
 var (
 	fixedLimitsRe = regexp.MustCompile(`(?m)^  --memory \d+m --memory-swap \d+m(?: -e GOMEMLIMIT=\S+)?(?: --cpus \S+)? --pids-limit \d+ \\$`)
 	readTimeoutRe = regexp.MustCompile(`(?m)^(\s+readTimeout: )\S+$`)
+	http3Re       = regexp.MustCompile(`(?m)^    http3: \{\}\n`)
 	entryPointRe  = regexp.MustCompile(`(?m)^    address: ":(?:80|443)"$`)
 )
 
@@ -209,7 +224,11 @@ func proxyScript(sh, bin, dataDir string) string {
 
 // proxyStaticConfig sets the longest duration of a request, body included, in traefik.yml. Traefik's own 60 s cut any
 // upload longer than a minute.
-func proxyStaticConfig(yml string, minutes int) string {
+func proxyStaticConfig(yml string, minutes int, http3 bool) string {
+	yml = http3Re.ReplaceAllString(yml, "")
+	if http3 {
+		yml = strings.Replace(yml, "    address: \":443\"\n", "    address: \":443\"\n    http3: {}\n", 1)
+	}
 	if readTimeoutRe.MatchString(yml) {
 		return readTimeoutRe.ReplaceAllString(yml, fmt.Sprintf("${1}%dm", minutes))
 	}
@@ -223,18 +242,31 @@ func (a *Agent) ownProxy() bool {
 	return err == nil && a.cfg.Engine.ProxyMode == "navirack" && !a.legacyProxyLeft()
 }
 
+// coolifyWarning: next to Coolify the sites go through its proxy, which Navirack never changes. As Coolify delivers it,
+// Traefik cuts any request that takes longer than 60 s to arrive (measured: a slow upload is lost after 61 s).
+func (a *Agent) coolifyWarning() string {
+	if a.cfg.Engine.ProxyMode != "coolify" {
+		return ""
+	}
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.Config.Image}} {{json .Config.Cmd}}", "coolify-proxy"}, Timeout: 20 * time.Second})
+	if s := strings.ToLower(string(out)); err != nil || !strings.HasPrefix(s, "traefik") || strings.Contains(s, "readtimeout") {
+		return ""
+	}
+	return "Coolify's proxy cuts uploads longer than 60 seconds"
+}
+
 // proxyLimitsInForce reads the ceilings of the running proxy.
 func (a *Agent) proxyInForce(v capacityValues) bool {
-	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Env}}", proxyContainer}, Timeout: 20 * time.Second})
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{json .Config.Env}} {{json .HostConfig.PortBindings}}", proxyContainer}, Timeout: 20 * time.Second})
 	if err != nil {
 		return true // not running: it takes the limits when it starts
 	}
 	want := fmt.Sprintf("%d %d ", int64(v.ProxyMemoryMb)<<20, int64(math.Round(v.ProxyCpus*1e9)))
-	return strings.HasPrefix(string(out), want) && strings.Contains(string(out), fmt.Sprintf(`"GOMEMLIMIT=%dMiB"`, v.ProxyMemoryMb*85/100))
+	return strings.HasPrefix(string(out), want) && strings.Contains(string(out), `"443/udp"`) == v.Http3 && strings.Contains(string(out), fmt.Sprintf(`"GOMEMLIMIT=%dMiB"`, v.ProxyMemoryMb*85/100))
 }
 
 // applyProxy writes the proxy's files and restarts it (about a second) only when something really changed.
-func (a *Agent) applyProxy(v capacityValues) error {
+func (a *Agent) applyProxy(v capacityValues, restart bool) error {
 	if !a.ownProxy() {
 		return nil
 	}
@@ -259,14 +291,14 @@ func (a *Agent) applyProxy(v capacityValues) error {
 		}
 		sh, changed = []byte(s), true
 	}
-	if s := proxyStaticConfig(string(conf), v.UploadMinutes); s != string(conf) {
+	if s := proxyStaticConfig(string(conf), v.UploadMinutes, v.Http3); s != string(conf) {
 		// In place: the file is mounted by its inode in the running proxy.
 		if err := os.WriteFile(yml, []byte(s), 0o644); err != nil {
 			return err
 		}
 		changed = true
 	}
-	if !changed && !a.proxyMissing() && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
+	if !changed && !restart && !a.proxyMissing() && (!strings.Contains(string(sh), "-proxy-limits") || a.proxyInForce(v)) {
 		return nil
 	}
 	if _, err := a.must(Cmd{Name: "sh", Args: []string{run}, Timeout: 3 * time.Minute}); err != nil {
@@ -281,6 +313,11 @@ func (a *Agent) proxyMissing() bool {
 	out, err := a.must(Cmd{Name: "docker", Args: []string{"ps", "-a", "--filter", "name=^/?" + proxyContainer + "$", "--format", "{{.State}}"}, Timeout: 20 * time.Second})
 	s := strings.TrimSpace(string(out))
 	return err == nil && (s == "" || s == "created")
+}
+
+func (a *Agent) proxyRunning() bool {
+	out, err := a.must(Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", "-f", "{{.State.Running}}", proxyContainer}, Timeout: 20 * time.Second})
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 func (a *Agent) dbRunning() bool {
@@ -379,9 +416,9 @@ func renderCapacity(v capacityValues, trusted []string) (string, error) {
 	fmt.Fprintf(&b, "\t\tadd @conns6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over %d } counter drop\n", v.AddressConns)
 	b.WriteString("\t}\n")
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority filter - 2; policy accept;\n")
-	b.WriteString("\t\tct state new ct status dnat meta l4proto tcp ct original proto-dst { 80, 443 } jump visitors\n\t}\n")
+	b.WriteString("\t\tct state new ct status dnat meta l4proto { tcp, udp } ct original proto-dst { 80, 443 } jump visitors\n\t}\n")
 	b.WriteString("\tchain input {\n\t\ttype filter hook input priority filter - 2; policy accept;\n")
-	b.WriteString("\t\tct state new tcp dport { 80, 443 } jump visitors\n\t}\n}\n")
+	b.WriteString("\t\tct state new meta l4proto { tcp, udp } th dport { 80, 443 } jump visitors\n\t}\n}\n")
 	return b.String(), nil
 }
 
@@ -426,6 +463,12 @@ func (a *Agent) capacityStatus() (capacityStatus, error) {
 			st.Warnings = append(st.Warnings, "nftables (nft) is not installed: the limit per address is not in force")
 		}
 	}
+	if w := a.coolifyWarning(); w != "" {
+		st.Warnings = append(st.Warnings, w)
+	}
+	if w := trackedWarning(); w != "" {
+		st.Warnings = append(st.Warnings, w)
+	}
 	return st, nil
 }
 
@@ -459,11 +502,15 @@ func (a *Agent) enforceCapacity(v capacityValues, trusted []string, keepHigher b
 	if _, err := a.applyDatabase(v, keepHigher); err != nil {
 		problems = append(problems, fmt.Errorf("database: %w", err))
 	}
+	if err := applyTracked(v.TrackedConns, a.loadCapacity().TrackedConns == 0); err != nil {
+		problems = append(problems, err)
+	}
 	if a.ownProxy() {
 		if err := a.applyAddressLimit(v, trusted); err != nil {
 			problems = append(problems, err)
 		}
-		if err := a.applyProxy(v); err != nil {
+		// The proxy reads the system's congestion control when it starts.
+		if err := a.applyProxy(v, applyCongestion(!v.BbrOff) && a.proxyRunning()); err != nil {
 			problems = append(problems, err)
 		}
 	}
@@ -495,10 +542,13 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 			if _, err := a.applyDatabase(v, s.DbMemoryMb == 0); err != nil {
 				problems = append(problems, fmt.Errorf("database: %w", err))
 			}
+			if err := applyTracked(v.TrackedConns, s.TrackedConns == 0); err != nil {
+				problems = append(problems, err)
+			}
 			own := a.ownProxy()
 			if missing := own && a.proxyMissing(); missing && wasMissing {
 				log.Printf("capacity: the proxy is not there: starting it")
-				if err := a.applyProxy(v); err != nil {
+				if err := a.applyProxy(v, false); err != nil {
 					problems = append(problems, err)
 				}
 				wasMissing = false
