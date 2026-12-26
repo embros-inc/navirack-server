@@ -32,15 +32,20 @@ export function ClientsPage() {
   const plans = useQuery({ queryKey: ['plans'], queryFn: () => get('/plans') });
   const [open, setOpen] = useState(false);
   const [created, setCreated] = useState<any>(null);
-  const [f, setF] = useState({ name: '', plan_id: '', owner_name: '', owner_email: '' });
+  const EMPTY = { name: '', plan_id: '', owner_name: '', owner_email: '' };
+  const [f, setF] = useState(EMPTY);
+  // The owner is optional; once started, both the name and the e-mail are needed.
+  const withOwner = !!(f.owner_name.trim() || f.owner_email.trim());
   const m = useMutation({
-    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), owner: { name: f.owner_name, email: f.owner_email } }),
-    onSuccess: (r) => { setCreated(r); setOpen(false); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
+    mutationFn: () => post('/clients', { name: f.name, plan_id: Number(f.plan_id), ...(withOwner ? { owner: { name: f.owner_name, email: f.owner_email } } : {}) }),
+    onSuccess: (r) => { setCreated(r); setOpen(false); setF(EMPTY); queryClient.invalidateQueries({ queryKey: ['clients'] }); },
   });
   return (
     <>
       <PageHeader title={t('Customers')} subtitle={t('Each customer only sees their own sites.')} actions={<button className="btn-primary" onClick={() => setOpen(true)}>Nouveau client</button>} />
-      {created && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div><SecretOnce label={t('Initial password')} value={created.initialPassword} /></div>}
+      {created && !created.owner && <div className="card mb-4 space-y-1 p-4 text-sm"><div>{t('Customer {name} created, without an owner.', { name: created.client.name })}</div>
+        <p className="text-stone-600">{t('You can already create its sites. To give it access to the panel, invite an owner from its page.')}{' '}<Link className="text-brand-700 hover:underline" to={`/clients/${created.client.id}`}>{t('Open the customer')}</Link></p></div>}
+      {created?.owner && <div className="card mb-4 space-y-2 p-4"><div className="text-sm">{t('Customer')}{' '}<b>{created.client.name}</b> créé. Propriétaire : {created.owner.email}. Une invitation lui a été envoyée.</div><SecretOnce label={t('Initial password')} value={created.initialPassword} /></div>}
       {!q.data ? <Loading error={q.error} /> : q.data.length === 0 ? <Empty>Aucun client.</Empty> : (
         <div className="card overflow-x-auto"><table className="w-full">
           <thead className="bg-stone-50"><tr><th className="th">{t('Customer')}</th><th className="th">Revendeur</th><th className="th">Forfait</th><th className="th">Sites</th><th className="th">{t('State')}</th><th className="th">{t('Created on')}</th></tr></thead>
@@ -64,10 +69,14 @@ export function ClientsPage() {
               {plans.data?.map((p: any) => <option key={p.id} value={p.id}>{p.name} — {p.max_sites} sites, {p.memory_mb} Mo, PHP ≤ {p.php_memory_max}</option>)}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">{t('Owner: name')}</label><input className="input" value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required /></div>
-            <div><label className="label">{t('Owner: e-mail')}</label><input className="input" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required /></div>
-          </div>
+          <fieldset aria-describedby="owner-hint">
+            <legend className="label">{t('Owner (optional)')}</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input className="input" aria-label={t('Owner: name')} placeholder={t('Name')} value={f.owner_name} onChange={(e) => setF({ ...f, owner_name: e.target.value })} required={withOwner} />
+              <input className="input" aria-label={t('Owner: e-mail')} placeholder="E-mail" type="email" value={f.owner_email} onChange={(e) => setF({ ...f, owner_email: e.target.value })} required={withOwner} />
+            </div>
+            <p id="owner-hint" className="mt-1 text-xs text-stone-500">{t('Receives an invitation to sign in to the panel. You can add one later.')}</p>
+          </fieldset>
           <ErrorBox error={m.error} />
           <div className="flex justify-end gap-2"><button type="button" className="btn-ghost" onClick={() => setOpen(false)}>{t('Cancel')}</button><button className="btn-primary" disabled={m.isPending}>{t('Create')}</button></div>
         </form>
@@ -85,9 +94,12 @@ export function ClientPage() {
   const q = useQuery({ queryKey: ['client', id], queryFn: () => get(`/clients/${id}`) });
   const sites = useQuery({ queryKey: ['sites'], queryFn: () => get('/sites') });
   const [created, setCreated] = useState<any>(null);
-  const [u, setU] = useState({ name: '', email: '', client_role: 'collaborator' });
+  // No role chosen yet: the first user of a customer without an owner is its owner, the next ones are collaborators.
+  const [u, setU] = useState({ name: '', email: '', client_role: '' });
+  const noOwner = !!q.data && !q.data.users.some((x: any) => x.client_role === 'owner');
+  const newRole = u.client_role || (noOwner ? 'owner' : 'collaborator');
   const [permFor, setPermFor] = useState<any>(null);
-  const addUser = useMutation({ mutationFn: () => post(`/clients/${id}/users`, u), onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: 'collaborator' }); queryClient.invalidateQueries({ queryKey: ['client', id] }); } });
+  const addUser = useMutation({ mutationFn: () => post(`/clients/${id}/users`, { ...u, client_role: newRole }), onSuccess: (r) => { setCreated(r); setU({ name: '', email: '', client_role: '' }); queryClient.invalidateQueries({ queryKey: ['client', id] }); } });
   const status = useMutation({
     mutationFn: (s: 'active' | 'suspended') => post(`/clients/${id}/status`, { status: s, reason: prompt(t('Reason (sent to the customer):')) || t('Not specified') }),
     onSuccess: () => { toast(t('Customer state updated')); queryClient.invalidateQueries({ queryKey: ['client', id] }); },
@@ -127,7 +139,8 @@ export function ClientPage() {
       {active === 'exports' && <ExportsPanel />}
       {active === 'resale' && <ExtensionSlot name="client.resale" clientId={id} client={c} />}
       {!active && <>
-      <div className="card mb-4 overflow-x-auto"><table className="w-full">
+      {noOwner && <p className="card mb-4 p-4 text-sm text-stone-600">{t('This customer has no owner yet: nobody can sign in to manage it. Invite one below when you need to.')}</p>}
+      {c.users.length > 0 && <div className="card mb-4 overflow-x-auto"><table className="w-full">
         <thead className="bg-stone-50"><tr><th className="th">{t('Name')}</th><th className="th">E-mail</th><th className="th">{t('Role')}</th><th className="th" /></tr></thead>
         <tbody>{c.users.map((x: any) => (
           <tr key={x.id}>
@@ -140,12 +153,12 @@ export function ClientPage() {
             </td>
           </tr>
         ))}</tbody>
-      </table></div>
+      </table></div>}
       {created && <div className="mb-4"><SecretOnce label={t('Password of {email}: send it through a safe channel', { email: created.email })} value={created.initialPassword} /></div>}
       <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
         <div><label className="label">{t('Name')}</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
         <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
-        <div><label className="label">{t('Role')}</label><select className="input" value={u.client_role} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
+        <div><label className="label">{t('Role')}</label><select className="input" value={newRole} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>
