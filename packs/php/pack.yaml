@@ -52,6 +52,9 @@ extensions:
   # Pre-ticked for a new PHP site created without a preset: the common base, the rest is added when needed.
   essential: [intl, mbstring, mysqli, opcache, pdo_mysql, zip]
   admin_only: [ldap]
+  # Releases kept for the PHP branches up to the one given, when the newest release of an extension no longer builds.
+  # redis 6.4.0 (2026-12-22) asks a new question that install-php-extensions does not answer yet.
+  pinned: { redis: { version: 6.3.0, up_to: "8.5" } }
 presets:
   wordpress:
     label: WordPress standard
