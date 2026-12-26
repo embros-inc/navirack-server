@@ -74,7 +74,7 @@ export function TransferOutSettings() {
         <h2 id="move-out" className="text-base font-semibold">{t('Take the sites of this server elsewhere')}</h2>
         <ol className="mb-5 mt-3 list-decimal space-y-1.5 pl-5 text-sm text-stone-700 marker:text-stone-400">
           <li>{t('Create a transfer code here.')}</li>
-          <li>{t('On the new server, open Settings, then “Import from another Navirack”, and paste the code.')}</li>
+          <li>{t('On the new server, open Settings, “Change of server”, then “Import from another Navirack”, and paste the code.')}</li>
           <li>{t('Choose there what to take. The sites of this server stay online, and nothing is deleted here.')}</li>
         </ol>
         {created ? (
@@ -149,7 +149,7 @@ function MoveList({ onOpen }: { onOpen: (id: number) => void }) {
     <div className="space-y-6">
       <section className="card p-5" aria-labelledby="move-in">
         <h2 id="move-in" className="text-base font-semibold">{t('Bring the sites of another server here')}</h2>
-        <p className="mt-1 text-sm text-stone-600">{t('On the old server, open Settings, then “Transfer to another Navirack”, create a code and paste it here. You then see everything it holds before anything is copied.')}</p>
+        <p className="mt-1 text-sm text-stone-600">{t('On the old server, open Settings, “Change of server”, then “Transfer to another Navirack”, create a code and paste it here. You then see everything it holds before anything is copied.')}</p>
         <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); start.mutate(); }}>
           <div><label className="label" htmlFor="paste-code">{t('Transfer code')}</label>
             <textarea id="paste-code" className="input break-all font-mono text-xs" rows={4} placeholder="nvk-move-…" autoComplete="off" autoCapitalize="none" spellCheck={false} value={code} onChange={(e) => { setCode(e.target.value); start.reset(); }} required /></div>
@@ -203,7 +203,7 @@ function SiteRow({ s, item, checked, onToggle, closed, onCancel, cancelling }: {
         {item?.status === 'waiting' && <Note tone="warn">{t('The old server does not answer. The copy tries again by itself and goes on where it stopped.')} {item.error}</Note>}
         {item?.status === 'failed' && <p role="alert" className="break-words text-xs text-red-700">{item.error}</p>}
         {item?.status === 'copied' && (
-          <p className="text-xs text-stone-600">{t('Copied on {date}', { date: fmtDate(item.copied_at) })}{item.report.files != null && ` · ${t('{n} file(s)', { n: item.report.files })}`}{!!item.report.bytes && `, ${fmtBytes(item.report.bytes)}`}{!!item.report.mariadb_bytes && ` · ${t('database: {size}', { size: fmtBytes(item.report.mariadb_bytes) })}`}</p>
+          <p className="text-xs text-stone-600">{t('Copied on {date}', { date: fmtDate(item.copied_at) })}{item.report.files != null && ` · ${t('{n} file(s)', { n: item.report.files })}`}{(item.report.bytes ?? 0) >= 1e5 && `, ${fmtBytes(item.report.bytes)}`}{(item.report.mariadb_bytes ?? 0) >= 1e5 && ` · ${t('database: {size}', { size: fmtBytes(item.report.mariadb_bytes) })}`}</p>
         )}
         {item?.status === 'copied' && checked && <Note tone="warn">{t('The copy will be brought up to date: what was changed on it here is replaced by what is on the old server.')}</Note>}
         {item?.report.notes?.map((n) => <Note key={n}>{n}</Note>)}
