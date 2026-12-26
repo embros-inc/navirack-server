@@ -24,6 +24,7 @@ import { BackupBrowser } from '../components/BackupBrowser';
 import { duration, Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, SecretOnce, Status, useToast, ConfirmByName, DangerZone } from '../components/ui';
 import { MaintenanceCard } from '../components/MaintenanceCard';
 import { canDeleteEnv, environmentArea } from '../areas';
+import { SiteWork } from '../components/Topbar';
 import { SiteTrail } from '../components/Crumbs';
 import { hasFeature, isStaff, useMe } from '../me';
 import { t } from '../i18n';
@@ -85,6 +86,7 @@ export function EnvironmentPage() {
           {can('deploy') && <button className="btn-primary" disabled={deploy.isPending} onClick={() => deploy.mutate(undefined, { onSuccess: (d: any) => nav(`${base}/deployments/${d.id}`) })}>{t('Deploy')}</button>}
         </>}
       />
+      <SiteWork envId={id} />
       {(folded || (simple && !page)) && <p className="-mt-2 mb-4 text-xs text-stone-500">{t('Simple view: variables, scheduled tasks, SFTP accounts and the terminal are folded away.')}{' '}
         <button type="button" className="text-brand-700 underline" onClick={() => view.setMode('full')}>{t('Show everything')}</button></p>}
       <CanCtx.Provider value={can}>

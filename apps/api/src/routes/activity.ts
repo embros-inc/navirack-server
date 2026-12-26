@@ -12,6 +12,7 @@ import { isStaff, notPrivateSql } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DB_TOOLS, type DbToolId } from '../lib/db-tools.js';
+import { shownPhase, type ShownProgress } from '../services/op-progress.js';
 import { latestPanelRun } from '../services/panel-runs.js';
 import { STATE_KEY as DB_TOOLS_STATE } from './db-tools.js';
 
@@ -39,8 +40,8 @@ export interface ActivityItem {
   subject: string | null;
   /** Id its page is opened with: mail domain, import, server of a tool, run of the panel. */
   target: string | null;
-  /** Steps of a panel run. */
-  progress: { done: number; total: number; step: string } | null;
+  /** Step it is at, when it can be told. */
+  progress: ShownProgress | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -54,9 +55,20 @@ function panelItem(run: PanelUpdateRun): ActivityItem {
     key: `panel-${run.id}`, type: 'panel', kind: run.action, status: run.state === 'interrupted' ? 'failed' : run.state, error: run.state === 'failed' ? run.message || null : null,
     environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null,
     subject: run.to || null, target: run.id,
-    progress: steps.length ? { done: steps.filter((s) => s.state === 'done').length, total: steps.length, step: steps.find((s) => s.state === 'running')?.title ?? '' } : null,
+    progress: steps.length ? { done: steps.filter((s) => s.state === 'done').length, total: steps.length, step: steps.find((s) => s.state === 'running')?.title ?? '', percent: null } : null,
     created_at: at(run.startedAt), started_at: at(run.startedAt), finished_at: run.finishedAt ? at(run.finishedAt) : null,
   };
+}
+
+const ratio = (n: unknown, of: unknown) => (Number(of) > 0 ? Math.min(100, Math.round((Number(n ?? 0) / Number(of)) * 100)) : null);
+/** Work on one mailbox: messages when their number is known, else folders. */
+function mailProgress(p: any): ShownProgress {
+  return { step: Number(p?.messages) ? t('{n} message(s)', { n: Number(p.messages) }) : t('Reading the mailbox'), percent: ratio(p?.messages, p?.messages_total) ?? ratio(p?.folders_done, p?.folders_total), done: null, total: null };
+}
+/** Import of the mailboxes of a hosting account: the account's backup is fetched, read, then imported once confirmed. */
+function importProgress(m: any): ShownProgress {
+  const step = m.phase === 'import' ? t('Importing the messages') : m.phase === 'analyse' || m.progress?.step === 'analyse' ? t('Reading the backup') : m.progress?.step === 'download' ? t('Fetching the archive') : t('cPanel prepares the backup');
+  return { step, percent: ratio(m.progress?.read, m.progress?.total), done: null, total: null };
 }
 
 export function registerActivity(app: FastifyInstance, ctx: Ctx) {
@@ -87,7 +99,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     }
     const ops = (await db.query(
       `SELECT o.id, o.kind, o.status, o.error, o.created_at, o.started_at, o.finished_at, o.environment_id,
-              (o.payload->>'deploymentId')::int AS deployment_id,
+              (o.payload->>'deploymentId')::int AS deployment_id, o.payload->'progress' AS progress,
               e.name AS environment_name, s.id AS site_id, s.name AS site_name, s.client_id, c.name AS client_name
          FROM operations o
          LEFT JOIN environments e ON e.id = o.environment_id
@@ -112,6 +124,16 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
           AND ${svcScope}
         ORDER BY i.updated_at DESC LIMIT 20`, svcParams)).rows;
 
+    // Deploys keep their own steps.
+    const deploying = ops.filter((o: any) => o.status === 'running' && o.deployment_id).map((o: any) => o.deployment_id);
+    const steps = deploying.length ? (await db.query(`SELECT deployment_id, name, status FROM deployment_steps WHERE deployment_id = ANY($1::int[]) AND status <> 'skipped' ORDER BY position`, [deploying])).rows : [];
+    const progressOf = (o: any): ShownProgress | null => {
+      if (o.status !== 'running') return null;
+      if (!o.deployment_id) return shownPhase(o.kind, o.progress);
+      const mine = steps.filter((s: any) => s.deployment_id === o.deployment_id);
+      return mine.length ? { step: mine.find((s: any) => s.status === 'running')?.name ?? '', percent: null, done: mine.filter((s: any) => s.status === 'succeeded').length, total: mine.length } : null;
+    };
+
     // An AI access only sees the clients and sites it names.
     const ai = a.token?.ai;
     const allowed = (clientId: number | null, siteId: number | null) =>
@@ -121,7 +143,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
 
     // Mailboxes: what a person asked for (the nightly backups would fill the list every night).
     const mail = ai || !(staff || a.clientRole === 'owner' || a.mailAccess) ? [] : (await db.query(
-      `SELECT j.id, j.kind, j.status, j.error, j.created_at, j.started_at, j.finished_at, m.address, m.domain_id, c.name AS client_name
+      `SELECT j.id, j.kind, j.status, j.error, j.created_at, j.started_at, j.finished_at, j.progress, m.address, m.domain_id, c.name AS client_name
          FROM mail_jobs j JOIN mailboxes m ON m.id = j.mailbox_id JOIN clients c ON c.id = j.client_id
         WHERE (j.status IN ('queued','running') OR j.finished_at > now() - ($1::int * interval '1 minute'))
           AND j.created_by IS NOT NULL AND ${staff ? notPrivateSql('j.client_id') : 'j.client_id = $2'}
@@ -129,7 +151,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
 
     const team = staff && !ai;
     const imports = !team ? [] : (await db.query(
-      `SELECT id, label, status, error, created_at, finished_at FROM mail_migrations
+      `SELECT id, label, status, error, phase, progress, created_at, finished_at FROM mail_migrations
         WHERE status IN ('queued','running') OR (status IN ('done','failed','cancelled') AND finished_at > now() - ($1::int * interval '1 minute'))
         ORDER BY id DESC LIMIT 10`, [RECENT_MINUTES])).rows;
     const tools = !team ? [] : await toolItems();
@@ -139,13 +161,13 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       ...(run && (run.state === 'running' || (run.finishedAt ?? run.startedAt) * 1000 > Date.now() - RECENT_MINUTES * 60_000) ? [panelItem(run)] : []),
       ...tools.map((x) => ({ ...none, ...x })),
       ...imports.map((m: any): ActivityItem => ({ ...none, key: `mailimport-${m.id}`, type: 'mail-import', kind: 'mail-import', status: m.status === 'done' ? 'succeeded' : m.status, error: m.error ?? null,
-        subject: m.label, target: String(m.id), created_at: m.created_at, started_at: m.created_at, finished_at: m.finished_at })),
+        subject: m.label, target: String(m.id), progress: m.status === 'running' ? importProgress(m) : null, created_at: m.created_at, started_at: m.created_at, finished_at: m.finished_at })),
       ...mail.map((j: any): ActivityItem => ({ ...none, key: `mail-${j.id}`, type: 'mail', kind: j.kind, status: j.status, error: j.error ?? null, client_name: j.client_name,
-        subject: j.address, target: String(j.domain_id), created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at })),
+        subject: j.address, target: String(j.domain_id), progress: j.status === 'running' ? mailProgress(j.progress) : null, created_at: j.created_at, started_at: j.started_at, finished_at: j.finished_at })),
       ...ops.filter((o: any) => allowed(o.client_id, o.site_id)).map((o: any): ActivityItem => ({
         ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,
-        deployment_id: o.deployment_id ?? null, service_id: null, service_name: null,
+        deployment_id: o.deployment_id ?? null, progress: progressOf(o), service_id: null, service_name: null,
         created_at: o.created_at, started_at: o.started_at, finished_at: o.finished_at,
       })),
       ...services.filter((s: any) => allowed(s.client_id, s.site_id)).map((s: any): ActivityItem => ({

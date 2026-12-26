@@ -1496,7 +1496,26 @@ var fr = {
   "database connections must be between 10 and 100000": "Les connexions \xE0 la base de donn\xE9es doivent \xEAtre entre 10 et 100000",
   "nftables (nft) is not installed: the limit per address is not in force": "nftables (nft) n'est pas install\xE9 : la limite par adresse n'est pas appliqu\xE9e",
   "DNS servers": "Serveurs DNS",
-  "{servers} not answering": "{servers} ne r\xE9pond pas"
+  "{servers} not answering": "{servers} ne r\xE9pond pas",
+  "Safety backup of the current state": "Sauvegarde de s\xE9curit\xE9 de l'\xE9tat actuel",
+  "Reading the backup": "Lecture de la sauvegarde",
+  "Putting the files back": "Remise en place des fichiers",
+  "Putting the database back": "Remise en place de la base de donn\xE9es",
+  "Copy of the database": "Copie de la base de donn\xE9es",
+  "Saving the files and the database": "Enregistrement des fichiers et de la base",
+  "Fetching the archive": "R\xE9cup\xE9ration de l'archive",
+  "Unpacking the archive": "D\xE9compression de l'archive",
+  "Installing the files": "Installation des fichiers",
+  "Importing the database": "Import de la base de donn\xE9es",
+  "Replacing the addresses": "Remplacement des adresses",
+  "Checking the site": "V\xE9rification du site",
+  "Copying the files and the database": "Copie des fichiers et de la base",
+  "Installing the updates": "Installation des mises \xE0 jour",
+  "Installing the application": "Installation de l'application",
+  "{n} message(s)": "{n} message(s)",
+  "Reading the mailbox": "Lecture de la bo\xEEte mail",
+  "Importing the messages": "Import des messages",
+  "cPanel prepares the backup": "cPanel pr\xE9pare la sauvegarde"
 };
 
 // apps/api/src/lib/i18n.ts
