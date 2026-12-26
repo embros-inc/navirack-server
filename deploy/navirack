@@ -1354,6 +1354,7 @@ EOP
 
 # Programs and commands, under their current and former names (links only for the former ones).
 remove_programs() {
+  rm -f /etc/sysctl.d/90-navirack-network.conf /etc/modules-load.d/navirack-network.conf   # agent/congestion.go; in force until the next restart
   rm -rf "$NAVIRACK_HOME"; rm -f "$NAVIRACK_BIN"
   [ -L "$LEGACY_HOME" ] && rm -f "$LEGACY_HOME"
   if [ -L "$LEGACY_BIN" ] || grep -q 'gsm\|navirack' "$LEGACY_BIN" 2>/dev/null; then rm -f "$LEGACY_BIN"; fi
