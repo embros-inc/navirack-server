@@ -534,7 +534,7 @@ function Field({ st, value, onChange, error, readOnly }: { st: any; value: any; 
   const dis = !st.editable || !!readOnly;
   let input;
   if (st.type === 'boolean') input = <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={dis} checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {value ? t('On') : t('Off')}</label>;
-  else if (st.type === 'enum') input = <select className="input" disabled={dis} value={value} onChange={(e) => onChange(e.target.value)}>{st.values.map((v: string) => <option key={v}>{v}</option>)}</select>;
+  else if (st.type === 'enum') input = <select className="input" aria-label={st.label} disabled={dis} value={value} onChange={(e) => onChange(e.target.value)}>{st.values.map((v: string) => <option key={v}>{v}</option>)}</select>;
   else if (st.type === 'multi' && st.options) input = (
     // A list with labels (tools): one checkbox per entry, its explanation under it.
     <div className="grid gap-1.5 sm:grid-cols-2">
@@ -558,7 +558,7 @@ function Field({ st, value, onChange, error, readOnly }: { st: any; value: any; 
       })}
     </div>
   );
-  else input = <input className="input" disabled={dis} type={st.type === 'number' ? 'number' : 'text'} value={value ?? ''} onChange={(e) => onChange(st.type === 'number' ? Number(e.target.value) : e.target.value)} />;
+  else input = <input className="input" aria-label={st.label} disabled={dis} type={st.type === 'number' ? 'number' : 'text'} value={value ?? ''} onChange={(e) => onChange(st.type === 'number' ? Number(e.target.value) : e.target.value)} />;
   return (
     <div className={st.type === 'multi' ? 'md:col-span-2' : ''}>
       <label className="label flex items-center gap-2">{st.label}

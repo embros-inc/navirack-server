@@ -32,7 +32,7 @@ export function SitesPage() {
   return (
     <>
       <PageHeader title="Sites" subtitle={q.total === undefined ? undefined : `${q.total} site(s)`} actions={canCreate && <button className="btn-primary" onClick={() => setOpen(true)}>Nouveau site</button>} />
-      <input className="input mb-4 max-w-xs" placeholder={t('Search a site, a domain…')} value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <input className="input mb-4 max-w-xs" aria-label={t('Search a site, a domain…')} placeholder={t('Search a site, a domain…')} value={filter} onChange={(e) => setFilter(e.target.value)} />
       {!q.items ? <Loading error={q.error} /> : q.items.length === 0 ? <Empty>Aucun site.</Empty> : (<>
         <div className="card overflow-x-auto">
           <table className="w-full">
@@ -488,7 +488,7 @@ export function SitePage() {
           </Link>
         ))}
         <form className="card flex min-w-0 flex-wrap items-end gap-2 border-dashed p-4" onSubmit={(ev) => { ev.preventDefault(); addEnv.mutate(); }}>
-          <div className="min-w-0 flex-1 basis-48"><label className="label" htmlFor="new-env-name">Nouvel environnement (copie de la configuration de « {q.data.environments[0]?.name} »)</label><input id="new-env-name" className="input" value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z][a-z0-9-]{1,19}" /></div>
+          <div className="min-w-0 flex-1 basis-48"><label className="label" htmlFor="new-env-name">Nouvel environnement (copie de la configuration de « {q.data.environments[0]?.name} »)</label><input id="new-env-name" className="input" value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z][a-z0-9\-]{1,19}" /></div>
           <button className="btn-ghost" disabled={addEnv.isPending}>{t('Add')}</button>
         </form>
       </div>
