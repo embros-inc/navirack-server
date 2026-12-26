@@ -569,14 +569,6 @@ export function buildArtifacts(
     vars.fpm_spare_workers = Math.min(vars.workers as number, vars.spare_workers as number);
     // nginx: one worker per processor of the plan ("auto" counts those of the whole server).
     vars.nginx_workers = Math.max(1, Math.ceil(Number(plan.cpu_limit)));
-    // Before every script: the visitor's address behind Cloudflare, and the page cache of WordPress when it is on. The
-    // scripts and the line that loads them go into the image together: a site never looks for a file it does not have.
-    {
-      const iniDir = env.runtime_variant === 'ols' ? `/usr/local/lsws/lsphp${vars.branch_nodot}/etc/php/${branch.branch}/mods-available` : '/usr/local/etc/php/conf.d';
-      const cache = s['wordpress.page_cache'] === true ? `navirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n` : '';
-      vars.prepend = `RUN printf 'auto_prepend_file = /usr/local/navirack/prepend/prepend.php\\n${cache}' > ${iniDir}/98-navirack-prepend.ini`;
-      out.files = ['prepend.php', ...(cache ? ['page-cache.php'] : [])].map((f) => ({ path: `navirack/prepend/${f}`, content: readFileSync(join(pack.dir, 'images/prepend', f), 'utf8') }));
-    }
     // OpenLiteSpeed reads no environment variable in its configuration: port, document root and PHP
     // workers are written into its own files, shipped in the build context.
     if (env.runtime_variant === 'ols') {
@@ -590,6 +582,13 @@ export function buildArtifacts(
         path: `navirack/fpm/${f}`, content: renderTemplate(readFileSync(join(pack.dir, 'images/fpm', f), 'utf8'), vars),
       }))];
     }
+    // Before every script: the visitor's address behind Cloudflare, and the page cache of WordPress when it is on. The
+    // scripts and the line that loads them go into the image together: a site never looks for a file it does not have.
+    const iniDir = env.runtime_variant === 'ols' ? `/usr/local/lsws/lsphp${vars.branch_nodot}/etc/php/${branch.branch}/mods-available` : '/usr/local/etc/php/conf.d';
+    const cache = s['wordpress.page_cache'] === true ? `navirack.page_cache_minutes = ${safeInt(s, 'wordpress.page_cache_minutes', 1, 600)}\\n` : '';
+    vars.prepend = `RUN printf 'auto_prepend_file = /usr/local/navirack/prepend/prepend.php\\n${cache}' > ${iniDir}/98-navirack-prepend.ini`;
+    const prepend = ['prepend.php', ...(cache ? ['page-cache.php'] : [])].map((f) => ({ path: `navirack/prepend/${f}`, content: readFileSync(join(pack.dir, 'images/prepend', f), 'utf8') }));
+    out.files = [...(out.files ?? []), ...prepend];
   }
   out.dockerfile = renderTemplate(readFileSync(join(pack.dir, variant.dockerfile), 'utf8'), vars);
   return out;
