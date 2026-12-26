@@ -156,9 +156,9 @@ export function ClientPage() {
       </table></div>}
       {created && <div className="mb-4"><SecretOnce label={t('Password of {email}: send it through a safe channel', { email: created.email })} value={created.initialPassword} /></div>}
       <form className="card flex flex-wrap items-end gap-3 p-4" onSubmit={(e) => { e.preventDefault(); addUser.mutate(); }}>
-        <div><label className="label">{t('Name')}</label><input className="input" value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
-        <div><label className="label">E-mail</label><input className="input" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
-        <div><label className="label">{t('Role')}</label><select className="input" value={newRole} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
+        <div><label className="label">{t('Name')}</label><input className="input" aria-label={t('Name')} value={u.name} onChange={(e) => setU({ ...u, name: e.target.value })} required /></div>
+        <div><label className="label">E-mail</label><input className="input" aria-label="E-mail" type="email" value={u.email} onChange={(e) => setU({ ...u, email: e.target.value })} required /></div>
+        <div><label className="label">{t('Role')}</label><select className="input" aria-label={t('Role')} value={newRole} onChange={(e) => setU({ ...u, client_role: e.target.value })}><option value="collaborator">Collaborateur</option><option value="owner">{t('Owner')}</option></select></div>
         <button className="btn-primary" disabled={addUser.isPending}>{t('Invite')}</button>
         <div className="w-full"><ErrorBox error={addUser.error} /></div>
       </form>
