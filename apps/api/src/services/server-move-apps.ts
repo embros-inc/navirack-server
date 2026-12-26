@@ -26,7 +26,8 @@ import { aliasReserved, applyService, serviceSpec, slugify } from '../routes/ser
 import { CLAIM_LOCK } from './claim-lock.js';
 import { appShape, certsShape, closed, relayed } from './server-move-checks.js';
 import type { Middlewares } from '../lib/webrules.js';
-import { alreadyLive, ask, describeCustomer, inWords, linkOf, linksOf, putCustomer, putPeople, queueItem, suspended, Unreachable } from './server-move.js';
+import { alreadyLive, ask, inWords, linkOf, queueItem, suspended, Unreachable } from './server-move.js';
+import { describeCustomer, linksOf, putCustomer, putPeople } from './server-move-customers.js';
 import { ABANDONED_HOURS, backTries, DNS_SETTLED_HOURS, dnsTowards, ownAddresses, pointDns, publicOf, RENEW_DAYS, reopened, RESTORE_DAYS, restoreAll, swap, SWITCH_TRIES } from './server-switch.js';
 
 /** One turn of a volume: a copy stopped by a person is noticed after it at the latest. */

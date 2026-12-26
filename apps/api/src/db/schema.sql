@@ -1864,3 +1864,7 @@ CREATE TABLE IF NOT EXISTS move_services (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (move_id, remote_id)
 );
+
+-- v76: customers brought from another server without a site of theirs, and the platform's brand: what there was to say about
+-- each ({clients: {<id there>: {notes, error}}, platform: {at, notes}}). docs/adr/0028.
+ALTER TABLE moves ADD COLUMN IF NOT EXISTS brought JSONB NOT NULL DEFAULT '{}';
