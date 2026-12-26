@@ -223,3 +223,22 @@ func TestHttp3(t *testing.T) {
 		t.Error(a)
 	}
 }
+
+func TestCoolifyProxyWarning(t *testing.T) {
+	a := &Agent{cfg: &Config{DataDir: t.TempDir()}}
+	for out, warned := range map[string]bool{
+		`traefik:v3.6 ["--ping=true"]`: true,
+		`traefik:v3.6 ["--entrypoints.https.transport.respondingTimeouts.readTimeout=30m"]`: false,
+		`lucaslorentz/caddy-docker-proxy:2.8-alpine null`:                                   false,
+	} {
+		a.run = runFunc(func(Cmd) (Result, error) { return Result{Stdout: []byte(out)}, nil })
+		a.cfg.Engine.ProxyMode = "coolify"
+		if (a.coolifyWarning() != "") != warned {
+			t.Errorf("%s: warned = %v", out, !warned)
+		}
+		a.cfg.Engine.ProxyMode = "navirack"
+		if a.coolifyWarning() != "" {
+			t.Error("warned without Coolify")
+		}
+	}
+}
