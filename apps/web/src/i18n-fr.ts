@@ -1697,4 +1697,5 @@ export const fr: Record<string, string> = {
   "Saving restarts the web entrance: the sites do not answer for about a second.": "L'enregistrement redémarre l'entrée web : les sites ne répondent pas pendant environ une seconde.",
   "Everything automatic": "Tout en automatique",
   "MB": "Mo",
+  "DNS servers": "Serveurs DNS",
 };

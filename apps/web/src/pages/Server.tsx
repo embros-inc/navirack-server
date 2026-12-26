@@ -98,6 +98,7 @@ function RemoteHealth({ d }: { d: any }) {
     <>
       {d.error && <div className="card mb-4 p-4 text-sm text-amber-800">{old ? t('This server\'s agent is too old to report the machine state. Run the installer again with --join to update it.') : t('Incomplete read: {error}', { error: d.error })}</div>}
       {d.host && <p className="mb-3 text-sm text-stone-500">{d.host.hostname} · {d.host.cpus} processeur(s) · démarré depuis {d.host.uptime_h} h</p>}
+      {d.dns && <p className={`mb-3 text-sm ${d.dns.ok ? 'text-stone-500' : 'font-medium text-red-700'}`}>{t('DNS servers')} : {d.dns.detail}</p>}
       <div className="mb-6 grid gap-4 md:grid-cols-3">
         {d.host && <Machine host={d.host} />}
         <SystemSection system={d.system} className={d.host ? 'md:col-span-2' : 'md:col-span-3'} />
