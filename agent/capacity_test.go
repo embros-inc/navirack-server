@@ -194,6 +194,16 @@ func TestProxyMissing(t *testing.T) {
 			t.Errorf("%q", state)
 		}
 	}
+	a, fr, _ := newTestAgent(t)
+	fr.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			return Result{Stdout: []byte("driver failed programming external connectivity: listen udp4 0.0.0.0:443: bind: address already in use\n")}, true
+		}
+		return Result{Stdout: []byte("exited\n")}, true
+	}
+	if !a.proxyMissing() {
+		t.Error("its port was taken when the server started")
+	}
 }
 
 func TestBackupRate(t *testing.T) {
