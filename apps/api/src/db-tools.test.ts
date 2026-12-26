@@ -7,18 +7,22 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
-import { toolKey } from './lib/db-tools.js';
+import { instanceKey, toolKey } from './lib/db-tools.js';
+import { migrate } from './db/index.js';
 
 // A stand-in for the Adminer container: same contract (key header, database headers), echoes what it receives.
 const seen: { headers: http.IncomingHttpHeaders; url: string; body: string }[] = [];
-let expectedKey = '';
+let key = '';
+/** Keys of the instances the tests use: each container only knows its own. */
+const expected = new Map<string, string>();
 const waiting: (() => void)[] = [];
 const tool = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     seen.push({ headers: req.headers, url: req.url!, body });
-    if (req.headers['x-navirack-key'] !== expectedKey) { res.writeHead(403); return res.end('Forbidden'); }
+    const instance = [...expected].find(([, k]) => k === req.headers['x-navirack-key'])?.[0];
+    if (!instance) { res.writeHead(403); return res.end('Forbidden'); }
     const h = (n: string) => Buffer.from(String(req.headers[`x-navirack-db-${n}`] ?? ''), 'base64').toString();
     if (req.url!.startsWith('/?go=')) { res.writeHead(302, { location: '/?server=mariadb&db=x' }); return res.end(); }
     if (req.url === '/huge') {
@@ -34,7 +38,7 @@ const tool = http.createServer((req, res) => {
     if (req.url === '/download') { res.writeHead(200, { 'content-type': 'application/sql', 'content-disposition': 'attachment; filename="x.sql"' }); return res.end('CREATE TABLE x (id int);'); }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': ['adminer_sid=abc123; path=/; HttpOnly'],
       'content-security-policy': "script-src 'self' 'nonce-x'" });
-    res.end(`<html><head><title>t</title></head><body>db=${h('db')} user=${h('username')} server=${h('server')} driver=${h('driver')} cookie=${req.headers.cookie ?? ''} method=${req.method} body=${body}</body></html>`);
+    res.end(`<html><head><title>t</title></head><body>db=${h('db')} user=${h('username')} server=${h('server')} driver=${h('driver')} cookie=${req.headers.cookie ?? ''} method=${req.method} body=${body} instance=${instance}</body></html>`);
   });
 });
 
@@ -52,7 +56,7 @@ function actor() {
   return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }), raw: (url: string, o: any = {}) => app.inject({ url, ...o }) };
 }
 const admin = actor(), owner = actor(), collab = actor();
-let prod: any, siteId: number, collabId: number, dbName: string, dbUser: string;
+let prod: any, siteId: number, clientId: number, collabId: number, dbName: string, dbUser: string;
 
 beforeAll(async () => {
   await new Promise<void>((r) => tool.listen(0, '127.0.0.1', r));
@@ -72,7 +76,9 @@ beforeAll(async () => {
   for (let i = 0; i < 30 && (await workOnce(ctx)) > 0; i++);
   const d = (await ctx.db.query(`SELECT name, username FROM databases WHERE environment_id=$1`, [prod.id])).rows[0];
   dbName = d.name; dbUser = d.username;
-  expectedKey = await toolKey(ctx.db, ctx.cfg.appKey);
+  clientId = c.body.client.id;
+  key = await toolKey(ctx.db, ctx.cfg.appKey);
+  for (const i of [`site-${siteId}`, `client-${clientId}`, 'server']) expected.set(i, instanceKey(key, i));
 });
 afterAll(async () => { await app.close(); await ctx.db.close(); tool.close(); });
 
@@ -85,25 +91,30 @@ async function installed() {
   }
   throw new Error('still installing');
 }
+const add = async (who: any, body: any) => { const r = await who.call('POST', '/api/db-tools/grants', body); if (r.status === 200) await installed(); return r; };
+const manager = (who: any, env = prod.id) => who.call('GET', `/api/environments/${env}/database/manager`).then((r: any) => r.body);
+const openTool = (who: any, tool: string, env = prod.id) => who.call('POST', `/api/environments/${env}/database/manager`, { tool });
+const removeAll = async () => { for (const x of (await admin.call('GET', '/api/db-tools')).body.tools) for (const g of x.grants) await admin.call('DELETE', `/api/db-tools/grants/${g.id}`); };
 
 describe('installing a manager', () => {
-  it('downloads only the chosen one, offers it once ready, and uninstalling removes it from the server', async () => {
+  it('downloads only the chosen one, shows why a download failed, and leaves nothing once no site has it', async () => {
     const t0 = await admin.call('GET', '/api/db-tools');
     expect(t0.body.tools.map((x: any) => x.state)).toEqual(['not_installed', 'not_installed']);
     expect(agent.dbToolPulled.size).toBe(0);
-    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin'], default: 'phpmyadmin', idleMinutes: 15 });
-    const b = await installed();
+    await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId });
     expect([...agent.dbToolPulled]).toEqual(['phpmyadmin']);
-    expect(b.tools.map((x: any) => [x.id, x.state])).toEqual([['adminer', 'not_installed'], ['phpmyadmin', 'installed']]);
-    // A failed download is shown with its reason, and the site is not offered the tool.
     agent.dbToolPullError = 'pull access denied';
-    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin', 'adminer'], default: 'phpmyadmin', idleMinutes: 15 });
-    const c = await installed();
-    expect(c.tools[0]).toMatchObject({ id: 'adminer', state: 'failed', error: 'pull access denied' });
-    const g = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
-    expect(g.body.tools.map((x: any) => x.id)).toEqual(['phpmyadmin']);
+    await add(admin, { tool: 'adminer', scope: 'site', siteId });
+    expect((await installed()).tools[0]).toMatchObject({ id: 'adminer', state: 'failed', error: 'pull access denied' });
+    expect((await manager(admin)).tools.map((x: any) => x.id)).toEqual(['phpmyadmin']);
     agent.dbToolPullError = null;
-    await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin', 'adminer'], default: 'phpmyadmin', idleMinutes: 15 });
+    // A long download never holds the request.
+    const pull = agent.dbToolPull.bind(agent); let end = () => {};
+    agent.dbToolPull = async (x: string) => { await new Promise<void>((ok) => { end = ok; }); return pull(x); };
+    expect((await admin.call('POST', '/api/db-tools/grants', { tool: 'adminer', scope: 'site', siteId })).status).toBe(200);
+    expect((await admin.call('GET', '/api/db-tools')).body.tools[0].state).toBe('installing');
+    end(); agent.dbToolPull = pull; await installed();
+    await add(admin, { tool: 'adminer', scope: 'site', siteId });
     expect((await installed()).tools[0].state).toBe('installed');
     // The panel stopped during a download: after 20 minutes it is shown as interrupted, with a way to try again.
     await ctx.db.query(`UPDATE navirack_meta SET value=$1 WHERE key='db_tools_state'`, [JSON.stringify({ adminer: { state: 'installing', at: new Date().toISOString() }, phpmyadmin: { state: 'installed', at: new Date().toISOString() } })]);
@@ -111,26 +122,181 @@ describe('installing a manager', () => {
     expect((await admin.call('GET', '/api/db-tools')).body.tools[0].state).toBe('installing');
     await ctx.dbToolsIdle(new Date(Date.now() + 21 * 60_000));
     expect((await admin.call('GET', '/api/db-tools')).body.tools[0].state).toBe('failed');
-    // Uninstalling both: nothing left on the server, the sites see the manager as off.
-    await admin.call('PUT', '/api/db-tools', { enabled: [], default: 'adminer', idleMinutes: 15 });
+    // The agent does not answer (it restarts during an update): removed at the next pass, not forgotten.
+    const drop = agent.dbToolRemove.bind(agent);
+    agent.dbToolRemove = async () => { throw new Error('agent away'); };
+    await removeAll();
+    expect(agent.dbToolPulled.size).toBeGreaterThan(0);
+    agent.dbToolRemove = drop;
+    await ctx.dbToolsIdle(new Date());
     expect(agent.dbToolPulled.size).toBe(0);
     expect((await installed()).tools.map((x: any) => x.state)).toEqual(['not_installed', 'not_installed']);
-    expect((await owner.call('GET', `/api/environments/${prod.id}/database/manager`)).body.available).toBe(false);
+    expect(await manager(admin)).toMatchObject({ available: false, reason: 'disabled' });
+  });
+});
+
+describe('where a manager is offered', () => {
+  let other: any, otherEnv: any, second: any;
+  const stranger = actor();
+  beforeAll(async () => {
+    const plan = (await admin.call('GET', '/api/plans')).body[0];
+    const c = await admin.call('POST', '/api/clients', { name: 'Autre', plan_id: plan.id, owner: { name: 'Koffi', email: 'koffi@autre.test' } });
+    other = c.body.client;
+    await stranger.login('koffi@autre.test', c.body.initialPassword);
+    otherEnv = (await stranger.call('POST', '/api/sites', { client_id: other.id, name: 'Vitrine', runtime_pack: 'php', mode: 'files', preset: 'wordpress' })).body;
+    second = (await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Boutique', runtime_pack: 'php', mode: 'files', preset: 'wordpress' })).body;
+    for (let i = 0; i < 30 && (await workOnce(ctx)) > 0; i++);
+    for (const i of [`site-${second.site.id}`, `site-${otherEnv.site.id}`, `client-${other.id}`]) expected.set(i, instanceKey(key, i));
+    agent.dbTools.set('phpmyadmin', agent.dbTools.get('adminer')!);
+  });
+  const page = async (who: any, tool: string, env: number) => { const o = await openTool(who, tool, env); return o.status === 200 ? (await who.raw(o.body.url)).body : o.status; };
+
+  it('one site: neither the other sites nor the other customers see it, and the team keeps it to itself unless it says otherwise', async () => {
+    await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId });
+    expect((await manager(admin)).tools).toEqual([{ id: 'phpmyadmin', label: 'phpMyAdmin', scope: 'site' }]);
+    expect((await manager(admin, second.environment.id)).tools).toEqual([]);
+    expect((await manager(admin, otherEnv.environment.id)).tools).toEqual([]);
+    expect(await page(admin, 'phpmyadmin', prod.id)).toContain(`instance=site-${siteId}<`);
+    expect(await page(admin, 'phpmyadmin', second.environment.id)).toBe(409);
+    // Closed to the customer: not offered, not opened, and the team's addition is not theirs to remove.
+    const g = (await admin.call('GET', '/api/db-tools')).body.tools[1].grants[0];
+    expect((await manager(owner)).tools).toEqual([]);
+    expect((await openTool(owner, 'phpmyadmin')).status).toBe(409);
+    // They may ask for it: opened to them, and giving it up leaves the team's.
+    await add(owner, { tool: 'phpmyadmin', scope: 'site', siteId });
+    expect((await manager(owner)).tools.length).toBe(1);
+    expect((await owner.call('DELETE', `/api/db-tools/grants/${g.id}`)).status).toBe(200);
+    expect((await manager(owner)).tools).toEqual([]);
+    expect((await manager(admin)).tools.length).toBe(1);
+    expect((await owner.call('DELETE', `/api/db-tools/grants/${g.id}`)).status).toBe(404);
+    // Opened to the customer, then closed again: the session under way ends.
+    await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId, clientAccess: true });
+    const o = await openTool(owner, 'phpmyadmin');
+    expect((await owner.raw(o.body.url)).statusCode).toBe(200);
+    await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId, clientAccess: false });
+    expect((await owner.raw(o.body.url)).statusCode).toBe(410);
+    await removeAll();
+  });
+
+  it('one customer: all their sites, in a container of their own, and nobody else', async () => {
+    await add(admin, { tool: 'adminer', scope: 'client', clientId, clientAccess: true });
+    for (const e of [prod.id, second.environment.id]) expect(await page(owner, 'adminer', e)).toContain(`instance=client-${clientId}<`);
+    expect((await manager(stranger, otherEnv.environment.id)).tools).toEqual([]);
+    // Added to one of the sites as well: that site has its own.
+    await add(admin, { tool: 'adminer', scope: 'site', siteId, clientAccess: true });
+    expect(await page(owner, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    expect(await page(owner, 'adminer', second.environment.id)).toContain(`instance=client-${clientId}<`);
+    await removeAll();
+  });
+
+  it('the whole server: no database until an account is chosen, then this account only', async () => {
+    await add(admin, { tool: 'adminer', scope: 'server', clientAccess: true });
+    for (const e of [prod.id, second.environment.id, otherEnv.environment.id]) {
+      expect((await manager(admin, e)).tools).toEqual([]);
+      expect((await openTool(admin, 'adminer', e)).status).toBe(409);
+    }
+    await admin.call('PUT', '/api/db-tools', { serverClients: [clientId] });
+    expect(await page(admin, 'adminer', prod.id)).toContain('instance=server<');
+    expect((await manager(admin, otherEnv.environment.id)).tools).toEqual([]);
+    expect((await manager(stranger, otherEnv.environment.id)).tools).toEqual([]);
+    // An account taken off the list: the session under way ends.
+    const o = await openTool(admin, 'adminer');
+    expect((await admin.raw(o.body.url)).statusCode).toBe(200);
+    await admin.call('PUT', '/api/db-tools', { serverClients: [], idleMinutes: 20 });
+    expect((await admin.raw(o.body.url)).statusCode).toBe(410);
+    expect((await admin.call('PUT', '/api/db-tools', { idleMinutes: 15 })).body).toEqual({ idleMinutes: 15, serverClients: [] });
+    await removeAll();
+  });
+
+  it('a private customer: the hosting team neither adds a tool there nor sees the one they have', async () => {
+    const own = await add(owner, { tool: 'adminer', scope: 'site', siteId });
+    await ctx.db.query(`UPDATE clients SET private=TRUE WHERE id=$1`, [clientId]);
+    const seen = (await admin.call('GET', '/api/db-tools')).body.tools[0];
+    expect([seen.state, seen.grants]).toEqual(['installed', []]);
+    for (const b of [{ scope: 'site', siteId }, { scope: 'client', clientId }]) expect((await add(admin, { tool: 'phpmyadmin', ...b })).status).toBe(404);
+    expect((await admin.call('DELETE', `/api/db-tools/grants/${own.body.id}`)).status).toBe(404);
+    expect((await openTool(admin, 'adminer')).status).toBe(404);
+    expect(await page(owner, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    await ctx.db.query(`UPDATE clients SET private=FALSE WHERE id=$1`, [clientId]);
+    await removeAll();
+  });
+
+  it('a customer who also belongs to the team opens it on the side they are on', async () => {
+    await add(admin, { tool: 'adminer', scope: 'site', siteId });
+    await ctx.db.query(`UPDATE users SET staff_role='technician' WHERE email='koffi@autre.test'`);
+    expect(await page(stranger, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    const o = await openTool(stranger, 'adminer');
+    await ctx.db.query(`UPDATE sessions SET space='client' WHERE user_id=(SELECT id FROM users WHERE email='koffi@autre.test')`);
+    expect((await stranger.raw(o.body.url)).statusCode).toBe(410);
+    await ctx.db.query(`UPDATE users SET staff_role=NULL WHERE email='koffi@autre.test'`);
+    await removeAll();
+  });
+
+  it('an owner adds one in their own account only, when the plan includes it', async () => {
+    const own = await add(owner, { tool: 'adminer', scope: 'site', siteId, clientAccess: false });
+    expect(own.body.client_access).toBe(true); // for themselves
+    expect((await manager(owner)).catalog.map((x: any) => [x.id, x.state])).toEqual([['adminer', 'installed'], ['phpmyadmin', 'not_installed']]);
+    expect(await page(owner, 'adminer', prod.id)).toContain(`instance=site-${siteId}<`);
+    expect((await add(stranger, { tool: 'adminer', scope: 'site', siteId })).status).toBe(404);
+    expect((await add(stranger, { tool: 'adminer', scope: 'client', clientId })).status).toBe(404);
+    expect((await stranger.call('DELETE', `/api/db-tools/grants/${own.body.id}`)).status).toBe(404);
+    expect((await add(owner, { tool: 'adminer', scope: 'server' })).status).toBe(403);
+    expect((await owner.call('PUT', '/api/db-tools', { serverClients: [clientId] })).status).toBe(403);
+    expect((await owner.call('GET', '/api/db-tools')).status).toBe(403);
+    // A collaborator with the database right opens it, but adds nothing.
+    expect((await manager(collab)).tools.map((x: any) => x.id)).toEqual(['adminer']);
+    expect((await manager(collab)).catalog).toEqual([]);
+    expect((await add(collab, { tool: 'phpmyadmin', scope: 'site', siteId })).status).toBe(403);
+    // The plan says no: neither adding nor opening, and the session under way ends.
+    const o = await openTool(owner, 'adminer');
+    await ctx.db.query(`UPDATE plans SET disabled_features = array_append(disabled_features, 'db_tools')`);
+    expect((await owner.raw(o.body.url)).statusCode).toBe(410);
+    expect(await manager(owner)).toMatchObject({ available: false, tools: [], catalog: [] });
+    expect((await openTool(owner, 'adminer')).status).toBe(409);
+    expect((await add(owner, { tool: 'phpmyadmin', scope: 'site', siteId })).status).toBe(403);
+    await ctx.db.query(`UPDATE plans SET disabled_features = array_remove(disabled_features, 'db_tools')`);
+    expect((await owner.call('DELETE', `/api/db-tools/grants/${own.body.id}`)).status).toBe(200);
+    expect(agent.dbToolPulled.size).toBe(0);
+  });
+
+  it('a server coming from 1.2.0 keeps a manager only on the sites where it was opened', async () => {
+    const upgrade = async (enabled: string[], opened: [any, number, string][]) => {
+      await ctx.db.query(`DROP TABLE db_tool_grants`); await ctx.db.query(`DELETE FROM db_tool_sessions`);
+      await ctx.db.query(`DELETE FROM audit_events WHERE action='database.manager_opened'`);
+      for (const [email, env, tool] of opened) await ctx.db.query(`INSERT INTO audit_events (actor_id, environment_id, action, details) VALUES ((SELECT id FROM users WHERE email=$1),$2,'database.manager_opened',$3)`, [email, env, JSON.stringify({ tool })]);
+      for (const [k, v] of [['db_tools', JSON.stringify({ enabled, default: 'adminer', idleMinutes: 30 })], ['db_tools_running', JSON.stringify(enabled)], ['db_tools_state', JSON.stringify(Object.fromEntries(enabled.map((x) => [x, { state: 'installed', at: new Date().toISOString() }])))], ['schema_version', '65']])
+        await ctx.db.query(`INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [k, v]);
+      for (const x of enabled) { agent.dbToolPulled.add(x); agent.dbToolRunning.set(x, 'old'); }
+      await migrate(ctx.db);
+      return (await ctx.db.query(`SELECT tool, scope, site_id, client_access FROM db_tool_grants ORDER BY site_id`)).rows;
+    };
+    // Nothing installed in 1.2.0: nothing appears.
+    expect(await upgrade([], [['admin@navirack.test', prod.id, 'adminer']])).toEqual([]);
+    // Installed, opened by the team on one site and by a customer on another.
+    const rows = await upgrade(['adminer', 'phpmyadmin'], [['admin@navirack.test', prod.id, 'adminer'], ['admin@navirack.test', prod.id, 'adminer'], ['koffi@autre.test', otherEnv.environment.id, 'adminer']]);
+    expect(rows).toEqual([{ tool: 'adminer', scope: 'site', site_id: siteId, client_access: false }, { tool: 'adminer', scope: 'site', site_id: otherEnv.site.id, client_access: true }]);
+    expect((await admin.call('GET', '/api/db-tools')).body.settings).toEqual({ idleMinutes: 30, serverClients: [] });
+    // The shared containers of 1.2.0 go, and the image nobody uses any more.
+    await ctx.dbToolsIdle(new Date());
+    expect([...agent.dbToolRunning.keys()]).toEqual([]);
+    expect([...agent.dbToolPulled]).toEqual(['adminer']);
+    // Once done, a restart adds nothing back.
+    await removeAll();
+    await migrate(ctx.db);
+    expect((await ctx.db.query(`SELECT 1 FROM db_tool_grants`)).rows).toEqual([]);
+    await admin.call('PUT', '/api/db-tools', { idleMinutes: 15 });
   });
 });
 
 describe('database managers', () => {
-  it('are off until the hosting team turns one on', async () => {
+  it('are absent until someone adds one', async () => {
     const r = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
     expect(r.body).toMatchObject({ available: false, reason: 'disabled', tools: [] });
     expect((await owner.call('POST', `/api/environments/${prod.id}/database/manager`, {})).status).toBe(409);
-    expect((await owner.call('PUT', '/api/db-tools', { enabled: ['adminer'], default: 'adminer', idleMinutes: 15 })).status).toBe(403);
-    const on = await admin.call('PUT', '/api/db-tools', { enabled: ['adminer', 'phpmyadmin'], default: 'phpmyadmin', idleMinutes: 15 });
-    expect(on.status).toBe(200);
+    for (const tool of ['adminer', 'phpmyadmin']) await add(admin, { tool, scope: 'site', siteId, clientAccess: true });
     expect([...agent.dbToolPulled].sort()).toEqual(['adminer', 'phpmyadmin']);
-    await installed();
     const g = await owner.call('GET', `/api/environments/${prod.id}/database/manager`);
-    expect(g.body).toMatchObject({ available: true, default: 'phpmyadmin' });
+    expect(g.body.available).toBe(true);
     expect(g.body.tools.map((x: any) => x.id)).toEqual(['adminer', 'phpmyadmin']);
   });
 
@@ -154,9 +320,9 @@ describe('database managers', () => {
     expect(p.body).not.toContain(pw);
     // The tool's session cookie is kept by the panel and sent back to it.
     const p2 = await owner.raw(`${o.body.url}?select=wp_posts`, { method: 'POST', payload: 'a=1&b=2', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
-    expect(p2.body).toContain('cookie=adminer_sid=abc123 method=POST body=a=1&b=2');
+    expect(p2.body).toContain('cookie=adminer_sid=abc123 method=POST body=a=1&b=2 instance=');
     expect(seen.at(-1)!.url).toBe('/?select=wp_posts');
-    expect(seen.at(-1)!.headers['x-navirack-key']).toBe(expectedKey);
+    expect(seen.at(-1)!.headers['x-navirack-key']).toBe(expected.get(`site-${siteId}`));
     // Redirects stay under the session's address; downloads pass through.
     const r = await owner.raw(`${o.body.url}?go=1`);
     expect(r.statusCode).toBe(302);
@@ -240,8 +406,8 @@ describe('database managers', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(waiting.length).toBe(3); // the fourth waits its turn
     // Half an hour later the import still runs: neither its session nor the container goes.
-    expect(await ctx.dbToolsIdle(new Date(Date.now() + 30 * 60_000))).not.toContain('adminer');
-    expect(agent.dbToolRunning.has('adminer')).toBe(true);
+    expect(await ctx.dbToolsIdle(new Date(Date.now() + 30 * 60_000))).not.toContain(`adminer:site-${siteId}`);
+    expect(agent.dbToolRunning.has(`adminer:site-${siteId}`)).toBe(true);
     waiting.shift()!();
     await until(() => waiting.length === 3);
     expect(waiting.length).toBe(3);
@@ -262,7 +428,7 @@ describe('database managers', () => {
 
   it('ends at once when the permission is removed or the user signs out', async () => {
     await owner.call('PUT', `/api/sites/${siteId}/permissions/${collabId}`, { permissions: ['view', 'database'] });
-    const o = await collab.call('POST', `/api/environments/${prod.id}/database/manager`, {});
+    const o = await collab.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'phpmyadmin' });
     expect(o.body.tool).toBe('phpmyadmin');
     agent.dbTools.set('phpmyadmin', agent.dbTools.get('adminer')!);
     expect((await collab.raw(o.body.url)).statusCode).toBe(200);
@@ -284,23 +450,32 @@ describe('database managers', () => {
     expect(agent.dbToolRunning.size).toBeGreaterThan(0);
     const later = new Date(Date.now() + 16 * 60_000);
     const stopped = await ctx.dbToolsIdle(later);
-    expect(stopped.sort()).toEqual(['adminer', 'phpmyadmin']);
+    expect(stopped.sort()).toEqual([`adminer:site-${siteId}`, `phpmyadmin:site-${siteId}`]);
     expect(agent.dbToolRunning.size).toBe(0);
     const open = (await ctx.db.query(`SELECT count(*)::int AS n FROM db_tool_sessions WHERE closed_at IS NULL`)).rows[0].n;
     expect(open).toBe(0);
   });
 
-  it('turning a tool off closes its sessions and removes it', async () => {
+  it('removing a tool from a site ends its sessions and its container', async () => {
     await admin.login('admin@navirack.test', 'admin-password-123');
-    const o = await admin.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'adminer' });
+    const o = await openTool(admin, 'adminer');
     expect((await admin.raw(o.body.url)).statusCode).toBe(200);
-    expect(agent.dbToolRunning.has('adminer')).toBe(true);
-    const r = await admin.call('PUT', '/api/db-tools', { enabled: ['phpmyadmin'], default: 'adminer', idleMinutes: 10 });
-    expect(r.body.default).toBe('phpmyadmin');
-    expect(agent.dbToolRunning.has('adminer')).toBe(false);
+    expect(agent.dbToolRunning.has(`adminer:site-${siteId}`)).toBe(true);
+    const g = (await admin.call('GET', '/api/db-tools')).body.tools[0].grants[0];
+    expect(g).toMatchObject({ scope: 'site', site_name: 'Blog', client_name: 'Atelier', running: true });
+    expect((await admin.call('DELETE', `/api/db-tools/grants/${g.id}`)).status).toBe(200);
+    expect(agent.dbToolRunning.has(`adminer:site-${siteId}`)).toBe(false);
     expect((await admin.raw(o.body.url)).statusCode).toBe(410);
-    const st = await admin.call('GET', '/api/db-tools');
-    expect(st.body.settings).toEqual({ enabled: ['phpmyadmin'], default: 'phpmyadmin', idleMinutes: 10 });
+    expect([...agent.dbToolPulled]).toEqual(['phpmyadmin']);
+  });
+
+  it('a deleted site takes its tool with it', async () => {
+    await openTool(admin, 'phpmyadmin').then((o: any) => admin.raw(o.body.url));
+    expect(agent.dbToolRunning.has(`phpmyadmin:site-${siteId}`)).toBe(true);
+    await ctx.db.query(`DELETE FROM sites WHERE id=$1`, [siteId]);
+    await ctx.dbToolsIdle(new Date());
+    expect(agent.dbToolRunning.size).toBe(0);
+    expect(agent.dbToolPulled.size).toBe(0);
   });
 });
 

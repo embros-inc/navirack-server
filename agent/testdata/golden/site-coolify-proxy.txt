@@ -37,6 +37,13 @@ no-new-privileges
 navirack-site/boutique:j1764400004-abcdef
 
 ## labels
+com.docker.compose.config-hash=
+com.docker.compose.container-number=
+com.docker.compose.oneoff=
+com.docker.compose.project=
+com.docker.compose.project.config_files=
+com.docker.compose.project.working_dir=
+com.docker.compose.service=
 coolify.managed=false
 managed-by=navirack
 navirack.env=boutique

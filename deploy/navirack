@@ -851,6 +851,8 @@ forget_network_rules() {
 }
 
 revert_to() { # revert_to <version> <database export> [stale]: programs, data and version of before the update
+  # Database managers in use: the version it goes back to may not know their names (they start again when opened).
+  docker ps -aq --filter label=navirack.role=dbtool 2>/dev/null | while read -r c; do docker rm -f "$c" >/dev/null 2>&1 || true; done
   if [ "${NAVIRACK_PREVIOUS_LAYOUT:-}" = legacy ] && [ "$LAYOUT" = current ]; then
     # That version predates the rename to Navirack: the stack goes back to its former names first.
     dc down --remove-orphans >/dev/null 2>&1 || true

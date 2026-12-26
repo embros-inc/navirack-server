@@ -1582,7 +1582,11 @@ var fr = {
   "Not enough free disk space on this server: {needed} MB needed, {free} MB free": "Pas assez de place sur le disque de ce serveur : {needed} Mo n\xE9cessaires, {free} Mo libres",
   "Not enough free disk space on the old server to export the database: {needed} MB needed, {free} MB free": "Pas assez de place sur le disque de l'ancien serveur pour exporter la base : {needed} Mo n\xE9cessaires, {free} Mo libres",
   "The old server cannot be reached": "L'ancien serveur est injoignable",
-  "The export of the database did not arrive whole: start the copy again": "L'export de la base n'est pas arriv\xE9 entier : relancez la copie"
+  "The export of the database did not arrive whole: start the copy again": "L'export de la base n'est pas arriv\xE9 entier : relancez la copie",
+  "phpMyAdmin and Adminer": "phpMyAdmin et Adminer",
+  "Not found": "Introuvable",
+  "Access denied": "Acc\xE8s refus\xE9",
+  "No database manager was added to this site.": "Aucun gestionnaire de base de donn\xE9es n'a \xE9t\xE9 ajout\xE9 \xE0 ce site."
 };
 
 // apps/api/src/lib/i18n.ts

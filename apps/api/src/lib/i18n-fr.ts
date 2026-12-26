@@ -1581,4 +1581,8 @@ export const fr: Record<string, string> = {
   "Not enough free disk space on the old server to export the database: {needed} MB needed, {free} MB free": "Pas assez de place sur le disque de l'ancien serveur pour exporter la base : {needed} Mo nécessaires, {free} Mo libres",
   "The old server cannot be reached": "L'ancien serveur est injoignable",
   "The export of the database did not arrive whole: start the copy again": "L'export de la base n'est pas arrivé entier : relancez la copie",
+  "phpMyAdmin and Adminer": "phpMyAdmin et Adminer",
+  "Not found": "Introuvable",
+  "Access denied": "Accès refusé",
+  "No database manager was added to this site.": "Aucun gestionnaire de base de données n'a été ajouté à ce site.",
 };
