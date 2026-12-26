@@ -7,6 +7,7 @@ import { AccountMenu, AreaNav, AreaNavLoading, buildNav, SideNav } from './compo
 import { ActivityIndicator, releaseName, Topbar, TopbarProvider, useActivity } from './components/Topbar';
 import { TodoBanner } from './components/TodoBanner';
 import { FreshPanel } from './fresh';
+import { keepRead } from './panel-run';
 import '@fontsource/bai-jamjuree/600.css';
 import '@fontsource-variable/gantari/wght.css';
 import '@fontsource-variable/azeret-mono/wght.css';
@@ -84,11 +85,14 @@ function VersionLine({ version, behind, latest, canUpdate }: { version: string; 
   const info = useQuery({ queryKey: ['panel-update'], queryFn: () => get('/server/update'), enabled: open, retry: false });
   const run = useActivity().data?.active.find((i) => i.type === 'panel' && (i.kind === 'update' || i.kind === 'rollback'));
   const running = run?.target ?? null;
-  // The files of this version are gone once the panel has restarted: the follow-up is loaded before.
+  // The panel stops answering when it restarts, and its new version no longer has these files: the follow-up and what
+  // it shows are read before, so that it can be opened at any moment.
   useEffect(() => {
     if (!running) return;
     void import('./pages/Updates').catch(() => undefined);
-    return () => { queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); };
+    void queryClient.prefetchQuery({ queryKey: ['panel-update'], queryFn: () => get('/server/update') });
+    const stop = keepRead(running);
+    return () => { stop(); queryClient.invalidateQueries({ queryKey: ['panel-update'] }); queryClient.invalidateQueries({ queryKey: ['panel-update-badge'] }); };
   }, [running]);
   const tagged = /^\d+\.\d+\.\d+$/.test(version);
   return (
