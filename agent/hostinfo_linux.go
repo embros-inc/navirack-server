@@ -21,6 +21,8 @@ type hostInfo struct {
 	MemFreeMB  int        `json:"mem_free_mb"`
 	UptimeH    int        `json:"uptime_h"`
 	Disk       *diskInfo  `json:"disk"`
+	// DNS servers of the machine, as last checked by the agent (resolver.go).
+	DNS []dnsServerState `json:"dns"`
 }
 
 type diskInfo struct {
@@ -32,7 +34,7 @@ var procRoot = "/proc" // overridden in tests
 var diskPath = "/"     // overridden in tests
 
 func (a *Agent) hostInfo() (hostInfo, error) {
-	h := hostInfo{CPUs: runtime.NumCPU()}
+	h := hostInfo{CPUs: runtime.NumCPU(), DNS: a.resolver().state()}
 	h.Hostname, _ = os.Hostname()
 	if b, err := os.ReadFile(filepath.Join(procRoot, "loadavg")); err == nil {
 		h.Load = parseLoadavg(b)
