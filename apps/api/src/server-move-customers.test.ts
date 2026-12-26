@@ -128,7 +128,8 @@ describe('customers and resellers from another Navirack', () => {
     expect((await bring(['late'])).body).toEqual({ brought: 1, failed: [] });
     const reseller = await client('Revendeur Discret');
     expect(await client('Sous Client Tardif')).toMatchObject({ parent_id: reseller.id, external_ref: '12' });
-    expect((await tab()).list.find((x: any) => x.id === ids.late).notes.join()).not.toContain('privé');
+    expect((await tab()).list.find((x: any) => x.id === ids.late).notes).toHaveLength(1); // only that it joined
+    expect((await tab()).list.find((x: any) => x.id === ids.late).error).toBeNull();
     // Detached here by the team: it is not put back.
     await fresh.ctx.db.query(`UPDATE clients SET parent_id=NULL, external_ref=NULL WHERE name='Sous Client Tardif'`);
     await bring(['late']);
@@ -168,6 +169,17 @@ describe('customers and resellers from another Navirack', () => {
     expect(b.links.buttons.map((x: any) => x.id)).toEqual(['a']);
     const notes = (await tab()).list.find((x: any) => x.id === ids.own).notes.join();
     for (const w of ['couleur', 'boutons', 'adresses du panneau']) expect(notes).toContain(w);
+  });
+
+  it('loses nothing of what is to do when two requests cross', async () => {
+    await make('r2', 'Croisé'); await make('s2', 'Sous Croisé');
+    await old.ctx.db.query(`UPDATE clients SET is_reseller=TRUE WHERE id=$1`, [ids.r2]);
+    await old.ctx.db.query(`UPDATE clients SET parent_id=$1 WHERE id=$2`, [ids.r2, ids.s2]);
+    await old.ctx.db.query(`INSERT INTO brandings (client_id, product_name, hostnames) VALUES ($1,'Croisé','{croise.ci}')`, [ids.r2]);
+    await fresh.admin('POST', `/api/server-moves/${moveId}/refresh`);
+    await Promise.all([bring(['r2']), bring(['s2']), bring(['s2', 'r2'])]);
+    expect((await tab()).list.find((x: any) => x.id === ids.r2).notes.join()).toContain('croise.ci');
+    expect((await fresh.one(`SELECT count(*)::int AS n FROM clients WHERE name LIKE '%Croisé'`)).n).toBe(2);
   });
 
   it('leaves out a billing number already used here', async () => {

@@ -68,9 +68,9 @@ const brandShape = any.transform((raw) => {
   };
 });
 export type BrandDoc = z.infer<typeof brandShape>;
-const resellerShape = z.looseObject({ max_clients: count, max_sites: count, plans: z.array(planShape).max(200), brand: brandShape.nullable() }).transform((r) => {
+const resellerShape = z.looseObject({ max_clients: count, max_sites: count, plans: z.array(planShape).max(200) }).transform((r) => {
   const p = pieces(r);
-  return { max_clients: r.max_clients, max_sites: r.max_sites, plans: r.plans, brand: r.brand, catalog_hidden: p.some('catalog_hidden', z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/), 500, t('hidden applications')),
+  return { max_clients: r.max_clients, max_sites: r.max_sites, plans: r.plans, brand: p.one(r.brand, brandShape, t('brand')), catalog_hidden: p.some('catalog_hidden', z.string().regex(/^[a-z0-9][a-z0-9-]{0,59}$/), 500, t('hidden applications')),
     preview_domain: p.one(r.preview_domain, hostname, t('domain of the trial addresses')), refused: p.refused };
 });
 export type ResellerDoc = z.infer<typeof resellerShape>;
@@ -90,7 +90,7 @@ export const customerShape = { ...oneCustomer, parent: z.object(oneCustomer).nul
 export const CUSTOMER_BATCH = 50;
 export const customersRequest = { clients: z.array(z.number().int().positive()).max(CUSTOMER_BATCH).optional(), platform: z.boolean().optional() };
 export const customersInventoryShape = z.object({ list: z.array(z.object({ id: z.number().int(), plan: text, people: z.number().int(), brand: text.nullable() })), platform: z.object({ brand: text.nullable(), links: z.number().int(), plans: z.number().int() }), module: z.boolean(), billed: z.number().int(), cloud: z.boolean() });
-export const platformShape = z.object({ brand: brandShape.nullable(), links: linksShape.nullable(), plans: z.array(planShape).max(1000) });
+export const platformShape = z.object({ brand: brandShape.nullable().catch(null), links: linksShape.nullable().catch(null), plans: z.array(planShape).max(1000) });
 
 // ---- the switch (server-switch.ts, server-move-apps.ts)
 const pem = z.string().max(64_000).regex(/^-----BEGIN [A-Z ]+-----[\s\S]+-----END [A-Z ]+-----\s*$/);
