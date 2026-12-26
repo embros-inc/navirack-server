@@ -31,6 +31,8 @@ type capacitySettings struct {
 	DbMemoryMb       int      `json:"dbMemoryMb"`
 	DbConnections    int      `json:"dbConnections"`
 	BackupMbps       int      `json:"backupMbps"` // upload rate of the backups
+	// Services: memory ceilings (MB) of Navirack's own services, by key (sharedServices).
+	Services map[string]int `json:"services"`
 }
 
 // capacityValues are the values in force once the automatic ones are worked out. 0 or -1: no limit.
@@ -60,6 +62,8 @@ type capacityStatus struct {
 	// Restart: the proxy still runs with other limits, taken at its next restart.
 	Restart  bool     `json:"restart"`
 	Warnings []string `json:"warnings"`
+	// Services: Navirack's own services running here (panel, mail…).
+	Services []serviceCapacity `json:"services"`
 }
 
 const (
@@ -150,7 +154,7 @@ func (s capacitySettings) validate(h capacityHost) error {
 	if _, _, err := parseNets(s.TrustedAddresses); err != nil {
 		return err
 	}
-	return nil
+	return validateServices(s.Services, h)
 }
 
 func (a *Agent) loadCapacity() capacitySettings {
@@ -386,9 +390,12 @@ func (a *Agent) applyAddressLimit(v capacityValues, trusted []string) error {
 func (a *Agent) capacityStatus() (capacityStatus, error) {
 	h := a.capacityHost()
 	s := a.loadCapacity()
-	st := capacityStatus{Host: h, Settings: s, Auto: autoCapacity(h), Values: s.resolve(h), Proxy: a.ownProxy(), Database: a.dbRunning(), Warnings: []string{}}
+	st := capacityStatus{Host: h, Settings: s, Auto: autoCapacity(h), Values: s.resolve(h), Proxy: a.ownProxy(), Database: a.dbRunning(), Warnings: []string{}, Services: a.servicesStatus(h, s.Services)}
 	if st.Settings.TrustedAddresses == nil {
 		st.Settings.TrustedAddresses = []string{}
+	}
+	if st.Settings.Services == nil {
+		st.Settings.Services = map[string]int{}
 	}
 	st.Restart = st.Proxy && !a.proxyInForce(st.Values)
 	if st.Proxy {
@@ -414,7 +421,7 @@ func (a *Agent) capacityApply(s capacitySettings) (capacityStatus, error) {
 	if err := writeFileAtomic(a.capacityFile(), append(b, '\n'), 0o600); err != nil {
 		return capacityStatus{}, err
 	}
-	problems := a.enforceCapacity(s.resolve(h), s.TrustedAddresses)
+	problems := append(a.enforceCapacity(s.resolve(h), s.TrustedAddresses), a.applyServices(h, s.Services)...)
 	st, err := a.capacityStatus()
 	for _, p := range problems {
 		if !slices.Contains(st.Warnings, p.Error()) {
@@ -454,7 +461,8 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 		wait = time.Minute
 		capMu.Lock()
 		s := a.loadCapacity()
-		v := s.resolve(a.capacityHost())
+		h := a.capacityHost()
+		v := s.resolve(h)
 		var problems []error
 		if !started {
 			problems = a.enforceCapacity(v, s.TrustedAddresses)
@@ -472,6 +480,7 @@ func (a *Agent) watchCapacity(stop <-chan struct{}) {
 				}
 			}
 		}
+		problems = append(problems, a.applyServices(h, s.Services)...)
 		capMu.Unlock()
 		msg := fmt.Sprint(problems)
 		if len(problems) > 0 && msg != last {

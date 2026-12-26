@@ -16,6 +16,7 @@ const id = z.coerce.number().int().positive();
 const AGENT_TEXT: [RegExp, string, string[]][] = [
   [/^proxy memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Proxy memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
   [/^proxy processors must be between 0\.1 and the server's processors \((\d+)\)$/, "Proxy processors: between 0.1 and those of the server ({max})", ['max']],
+  [/^service memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Service memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
   [/^database memory must be between (\d+) MB and the server's memory \((\d+) MB\)$/, "Database memory: between {min} MB and the server's memory ({max} MB)", ['min', 'max']],
 ];
 export function capacityText(msg: string): string {

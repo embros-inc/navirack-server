@@ -1026,6 +1026,7 @@ var fr = {
   "Wrong installation code. Copy it from the end of the installation output.": "Code d'installation incorrect. Copiez celui affich\xE9 \xE0 la fin de l'installation.",
   "This address is already used by another account": "Cette adresse est d\xE9j\xE0 utilis\xE9e par un autre compte",
   "this panel is already set up": "ce panneau est d\xE9j\xE0 configur\xE9",
+  "Service memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire du service : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
   "Proxy memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de l'entr\xE9e web : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
   "Proxy processors: between 0.1 and those of the server ({max})": "Processeurs de l'entr\xE9e web : entre 0,1 et ceux du serveur ({max})",
   "Database memory: between {min} MB and the server's memory ({max} MB)": "M\xE9moire de la base de donn\xE9es : entre {min} Mo et la m\xE9moire du serveur ({max} Mo)",
