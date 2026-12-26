@@ -17,6 +17,23 @@ const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError
 const id = z.coerce.number().int().positive();
 const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 
+/**
+ * The DNS zone managed in the panel that holds a name, when this person may change it: the team (except a private
+ * customer's), or the owner of the customer it belongs to. `clientId`: only that customer's zones, or the platform's
+ * own for the team; without it, the platform's own only.
+ */
+export async function dnsZoneOf(ctx: Ctx, a: Actor, name: string, clientId: number | null = null): Promise<{ zone: DnsZone; provider: DnsProvider } | null> {
+  const staff = isStaff(a);
+  if (!staff && (a.clientId !== clientId || a.clientRole !== 'owner')) return null;
+  const labels = name.split('.');
+  const row = (await ctx.db.query(`SELECT z.*, a.credentials_enc FROM dns_zones z LEFT JOIN dns_accounts a ON a.id=z.account_id
+      WHERE z.name = ANY($1::text[]) AND (z.client_id=$2 OR ($3::boolean AND z.client_id IS NULL)) ORDER BY length(z.name) DESC LIMIT 1`,
+    [labels.map((_, i) => labels.slice(i).join('.')), clientId, staff])).rows[0];
+  if (!row || (staff && await hiddenFromStaff(ctx.db, a, row.client_id))) return null;
+  const provider = row.provider === 'cloudflare' ? ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, row.credentials_enc)) : ctx.dns.local;
+  return provider ? { zone: { ref: row.provider_ref, name: row.name, status: 'active', nameServers: [] }, provider } : null;
+}
+
 export function registerDns(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
 

@@ -4,7 +4,8 @@ import { renderMailHtml } from './mail-html.js';
 import { t } from '../lib/i18n.js';
 
 /** Platform (system) mail. Every message goes through the outbox table: retries, proof of sending, no lost alerts. */
-export interface MailMessage { to: string; subject: string; text: string; html?: string }
+/** expiresAt: a one-time code is worth nothing after that. */
+export interface MailMessage { to: string; subject: string; text: string; html?: string; expiresAt?: Date }
 export interface Mailer {
   send(msg: MailMessage): Promise<void>;
 }
@@ -149,7 +150,8 @@ export async function flushOutbox(q: Queryable, mailer: Mailer, limit = 20, publ
     try {
       const u = (await q.query(`SELECT client_id FROM users WHERE lower(email)=lower($1)`, [m.to_address])).rows[0];
       const html = renderMailHtml(m.subject, m.body, await brandingFor(q, u ? u.client_id : m.client_id), publicUrl);
-      await mailer.send({ to: m.to_address, subject: m.subject, text: m.body, html });
+      const life = MASK_AFTER_SEND.includes(m.template) ? (m.template === 'account.login_code' ? 10 : 15) * 60_000 : null;
+      await mailer.send({ to: m.to_address, subject: m.subject, text: m.body, html, ...(life ? { expiresAt: new Date(new Date(m.created_at).getTime() + life) } : {}) });
       await q.query(`UPDATE mail_outbox SET status='sent', sent_at=now(), attempts=attempts+1, locked_until=NULL,
                        body=CASE WHEN template = ANY($2::text[]) THEN $3 ELSE body END WHERE id=$1`, [m.id, MASK_AFTER_SEND, t('[content hidden after sending: one-time code]')]);
     } catch (e) {

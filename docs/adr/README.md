@@ -28,3 +28,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0021](0021-leaving-a-cpanel-account.md) | Leaving a cPanel account: mail from a full backup | Accepted (schema 62) |
 | [0023](0023-moving-between-two-navirack-servers.md) | Moving sites between two Navirack servers: a code, sealed messages, copies that resume | Accepted (schema 67) |
 | [0024](0024-switching-a-site-to-another-server.md) | Switching a copied site: last copy, relay by the old server, way back | Accepted (schema 68) |
+| [0025](0025-mail-sent-by-the-server-itself.md) | Mail sent by the server itself, without an SMTP provider | Accepted (schema 73) |

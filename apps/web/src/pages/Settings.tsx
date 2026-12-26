@@ -18,7 +18,7 @@ import { SitesDefaults } from './SitesDefaults';
  */
 const PAGES: Record<string, { title: string; subtitle: string; superadmin?: boolean; render: () => ReactNode }> = {
   sites: { title: t('Sites'), subtitle: t('Defaults of the sites created on this platform.'), render: () => <SitesDefaults /> },
-  email: { title: t('E-mail sending'), subtitle: t('The relay used by the whole platform. A server can have its own, from its page.'), render: () => <MailSettings /> },
+  email: { title: t('E-mail sending'), subtitle: t('Alerts and invitations of the panel, and the e-mails of your sites.'), render: () => <MailSettings /> },
   address: { title: t('Address of the panel'), subtitle: t('The domain name where you open the panel.'), render: () => <PanelAddressSettings /> },
   applications: { title: t('Applications offered'), subtitle: t('Which ready-made applications your customers can install.'), superadmin: true, render: () => <CatalogPolicySettings /> },
   compliance: { title: t('Compliance'), subtitle: t('Legal checks and handling of abuse reports.'), superadmin: true, render: () => <ComplianceSetting /> },
