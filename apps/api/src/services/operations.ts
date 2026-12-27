@@ -558,7 +558,7 @@ async function runSafetyRestore(ctx: Ctx, env: any, p: { backupId: number; tries
 async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by: number | null, platformRestoreId: number | null = null, part: { scope: RestoreScope; tables: string[] } = { scope: 'all', tables: [] }, rebuild = false) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
-  if (rebuild) return (await import('./rebuild.js')).rebuildSite(ctx, env, b, platformRestoreId, by);
+  if (rebuild) return (await import('./rebuild.js')).rebuildSite(ctx, env, b, platformRestoreId, by, opId);
   // A previous restore still to decide is kept: the new one starts from the current state.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   // Safety net: snapshot the current state first. It is what "revert" brings back.

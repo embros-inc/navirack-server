@@ -7,6 +7,7 @@ import type { Queryable } from '../db/index.js';
 import { decryptSecret, HttpError } from '../lib/core.js';
 import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 import { t } from '../lib/i18n.js';
+import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 import { getBackupPolicy, hoursOf } from './backup-policy.js';
 import { z } from 'zod';
 
@@ -123,18 +124,21 @@ const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target
 /** A backup that an operation reads or is about to read (restore, restore drill) stays until it is done. */
 export const NOT_READ = `id NOT IN (SELECT (o.payload->>'backupId')::int FROM operations o WHERE o.status IN ('queued','running') AND o.payload->>'backupId' IS NOT NULL)`;
 
-/** Removes the snapshots of the expired site backups from their destinations. Returns the errors of those that refused. */
-export async function forgetExpired(ctx: Ctx): Promise<string[]> {
-  const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL AND ${NOT_READ} ORDER BY id LIMIT 500`)).rows;
+/** Removes the snapshots of the expired site backups (`byHand`: only those deleted by hand) from their destinations. Returns the errors of those that refused. */
+export async function forgetExpired(ctx: Ctx, byHand = false): Promise<string[]> {
+  const expired = (await ctx.db.query(
+    `SELECT b.id, b.snapshot_ref, b.target_id, (SELECT s.id FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=b.environment_id) AS server_id
+       FROM backups b WHERE b.status='expired' AND b.snapshot_ref IS NOT NULL ${byHand ? 'AND b.deleted_at IS NOT NULL' : ''} AND ${NOT_READ} ORDER BY b.id LIMIT 500`)).rows;
   return forgetByTarget(ctx, expired, (b) => [b.snapshot_ref], (ids) => ctx.db.query(`UPDATE backups SET snapshot_ref=NULL WHERE id = ANY($1)`, [ids]));
 }
 
-/** One pass per destination: each one is cleaned once for all its snapshots, and one that fails does not stop the others. */
+/** One pass per destination and server: each one is cleaned once for all its snapshots, and one that fails (a server switched off) does not stop the others. */
 export async function forgetByTarget(ctx: Ctx, rows: any[], refs: (row: any) => string[], done: (ids: number[]) => Promise<unknown>): Promise<string[]> {
-  const byTarget = new Map<number | null, any[]>();
-  for (const b of rows) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
+  const groups = new Map<string, any[]>();
+  for (const b of rows) { const key = `${b.target_id}:${b.server_id}`; groups.set(key, [...(groups.get(key) ?? []), b]); }
   const errors: string[] = [];
-  for (const [target, list] of byTarget) {
+  for (const list of groups.values()) {
+    const target = list[0].target_id as number | null;
     try {
       const all = list.flatMap(refs);
       if (all.length) await ctx.agent.forget(all, await storedOn(ctx, target));
