@@ -262,9 +262,10 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
         AND ($1::int IS NULL OR e.server_id = $1) AND ($2::int[] IS NULL OR e.id = ANY($2))
       ORDER BY e.id`, [serverId, envIds ?? null]);
   const summary = { environments: envs.length, scanned: 0, infected: 0, skipped: 0, errors: [] as string[] };
+  let switchedOff = 0;
   const byServer = new Map<number | null, typeof envs>();
   for (const e of envs) byServer.set(e.server_id ?? null, [...(byServer.get(e.server_id ?? null) ?? []), e]);
-  for (const group of byServer.values()) {
+  for (const [server, group] of byServer) {
     for (const e of group) {
       if (e.runtime_pack === 'php') {
         try { await refreshInventory(ctx, e); } catch { /* inventory is best effort: the antivirus still runs */ }
@@ -276,7 +277,10 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
     try {
       run = await ctx.agent.scanMalwareMany(group.map((e) => e.slug));
     } catch (err) {
-      summary.errors.push((err as Error).message);
+      const error = (err as Error).message;
+      if (/antivirus is switched off on this server/.test(error)) switchedOff++;
+      const name = byServer.size > 1 ? (await ctx.db.query(`SELECT name FROM servers WHERE id=$1 OR ($1::int IS NULL AND is_local)`, [server])).rows[0]?.name : null;
+      summary.errors.push(name ? `${name} : ${error}` : error);
       continue;
     }
     for (const e of group) {
@@ -289,7 +293,9 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
     }
   }
   await audit(ctx.db, { actorId: by, action: 'security.server_scan', details: { serverId, ...summary } });
-  // Every run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel.
-  if (summary.errors.length && !summary.scanned) throw new Error(summary.errors[0]);
+  // One run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel, even if other
+  // servers were scanned. A server whose antivirus was switched off on purpose only counts when nothing was scanned.
+  if (summary.errors.length > (summary.scanned ? switchedOff : 0)) throw new Error(summary.errors.join(' ; '));
+  if (summary.skipped && !summary.scanned) throw new Error(t('No site could be scanned: the files of {n} site(s) could not be read', { n: summary.skipped })); // no name: some customers are private
   return summary;
 }

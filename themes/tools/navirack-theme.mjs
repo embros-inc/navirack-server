@@ -290,6 +290,8 @@ var fr = {
   "Deploy #{number} online": "D\xE9ploiement #{number} en ligne",
   "Deploy #{number} succeeded: {env}": "D\xE9ploiement #{number} r\xE9ussi \u2014 {env}",
   "Deploy already finished": "D\xE9ploiement d\xE9j\xE0 termin\xE9",
+  "Internal error: see the log of the deploy": "Erreur interne : voir le journal du d\xE9ploiement",
+  "No site could be scanned: the files of {n} site(s) could not be read": "Aucun site n'a pu \xEAtre analys\xE9 : les fichiers de {n} site(s) n'ont pas pu \xEAtre lus",
   "Deploy cancelled by a user": "D\xE9ploiement annul\xE9 par un utilisateur",
   "Deploy engine": "Moteur de d\xE9ploiement",
   "Deploy from Git": "D\xE9ploiement depuis Git",

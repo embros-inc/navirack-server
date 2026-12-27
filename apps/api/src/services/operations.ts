@@ -177,8 +177,8 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
     }
     ran++;
     try {
-      await runOperation(ctx, op);
-      await ctx.db.query(`UPDATE operations SET status='succeeded', finished_at=now(), payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id]);
+      const end = (await runOperation(ctx, op)) === 'cancelled' ? 'cancelled' : 'succeeded';
+      await ctx.db.query(`UPDATE operations SET status=$2, finished_at=now(), payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id, end]);
     } catch (e) {
       await ctx.db.query(`UPDATE operations SET status='failed', finished_at=now(), error=$2, payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id, String((e as Error).message).slice(0, 1000)]);
     }
@@ -204,7 +204,8 @@ export async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 /** Refused on a site given to another server: it would run in two places. */
 const WRITES = new Set(['deploy', 'start', 'restart', 'restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'wp-update', 'app-install', 'security-fix', 'safety-restore', 'backup']);
 
-async function runOperation(ctx: Ctx, op: any) {
+/** Throws when the work failed: what returns is shown as succeeded, or as cancelled. */
+async function runOperation(ctx: Ctx, op: any): Promise<unknown> {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
@@ -226,7 +227,11 @@ async function runOperation(ctx: Ctx, op: any) {
     throw new Error(awayMessage(env.moved));
   }
   switch (op.kind as OpKind) {
-    case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
+    case 'deploy': {
+      const error = await runDeployment(ctx, env, op.payload.deploymentId);
+      if (error) throw new Error(error);
+      return (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [op.payload.deploymentId])).rows[0]?.status; // 'cancelled' by a user while it ran
+    }
     case 'start':
     case 'stop':
     case 'restart': {
@@ -298,11 +303,13 @@ async function setDeployment(ctx: Ctx, env: any, depId: number, fields: Record<s
   ctx.bus.publish({ type: 'deployment.updated', clientId: env.client_id, environmentId: env.id, deploymentId: depId, data: fields });
 }
 
-export async function runDeployment(ctx: Ctx, env: any, depId: number) {
+/** Returns why the deployment failed (it does not throw), null when it did not. */
+export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<string | null> {
   const dep = (await ctx.db.query(`SELECT * FROM deployments WHERE id=$1`, [depId])).rows[0];
-  if (!dep || dep.status !== 'queued') return;
+  if (!dep || dep.status !== 'queued') return null;
   const secrets = Object.values(env.env_vars ?? {}).map(String);
-  const previousStatus = env.status;
+  // What the site goes back to when nothing new is put online: the previous container keeps serving traffic.
+  const back = env.status === 'deploying' || env.status === 'provisioning' ? 'error' : env.status;
   await setDeployment(ctx, env, depId, { status: 'running', started_at: new Date().toISOString() });
   await setEnvStatus(ctx, env, 'deploying');
   let step = 1;
@@ -312,14 +319,16 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     if (engineJob) await ctx.orch.cancelDeployment(engineJob).catch(() => { /* unreachable, or already over */ });
     await log(ctx, env, depId, step, msg, 'error', secrets);
     await setStep(ctx, env, depId, step, 'failed');
+    // Cancelled by a user just before: it stays so, and nobody is told of a failure.
+    if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0]?.status === 'cancelled') { await setEnvStatus(ctx, env, back); return null; }
     for (let s = step + 1; s <= DEPLOY_STEPS.length; s++) await setStep(ctx, env, depId, s, 'skipped');
     await setDeployment(ctx, env, depId, { status: 'failed', finished_at: new Date().toISOString() });
-    // The previous container keeps serving traffic: restore the previous visible status.
-    await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
+    await setEnvStatus(ctx, env, back);
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
     for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
     }
+    return msg;
   };
   try {
     // 1. Preparation: generate the image definition and runtime configuration from the pack.
@@ -393,7 +402,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     let lostSince = 0;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
-      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
+      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, back); return null; }
       let d: Awaited<ReturnType<typeof ctx.orch.getDeployment>>;
       try { d = await ctx.orch.getDeployment(handle.deploymentRef); lostSince = 0; } catch (e) {
         // The engine goes on without the panel: a moment without an answer (agent restarting) is not a failure.
@@ -427,8 +436,10 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: dep.rollback_of ? 'deployment.rollback' : 'deployment.succeeded', details: { number: dep.number, imageTag } });
     await log(ctx, env, depId, 4, t('Deploy #{number} online', { number: dep.number }));
     await setStep(ctx, env, depId, 4, 'succeeded');
+    return null;
   } catch (e) {
-    await fail(`Erreur interne : ${(e as Error).message}`);
+    // The detail stays in the log, which has a permission of its own.
+    return (await fail(`Erreur interne : ${(e as Error).message}`)) && t('Internal error: see the log of the deploy');
   }
 }
 
@@ -628,6 +639,8 @@ async function runPlatformBackup(ctx: Ctx, id: number, by: number | null) {
     await mailTeam(ctx.db, 'backup.failed', { env: t('Panel'), error });
     throw e;
   }
+  // The panel is saved, some sites are not: shown as failed, with how many.
+  if (failedSites) throw new Error(failedSites);
 }
 
 /**
