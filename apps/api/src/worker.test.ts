@@ -17,13 +17,13 @@ const until = async (what: () => Promise<boolean> | boolean, ms = 5_000) => {
   return false;
 };
 const status = async (id: number) => (await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [id])).rows[0].status;
-/** n environments of one site, already online. */
+/** n environments of one site, already online. Without scheduled backups: at 2 a.m. they would join the queue under test. */
 const envs = async (n: number): Promise<number[]> => {
   const client = (await ctx.db.query(`INSERT INTO clients (name, slug, plan_id) VALUES ('Koné','kone',(SELECT min(id) FROM plans)) RETURNING id`)).rows[0].id;
   const site = (await ctx.db.query(`INSERT INTO sites (client_id, name, slug, runtime_pack, mode) VALUES ($1,'Vitrine','vitrine','static','files') RETURNING id`, [client])).rows[0].id;
   const ids: number[] = [];
   for (let i = 0; i < n; i++) {
-    ids.push((await ctx.db.query(`INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, status, orchestrator_ref) VALUES ($1,$2,$3,'1.28','nginx','running',$3) RETURNING id`, [site, `env${i}`, `kone-vitrine-env${i}`])).rows[0].id);
+    ids.push((await ctx.db.query(`INSERT INTO environments (site_id, name, slug, runtime_branch, runtime_variant, status, orchestrator_ref, backup_off) VALUES ($1,$2,$3,'1.28','nginx','running',$3,true) RETURNING id`, [site, `env${i}`, `kone-vitrine-env${i}`])).rows[0].id);
   }
   return ids;
 };

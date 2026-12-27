@@ -91,13 +91,40 @@ async function runningBuilds(q: Queryable, serverId: number): Promise<number> {
       WHERE o.status='running' AND o.kind='deploy' AND COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) = $1`, [serverId])).rows[0].n;
 }
 
-/** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
-export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
-  const s = (await ctx.db.query(`SELECT cpu_pct, load1, mem_used_mb, mem_total_mb FROM host_samples WHERE at > now() - interval '3 minutes' ORDER BY at DESC LIMIT 1`)).rows[0];
-  if (!s) return false;
+/**
+ * Whether automatic heavy work waits: processor or load high, or memory almost full (last minute's sample). Returns the
+ * minutes to wait before looking again, 0 when the server is quiet.
+ * Navirack's own operations raise the same figures. When one ran during what the sample measured, the sample does not say
+ * whether the sites need the machine: with that work over, the server is read again, now; with some still running, the next
+ * look comes sooner. So it does when work asked for by hand is ready to start (askedFor): it does not wait behind the reading.
+ * Operations of a few seconds are left out: they explain nothing. Mailbox exports, imports and backups are not operations:
+ * their load counts as the sites'.
+ */
+export async function busyWait(ctx: Ctx, res: { busyCpuPct: number; busyMemPct: number; hostSampleMin: number }, askedFor = false): Promise<number> {
+  const s = (await ctx.db.query(`SELECT at, cpu_pct, load1, mem_used_mb, mem_total_mb FROM host_samples WHERE at > now() - interval '3 minutes' ORDER BY at DESC LIMIT 1`)).rows[0];
+  if (!s) return 0;
   const cpus = (await import('node:os')).cpus().length || 1;
-  return s.cpu_pct > cpuPct || s.load1 / cpus > 1.5 || s.mem_used_mb / Math.max(1, s.mem_total_mb) > memPct / 100;
+  const over = (cpu: number, load: number, memPct: number) => cpu > res.busyCpuPct || load / cpus > 1.5 || memPct > res.busyMemPct;
+  if (!over(s.cpu_pct, s.load1, 100 * s.mem_used_mb / Math.max(1, s.mem_total_mb))) return 0;
+  // The processor figure covers the minutes since the sample before; the load average remembers about two more.
+  const own = async () => (await ctx.db.query(
+    `SELECT count(*)::int AS n, count(*) FILTER (WHERE status='running')::int AS running FROM operations
+      WHERE status='running' OR (finished_at > $1::timestamptz - make_interval(mins => $2::int + 2) AND finished_at - started_at > interval '5 seconds')`, [s.at, res.hostSampleMin])).rows[0];
+  const before = await own();
+  if (before.running) return 1;
+  if (!before.n) return 5;
+  if (askedFor) return 1;
+  // Cut short when an operation is asked for: it must not wait behind this reading.
+  const cut = reading = new AbortController();
+  try {
+    const now = await (ctx.loadNow ?? (await import('./monitoring.js')).readLoadNow)(cut.signal);
+    if (!now || cut.signal.aborted) return 1;
+    if (!over(now.cpu_pct, now.load, now.mem_pct)) return 0;
+  } finally { if (reading === cut) reading = null; }
+  return (await own()).running ? 1 : 5; // something of ours may have started meanwhile
 }
+/** The reading of the server under way (busyWait), if any. */
+let reading: AbortController | null = null;
 /**
  * Lanes run side by side: the backups and scans (heavy), the builds, and the rest (start, restart, restore…), so that a
  * site is restarted or restored at once whatever the others are doing.
@@ -126,8 +153,8 @@ export const waitsForQuietServer = (o: { kind: string; status: string; requested
  */
 const LETS_PASS = `((x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE))
         OR (x.not_before IS NOT NULL AND x.requested_by IS NULL AND x.kind = ANY($2) AND x.kind NOT LIKE 'move-%' AND NOT (x.kind = 'wp-update' AND o.kind = ANY($4))))`;
-/** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
-export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
+/** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Starts nothing more once stopped. Returns the count run. */
+export async function workOnce(ctx: Ctx, lane?: Lane, stopped = () => false): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
@@ -142,17 +169,20 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
      `, [lane ?? null, [...HEAVY], [...BUILD], [...REPLACES]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
+  let wait: number | null = null; // busyWait, asked once for all the work found waiting, and again after each operation run
   for (const row of rows) {
+    if (stopped()) break;
     let op = row;
     if (HEAVY.has(op.kind) && res) {
       // A limited number of heavy jobs at a time (1 by default, set in Resources), and automatic ones wait
       // (up to BUSY_WAIT_HOURS) while the server is busy.
       const running = (await ctx.db.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
       if (running >= res.heavyConcurrency) continue;
-      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (await hostBusy(ctx, res.busyCpuPct, res.busyMemPct))) {
-        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + interval '5 minutes', created_at + $2::int * interval '1 hour') WHERE id=$1 AND status='queued' AND requested_by IS NULL`, [op.id, BUSY_WAIT_HOURS]);
+      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (wait ??= await busyWait(ctx, res, rows.slice(rows.indexOf(row)).some((o: any) => HEAVY.has(o.kind) && o.requested_by != null))) > 0) {
+        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + $3::int * interval '1 minute', created_at + $2::int * interval '1 hour') WHERE id=$1 AND status='queued' AND requested_by IS NULL`, [op.id, BUSY_WAIT_HOURS, wait]);
         continue;
       }
+      if (stopped()) break; // during the reading
     }
     // Builds: each server runs at most its own number of deployments at the same time (2 by default); the others
     // wait in the queue, in order.
@@ -176,6 +206,7 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       continue; // unique index: another operation of this environment just started
     }
     ran++;
+    wait = null;
     try {
       const end = (await runOperation(ctx, op)) === 'cancelled' ? 'cancelled' : 'succeeded';
       await ctx.db.query(`UPDATE operations SET status=$2, finished_at=now(), payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id, end]);
@@ -878,8 +909,9 @@ export async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boo
 
 /** Wakes every idle operation lane. */
 const wakeLanes = new Set<() => void>();
+let nudges = 0; // a lane at work when called looks again before it sleeps
 /** Called after enqueueing: the worker starts the operation at once instead of waiting for its next poll. */
-export function nudgeWorker() { for (const wake of [...wakeLanes]) wake(); }
+export function nudgeWorker() { nudges++; reading?.abort(); for (const wake of [...wakeLanes]) wake(); }
 
 /**
  * Background loops, independent of each other so that a long operation (build, backup, restore) never holds the rest:
@@ -916,7 +948,9 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
         await tune();
         // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
         if (lane === 'light') { (await import('./mailjobs.js')).kickMailJobs(ctx); (await import('./mail-migration.js')).kickMailMigrations(ctx); }
-        if (await workOnce(ctx, lane)) { idle = intervalMs; nudgeWorker(); continue; }
+        const seen = nudges;
+        if (await workOnce(ctx, lane, () => stopped)) { idle = intervalMs; nudgeWorker(); continue; }
+        if (nudges !== seen) { idle = intervalMs; continue; }
         idle = await sleep(idle, true) ? intervalMs : Math.min(idleMaxMs, idle * 2);
       } catch (e) {
         console.error('worker error', e);
@@ -975,5 +1009,5 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
   };
   const done = run();
   // Stops taking new work and resolves once what is in progress (if any) has finished.
-  return () => { stopped = true; for (const wake of [...sleepers]) wake(); return done; };
+  return () => { stopped = true; reading?.abort(); for (const wake of [...sleepers]) wake(); return done; };
 }
