@@ -186,6 +186,7 @@ describe('what a stolen session could prepare', () => {
     await q(`DELETE FROM mail_outbox`);
     const m = (await admin.call('POST', '/api/team', { name: 'Mallory', email: 'mallory@evil.example', role: 'superadmin' })).body;
     expect((await q(`SELECT to_address FROM mail_outbox WHERE template='security.owner_added'`)).map((x) => x.to_address)).toEqual(expect.arrayContaining([OWNER, 'tech@navirack.test']));
+    expect((await q(`SELECT 1 FROM mail_outbox WHERE template='security.owner_added' AND to_address='mallory@evil.example'`))).toEqual([]);
     await q(`UPDATE users SET password_hash=(SELECT password_hash FROM users WHERE email=$1) WHERE id=$2`, [OWNER, m.id]);
     const mallory = actor(); await mallory.login('mallory@evil.example', PW);
     expect((await mallory.call('POST', '/api/backup-deletions', { sites: [b.id] })).status).toBe(409);
