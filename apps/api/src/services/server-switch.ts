@@ -345,6 +345,9 @@ const queueSwitch = (q: Queryable, item: { id: number; environment_id: number },
  */
 interface State { closed?: z.infer<typeof closed>; opened?: boolean; back?: boolean; asked?: boolean; reason?: string; held?: boolean; told?: boolean }
 
+/** Not switched, and nothing left to put back. */
+class NotSwitched extends Error {}
+
 /** Operation move-switch: one turn. */
 export async function runMoveSwitch(ctx: Ctx, env: any, op: any) {
   const { db } = ctx;
@@ -363,12 +366,13 @@ export async function runMoveSwitch(ctx: Ctx, env: any, op: any) {
     if (!state.closed && await inService(db, env)) {
       await db.query(`UPDATE move_items SET status='copied', state='{}', error=$2 WHERE id=$1`, [item.id, alreadyLive()]);
       await markBack(ctx, item.group_id, `${item.label} : ${alreadyLive()}`);
-      return;
+      throw new NotSwitched(alreadyLive());
     }
     const more = await switchTurn(ctx, env, item, state, put, op);
     await db.query(`UPDATE move_items SET tries=0 WHERE id=$1`, [item.id]);
     if (more) await queueSwitch(db, item, op.requested_by);
   } catch (e) {
+    if (e instanceof NotSwitched) throw e; // everything is settled: only shown as failed
     if (e instanceof Waiting) {
       // One line in the list of tasks, however long it waits.
       await db.query(`DELETE FROM operations WHERE kind='move-switch' AND status='succeeded' AND payload->>'waited'='true' AND (payload->>'itemId')::int=$1`, [item.id]);

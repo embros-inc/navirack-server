@@ -289,7 +289,7 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
     }
   }
   await audit(ctx.db, { actorId: by, action: 'security.server_scan', details: { serverId, ...summary } });
-  // Every run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel.
-  if (summary.errors.length && !summary.scanned) throw new Error(summary.errors[0]);
+  // One run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel, even if other servers were scanned.
+  if (summary.errors.length) throw new Error(summary.errors[0]);
   return summary;
 }

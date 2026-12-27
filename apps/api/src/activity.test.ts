@@ -7,7 +7,7 @@ import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import { latestPanelRun } from './services/panel-runs.js';
 
-const agent = new FakeAgent();
+const agent = new FakeAgent(), orch = new FakeOrchestrator();
 let app: any, ctx: any;
 function actor() {
   let cookie = '';
@@ -25,7 +25,7 @@ let env: any, site2: any;
 const drain = async () => { for (let i = 0; i < 40 && (await workOnce(ctx)) > 0; i++); };
 
 beforeAll(async () => {
-  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
+  ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory' }, orch, agent, mailer: new LogMailer(), pollMs: 0 }));
   await seed(ctx.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[0];
@@ -64,6 +64,40 @@ describe('activity of the top bar', () => {
     expect(after.active).toHaveLength(0);
     expect(after.recent.filter((i: any) => i.kind === 'deploy' && i.status === 'succeeded')).toHaveLength(2);
     expect((await app.inject({ method: 'GET', url: '/api/activity' })).statusCode).toBe(401);
+  });
+
+  it('a deploy that failed or was cancelled is not shown as succeeded', async () => {
+    const shown = async (deployment: number) => (await owner.call('GET', '/api/activity')).body.recent.find((i: any) => i.deployment_id === deployment);
+    const deploy = async () => (await owner.call('POST', `/api/environments/${env.id}/deployments`, {})).body.id as number;
+    orch.failNext = true;
+    const failed = await deploy();
+    await drain();
+    expect(await shown(failed)).toMatchObject({ kind: 'deploy', status: 'failed', error: 'Le moteur a signalé un échec ; la version précédente reste en ligne.' });
+
+    // Its reason never shows a value of the site's variables.
+    await ctx.db.query(`UPDATE environments SET env_vars='{"API_KEY":"s3cret-value"}' WHERE id=$1`, [env.id]);
+    const status = orch.status;
+    orch.status = async () => { throw new Error('refused with s3cret-value'); };
+    const broken = await deploy();
+    await drain();
+    orch.status = status;
+    const item = await shown(broken);
+    expect(item).toMatchObject({ status: 'failed', error: expect.stringContaining('refused with') });
+    expect(item.error).not.toContain('s3cret-value');
+
+    const cancelled = await deploy();
+    const get = orch.getDeployment;
+    orch.getDeployment = async (ref: string) => {
+      orch.getDeployment = get;
+      expect((await owner.call('POST', `/api/deployments/${cancelled}/cancel`, {})).status).toBe(200);
+      return { ...(await get.call(orch, ref)), status: 'running' };
+    };
+    await drain();
+    expect(await shown(cancelled)).toMatchObject({ status: 'cancelled', error: null });
+
+    const good = await deploy();
+    await drain();
+    expect(await shown(good)).toMatchObject({ status: 'succeeded', error: null });
   });
 
   it('hides the sites of a private client from the team', async () => {

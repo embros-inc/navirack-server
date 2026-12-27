@@ -207,6 +207,21 @@ describe('antivirus on the whole server', () => {
     expect(last.error).toMatch(/ClamAV absent/);
     agent.scanMalwareMany = orig;
   });
+
+  it('is not shown as succeeded when one of the servers could not be scanned', async () => {
+    const orig = agent.scanMalwareMany.bind(agent);
+    const second = (await ctx.db.query(`INSERT INTO servers (name) VALUES ('Second') RETURNING id`)).rows[0].id;
+    await ctx.db.query(`UPDATE environments SET server_id=$2 WHERE id=$1`, [envs[2].id, second]);
+    agent.scanMalwareMany = async (slugs: string[]) => { if (slugs.includes(envs[2].slug)) throw new Error('agent : ClamAV absent'); return orig(slugs); };
+    await call('POST', '/api/security/server-scan', {});
+    await drain();
+    agent.scanMalwareMany = orig;
+    await ctx.db.query(`UPDATE environments SET server_id=NULL WHERE id=$1`, [envs[2].id]);
+    await ctx.db.query(`DELETE FROM environment_placements WHERE server_id=$1`, [second]);
+    await ctx.db.query(`DELETE FROM servers WHERE id=$1`, [second]);
+    expect((await call('GET', '/api/security/server-scan')).body.last).toMatchObject({ status: 'failed', error: expect.stringMatching(/ClamAV absent/) });
+    expect((await ctx.db.query(`SELECT details->>'scanned' AS scanned FROM audit_events WHERE action='security.server_scan' ORDER BY id DESC LIMIT 1`)).rows[0].scanned).toBe('2');
+  });
 });
 
 describe('security tools of a server', () => {
