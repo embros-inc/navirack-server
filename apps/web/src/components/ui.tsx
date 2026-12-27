@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
-import { X, AlertTriangle, Ban, CheckCircle2, CircleDashed, Clock, Info, Loader2, Moon, PauseCircle, XCircle } from 'lucide-react';
+import { X, AlertTriangle, Ban, CheckCircle2, CircleDashed, Clock, Info, Loader2, Moon, PauseCircle, Trash2, XCircle } from 'lucide-react';
 import { ApiError } from '../api';
 import { t } from '../i18n';
 
@@ -39,6 +39,8 @@ const STATUS: Record<string, [string, Tone, (typeof CheckCircle2)?]> = {
   candidate: ['Candidate', 'info'],
   declared: [t('Declared'), 'info'],
   removing: [t('Removing…'), 'warn', Loader2],
+  expired: [t('Expired'), 'idle', Clock],
+  deleted: [t('Deleted'), 'idle', Trash2],
 };
 export function Status({ value, task }: { value: string; task?: boolean }) {
   if (task && value === 'running') value = 'in_progress';

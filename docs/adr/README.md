@@ -33,3 +33,4 @@ Numbered in order; a decision that is replaced keeps its file and points to the 
 | [0027](0027-moving-catalogue-applications.md) | Moving catalogue applications, with the sites that use them | Accepted (schema 75) |
 | [0028](0028-moving-customers-and-resellers.md) | Moving customers, resellers and the platform's brand | Accepted (schema 76) |
 | [0029](0029-what-takes-the-room-on-a-server.md) | What takes the room on a server, and what can go safely | Accepted (no schema change) |
+| [0030](0030-deleting-backups-by-hand.md) | Deleting stored backups by hand | Accepted (schema 77) |

@@ -90,7 +90,7 @@ export interface ActivityItem {
 
 const KIND: Record<string, string> = {
   deploy: t('Deploy'), start: t('Start'), stop: t('Stop'), restart: t('Restart'), backup: t('Backup'), restore: t('Restore'),
-  'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
+  'restore-path': t('Folder restore'), 'backup-verify': t('Restore test'), 'backup-integrity': t('Integrity check'), 'backup-delete': t('Deletion of backups'), 'restore-revert': t('Restore undone'), scan: t('Antivirus scan'), 'security-fix': t('Security fix'),
   sync: t('Synchronisation'), 'wp-update': t('WordPress update'), 'app-install': t('Application install'), 'platform-backup': t('Platform backup'),
   import: t('Site import'), 'db-import': t('Database import'), 'scan-server': t('Server scan'), 'security-tool': t('Security tool'), 'docker-cleanup': t('Docker cleanup'), 'disk-analysis': t('Disk analysis'), 'disk-clean': t('Disk cleaning'), 'safety-restore': t('Return to the state before the operation'), delete: t('Deletion'),
   'move-prepare': t('Import from another Navirack'), 'move-copy': t('Import from another Navirack'), 'move-switch': t('Switch to this server'),
@@ -120,7 +120,7 @@ export function activityHref(i: ActivityItem): string {
   if (['move-prepare', 'move-copy', 'move-switch'].includes(i.kind) && i.target) return `/settings/import?move=${i.target}`;
   if (['docker-cleanup', 'disk-analysis', 'disk-clean'].includes(i.kind)) return i.target ? `/servers/${i.target}/${i.kind === 'docker-cleanup' ? 'disk-cleanup' : 'disk'}` : '/servers';
   const e = i.environment_id ? `/environments/${i.environment_id}` : null;
-  if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'scan-server' ? '/security/antivirus' : '/security';
+  if (!e) return i.kind === 'platform-backup' ? '/backups/platform' : i.kind === 'backup-integrity' ? '/backups/tests' : i.kind === 'backup-delete' ? '/backups' : i.kind === 'scan-server' ? '/security/antivirus' : '/security';
   switch (i.kind) {
     case 'deploy': return i.deployment_id ? `${e}/deployments/${i.deployment_id}` : `${e}/deployments`;
     case 'backup': case 'restore': case 'restore-path': case 'restore-revert': case 'backup-verify': return `${e}/backups`;

@@ -86,7 +86,7 @@ export async function securityAdvice(ctx: Ctx): Promise<{ score: number; checks:
   // The panel itself: a recent backup of its database and secrets, kept off the server.
   const panel = (await db.query(
     `SELECT p.created_at, t.provider FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id
-      WHERE p.panel_ref IS NOT NULL ORDER BY p.id DESC LIMIT 1`)).rows[0];
+      WHERE p.panel_ref IS NOT NULL AND p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 1`)).rows[0];
   const fresh = panel && Date.now() - new Date(panel.created_at).getTime() < 48 * 3600_000;
   const offsite = panel && panel.provider && panel.provider !== 'local';
   add('panel-backup', !fresh ? 'fail' : !offsite ? 'warn' : 'ok', t('Backup of the panel'),
