@@ -5,6 +5,7 @@ import { ChevronRight, ShieldCheck } from 'lucide-react';
 import { get, post, queryClient } from '../api';
 import { ErrorBox, fmtBytes, fmtDate, Loading, useToast } from '../components/ui';
 import { t } from '../i18n';
+import { useMe } from '../me';
 
 interface Line { label: string; detail: string | null; href: string | null; bytes: number }
 interface Group { key: string; bytes: number; items: Line[]; more: { count: number; bytes: number } | null }
@@ -149,11 +150,13 @@ function CleanSafely({ serverId, canEdit, items, last, busy, onStarted }: { serv
 
 /** What only the owner can decide about: Navirack says where the room is and opens the right page, it deletes nothing here. */
 function Advice({ serverId, report }: { serverId: number; report: NonNullable<DiskPageData['report']> }) {
+  const owner = useMe().role === 'superadmin';
   const group = (key: string) => report.groups.find((g) => g.key === key);
   const site = group('sites')?.items.find((l) => l.href);
   const list = [
     { label: t('Volumes left without a site'), hint: t('Files of sites that were deleted. Check them, then delete them one by one.'), bytes: report.leftover, to: `/servers/${serverId}/disk-cleanup`, link: t('Check them') },
-    { label: t('Backups kept on this server'), hint: t('Keep fewer of them, or send them to another place.'), bytes: group('backups')?.bytes ?? 0, to: '/backups/settings', link: t('Change how many are kept') },
+    { label: t('Backups kept on this server'), hint: t('Delete the ones you no longer need, keep fewer of them, or send them to another place.'), bytes: group('backups')?.bytes ?? 0,
+      to: owner ? '/backups/stored' : '/backups/settings', link: owner ? t('Choose the backups to delete') : t('Change how many are kept') },
     { label: t('Largest site: {site}', { site: site?.label ?? '' }), hint: t('Large images, videos and old exports are often what weighs the most.'), bytes: site?.bytes ?? 0, to: site?.href ?? '', link: t('Open the site') },
     { label: t('Mailboxes'), hint: t('Old messages with attachments, trash and junk mail.'), bytes: group('mail')?.bytes ?? 0, to: '/mail', link: t('See the mailboxes') },
   ].filter((a) => a.bytes >= WORTH).sort((a, b) => b.bytes - a.bytes);

@@ -83,8 +83,8 @@ async function versionOnline(ctx: Ctx, envId: number): Promise<{ git_ref: string
      SELECT git_ref, commit_sha FROM v ORDER BY id LIMIT 1`, [envId])).rows[0] ?? null;
 }
 
-export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformRestoreId: number | null, by: number | null) {
-  const { createDeployment, runBackup, runDeployment, setEnvStatus } = await import('./operations.js');
+export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformRestoreId: number | null, by: number | null, opId: number) {
+  const { createDeployment, markWriting, runBackup, runDeployment, setEnvStatus } = await import('./operations.js');
   const wasStopped = env.status === 'stopped' || (await ctx.db.query(`SELECT status FROM clients WHERE id=$1`, [env.client_id])).rows[0]?.status !== 'active';
   await ensureDatabases(ctx, env);
   const dbName = (await ctx.db.query(`SELECT name FROM databases WHERE environment_id=$1`, [env.id])).rows[0]?.name ?? null;
@@ -94,6 +94,7 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
       [env.id, t('Before restoring backup #{backupId}', { backupId: backup.id }), by, backup.target_id])).rows[0].id as number;
     await runBackup(ctx, env, safety);
     await ctx.db.query(`UPDATE backups SET retain_until = GREATEST(retain_until, now() + interval '${DECIDE_DAYS + 7} days') WHERE id=$1`, [safety]);
+    await markWriting(ctx, opId, safety);
   }
   await ctx.agent.restore(env.slug, backup.snapshot_ref, await siteDatabase(ctx, dbName), await storedOn(ctx, backup.target_id), { create: true });
   // Nothing to go back to on a new server: the restore is final.
@@ -101,6 +102,8 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
   const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, status, decided_at)
                                   VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days', CASE WHEN $3::int IS NULL THEN 'kept' ELSE 'to_decide' END, CASE WHEN $3::int IS NULL THEN now() END) RETURNING id`,
     [env.id, backup.id, safety, platformRestoreId])).rows[0];
+  // The data is back and the choice is open: a panel stopped from here on must not undo it (the row above keeps the safety copy).
+  await ctx.db.query(`UPDATE operations SET payload = payload - 'safetyBackupId' WHERE id=$1`, [opId]);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId: backup.id, safetyBackupId: safety, restoreId: r.id, rebuilt: !safety } });
   if (env.orchestrator_ref && (await ctx.orch.status(env.orchestrator_ref)) === 'unknown') {
     const last = await versionOnline(ctx, env.id);

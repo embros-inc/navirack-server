@@ -7,6 +7,7 @@ import type { Queryable } from '../db/index.js';
 import { decryptSecret, HttpError } from '../lib/core.js';
 import { repositoryOf, type TargetSpec } from '../lib/backup-targets.js';
 import { t } from '../lib/i18n.js';
+import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 import { getBackupPolicy, hoursOf } from './backup-policy.js';
 import { z } from 'zod';
 
@@ -120,6 +121,35 @@ export function rotationKeeps(list: { id: number; created_at: Date | string }[],
 const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target_id IN (SELECT id FROM backup_targets WHERE provider='local'))
   AND b.environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NULL)`;
 
+/** A backup that an operation reads or is about to read (restore, restore drill) stays until it is done. */
+export const NOT_READ = `id NOT IN (SELECT (o.payload->>'backupId')::int FROM operations o WHERE o.status IN ('queued','running') AND o.payload->>'backupId' IS NOT NULL)`;
+
+/** Removes the snapshots of the expired site backups (`byHand`: only those deleted by hand) from their destinations. Returns the errors of those that refused. */
+export async function forgetExpired(ctx: Ctx, byHand = false): Promise<string[]> {
+  const expired = (await ctx.db.query(
+    // 500 at a time for each place: those waiting for a server switched off do not hold the others.
+    `SELECT * FROM (SELECT x.*, row_number() OVER (PARTITION BY x.target_id, x.server_id ORDER BY x.id) AS n FROM (
+       SELECT b.id, b.snapshot_ref, b.target_id, (SELECT s.id FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=b.environment_id) AS server_id
+       FROM backups b WHERE b.status='expired' AND b.snapshot_ref IS NOT NULL ${byHand ? 'AND b.deleted_at IS NOT NULL' : ''} AND ${NOT_READ}) x) y WHERE n <= 500 ORDER BY id`)).rows;
+  return forgetByTarget(ctx, expired, (b) => [b.snapshot_ref], (ids) => ctx.db.query(`UPDATE backups SET snapshot_ref=NULL WHERE id = ANY($1)`, [ids]));
+}
+
+/** One pass per destination and server: each one is cleaned once for all its snapshots, and one that fails (a server switched off) does not stop the others. */
+export async function forgetByTarget(ctx: Ctx, rows: any[], refs: (row: any) => string[], done: (ids: number[]) => Promise<unknown>): Promise<string[]> {
+  const groups = new Map<string, any[]>();
+  for (const b of rows) { const key = `${b.target_id}:${b.server_id}`; groups.set(key, [...(groups.get(key) ?? []), b]); }
+  const errors: string[] = [];
+  for (const list of groups.values()) {
+    const target = list[0].target_id as number | null;
+    try {
+      const all = list.flatMap(refs);
+      if (all.length) await ctx.agent.forget(all, await storedOn(ctx, target));
+      await done(list.map((b) => b.id));
+    } catch (e) { errors.push(String((e as Error).message)); }
+  }
+  return errors;
+}
+
 /**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
  * number of days, or the rotation for those stored on the server's disk (as long as nobody saved a rotation, a backup
@@ -129,8 +159,7 @@ const LOCAL_SCHEDULED = `b.kind='scheduled' AND (b.target_id IS NULL OR b.target
  * backups switched off), it is the only way back.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
-  // A backup that an operation reads or is about to read (restore, restore drill) stays until it is done.
-  const free = `id NOT IN (SELECT (o.payload->>'backupId')::int FROM operations o WHERE o.status IN ('queued','running') AND o.payload->>'backupId' IS NOT NULL)`;
+  const free = NOT_READ;
   // Full backups first: a safety backup taken before a security fix holds the files only.
   const latest = (await ctx.db.query(
     `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence'
@@ -165,15 +194,7 @@ export async function applyRetention(ctx: Ctx, now: Date) {
     await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1)
       AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)`, [drop]);
   }
-  const expired = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL AND ${free} LIMIT 500`)).rows;
-  const byTarget = new Map<number | null, any[]>();
-  for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
-  for (const [tid, list] of byTarget) {
-    try {
-      await ctx.agent.forget(list.map((b) => b.snapshot_ref), await storedOn(ctx, tid));
-      await ctx.db.query(`UPDATE backups SET snapshot_ref=NULL WHERE id = ANY($1)`, [list.map((b) => b.id)]);
-    } catch { /* destination unreachable: retried at the next run */ }
-  }
+  await forgetExpired(ctx); // a destination out of reach: at the next run
   // Restores nobody decided on are kept after the deadline.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now() WHERE status='to_decide' AND decide_before < $1`, [now.toISOString()]);
 }
@@ -213,7 +234,7 @@ export async function reportStaleBackups(ctx: Ctx, now: Date): Promise<string[]>
   if ((await getPanelBackupSchedule(ctx.db)).enabled) {
     const p = (await ctx.db.query(
       `SELECT (SELECT min(created_at) FROM platform_backups) < $1::timestamptz - interval '48 hours' AS old,
-              EXISTS (SELECT 1 FROM platform_backups WHERE panel_ref IS NOT NULL AND finished_at > $1::timestamptz - interval '48 hours') AS fresh`, [now.toISOString()])).rows[0];
+              EXISTS (SELECT 1 FROM platform_backups WHERE panel_ref IS NOT NULL AND deleted_at IS NULL AND finished_at > $1::timestamptz - interval '48 hours') AS fresh`, [now.toISOString()])).rows[0];
     if (p.old && !p.fresh) late.unshift(t('Panel'));
   }
   late.push(...await (await import('./mail-backup.js')).staleMailboxes(ctx.db, now));

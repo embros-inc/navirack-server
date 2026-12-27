@@ -25,7 +25,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'disk-analysis' | 'disk-clean' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'backup-delete' | 'docker-cleanup' | 'disk-analysis' | 'disk-clean' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
 /** What a person asks for that replaces the content of a site. */
 const REPLACES = new Set<OpKind>(['restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'app-install', 'wp-update']);
@@ -75,7 +75,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'disk-analysis', 'disk-clean', 'move-copy', 'move-switch']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'backup-delete', 'docker-cleanup', 'disk-analysis', 'disk-clean', 'move-copy', 'move-switch']);
 
 
 /** The server that builds an environment, with its limits. */
@@ -240,6 +240,7 @@ async function runOperation(ctx: Ctx, op: any): Promise<unknown> {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
+    if (op.kind === 'backup-delete') return (await import('./backup-deletion.js')).eraseDeleted(ctx);
     // Security tools have a lane of their own: an install does not wait for a long server scan or backup.
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
     if (op.kind === 'move-prepare') return (await import('./server-move.js')).runMovePrepare(ctx, op);
@@ -557,7 +558,7 @@ async function runSafetyRestore(ctx: Ctx, env: any, p: { backupId: number; tries
 async function runRestore(ctx: Ctx, env: any, opId: number, backupId: number, by: number | null, platformRestoreId: number | null = null, part: { scope: RestoreScope; tables: string[] } = { scope: 'all', tables: [] }, rebuild = false) {
   const b = (await ctx.db.query(`SELECT * FROM backups WHERE id=$1 AND environment_id=$2`, [backupId, env.id])).rows[0];
   if (!b || b.status !== 'succeeded') throw new Error('sauvegarde inutilisable');
-  if (rebuild) return (await import('./rebuild.js')).rebuildSite(ctx, env, b, platformRestoreId, by);
+  if (rebuild) return (await import('./rebuild.js')).rebuildSite(ctx, env, b, platformRestoreId, by, opId);
   // A previous restore still to decide is kept: the new one starts from the current state.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now(), decided_by=$2 WHERE environment_id=$1 AND status='to_decide'`, [env.id, by]);
   // Safety net: snapshot the current state first. It is what "revert" brings back.

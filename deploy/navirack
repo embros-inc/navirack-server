@@ -448,11 +448,10 @@ END $$;
 SQL
 }
 
-# Replaces the panel database with an export, in one transaction: on any error, nothing changes.
-# Everything in the schema is dropped first, so tables or views added by a newer version cannot block the
-# restore (a plain --clean dump only drops the objects it knows about).
-restore_db() { # restore_db <file.sql.gz> [stale] [older]: "stale" also takes out the operations that were waiting in the export; "older": for a version older than this command
-  { cat <<'SQL'
+# Drops everything in the schema before a restore: a table or view added by a newer version, which the export does not know,
+# would otherwise keep in place the tables it refers to, with their rows.
+empty_db() {
+  cat <<'SQL'
 DO $$ DECLARE r record; BEGIN
   FOR r IN SELECT viewname AS n FROM pg_views WHERE schemaname = 'public' LOOP EXECUTE format('DROP VIEW IF EXISTS public.%I CASCADE', r.n); END LOOP;
   FOR r IN SELECT tablename AS n FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', r.n); END LOOP;
@@ -460,6 +459,10 @@ DO $$ DECLARE r record; BEGIN
             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') LOOP EXECUTE format('DROP FUNCTION IF EXISTS %s CASCADE', r.n); END LOOP;
 END $$;
 SQL
+}
+# Replaces the panel database with an export, in one transaction: on any error, nothing changes.
+restore_db() { # restore_db <file.sql.gz> [stale] [older]: "stale" also takes out the operations that were waiting in the export; "older": for a version older than this command
+  { empty_db
     gunzip -c "$1"
     [ "${3:-}" != older ] || pasted_certs
     [ "${2:-}" != stale ] || stale_operations; } | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null
@@ -1267,7 +1270,10 @@ cmd_restore_platform() {
   cmd_backup >/dev/null 2>&1 || true   # export of the data being replaced, just in case
   dc stop "$PANEL_SVC" >/dev/null 2>&1 || true
   cp "$NAVIRACK_DATA/secrets.env" "$NAVIRACK_DATA/secrets.env.avant-reprise"
-  dc exec -T postgres pg_restore --clean --if-exists --no-owner -U "$PANEL_DB" -d "$PANEL_DB" < "$tmp/panel.dump" >/dev/null 2>"$tmp/restore.err" || { grep -v 'does not exist' "$tmp/restore.err" | head -5 >&2; }
+  # All or nothing: the whole export is read first, then replaces the data in one transaction.
+  { empty_db; dc exec -T postgres pg_restore --no-owner -f - < "$tmp/panel.dump"; } > "$tmp/panel.sql" 2>"$tmp/restore.err" \
+    && dc exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U "$PANEL_DB" -d "$PANEL_DB" < "$tmp/panel.sql" >/dev/null 2>"$tmp/restore.err" \
+    || { head -5 "$tmp/restore.err" >&2; dc start "$PANEL_SVC" >/dev/null 2>&1; die "base du panneau non restaurée : les données de ce serveur n'ont pas changé."; }
   stale_operations | dc exec -T postgres psql -q -v ON_ERROR_STOP=1 -U "$PANEL_DB" -d "$PANEL_DB" >/dev/null || warn "opérations en attente dans la sauvegarde non retirées."
   # Only the keys of the data come back: APP_KEY (stored passwords) and HOOK_SECRET. The other secrets protect the
   # services of THIS server (agent, databases, local backups): its installation chose them, and they are in use.

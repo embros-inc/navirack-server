@@ -85,6 +85,7 @@ import { registerAnnouncements } from './routes/announcements.js';
 import { registerThemes } from './routes/themes.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { registerMonitoring } from './routes/monitoring.js';
+import { registerBackupDeletions } from './routes/backup-deletions.js';
 import { registerBackups } from './routes/backups.js';
 import { HostAgent } from './agent-host.js';
 import { registerTerminal } from './routes/terminal.js';
@@ -292,6 +293,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   registerWebhooks(app, ctx);
   registerMonitoring(app, ctx);
   registerBackups(app, ctx);
+  registerBackupDeletions(app, ctx);
   registerTerminal(app, ctx);
   registerServerTerminal(app, ctx);
   registerSecurityTools(app, ctx);

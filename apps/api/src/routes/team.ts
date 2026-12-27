@@ -15,7 +15,8 @@ import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import { sessionCookie } from '../services/auth.js';
 import { t } from '../lib/i18n.js';
 import { createPasswordLink } from '../services/password-links.js';
-import { queueMail } from '../services/mail.js';
+import { queueMail, teamRecipients } from '../services/mail.js';
+import type { Queryable } from '../db/index.js';
 import { createUser } from './api.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -36,6 +37,12 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
   const TEAM = `(u.role IN ('superadmin','technician') OR u.staff_role IS NOT NULL) AND NOT u.is_service`;
   const activeAdmins = async (exceptId?: number) =>
     Number((await db.query(`SELECT count(*)::int AS n FROM users u WHERE COALESCE(u.staff_role, u.role)='superadmin' AND NOT u.disabled AND NOT u.is_service AND u.id <> $1`, [exceptId ?? 0])).rows[0].n);
+
+  /** The rest of the team hears about every new administrator: a stolen session could make itself one. */
+  const tellOwnerAdded = async (q: Queryable, a: Actor, name: string, email: string) => {
+    const link = `${ctx.cfg.publicUrl.replace(/\/+$/, '')}/team`;
+    for (const to of await teamRecipients(q)) if (to.toLowerCase() !== email.toLowerCase()) await queueMail(q, to, 'security.owner_added', { name, email, by: a.name, ip: a.ip ?? '?', link });
+  };
 
   /** The member, with `team_role` (their role in the team) and `dual` (also a customer's user). */
   async function member(a: Actor, uid: number) {
@@ -76,7 +83,8 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
       if (existing.disabled) throw new HttpError(409, t('This customer account is disabled'));
       // Already a customer's user: same account, same password and second factor; the team side is added.
       await db.tx(async (q) => {
-        await q.query(`UPDATE users SET staff_role=$2, invited_by=$3 WHERE id=$1`, [existing.id, b.role, a.id]);
+        await q.query(`UPDATE users SET staff_role=$2, invited_by=$3, owner_since=CASE WHEN $2='superadmin' THEN now() END WHERE id=$1`, [existing.id, b.role, a.id]);
+        if (b.role === 'superadmin') await tellOwnerAdded(q, a, existing.name, existing.email);
         await audit(q, { ...auditFor(a), action: 'team.member_added', details: { email: existing.email, role: b.role, existing_customer_account: true } });
         await queueMail(q, existing.email, 'account.team_added', { name: existing.name, by: a.name, link: `${ctx.cfg.publicUrl.replace(/\/+$/, '')}/login` });
       });
@@ -85,7 +93,8 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     // The new member chooses their own password from the invitation e-mail (48 h): nobody else ever holds it.
     const u = await db.tx(async (q) => {
       const row = await createUser(q, { name: b.name, email: b.email, role: b.role, clientId: null, clientRole: null }, ctx.cfg.publicUrl);
-      await q.query(`UPDATE users SET invited_by=$2 WHERE id=$1`, [row.id, a.id]);
+      await q.query(`UPDATE users SET invited_by=$2, owner_since=CASE WHEN role='superadmin' THEN now() END WHERE id=$1`, [row.id, a.id]);
+      if (b.role === 'superadmin') await tellOwnerAdded(q, a, b.name, b.email);
       await audit(q, { ...auditFor(a), action: 'team.member_added', details: { email: b.email, role: b.role } });
       return row;
     });
@@ -100,10 +109,12 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     if (u.dual && b.disabled !== undefined) throw new HttpError(422, t('This member is also a customer: remove them from the team instead'));
     const losesAdmin = u.team_role === 'superadmin' && !u.disabled && ((b.role && b.role !== 'superadmin') || b.disabled === true);
     if (losesAdmin && (await activeAdmins(u.id)) < 1) throw new HttpError(422, t('The panel needs at least one active administrator'));
+    const becomesOwner = (b.role ?? u.team_role) === 'superadmin' && !(b.disabled ?? u.disabled) && (u.team_role !== 'superadmin' || u.disabled);
     const r = u.dual
-      ? (await db.query(`UPDATE users SET staff_role=COALESCE($2,staff_role), name=COALESCE($3,name) WHERE id=$1 RETURNING id, name, email, staff_role AS role, disabled`, [u.id, b.role ?? null, b.name ?? null])).rows[0]
-      : (await db.query(`UPDATE users SET role=COALESCE($2,role), disabled=COALESCE($3,disabled), name=COALESCE($4,name) WHERE id=$1
-                               RETURNING id, name, email, role, disabled`, [u.id, b.role ?? null, b.disabled ?? null, b.name ?? null])).rows[0];
+      ? (await db.query(`UPDATE users SET staff_role=COALESCE($2,staff_role), name=COALESCE($3,name), owner_since=CASE WHEN $4::boolean THEN now() ELSE owner_since END WHERE id=$1 RETURNING id, name, email, staff_role AS role, disabled`, [u.id, b.role ?? null, b.name ?? null, becomesOwner])).rows[0]
+      : (await db.query(`UPDATE users SET role=COALESCE($2,role), disabled=COALESCE($3,disabled), name=COALESCE($4,name), owner_since=CASE WHEN $5::boolean THEN now() ELSE owner_since END WHERE id=$1
+                               RETURNING id, name, email, role, disabled`, [u.id, b.role ?? null, b.disabled ?? null, b.name ?? null, becomesOwner])).rows[0];
+    if (becomesOwner) await tellOwnerAdded(db, a, r.name, r.email);
     // A disabled member or a changed role signs in again: their open sessions and API tokens stop now.
     if (b.disabled === true || (b.role && b.role !== u.team_role)) await endTeamSessions(u);
     if (b.disabled === true) await db.query(`UPDATE api_tokens SET suspended_at=now(), suspended_reason='member disabled' WHERE user_id=$1 AND suspended_at IS NULL`, [u.id]);

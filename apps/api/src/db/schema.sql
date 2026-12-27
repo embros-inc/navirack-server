@@ -1868,3 +1868,31 @@ CREATE TABLE IF NOT EXISTS move_services (
 -- v76: customers brought from another server without a site of theirs, and the platform's brand: what there was to say about
 -- each ({clients: {<id there>: {notes, error}}, platform: {at, notes}}). docs/adr/0028.
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS brought JSONB NOT NULL DEFAULT '{}';
+
+-- v77: backups deleted by hand (services/backup-deletion.ts, docs/adr/0030). A request names the exact copies; it is
+-- confirmed within 15 minutes, by a code sent by e-mail (its hash is kept) or by the second factor of the person.
+CREATE TABLE IF NOT EXISTS backup_deletions (
+  id           SERIAL PRIMARY KEY,
+  user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  items        JSONB NOT NULL,             -- {sites: [ids], mail: [ids], platform: [ids]}
+  code_hash    TEXT,
+  code_sent_at TIMESTAMPTZ,
+  attempts     INTEGER NOT NULL DEFAULT 0, -- wrong e-mail codes
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  confirmed_at TIMESTAMPTZ
+);
+-- Deleted by hand: the row stays, as a trace and so that the schedules do not take the copy as never made.
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE mail_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- When an administrator was added, promoted or enabled again (NULL: before this column). For a day, they delete no backup.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS owner_since TIMESTAMPTZ;
+-- Domains whose mail or DNS this panel held until then, whatever removed them (cascades included): who could still change
+-- where their mail goes just before is not trusted at once (routes/backup-deletions.ts).
+CREATE TABLE IF NOT EXISTS released_domains (
+  name        TEXT PRIMARY KEY,
+  released_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION navirack_release_domain() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.released_domains (name) VALUES (lower(CASE TG_TABLE_NAME WHEN 'dns_zones' THEN to_jsonb(OLD)->>'name' ELSE to_jsonb(OLD)->>'domain' END)) ON CONFLICT (name) DO UPDATE SET released_at=now(); RETURN NULL; END $$;
+CREATE OR REPLACE TRIGGER release_dns_zone AFTER DELETE ON dns_zones FOR EACH ROW EXECUTE FUNCTION navirack_release_domain();
+CREATE OR REPLACE TRIGGER release_mail_domain AFTER DELETE ON mail_domains FOR EACH ROW EXECUTE FUNCTION navirack_release_domain();

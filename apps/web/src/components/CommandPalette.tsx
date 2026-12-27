@@ -58,6 +58,7 @@ export function rank(label: string, query: string) {
 const BACKUP_TABS: [string, string, string][] = [
   ['', 'Overview', 'automatic switch on off pause disable stop'], ['settings', 'Settings', 'schedule hours retention rotation'], ['destinations', 'Destinations', 's3 r2 storage recovery kit'],
   ['tests', 'Restore tests', 'verify integrity'], ['platform', 'Platform backups', 'whole everything restore'],
+  ['stored', 'Stored backups', 'delete remove free space old'],
 ];
 
 export function CommandPalette({ open, onClose, groups = [], area = null, settings = null }: { open: boolean; onClose: () => void; groups?: NavGroup[]; area?: Area | null; settings?: Area | null }) {
@@ -101,6 +102,7 @@ export function CommandPalette({ open, onClose, groups = [], area = null, settin
     if (settings && area?.id !== 'settings') pagesOf(settings, 'settings', (page) => t('Settings › {section}', { section: page }));
     if (isStaff(me) && area?.id !== 'security') pagesOf(securityArea(me), 'settings', (page) => `${t('Security')} › ${page}`);
     if (isStaff(me)) for (const [tab, label, keywords] of BACKUP_TABS) {
+      if (tab === 'stored' && me.role !== 'superadmin') continue;
       out.push({ id: `bk${tab}`, label: t('Backups › {tab}', { tab: t(label) }), icon: DatabaseBackup, section: 'settings', keywords, to: `/backups${tab ? `/${tab}` : ''}` });
     }
     out.push({ id: 'set-profile', label: t('My profile'), icon: User, section: 'settings', keywords: 'name email address password 2fa passkey avatar', to: '/profile' },

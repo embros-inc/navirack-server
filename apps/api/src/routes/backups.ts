@@ -139,6 +139,11 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded')
                                              + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
     if (!target) throw notFound('Destination');
+    // Their files are still there: without the destination, nothing could remove them any more.
+    const erasing = (await db.query(`SELECT (SELECT count(*) FROM backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
+                                          + (SELECT count(*) FROM mail_backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
+                                          + (SELECT count(*) FROM platform_backups WHERE target_id=$1 AND deleted_at IS NOT NULL AND panel_ref IS NOT NULL) AS n`, [target.id])).rows[0].n;
+    if (target.used === 0 && Number(erasing) > 0) throw new HttpError(409, t('{n} deleted backup(s) are still being erased from this destination: try again once it is done', { n: Number(erasing) }));
     if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: target.name } });
@@ -275,7 +280,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
                                    (SELECT count(*)::int FROM backups b WHERE b.platform_backup_id=p.id AND b.status='succeeded') AS sites_ok,
                                    (SELECT COALESCE(sum(size_bytes),0)::bigint FROM backups b WHERE b.platform_backup_id=p.id) AS sites_bytes
                               FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id LEFT JOIN users u ON u.id=p.created_by
-                             ORDER BY p.id DESC LIMIT 50`)).rows;
+                             WHERE p.deleted_at IS NULL ORDER BY p.id DESC LIMIT 50`)).rows;
   });
   app.post('/api/platform-backups', async (req) => {
     const a = me(req); requireStaff(a);
@@ -294,7 +299,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     requireStaff(me(req));
     const { getPanelBackupSchedule } = await import('../services/panel-backup.js');
     const last = (await db.query(`SELECT p.id, p.status, p.created_at, p.finished_at, p.panel_bytes, p.error, t.name AS target_name, t.provider
-                                    FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id WHERE p.panel_ref IS NOT NULL OR p.status='failed'
+                                    FROM platform_backups p LEFT JOIN backup_targets t ON t.id=p.target_id WHERE p.deleted_at IS NULL AND (p.panel_ref IS NOT NULL OR p.status='failed')
                                    ORDER BY p.id DESC LIMIT 1`)).rows[0] ?? null;
     return { schedule: await getPanelBackupSchedule(db), last };
   });
@@ -313,7 +318,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     const b = z.object({ confirm: z.literal('RESTAURER', { message: t('Type RESTAURER to confirm') }) }).parse(req.body ?? {});
     void b;
     const p = (await db.query(`SELECT * FROM platform_backups WHERE id=$1`, [pid(req)])).rows[0];
-    if (!p) throw notFound('Sauvegarde globale');
+    if (!p || p.deleted_at) throw notFound('Sauvegarde globale');
     if (!['succeeded', 'partial'].includes(p.status)) throw new HttpError(409, t('This platform backup is not finished'));
     const items = (await db.query(`SELECT b.id, b.environment_id FROM backups b JOIN environments e ON e.id=b.environment_id WHERE b.platform_backup_id=$1 AND b.status='succeeded'
                                     AND NOT EXISTS (SELECT 1 FROM move_items i WHERE i.environment_id=b.environment_id AND i.status IN ('queued','running','waiting','switching'))`, [p.id])).rows;
