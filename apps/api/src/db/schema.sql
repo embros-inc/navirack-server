@@ -1883,4 +1883,7 @@ CREATE TABLE IF NOT EXISTS backup_deletions (
 );
 -- Deleted by hand: the row stays, as a trace and so that the schedules do not take the copy as never made.
 ALTER TABLE backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE mail_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- When an administrator was added, promoted or enabled again (NULL: before this column). For a day, they delete no backup.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS owner_since TIMESTAMPTZ;

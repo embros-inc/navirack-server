@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { ErrorBox, Loading, Modal, useToast } from './ui';
 
 export interface BackupChoice { sites?: number[]; mail?: number[]; platform?: number[] }
-interface Plan { id: number; count: number; lines: string[]; last: string[]; can_mail: boolean; mail_changed: boolean; email: string; second_factor: boolean; minutes: number }
+interface Plan { id: number; count: number; lines: string[]; last: string[]; can_mail: boolean; mail_doubt: 'changed' | 'hosted' | null; email: string; second_factor: boolean; minutes: number }
 type Proof = 'email' | 'factor';
 
 const WORD = 'SUPPRIMER';
@@ -43,7 +43,10 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
       onDeleted?.();
       onClose();
     },
-    onError: (e) => { if (e?.details?.secondFactor) setFactors({ totp: !!e.details.totp, passkey: !!e.details.passkey, passkeyOptions: e.details.passkeyOptions }); },
+    onError: (e, how) => {
+      if (e?.details?.secondFactor) setFactors({ totp: !!e.details.totp, passkey: !!e.details.passkey, passkeyOptions: e.details.passkeyOptions });
+      else if (how === 'passkey') setFactors(null); // its challenge is used: “Continue” asks for another
+    },
   });
   const close = () => { if (p && !confirm.isSuccess) void api('DELETE', `/backup-deletions/${p.id}`).catch(() => undefined); onClose(); };
 
@@ -94,10 +97,10 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
                 {p.second_factor && <button type="button" className="text-xs text-brand-700 hover:underline" onClick={() => pick('factor')}>{t('No e-mail? Confirm with two-factor authentication')}</button>}
               </form>
             ) : !p.second_factor ? (
-              <p>{p.mail_changed ? t('The way the panel sends its e-mails has just changed: for safety, wait 24 hours, or confirm with a two-factor authentication already in place.') : t('The panel cannot send e-mail, and your account has no two-factor authentication: turn one of them on first.')}</p>
+              <p>{p.mail_doubt === 'hosted' ? t('Your address is managed by this panel, so a code sent there would prove nothing: turn on two-factor authentication in your profile. It can confirm a deletion after 24 hours.') : p.mail_doubt ? t('Your address, or the way the panel sends its e-mails, has just changed: for safety, wait 24 hours, or confirm with a two-factor authentication already in place.') : t('The panel cannot send e-mail, and your account has no two-factor authentication: turn one of them on first.')}</p>
             ) : (
               <div className="space-y-3">
-                <p className="flex items-start gap-2"><ShieldCheck aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />{p.can_mail ? t('Confirm with your two-factor authentication.') : p.mail_changed ? t('The way the panel sends its e-mails has just changed: for safety, confirm with your two-factor authentication.') : t('The panel cannot send e-mail yet: confirm with your two-factor authentication.')}</p>
+                <p className="flex items-start gap-2"><ShieldCheck aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />{p.can_mail ? t('Confirm with your two-factor authentication.') : p.mail_doubt === 'hosted' ? t('Your address is managed by this panel, so a code sent there would prove nothing: confirm with your two-factor authentication.') : p.mail_doubt ? t('Your address, or the way the panel sends its e-mails, has just changed: for safety, confirm with your two-factor authentication.') : t('The panel cannot send e-mail yet: confirm with your two-factor authentication.')}</p>
                 {!factors && <button className="btn-primary" disabled={!ready || confirm.isPending} onClick={() => confirm.mutate('probe')}>{t('Continue')}</button>}
                 {factors?.passkey && browserSupportsWebAuthn() && <button className="btn-danger" disabled={!ready || confirm.isPending} onClick={() => confirm.mutate('passkey')}>{t('Delete with my passkey')}</button>}
                 {factors?.totp && (

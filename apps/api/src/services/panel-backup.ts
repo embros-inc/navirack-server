@@ -48,7 +48,8 @@ export async function schedulePanelBackup(ctx: Ctx, now: Date): Promise<number |
   if (!nightly) {
     if (!last || age < hour) return null;
     const newer = (await ctx.db.query(
-      `SELECT EXISTS (SELECT 1 FROM backups WHERE status='succeeded' AND finished_at > $1) AS yes,
+      // Copies deleted by hand count too: a server rebuilt from an older copy of the panel would look for them.
+      `SELECT EXISTS (SELECT 1 FROM backups WHERE (status='succeeded' AND finished_at > $1) OR deleted_at > $1) OR EXISTS (SELECT 1 FROM mail_backups WHERE deleted_at > $1) AS yes,
               EXISTS (SELECT 1 FROM backups WHERE status IN ('queued','running')) AS busy`, [last])).rows[0];
     if (!newer.yes || newer.busy) return null;
   }

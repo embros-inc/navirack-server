@@ -67,7 +67,7 @@ export interface DeletionPlan {
   sites: number[]; mail: number[]; platform: number[];
   /** One line per site, mailbox or platform backup, for the person who confirms. */
   lines: string[];
-  /** Sites and mailboxes (and the panel) left without any copy. */
+  /** Sites and mailboxes (and the panel) left without any full copy to rely on (one that failed its restore test is not). */
   last: string[];
 }
 
@@ -102,7 +102,7 @@ export async function planDeletion(q: Queryable, items: DeletionItems): Promise<
   // A private customer's site is told without its name: the team does not see what this customer has.
   const last = (await q.query(
     `SELECT DISTINCT e.id, s.name || ' › ' || e.name AS name, c.private FROM backups d JOIN environments e ON e.id=d.environment_id JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id
-      WHERE d.id = ANY($1::int[]) AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND ${SITE_STORED} AND b.kind <> 'evidence' AND NOT (b.id = ANY($1::int[]))) ORDER BY e.id`, [ids])).rows
+      WHERE d.id = ANY($1::int[]) AND NOT EXISTS (SELECT 1 FROM backups b WHERE b.environment_id=e.id AND ${SITE_STORED} AND b.kind NOT IN ('evidence','pre-change') AND b.verify_status IS DISTINCT FROM 'failed' AND NOT (b.id = ANY($1::int[]))) ORDER BY e.id`, [ids])).rows
     .map((r: any) => (r.private ? t('A site of a private customer') : r.name) as string);
   last.push(...(await q.query(
     `SELECT DISTINCT a.id, a.address FROM mail_backups d JOIN mail_archives a ON a.id=d.archive_id
@@ -116,25 +116,27 @@ export async function planDeletion(q: Queryable, items: DeletionItems): Promise<
  * a restore took meanwhile refuses the whole deletion.
  */
 export async function markDeleted(q: Queryable, items: DeletionItems): Promise<DeletionPlan> {
+  // One deletion at a time: two of them, each leaving the copy that the other takes, would leave nothing without a word.
+  await q.query(`SELECT pg_advisory_xact_lock(hashtext('backup-deletion'))`);
   await q.query(`SELECT id FROM platform_backups WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [items.platform]);
   await q.query(`SELECT id FROM backups WHERE id = ANY($1::int[]) OR platform_backup_id = ANY($2::int[]) ORDER BY id FOR UPDATE`, [items.sites, items.platform]);
   await q.query(`SELECT id FROM mail_backups WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [items.mail]);
   const plan = await planDeletion(q, items);
   await q.query(`UPDATE backups SET status='expired', deleted_at=now() WHERE id = ANY($1::int[])`, [plan.sites]);
-  await q.query(`UPDATE mail_backups SET status='expired' WHERE id = ANY($1::int[])`, [plan.mail]);
+  await q.query(`UPDATE mail_backups SET status='expired', deleted_at=now() WHERE id = ANY($1::int[])`, [plan.mail]);
   await q.query(`UPDATE platform_backups SET deleted_at=now() WHERE id = ANY($1::int[])`, [plan.platform]);
   await dropIndexOf(q, plan.mail);
   return plan;
 }
 
-const LEFT = `SELECT (SELECT count(*) FROM backups WHERE status='expired' AND snapshot_ref IS NOT NULL)
-  + (SELECT count(*) FROM mail_backups WHERE status='expired' AND snapshot_ref IS NOT NULL)
+const LEFT = `SELECT (SELECT count(*) FROM backups WHERE status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
+  + (SELECT count(*) FROM mail_backups WHERE status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
   + (SELECT count(*) FROM platform_backups WHERE deleted_at IS NOT NULL AND panel_ref IS NOT NULL) AS n`;
 
 /** Operation `backup-delete`: removes the deleted copies from their destinations, a batch at a time. */
 export async function eraseDeleted(ctx: Ctx): Promise<void> {
   for (let left = Infinity; ;) {
-    const errors = [...await forgetDeletedPanels(ctx), ...await forgetExpired(ctx), ...await forgetExpiredMail(ctx)];
+    const errors = [...await forgetDeletedPanels(ctx), ...await forgetExpired(ctx, true), ...await forgetExpiredMail(ctx, true)];
     if (errors.length) throw new Error(t('The backups are deleted from Navirack, but their files could not be erased yet: {error}. Tried again every hour.', { error: [...new Set(errors)].join(' ; ').slice(0, 500) }));
     const n = Number((await ctx.db.query(LEFT)).rows[0].n);
     if (!n || n >= left) return; // what is left is being read, and goes with the retention
