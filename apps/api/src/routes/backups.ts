@@ -136,7 +136,8 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   app.delete('/api/backup-targets/:id', async (req) => {
     const a = me(req); requireStaff(a);
     const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded')
-                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded')
+                                             + (SELECT count(*)::int FROM platform_backups b WHERE b.target_id=t.id AND b.deleted_at IS NULL AND b.panel_ref IS NOT NULL) AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
     if (!target) throw notFound('Destination');
     // Their files are still there: without the destination, nothing could remove them any more.
     const erasing = (await db.query(`SELECT (SELECT count(*) FROM backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)

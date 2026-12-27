@@ -855,7 +855,7 @@ function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: numbe
     ['custom', t('My own hours'), t('Up to {n} a day', { n: v.max_per_day })],
     ...(v.may_disable || current.mode === 'off' ? [['off', t('No automatic backup'), t('Backups by hand only')] as [BackupMode, string, string]] : []),
   ];
-  if (erases(save.error)) return <DeleteBackupsDialog choice={{ retention: { kind: 'site', environmentId: envId, settings } }} onClose={() => save.reset()} onDeleted={onClose} />;
+  if (erases(save.error)) return <Suspense fallback={null}><DeleteBackupsDialog choice={{ retention: { kind: 'site', environmentId: envId, settings } }} onClose={() => save.reset()} onDeleted={onClose} /></Suspense>;
   return (
     <Modal open onClose={onClose} title={t('Backup schedule')} size="lg">
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>

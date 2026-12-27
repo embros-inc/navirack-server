@@ -155,27 +155,28 @@ const WAY_BACK = `SELECT safety_backup_id FROM restores WHERE status IN ('to_dec
 
 /**
  * The site copies that the settings of the moment no longer keep at `now`. One that is being read, or is the way back of a
- * restore, is among them: it only waits (applyRetention).
+ * restore, is among them: it only waits (applyRetention). Those of every site, or of one.
  */
-export async function outlivedBackups(q: Queryable, now: Date): Promise<number[]> {
+export async function outlivedBackups(q: Queryable, now: Date, environmentId: number | null = null): Promise<number[]> {
+  const env = `($1::int IS NULL OR environment_id=$1::int)`;
   // Full backups first: a safety backup taken before a security fix holds the files only.
   const newest = `ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`;
   const keep = (await q.query(
-    `(SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence' ${newest})
-     UNION (SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence' AND verify_status IS DISTINCT FROM 'failed' ${newest})`)).rows.map((b: any) => b.id as number);
+    `(SELECT DISTINCT ON (environment_id) id FROM backups WHERE ${env} AND status='succeeded' AND kind <> 'evidence' ${newest})
+     UNION (SELECT DISTINCT ON (environment_id) id FROM backups WHERE ${env} AND status='succeeded' AND kind <> 'evidence' AND verify_status IS DISTINCT FROM 'failed' ${newest})`, [environmentId])).rows.map((b: any) => b.id as number);
   const drop = (await q.query(
     `SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
                        FROM backups b JOIN environments e ON e.id=b.environment_id
-                      WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($2::int[]))
+                      WHERE ${env} AND b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($2::int[]))
      UNION
-     SELECT id FROM backups WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
+     SELECT id FROM backups WHERE ${env} AND status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $3
         AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
         AND id NOT IN (SELECT b.id FROM backups b WHERE ${LOCAL_SCHEDULED})
-        AND NOT (id = ANY($2::int[]))`, [now.toISOString(), keep])).rows.map((b: any) => b.id as number);
+        AND NOT (id = ANY($2::int[]))`, [environmentId, keep, now.toISOString()])).rows.map((b: any) => b.id as number);
   // Rotation on the server's disk.
   const rotation = await getLocalRotation(q);
   const chosen = await localRotationChosen(q);
-  const local = (await q.query(`SELECT b.id, b.environment_id, b.created_at, b.retain_until FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
+  const local = (await q.query(`SELECT b.id, b.environment_id, b.created_at, b.retain_until FROM backups b WHERE ${env} AND b.status='succeeded' AND ${LOCAL_SCHEDULED}`, [environmentId])).rows;
   const byEnv = new Map<number, any[]>();
   for (const b of local) { const list = byEnv.get(b.environment_id); if (list) list.push(b); else byEnv.set(b.environment_id, [b]); }
   const safe = new Set(keep);
