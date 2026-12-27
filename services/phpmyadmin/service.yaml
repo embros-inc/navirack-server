@@ -17,7 +17,9 @@ containers:
   env:
     PMA_ARBITRARY: '1'
     UPLOAD_LIMIT: 64M
-    PMA_USER_CONFIG_BASE64: PD9waHAKJGNmZ1snVGhlbWVEZWZhdWx0J10gPSAnbmF2aXJhY2snOwo=
+    NAVIRACK_PANEL_URL: '{{panel}}'
+    # ThemeDefault, and CSPAllow = the panel: phpMyAdmin's own policy refuses a stylesheet from another address.
+    PMA_USER_CONFIG_BASE64: PD9waHAKJGNmZ1snVGhlbWVEZWZhdWx0J10gPSAnbmF2aXJhY2snOwovLyBJdHMgb3duIHBvbGljeSBvbmx5IGxldHMgaXRzIG93biBmaWxlcyBpbjogdGhlIHRoZW1lIGNvbWVzIGZyb20gdGhlIHBhbmVsLgokY2ZnWydDU1BBbGxvdyddID0gKHN0cmluZykgZ2V0ZW52KCdOQVZJUkFDS19QQU5FTF9VUkwnKTsK
   command:
   - sh
   - -c
