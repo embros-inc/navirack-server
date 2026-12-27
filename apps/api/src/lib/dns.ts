@@ -117,7 +117,7 @@ export function normalizeRecord(zoneName: string, r: unknown): RecordInput {
  * www.shop.example.ci with it. `served`: the names the panel answers for, which must never lose their address.
  * `repair`: one of them that must have an address again, when an earlier record already took it off the wildcard.
  */
-export interface WildcardOptions { served?: string[]; repair?: string; /** Id of the record about to be replaced. */ without?: string }
+export interface WildcardOptions { served?: string[]; repair?: string; /** The record that `r` replaces, as it was. */ replaced?: DnsRecord }
 type Named = Pick<RecordInput, 'type' | 'name'>;
 const isAddress = (type: RecordType) => type === 'A' || type === 'AAAA' || type === 'CNAME';
 const above = (n: string) => n.slice(n.indexOf('.') + 1);
@@ -136,8 +136,8 @@ function answerFor<T extends Named>(zone: string, records: T[], n: string): { wi
 export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Named, opts: WildcardOptions = {}): RecordInput[] {
   const zone = cleanName(zoneName), target = cleanName(r.name);
   const inside = (n: string) => n.endsWith(`.${zone}`);
-  const before = records.filter((x) => x.id !== opts.without).map((x) => ({ ...x, name: cleanName(x.name) }));
-  const after: Named[] = [...before, { type: r.type, name: target }];
+  const before = records.map((x) => ({ ...x, name: cleanName(x.name) }));
+  const after: Named[] = [...before.filter((x) => x.id !== opts.replaced?.id), { type: r.type, name: target }];
   const served = (opts.served ?? []).map(cleanName).filter(inside);
   const names = [target];
   for (let n = above(target); inside(n); n = above(n)) names.push(n);
@@ -147,33 +147,47 @@ export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Named,
     const now = answerFor(zone, after, n), has = (...types: RecordType[]) => now.records.some((x) => types.includes(x.type));
     if (has('CNAME', 'NS')) return;
     const missing = had.filter((w) => w.type === 'A' ? !has('A') : w.type === 'AAAA' ? !has('A', 'AAAA')
-      : w.type === 'CNAME' ? !has('A', 'AAAA') : w.type === 'MX' ? !onlyAddress && !has('MX') : false);
+      : w.type === 'CNAME' ? !has('A') : w.type === 'MX' ? !onlyAddress && !has('MX') : false);
     for (const w of missing) {
-      if (w.type === 'CNAME' && !now.wild && now.records.length) {
+      if (w.type === 'CNAME' && !now.wild && now.records.length) { // also an AAAA, which would drop the IPv4 address
         // A CNAME stands alone: it cannot be copied beside another record.
         if (!served.includes(n)) continue;
         throw new HttpError(409, t('{name} gets its address from the record {wildcard}, a CNAME: this record would cut it off. First give {name} its own A record.', { name: n, wildcard: w.name }));
       }
+      after.push({ type: w.type, name: n });
       out.push({ type: w.type, name: n, content: w.content, ttl: w.ttl, priority: w.priority ?? null, proxied: w.proxied ?? null });
     }
-    after.push(...missing.map((w) => ({ type: w.type, name: n })));
   };
   for (const n of [...new Set([...names, ...served])].sort((a, b) => depth(a) - depth(b))) {
     if (/(^|\.)_/.test(n)) continue; // service names are not visited
     const had = answerFor(zone, before, n);
     if (had.wild) copy(n, had.records);
   }
+  const hasAddress = (n: string) => after.some((x) => x.name === n && isAddress(x.type));
+  // The name that loses its own address to this edit goes back to the wildcard, as it would if nothing else were there.
+  const former = opts.replaced && isAddress(opts.replaced.type) ? cleanName(opts.replaced.name) : '';
+  if (inside(former) && !hasAddress(former)) {
+    const had = answerFor(zone, before.filter((x) => x.name !== former && !x.name.endsWith(`.${former}`)), former);
+    if (had.wild) copy(former, had.records, true);
+  }
   const lost = opts.repair ? cleanName(opts.repair) : '';
-  if (inside(lost)) {
-    const had = answerFor(zone, before.filter((x) => x.name !== lost && !x.name.endsWith(`.${lost}`)), lost);
-    if (had.wild && !after.some((x) => x.name === lost && isAddress(x.type))) copy(lost, had.records, true);
+  if (inside(lost) && !hasAddress(lost)) {
+    // The nearest wildcard above it, even when a name in between hides it.
+    for (let p = above(lost); ; p = above(p)) {
+      const had = before.filter((x) => x.name === `*.${p}` && isAddress(x.type));
+      if (had.length) { copy(lost, had, true); break; }
+      if (p === zone) break;
+    }
   }
   return out;
 }
-/** Writes these copies, all or none, before the record itself is written or renamed. */
-export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Named, opts: WildcardOptions = {}): Promise<DnsRecord[]> {
+/** Writes these copies, all or none, before the record itself is written. */
+export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Named, opts: WildcardOptions = {}): Promise<void> {
+  await writeCopies(provider, zone, wildcardCopies(zone.name, await provider.listRecords(zone), r, opts));
+}
+async function writeCopies(provider: DnsProvider, zone: DnsZone, copies: RecordInput[]) {
   const done: DnsRecord[] = [];
-  for (const c of wildcardCopies(zone.name, await provider.listRecords(zone), r, opts)) {
+  for (const c of copies) {
     try { done.push(await provider.createRecord(zone, c)); } catch (e) {
       // Written meanwhile by another request: it is there, which is all that matters.
       if ((await provider.listRecords(zone).catch(() => [])).some((x) => x.type === c.type && cleanName(x.name) === c.name && x.content === c.content)) continue;
@@ -181,15 +195,35 @@ export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Name
       throw e;
     }
   }
-  return done;
 }
+/** Removes copies, unless anything else now stands at one of their names or below: a copy too many is harmless, one too few is an outage. */
 async function dropCopies(provider: DnsProvider, zone: DnsZone, copies: DnsRecord[]) {
+  const ours = new Set(copies.map((x) => x.id)), now = await provider.listRecords(zone).catch(() => null);
+  if (!now || now.some((x) => !ours.has(x.id) && copies.some((c) => cleanName(x.name) === cleanName(c.name) || cleanName(x.name).endsWith(`.${cleanName(c.name)}`)))) return;
   for (const x of copies) await provider.deleteRecord(zone, x.id).catch((e) => console.error('DNS record not removed', x.name, (e as Error).message));
 }
 /** Creates a record without taking any name off its wildcard. */
 export async function addRecord(provider: DnsProvider, zone: DnsZone, r: RecordInput, opts: WildcardOptions = {}): Promise<DnsRecord> {
-  const copies = await keepWildcard(provider, zone, r, opts);
-  try { return await provider.createRecord(zone, r); } catch (e) { await dropCopies(provider, zone, copies); throw e; }
+  await keepWildcard(provider, zone, r, opts);
+  // The copies stay when this fails: the provider may have written the record and its answer been lost.
+  return provider.createRecord(zone, r);
+}
+/** Replaces a record. The copies come after it: one of them may be the very record that goes away. */
+export async function replaceRecord(provider: DnsProvider, zone: DnsZone, id: string, r: RecordInput, opts: WildcardOptions = {}): Promise<DnsRecord> {
+  const records = await provider.listRecords(zone), replaced = records.find((x) => x.id === id);
+  const moved = replaced && (cleanName(replaced.name) !== cleanName(r.name) || replaced.type !== r.type);
+  const copies = moved ? wildcardCopies(zone.name, records, r, { ...opts, replaced }) : [];
+  const out = await provider.updateRecord(zone, id, r);
+  await writeCopies(provider, zone, copies);
+  return out;
+}
+/** Makes a name lead to one address only, whatever it had. */
+export async function pointName(provider: DnsProvider, zone: DnsZone, r: RecordInput, opts: WildcardOptions = {}): Promise<void> {
+  const cur = (await provider.listRecords(zone)).filter((x) => cleanName(x.name) === cleanName(r.name) && isAddress(x.type));
+  if (cur.length === 1 && cur[0].type === r.type && cur[0].content === r.content && !!cur[0].proxied === !!r.proxied) return;
+  for (const x of cur) await provider.deleteRecord(zone, x.id);
+  // A name with an address of its own took nothing from a wildcard.
+  if (cur.length) await provider.createRecord(zone, r); else await addRecord(provider, zone, r, opts);
 }
 
 /**
