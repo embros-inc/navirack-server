@@ -49,7 +49,8 @@ export async function checkMailDomain(domain: string, selector: string, publicKe
   const dmarc = dmarcTxt.find((r) => r.toLowerCase().startsWith('v=dmarc1'));
   const host = mailHost().toLowerCase();
   let zone: string | null = null;
-  for (let h = domain; resolver.resolveSoa && !zone && h.includes('.'); h = h.slice(h.indexOf('.') + 1)) if (await resolver.resolveSoa(h).then(() => true, () => false)) zone = h;
+  const until = Date.now() + 5000; // DNS that is down must not hold the page
+  for (let h = domain; resolver.resolveSoa && Date.now() < until && !zone && h.includes('.'); h = h.slice(h.indexOf('.') + 1)) if (await resolver.resolveSoa(h).then(() => true, () => false)) zone = h;
   return {
     mx: { ok: mx.some((m) => m.exchange.toLowerCase().replace(/\.$/, '') === host), found: mx.map((m) => `${m.priority} ${m.exchange}`) },
     spf: { ok: spfs.length === 1 && /\bmx\b/.test(spfs[0]), found: spfs, duplicate: spfs.length > 1 },

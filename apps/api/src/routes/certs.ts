@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
-import { addRecord, ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
+import { addRecord, pointName, ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
 import { certInfo, csr, newKey } from '../lib/x509.js';
 import { AcmeClient, LETSENCRYPT } from '../lib/acme.js';
 import type { KeyObject } from 'node:crypto';
@@ -75,11 +75,11 @@ export async function entryTargets(db: Queryable, envId: number, fallback: strin
  * provider (the client's Cloudflare token), removed afterwards. One ACME account per directory, its key
  * encrypted with the panel's key.
  */
-export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: DnsZone, names: string[], key: KeyObject): Promise<string> {
+export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: DnsZone, names: string[], key: KeyObject, zoneClient: number | null): Promise<string> {
   const directory = ctx.acme?.directory ?? process.env.ACME_DIRECTORY ?? LETSENCRYPT;
   const row = (await ctx.db.query(`SELECT * FROM acme_accounts WHERE directory=$1`, [directory])).rows[0];
   const keyPem = row ? decryptSecret(ctx.cfg.appKey, row.key_enc) : AcmeClient.newAccountKey();
-  const served = await servedNames(ctx.db, ctx.cfg.publicUrl);
+  const served = await servedNames(ctx.db, ctx.cfg.publicUrl, zoneClient);
   const client = new AcmeClient({ directory, email: ctx.acme?.email ?? process.env.ACME_EMAIL ?? null, fetch: ctx.acme?.fetch, waitMs: ctx.acme?.waitMs, pollMs: ctx.acme?.pollMs },
     { keyPem, kid: row?.kid ?? null });
   const account = await client.register();
@@ -103,7 +103,7 @@ export async function installCerts(ctx: Ctx, env: { id: number; slug: string; do
  * servers. A failure is logged and retried the next day; the current certificate keeps serving meanwhile.
  */
 export async function renewLetsEncrypt(ctx: Ctx, now = new Date()) {
-  const rows = (await ctx.db.query(`SELECT c.*, z.provider_ref, z.name AS zone_name, a.credentials_enc, e.slug, e.domains AS env_domains, s.client_id
+  const rows = (await ctx.db.query(`SELECT c.*, z.provider_ref, z.name AS zone_name, z.client_id AS zone_client, a.credentials_enc, e.slug, e.domains AS env_domains, s.client_id
                                       FROM environment_certs c JOIN dns_zones z ON z.id=c.zone_id JOIN dns_accounts a ON a.id=z.account_id
                                       JOIN environments e ON e.id=c.environment_id JOIN sites s ON s.id=e.site_id
                                      WHERE c.kind='letsencrypt' AND c.not_after < $1::timestamptz + interval '30 days'`, [now.toISOString()])).rows;
@@ -114,7 +114,7 @@ export async function renewLetsEncrypt(ctx: Ctx, now = new Date()) {
       if (!names.length) throw new Error(t('none of this site\'s domains is left in this certificate'));
       const provider = ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, r.credentials_enc));
       const k = newKey();
-      const chain = await issueLetsEncrypt(ctx, provider, { ref: r.provider_ref, name: r.zone_name, status: 'active', nameServers: [] }, names, k.key);
+      const chain = await issueLetsEncrypt(ctx, provider, { ref: r.provider_ref, name: r.zone_name, status: 'active', nameServers: [] }, names, k.key, r.zone_client);
       const info = certInfo(chain);
       await ctx.db.query(`UPDATE environment_certs SET domains=$2, cert_pem=$3, key_enc=$4, fingerprint=$5, not_after=$6 WHERE id=$1`,
         [r.id, JSON.stringify(names), chain, encryptSecret(ctx.cfg.appKey, k.pem), info.fingerprint, info.notAfter]);
@@ -241,7 +241,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     else if (kind === 'letsencrypt') {
       const k = newKey();
       let chain: string;
-      try { chain = await issueLetsEncrypt(ctx, provider, zone, names, k.key); } catch (e) {
+      try { chain = await issueLetsEncrypt(ctx, provider, zone, names, k.key, zn.row.client_id); } catch (e) {
         steps.push({ step: 'certificate', ok: false, detail: (e as Error).message });
         await log(a, env, 'cloudflare.strict_failed', { zone: zn.row.name, step: 'certificate', kind });
         return { status: 'failed', steps };
@@ -275,14 +275,8 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     steps.push({ step: 'install', ok: true, detail: t('Installed on the site\'s server, without a restart') });
 
     // 3. DNS: each name → the server, through Cloudflare's proxy (A/AAAA/CNAME of those names replaced).
-    const served = await servedNames(db, ctx.cfg.publicUrl);
-    for (const n of names) {
-      // Read again for each name: the validation above, or the name before, may have written its address.
-      const cur = (await wrap(() => provider.listRecords(zone))).filter((r) => r.name === n && WEB.includes(r.type));
-      if (cur.length === 1 && cur[0].type === 'A' && cur[0].content === target && !!cur[0].proxied === proxied) continue;
-      for (const r of cur) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => addRecord(provider, zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }, { served }));
-    }
+    const served = await servedNames(db, ctx.cfg.publicUrl, zn.row.client_id);
+    for (const n of names) await wrap(() => pointName(provider, zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }, { served }));
     steps.push({ step: 'dns', ok: true, detail: proxied ? t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) : t('{value} → {target}, direct (outside the proxy)', { value: names.join(', '), target }) });
 
     // 4. The server answers each name with that certificate.
