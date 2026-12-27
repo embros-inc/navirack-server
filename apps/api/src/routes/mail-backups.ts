@@ -7,12 +7,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
-import { auditChanges } from '../lib/audit-diff.js';
 import { audit, forbidden, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { hoursSchema } from '../lib/scan-schedule.js';
 import { getBackupPolicy } from '../services/backup-policy.js';
-import { cancelWaitingMailBackups, getMailBackupPolicy, MAIL_BACKUP_DEFAULTS, mailHoursOf, queueMailBackup, recreateMailbox, saveMailBackupPolicy, type RestoreOptions } from '../services/mail-backup.js';
+import { cancelWaitingMailBackups, getMailBackupPolicy, MAIL_BACKUP_DEFAULTS, mailHoursOf, queueMailBackup, recreateMailbox, type RestoreOptions } from '../services/mail-backup.js';
+import { saveRetention } from '../services/retention-change.js';
 import { nudgeWorker } from '../services/operations.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -223,10 +223,7 @@ export function registerMailBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.put('/api/mail/backup-policy', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    const before = await getMailBackupPolicy(db);
-    const policy = await saveMailBackupPolicy(db, req.body ?? {});
-    await audit(db, { ...who(a), action: 'mail.backup_policy_updated', details: { ...policy, ...auditChanges(before, policy) } });
-    return { policy };
+    return saveRetention(db, a, { kind: 'mail', settings: (req.body ?? {}) as Record<string, unknown> });
   });
 
   const clientSettings = async (a: Actor, c: any) => {

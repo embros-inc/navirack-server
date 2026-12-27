@@ -150,6 +150,43 @@ export async function forgetByTarget(ctx: Ctx, rows: any[], refs: (row: any) => 
   return errors;
 }
 
+/** Safety backups of a restore that is still to decide. */
+const WAY_BACK = `SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL`;
+
+/**
+ * The site copies that the settings of the moment no longer keep at `now`. One that is being read, or is the way back of a
+ * restore, is among them: it only waits (applyRetention). Those of every site, or of one.
+ */
+export async function outlivedBackups(q: Queryable, now: Date, environmentId: number | null = null): Promise<number[]> {
+  const env = `($1::int IS NULL OR environment_id=$1::int)`;
+  // Full backups first: a safety backup taken before a security fix holds the files only.
+  const newest = `ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`;
+  const keep = (await q.query(
+    `(SELECT DISTINCT ON (environment_id) id FROM backups WHERE ${env} AND status='succeeded' AND kind <> 'evidence' ${newest})
+     UNION (SELECT DISTINCT ON (environment_id) id FROM backups WHERE ${env} AND status='succeeded' AND kind <> 'evidence' AND verify_status IS DISTINCT FROM 'failed' ${newest})`, [environmentId])).rows.map((b: any) => b.id as number);
+  const drop = (await q.query(
+    `SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
+                       FROM backups b JOIN environments e ON e.id=b.environment_id
+                      WHERE ${env} AND b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($2::int[]))
+     UNION
+     SELECT id FROM backups WHERE ${env} AND status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $3
+        AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
+        AND id NOT IN (SELECT b.id FROM backups b WHERE ${LOCAL_SCHEDULED})
+        AND NOT (id = ANY($2::int[]))`, [environmentId, keep, now.toISOString()])).rows.map((b: any) => b.id as number);
+  // Rotation on the server's disk.
+  const rotation = await getLocalRotation(q);
+  const chosen = await localRotationChosen(q);
+  const local = (await q.query(`SELECT b.id, b.environment_id, b.created_at, b.retain_until FROM backups b WHERE ${env} AND b.status='succeeded' AND ${LOCAL_SCHEDULED}`, [environmentId])).rows;
+  const byEnv = new Map<number, any[]>();
+  for (const b of local) { const list = byEnv.get(b.environment_id); if (list) list.push(b); else byEnv.set(b.environment_id, [b]); }
+  const safe = new Set(keep);
+  for (const list of byEnv.values()) {
+    const kept = rotationKeeps(list, rotation);
+    for (const b of list) if ((chosen || (b.retain_until && new Date(b.retain_until) < now)) && !kept.has(b.id) && !safe.has(b.id)) drop.push(b.id);
+  }
+  return drop;
+}
+
 /**
  * Retention: keeps the N latest scheduled backups when the environment sets a count, otherwise the plan's
  * number of days, or the rotation for those stored on the server's disk (as long as nobody saved a rotation, a backup
@@ -159,41 +196,8 @@ export async function forgetByTarget(ctx: Ctx, rows: any[], refs: (row: any) => 
  * backups switched off), it is the only way back.
  */
 export async function applyRetention(ctx: Ctx, now: Date) {
-  const free = NOT_READ;
-  // Full backups first: a safety backup taken before a security fix holds the files only.
-  const latest = (await ctx.db.query(
-    `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence'
-      ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`)).rows;
-  const latestSound = (await ctx.db.query(
-    `SELECT DISTINCT ON (environment_id) id FROM backups WHERE status='succeeded' AND kind <> 'evidence' AND verify_status IS DISTINCT FROM 'failed'
-      ORDER BY environment_id, (kind <> 'pre-change') DESC, id DESC`)).rows;
-  const keep = [...latest, ...latestSound].map((b: any) => b.id as number);
-  await ctx.db.query(
-    `UPDATE backups SET status='expired' WHERE id IN (
-       SELECT id FROM (SELECT b.id, e.backup_keep_last AS k, row_number() OVER (PARTITION BY b.environment_id ORDER BY b.id DESC) AS rn
-                         FROM backups b JOIN environments e ON e.id=b.environment_id
-                        WHERE b.kind='scheduled' AND b.status='succeeded' AND e.backup_keep_last IS NOT NULL) x WHERE rn > k AND NOT (id = ANY($1))) AND ${free}`, [keep]);
-  await ctx.db.query(
-    `UPDATE backups SET status='expired' WHERE status='succeeded' AND kind NOT IN ('evidence') AND retain_until < $1
-       AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)
-       AND NOT (kind='scheduled' AND environment_id IN (SELECT id FROM environments WHERE backup_keep_last IS NOT NULL))
-       AND id NOT IN (SELECT b.id FROM backups b WHERE ${LOCAL_SCHEDULED})
-       AND NOT (id = ANY($2)) AND ${free}`, [now.toISOString(), keep]);
-  // Rotation on the server's disk.
-  const rotation = await getLocalRotation(ctx.db);
-  const chosen = await localRotationChosen(ctx.db);
-  const local = (await ctx.db.query(`SELECT b.id, b.environment_id, b.created_at, b.retain_until FROM backups b WHERE b.status='succeeded' AND ${LOCAL_SCHEDULED}`)).rows;
-  const byEnv = new Map<number, any[]>();
-  for (const b of local) byEnv.set(b.environment_id, [...(byEnv.get(b.environment_id) ?? []), b]);
-  const drop: number[] = [];
-  for (const list of byEnv.values()) {
-    const kept = rotationKeeps(list, rotation);
-    for (const b of list) if ((chosen || (b.retain_until && new Date(b.retain_until) < now)) && !kept.has(b.id) && !keep.includes(b.id)) drop.push(b.id);
-  }
-  if (drop.length) {
-    await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1)
-      AND id NOT IN (SELECT safety_backup_id FROM restores WHERE status IN ('to_decide','reverting') AND safety_backup_id IS NOT NULL)`, [drop]);
-  }
+  await ctx.db.query(`UPDATE backups SET status='expired' WHERE id = ANY($1::int[]) AND status='succeeded'
+    AND id NOT IN (${WAY_BACK}) AND ${NOT_READ}`, [await outlivedBackups(ctx.db, now)]);
   await forgetExpired(ctx); // a destination out of reach: at the next run
   // Restores nobody decided on are kept after the deadline.
   await ctx.db.query(`UPDATE restores SET status='kept', decided_at=now() WHERE status='to_decide' AND decide_before < $1`, [now.toISOString()]);

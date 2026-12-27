@@ -2,6 +2,7 @@
  * Stored backups, and their deletion by hand (platform owner only). Three steps: the copies are named, the person proves
  * who they are (code sent by e-mail, or second factor when no mail arrives), then types the word. The proof is worth this
  * list only, for 15 minutes; an open session alone, an API token or an AI agent can never delete a backup.
+ * Settings that would keep fewer copies than what is stored are confirmed the same way (services/retention-change.ts).
  */
 import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -11,7 +12,8 @@ import { requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
-import { listStored, markDeleted, planDeletion, type DeletionItems } from '../services/backup-deletion.js';
+import { listStored, markDeleted, planDeletion, type DeletionItems, type DeletionPlan } from '../services/backup-deletion.js';
+import { AHEAD_DAYS, changeRetention, describe, planRetention, retentionChangeSchema, type RetentionChange } from '../services/retention-change.js';
 import { queueMail, teamRecipients } from '../services/mail.js';
 import { canSendMail, RelayMailer } from '../services/mail-relay.js';
 import { nudgeWorker } from '../services/operations.js';
@@ -19,6 +21,8 @@ import { rpFor } from '../services/passkeys.js';
 
 export const DELETION = { ttlMinutes: 15, maxAttempts: 5, codesPerHour: 10, maxItems: 500, settleHours: 24 };
 export const DELETE_WORD = 'SUPPRIMER';
+/** What a request holds: copies to delete, or settings with the copies they erase. */
+type Asked = DeletionItems & { retention?: RetentionChange };
 
 const id = z.coerce.number().int().positive();
 const ids = z.array(z.number().int().positive()).max(DELETION.maxItems).default([]).transform((x) => [...new Set(x)]);
@@ -74,9 +78,22 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
   const request = async (a: Actor, rid: number) => {
     const r = (await db.query(`SELECT * FROM backup_deletions WHERE ${open}`, [rid, a.id])).rows[0];
     if (!r) throw new HttpError(410, t('This request has expired: choose the backups again'));
-    return r as { id: number; items: DeletionItems; code_hash: string | null; attempts: number };
+    return r as { id: number; items: Asked; code_hash: string | null; attempts: number };
   };
   const total = (p: DeletionItems) => p.sites.length + p.mail.length + p.platform.length;
+  /** What confirming does, at this moment: the copies that go, one line each, and what is left without any. */
+  const planOf = async (a: Actor, x: Asked): Promise<Pick<DeletionPlan, 'lines' | 'last'> & { items: Asked; count: number }> => {
+    if (!x.retention) { const p = await planDeletion(db, x); return { ...p, items: x, count: total(p) }; }
+    const p = await planRetention(db, a, x.retention);
+    return { ...p, items: { ...p.erased, retention: x.retention } };
+  };
+  /** A copy made since the list was shown can push out one that was not on it. */
+  const sameCopies = (shown: DeletionItems, now: DeletionItems) => {
+    for (const k of ['sites', 'mail', 'platform'] as const) {
+      const known = new Set(shown[k]);
+      if (now[k].some((x) => !known.has(x))) throw new HttpError(409, t('The backups to erase have changed since this list was shown: start again'));
+    }
+  };
   const listed = (lines: string[]) => (lines.length > 30 ? [...lines.slice(0, 30), t('… and {n} more', { n: lines.length - 30 })] : lines).map((l) => `- ${l}`).join('\n');
 
   app.get('/api/stored-backups', async (req) => {
@@ -95,16 +112,17 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/backup-deletions', async (req) => {
     const a = owner(req);
-    const items = z.object({ sites: ids, mail: ids, platform: ids }).strict().parse(req.body ?? {});
+    const { retention, ...copies } = z.object({ sites: ids, mail: ids, platform: ids, retention: retentionChangeSchema.optional() }).strict().parse(req.body ?? {});
+    if (retention && total(copies)) throw new HttpError(422, t('Invalid data'));
     await settledOwner(a);
-    const plan = await planDeletion(db, items);
+    const plan = await planOf(a, { ...copies, retention });
     const r = await db.tx(async (q) => {
       // One request at a time: a code asked for an earlier list is worth nothing any more.
       await q.query(`DELETE FROM backup_deletions WHERE confirmed_at IS NULL AND (user_id=$1 OR created_at < now() - interval '1 day')`, [a.id]);
-      return (await q.query(`INSERT INTO backup_deletions (user_id, items) VALUES ($1,$2) RETURNING id`, [a.id, JSON.stringify(items)])).rows[0];
+      return (await q.query(`INSERT INTO backup_deletions (user_id, items) VALUES ($1,$2) RETURNING id`, [a.id, JSON.stringify(plan.items)])).rows[0];
     });
     const doubt = await mailDoubt(a);
-    return { id: r.id as number, count: total(plan), lines: plan.lines, last: plan.last, can_mail: !doubt && await canMail(), mail_doubt: doubt, email: a.email, second_factor: !!a.mfa, minutes: DELETION.ttlMinutes };
+    return { id: r.id as number, count: plan.count, lines: plan.lines, last: plan.last, can_mail: !doubt && await canMail(), mail_doubt: doubt, email: a.email, second_factor: !!a.mfa, minutes: DELETION.ttlMinutes };
   });
 
   app.post('/api/backup-deletions/:id/code', async (req) => {
@@ -114,13 +132,14 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
     await sureMail(a);
     if (r.attempts >= DELETION.maxAttempts) throw new HttpError(422, t('Too many wrong codes: choose the backups again'));
     await reserveAttempt(db, [{ kind: 'backup_delete_code', key: String(a.id), max: DELETION.codesPerHour }], 3600, t('Too many codes requested: try again later'));
-    const plan = await planDeletion(db, r.items);
+    const plan = await planOf(a, r.items);
+    sameCopies(r.items, plan.items);
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await db.tx(async (q) => {
       // Asking for another code does not give more guesses.
       await q.query(`UPDATE backup_deletions SET code_hash=$2, code_sent_at=now() WHERE id=$1`, [r.id, codeHash(r.id, a.id, code).toString('hex')]);
-      await queueMail(q, a.email, 'account.backup_delete_code', { name: a.name, code, count: total(plan), list: listed(plan.lines) });
-      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_code_sent', details: { request: r.id, count: total(plan) } });
+      await queueMail(q, a.email, 'account.backup_delete_code', { name: a.name, code, count: plan.count, list: listed(plan.lines), retention: !!r.items.retention, days: AHEAD_DAYS });
+      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_code_sent', details: { request: r.id, count: plan.count } });
     });
     nudgeWorker(); // someone is waiting for this e-mail
     return { email: a.email };
@@ -135,7 +154,8 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
     await settledOwner(a);
     const r = await request(a, id.parse((req.params as any).id));
     if (b.word !== DELETE_WORD) throw new HttpError(422, t('Type {word} to confirm', { word: DELETE_WORD }));
-    const before = await planDeletion(db, r.items);
+    const before = await planOf(a, r.items);
+    sameCopies(r.items, before.items);
     const needLast = (last: string[]) => { if (last.length && !b.accept_last) throw new HttpError(409, t('No backup will be left for: {list}. Tick the box to accept it.', { list: last.slice(0, 20).join(', ') })); };
     needLast(before.last);
 
@@ -168,13 +188,21 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
     const plan = await db.tx(async (q) => {
       // Used once, even by two requests at the same time.
       if (!(await q.query(`UPDATE backup_deletions SET confirmed_at=now(), code_hash=NULL WHERE ${open} RETURNING id`, [r.id, a.id])).rows.length) throw new HttpError(410, t('This request has expired: choose the backups again'));
-      const done = await markDeleted(q, r.items);
+      const change = r.items.retention;
+      let done: DeletionPlan;
+      if (change) {
+        // Saved here; the hourly retention then erases the copies.
+        const { erased, notes } = await changeRetention(q, a, change);
+        sameCopies(r.items, erased);
+        const { lines, last } = await describe(q, erased);
+        done = { ...erased, lines: [...notes, ...lines], last };
+      } else done = await markDeleted(q, r.items);
       needLast(done.last);
-      await q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'backup-delete',$1,$2)`, [JSON.stringify({ deletionId: r.id }), a.id]);
-      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_confirmed', details: { request: r.id, proof, sites: done.sites, mail: done.mail, platform: done.platform, without_backup: done.last.length } });
+      if (!change) await q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'backup-delete',$1,$2)`, [JSON.stringify({ deletionId: r.id }), a.id]);
+      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_confirmed', details: { request: r.id, proof, ...(change && { retention: change.kind }), sites: done.sites, mail: done.mail, platform: done.platform, without_backup: done.last.length } });
       // In the journal of each site too.
-      for (const e of envs(await q.query(ENVS, [done.sites]))) await audit(q, { actorId: a.id, ip: a.ip, clientId: e.client_id, environmentId: e.environment_id, action: 'backup.deleted', details: { request: r.id, backups: e.ids } });
-      const news = { by: a.name, count: total(done), ip: a.ip ?? '?', list: listed(done.lines), link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` };
+      for (const e of envs(await q.query(ENVS, [done.sites]))) await audit(q, { actorId: a.id, ip: a.ip, clientId: e.client_id, environmentId: e.environment_id, action: 'backup.deleted', details: { request: r.id, backups: e.ids, ...(change && { retention: change.kind }) } });
+      const news = { by: a.name, count: total(done), ip: a.ip ?? '?', list: listed(done.lines), retention: !!change, days: AHEAD_DAYS, link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` };
       // Also whoever was put out of the team today: removing them first would otherwise keep it quiet.
       const out = (await q.query(`SELECT DISTINCT details->>'email' AS email FROM audit_events WHERE action IN ('team.member_updated','team.member_removed') AND at > ${since} AND details->>'email' IS NOT NULL`)).rows.map((x: any) => x.email as string);
       for (const to of new Set([...await teamRecipients(q), ...out])) await queueMail(q, to, 'security.backups_deleted', news);

@@ -7,16 +7,18 @@ import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff, requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, encryptSecret, HttpError, notFound } from '../lib/core.js';
 import { PROVIDERS, repositoryOf, targetSchema } from '../lib/backup-targets.js';
-import { backupMode, cancelWaiting, getBackupPolicy, hoursOf, saveBackupPolicy } from '../services/backup-policy.js';
-import { getLocalRotation, LOCAL_ROTATION_DEFAULTS, saveLocalRotation, targetSpec } from '../services/backups.js';
+import { backupMode, getBackupPolicy, saveBackupPolicy } from '../services/backup-policy.js';
+import { getLocalRotation, LOCAL_ROTATION_DEFAULTS, targetSpec } from '../services/backups.js';
+import { saveRetention, siteSchedule } from '../services/retention-change.js';
 import { enqueue } from '../services/operations.js';
 import { assertNotMoving } from '../services/server-move.js';
-import { hoursSchema } from '../lib/scan-schedule.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
 const id = z.coerce.number().int().positive();
 const pid = (req: FastifyRequest) => id.parse((req.params as { id: string }).id);
+/** The settings sent, checked where they are saved. */
+const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
 const TARGET_COLS = `id, name, provider, endpoint, bucket, region, prefix, access_key, is_default, last_check_at, last_check_ok, last_check_detail, integrity_at, integrity_ok, integrity_detail, created_at`;
 
 export function registerBackups(app: FastifyInstance, ctx: Ctx) {
@@ -84,10 +86,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.put('/api/backup-rotation', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    const prevRotation = await getLocalRotation(db);
-    const rotation = await saveLocalRotation(db, req.body ?? {});
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.rotation_updated', details: { ...rotation, ...auditChanges(prevRotation, rotation) } });
-    return { rotation };
+    return saveRetention(db, a, { kind: 'rotation', settings: body(req) });
   });
   app.post('/api/backup-targets', async (req) => {
     const a = me(req); requireStaff(a);
@@ -137,14 +136,15 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   app.delete('/api/backup-targets/:id', async (req) => {
     const a = me(req); requireStaff(a);
     const target = (await db.query(`SELECT t.*, (SELECT count(*)::int FROM backups b WHERE b.target_id=t.id AND b.status='succeeded')
-                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded') AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
+                                             + (SELECT count(*)::int FROM mail_backups b WHERE b.target_id=t.id AND b.status='succeeded')
+                                             + (SELECT count(*)::int FROM platform_backups b WHERE b.target_id=t.id AND b.deleted_at IS NULL AND b.panel_ref IS NOT NULL) AS used FROM backup_targets t WHERE id=$1`, [pid(req)])).rows[0];
     if (!target) throw notFound('Destination');
     // Their files are still there: without the destination, nothing could remove them any more.
     const erasing = (await db.query(`SELECT (SELECT count(*) FROM backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
                                           + (SELECT count(*) FROM mail_backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
                                           + (SELECT count(*) FROM platform_backups WHERE target_id=$1 AND deleted_at IS NOT NULL AND panel_ref IS NOT NULL) AS n`, [target.id])).rows[0].n;
     if (target.used === 0 && Number(erasing) > 0) throw new HttpError(409, t('{n} deleted backup(s) are still being erased from this destination: try again once it is done', { n: Number(erasing) }));
-    if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
+    if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one, then wait for them to expire or delete them in Stored backups', { used: target.used }));
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: target.name } });
     return { ok: true };
@@ -200,51 +200,11 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
 
   // ------------------------------------------------------------------ schedule per environment
-  const settings = async (env: any, a: Actor) => {
-    const plan = (await db.query(`SELECT p.backups_per_day_max, p.backup_retention_days FROM sites s JOIN clients c ON c.id=s.client_id JOIN plans p ON p.id=c.plan_id WHERE s.id=$1`, [env.site_id])).rows[0];
-    const target = (await db.query(env.backup_target_id ? `SELECT provider FROM backup_targets WHERE id=$1` : `SELECT provider FROM backup_targets WHERE is_default LIMIT 1`,
-      env.backup_target_id ? [env.backup_target_id] : [])).rows[0];
-    const storage = !target || target.provider === 'local' ? 'local' : 'external';
-    const policy = await getBackupPolicy(db);
-    const max = isStaff(a) ? 24 : plan.backups_per_day_max;
-    return { mode: backupMode(env), hours: hoursOf(env, policy, plan.backups_per_day_max), platform_hours: policy.hours.slice(0, plan.backups_per_day_max),
-      may_disable: isStaff(a) || policy.clientsMayDisable, platform_enabled: policy.enabled, platform_resume_at: policy.resumeAt,
-      keep_last: env.backup_keep_last, target_id: isStaff(a) ? env.backup_target_id : undefined,
-      max_per_day: max, retention_days: plan.backup_retention_days,
-      storage, rotation: storage === 'local' ? await getLocalRotation(db) : null };
-  };
   app.get('/api/environments/:id/backup-settings', async (req) => {
     const a = me(req);
-    return settings(await envFor(db, a, pid(req), 'backups.read'), a);
+    return siteSchedule(db, await envFor(db, a, pid(req), 'backups.read'), a);
   });
-  app.put('/api/environments/:id/backup-settings', async (req) => {
-    const a = me(req);
-    const env = await envFor(db, a, pid(req), 'backups.restore');
-    const cur = await settings(env, a);
-    const b = z.object({
-      // Left out by callers written before the switch: their hours are the site's own.
-      mode: z.enum(['default', 'custom', 'off']).default('custom'),
-      hours: hoursSchema.optional(),
-      keep_last: z.number().int().min(1).max(500).nullable(),
-      target_id: z.number().int().positive().nullable().optional(),
-    }).parse(req.body);
-    if (b.mode === 'custom' && !b.hours) throw new HttpError(422, t('Choose at least one hour'));
-    if (b.mode === 'custom' && b.hours!.length > cur.max_per_day) throw new HttpError(422, t('Your plan allows at most {max_per_day} backup(s) per day', { max_per_day: cur.max_per_day }));
-    if (b.mode === 'off' && cur.mode !== 'off' && !cur.may_disable) throw new HttpError(403, t('Your host does not let you switch the automatic backups off'));
-    if (b.target_id !== undefined && !isStaff(a)) throw new HttpError(403, t('Only the team chooses the backup destination'));
-    if (b.target_id && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [b.target_id])).rows.length) throw notFound('Destination');
-    // Switched off, a site keeps the hours it had for the day its backups come back.
-    const next = b.mode === 'off' ? { backup_off: true, backup_hours: env.backup_hours ?? null, backup_hour: env.backup_hour }
-      : { backup_off: false, backup_hours: b.mode === 'custom' ? b.hours! : null, backup_hour: b.mode === 'custom' ? env.backup_hour : 2 };
-    await db.query(`UPDATE environments SET backup_hours=$2, backup_keep_last=$3, backup_target_id = CASE WHEN $4::boolean THEN $5::int ELSE backup_target_id END, backup_off=$6, backup_hour=$7 WHERE id=$1`,
-      [env.id, next.backup_hours, b.keep_last, b.target_id !== undefined, b.target_id ?? null, next.backup_off, next.backup_hour]);
-    if (b.mode === 'off') await cancelWaiting(db, env.id);
-    const target_id = b.target_id === undefined ? env.backup_target_id : b.target_id;
-    const after = await settings({ ...env, ...next, backup_keep_last: b.keep_last, backup_target_id: target_id }, a);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'backup.schedule_updated', details: { mode: after.mode, hours: after.hours, keep_last: b.keep_last,
-      ...auditChanges({ mode: cur.mode, hours: cur.hours, keep_last: cur.keep_last, target_id: env.backup_target_id }, { mode: after.mode, hours: after.hours, keep_last: b.keep_last, target_id }) } });
-    return after;
-  });
+  app.put('/api/environments/:id/backup-settings', async (req) => saveRetention(db, me(req), { kind: 'site', environmentId: pid(req), settings: body(req) }));
 
   // ------------------------------------------------------------------ keep or revert a restore
   app.get('/api/environments/:id/restores/open', async (req) => {
@@ -305,12 +265,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
   });
   app.put('/api/platform-backups/schedule', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    const { panelBackupSchema, setPanelBackupSchedule } = await import('../services/panel-backup.js');
-    const s = panelBackupSchema.parse(req.body ?? {});
-    if (s.targetId && !(await db.query(`SELECT 1 FROM backup_targets WHERE id=$1`, [s.targetId])).rows.length) throw notFound(t('Backup destination'));
-    await setPanelBackupSchedule(db, s);
-    await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'backup.panel_schedule_changed', details: s });
-    return { schedule: s };
+    return saveRetention(db, a, { kind: 'panel', settings: body(req) });
   });
   // Restores every site of a platform backup (each with its own safety backup); keep or revert them together.
   app.post('/api/platform-backups/:id/restore', async (req) => {

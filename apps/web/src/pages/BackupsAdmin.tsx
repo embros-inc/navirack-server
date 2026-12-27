@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Navigate, useParams } from 'react-router';
 import { Archive, CheckCircle2, CircleAlert, FlaskConical, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
-import { api, get, post, queryClient, useLive } from '../api';
+import { api, get, post, queryClient, useLive, erases } from '../api';
 import { DeleteBackupsDialog } from '../components/DeleteBackupsDialog';
 import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
@@ -236,10 +236,8 @@ function LocalRotation() {
   const editable = me?.role === 'superadmin';
   const q = useQuery({ queryKey: ['backup-rotation'], queryFn: () => get('/backup-rotation') });
   const [f, setF] = useState<any>(null);
-  const save = useMutation({
-    mutationFn: () => api('PUT', '/backup-rotation', f),
-    onSuccess: () => { toast(t('Rotation saved')); setF(null); queryClient.invalidateQueries({ queryKey: ['backup-rotation'] }); },
-  });
+  const done = () => { setF(null); queryClient.invalidateQueries({ queryKey: ['backup-rotation'] }); };
+  const save = useMutation({ mutationFn: () => api('PUT', '/backup-rotation', f), onSuccess: () => { toast(t('Rotation saved')); done(); } });
   if (!q.data) return null;
   const v = f ?? q.data.rotation;
   const fields: [keyof typeof v, string, string, number, number][] = [
@@ -271,10 +269,11 @@ function LocalRotation() {
           </label>
         ))}
         <p className="text-xs text-stone-500 sm:col-span-3">{t('The latest backup of each day, week and month is kept; the newest one is always kept. Default: {daily} days, {weekly} weeks, {monthly} months.', q.data.defaults)}</p>
-        <div className="sm:col-span-3"><ErrorBox error={save.error} /></div>
+        <div className="sm:col-span-3"><ErrorBox error={erases(save.error) ? null : save.error} /></div>
         {editable ? (f && <div className="flex gap-2 sm:col-span-3"><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
           : <p className="text-xs text-stone-500 sm:col-span-3">{t('Only the platform owner can change these settings.')}</p>}
       </form>
+      {f && erases(save.error) && <DeleteBackupsDialog choice={{ retention: { kind: 'rotation', settings: f } }} onClose={() => save.reset()} onDeleted={done} />}
     </section>
   );
 }
@@ -341,7 +340,7 @@ function PanelBackupSchedule() {
   const save = useMutation({
     mutationFn: () => api('PUT', '/platform-backups/schedule', f),
     onSuccess: () => { toast(t('Saved')); queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] }); refresh(); },
-    onError: (e: any) => toast(e.message, 'error'),
+    onError: (e: any) => { if (!erases(e)) toast(e.message, 'error'); },
   });
   if (!q.data || !f) return null;
   const last = q.data.last;
@@ -373,6 +372,7 @@ function PanelBackupSchedule() {
           ? t('Last attempt {at} failed: {error}', { at: fmtDate(last.created_at), error: last.error ?? '' })
           : t('Last backup {at}, {size}, to {target}.', { at: fmtDate(last.created_at), size: fmtBytes(Number(last.panel_bytes ?? 0)), target: last.target_name ?? t('this server') })}
       </p>
+      {erases(save.error) && <DeleteBackupsDialog choice={{ retention: { kind: 'panel', settings: f } }} onClose={() => save.reset()} onDeleted={() => queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] })} />}
     </section>
   );
 }
