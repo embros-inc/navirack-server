@@ -217,7 +217,14 @@ func (a *Agent) siteTermContainers(filters ...string) []string {
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(string(out))
+	var names []string
+	for _, n := range strings.Fields(string(out)) {
+		// What is listed here gets removed: never anything but a terminal, whatever Docker answered.
+		if strings.HasPrefix(n, siteTermName("")) {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 // sweepSiteTerms removes the terminal containers no session holds any more (agent restarted meanwhile).
@@ -226,7 +233,7 @@ func (a *Agent) sweepSiteTerms() {
 	termsMu.Lock()
 	var lost []string
 	for _, n := range found {
-		if _, ok := terms[strings.TrimPrefix(n, siteTermName(""))]; !ok && strings.HasPrefix(n, siteTermName("")) {
+		if _, ok := terms[strings.TrimPrefix(n, siteTermName(""))]; !ok {
 			lost = append(lost, n)
 		}
 	}
