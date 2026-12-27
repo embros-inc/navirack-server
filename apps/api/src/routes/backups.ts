@@ -141,7 +141,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
     if (!target) throw notFound('Destination');
     // Their files are still there: without the destination, nothing could remove them any more.
     const erasing = (await db.query(`SELECT (SELECT count(*) FROM backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
-                                          + (SELECT count(*) FROM mail_backups WHERE target_id=$1 AND status='expired' AND snapshot_ref IS NOT NULL)
+                                          + (SELECT count(*) FROM mail_backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
                                           + (SELECT count(*) FROM platform_backups WHERE target_id=$1 AND deleted_at IS NOT NULL AND panel_ref IS NOT NULL) AS n`, [target.id])).rows[0].n;
     if (target.used === 0 && Number(erasing) > 0) throw new HttpError(409, t('{n} deleted backup(s) are still being erased from this destination: try again once it is done', { n: Number(erasing) }));
     if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));

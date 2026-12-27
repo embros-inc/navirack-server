@@ -12,7 +12,7 @@ import { audit, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { checkSecondFactor, reserveAttempt } from '../services/auth.js';
 import { listStored, markDeleted, planDeletion, type DeletionItems } from '../services/backup-deletion.js';
-import { mailTeam, queueMail } from '../services/mail.js';
+import { queueMail, teamRecipients } from '../services/mail.js';
 import { canSendMail, RelayMailer } from '../services/mail-relay.js';
 import { nudgeWorker } from '../services/operations.js';
 import { rpFor } from '../services/passkeys.js';
@@ -42,24 +42,38 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
   /** False when the panel's mail has no way out: a code would never arrive. */
   const canMail = async () => !(ctx.mailer instanceof RelayMailer) || await canSendMail(db, ctx.cfg);
   /**
-   * True when the way to prove who one is was set up less than a day ago. A stolen session can add a passkey, or send the
-   * panel's mail elsewhere, without any proof: neither may then serve to delete the backups.
+   * What an open session can set up without any proof does not count for a day: a stolen one could otherwise invite an
+   * administrator, add a passkey or send the mail elsewhere, and confirm with that.
    */
-  const recent = async (what: 'mail' | 'totp' | 'passkey', userId: number, credential?: unknown) => {
-    const since = `now() - interval '${DELETION.settleHours} hours'`;
-    const { rows } = what === 'passkey'
-      ? await db.query(`SELECT 1 FROM passkeys WHERE user_id=$1 AND credential_id=$2 AND created_at > ${since}`, [userId, String(credential ?? '')])
-      : what === 'totp'
-        ? await db.query(`SELECT 1 FROM audit_events WHERE actor_id=$1 AND action='auth.totp_enabled' AND at > ${since} LIMIT 1`, [userId])
-        : await db.query(`SELECT 1 FROM audit_events WHERE action='settings.mail_updated' AND at > ${since} LIMIT 1`);
-    return rows.length > 0;
+  const since = `now() - interval '${DELETION.settleHours} hours'`;
+  const some = async (sql: string, args: unknown[]) => (await db.query(`${sql} LIMIT 1`, args)).rows.length > 0;
+  const newOwner = (a: Actor) => some(`SELECT 1 FROM users WHERE id=$1 AND owner_since > ${since}`, [a.id]);
+  const newFactor = (a: Actor, factor: 'totp' | 'passkey', credential: unknown) => factor === 'passkey'
+    ? some(`SELECT 1 FROM passkeys WHERE user_id=$1 AND credential_id=$2 AND created_at > ${since}`, [a.id, String(credential ?? '')])
+    : some(`SELECT 1 FROM audit_events WHERE actor_id=$1 AND action='auth.totp_enabled' AND at > ${since}`, [a.id]);
+  /**
+   * Why a code sent by e-mail would prove nothing: the address or the way out changed today, or this panel itself holds the
+   * mailbox or the DNS of its domain (the session is then enough to open it).
+   */
+  const mailDoubt = async (a: Actor): Promise<'changed' | 'hosted' | null> => {
+    const labels = a.email.toLowerCase().split('@').pop()!.split('.');
+    const names = labels.map((_, i) => labels.slice(i).join('.'));
+    if (await some(`SELECT 1 FROM mail_domains WHERE lower(domain)=$1 UNION ALL SELECT 1 FROM dns_zones WHERE lower(name) = ANY($2::text[])`, [names[0], names])) return 'hosted';
+    return await some(`SELECT 1 FROM audit_events WHERE at > ${since} AND (action IN ('settings.mail_updated','settings.mail_direct','settings.mail_removed') OR (action='user.email_changed' AND actor_id=$1))`, [a.id]) ? 'changed' : null;
   };
-  const settledMail = async (userId: number) => { if (await recent('mail', userId)) throw new HttpError(409, t('The way the panel sends its e-mails changed less than {n} hours ago: confirm with your two-factor authentication, or wait', { n: DELETION.settleHours })); };
+  const sureMail = async (a: Actor) => {
+    const why = await mailDoubt(a);
+    if (why === 'hosted') throw new HttpError(409, t('Your address is managed by this panel: a code sent there proves nothing. Confirm with your two-factor authentication'));
+    if (why) throw new HttpError(409, t('Your address, or the way the panel sends its e-mails, changed less than {n} hours ago: confirm with your two-factor authentication, or wait', { n: DELETION.settleHours }));
+  };
+  const settledOwner = async (a: Actor) => {
+    if (await newOwner(a)) throw new HttpError(409, t('You have been an administrator for less than {n} hours: wait, or ask another administrator', { n: DELETION.settleHours }));
+  };
   const open = `id=$1 AND user_id=$2 AND confirmed_at IS NULL AND created_at > now() - interval '${DELETION.ttlMinutes} minutes'`;
   const request = async (a: Actor, rid: number) => {
     const r = (await db.query(`SELECT * FROM backup_deletions WHERE ${open}`, [rid, a.id])).rows[0];
     if (!r) throw new HttpError(410, t('This request has expired: choose the backups again'));
-    return r as { id: number; items: DeletionItems; code_hash: string | null };
+    return r as { id: number; items: DeletionItems; code_hash: string | null; attempts: number };
   };
   const total = (p: DeletionItems) => p.sites.length + p.mail.length + p.platform.length;
   const listed = (lines: string[]) => (lines.length > 30 ? [...lines.slice(0, 30), t('… and {n} more', { n: lines.length - 30 })] : lines).map((l) => `- ${l}`).join('\n');
@@ -81,21 +95,23 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/backup-deletions', async (req) => {
     const a = owner(req);
     const items = z.object({ sites: ids, mail: ids, platform: ids }).strict().parse(req.body ?? {});
+    await settledOwner(a);
     const plan = await planDeletion(db, items);
     const r = await db.tx(async (q) => {
       // One request at a time: a code asked for an earlier list is worth nothing any more.
       await q.query(`DELETE FROM backup_deletions WHERE confirmed_at IS NULL AND (user_id=$1 OR created_at < now() - interval '1 day')`, [a.id]);
       return (await q.query(`INSERT INTO backup_deletions (user_id, items) VALUES ($1,$2) RETURNING id`, [a.id, JSON.stringify(items)])).rows[0];
     });
-    const moved = await recent('mail', a.id);
-    return { id: r.id as number, count: total(plan), lines: plan.lines, last: plan.last, can_mail: !moved && await canMail(), mail_changed: moved, email: a.email, second_factor: !!a.mfa, minutes: DELETION.ttlMinutes };
+    const doubt = await mailDoubt(a);
+    return { id: r.id as number, count: total(plan), lines: plan.lines, last: plan.last, can_mail: !doubt && await canMail(), mail_doubt: doubt, email: a.email, second_factor: !!a.mfa, minutes: DELETION.ttlMinutes };
   });
 
   app.post('/api/backup-deletions/:id/code', async (req) => {
     const a = owner(req);
     const r = await request(a, id.parse((req.params as any).id));
     if (!(await canMail())) throw new HttpError(409, t('The panel cannot send e-mail yet: confirm with your two-factor authentication'));
-    await settledMail(a.id);
+    await sureMail(a);
+    if (r.attempts >= DELETION.maxAttempts) throw new HttpError(422, t('Too many wrong codes: choose the backups again'));
     await reserveAttempt(db, [{ kind: 'backup_delete_code', key: String(a.id), max: DELETION.codesPerHour }], 3600, t('Too many codes requested: try again later'));
     const plan = await planDeletion(db, r.items);
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
@@ -115,6 +131,7 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
       word: z.string().max(40).optional(), accept_last: z.boolean().default(false),
       email_code: z.string().max(20).optional(), code: z.string().max(12).optional(), passkey: z.any().optional(),
     }).strict().parse(req.body ?? {});
+    await settledOwner(a);
     const r = await request(a, id.parse((req.params as any).id));
     if (b.word !== DELETE_WORD) throw new HttpError(422, t('Type {word} to confirm', { word: DELETE_WORD }));
     const before = await planDeletion(db, r.items);
@@ -123,7 +140,7 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
 
     let proof: 'email' | 'totp' | 'passkey';
     if (b.email_code !== undefined) {
-      await settledMail(a.id); // also a code asked for before the change: it may have left by the new way
+      await sureMail(a); // also a code asked for before the change: it may have left by the new way
       // One guess taken atomically, so parallel ones cannot exceed the limit.
       const p = (await db.query(`UPDATE backup_deletions SET attempts=attempts+1 WHERE ${open} AND code_hash IS NOT NULL AND attempts < $3 RETURNING code_hash`, [r.id, a.id, DELETION.maxAttempts])).rows[0];
       if (!p) throw new HttpError(422, t('This code has expired: choose the backups again'));
@@ -138,7 +155,7 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
       // 422, not 401: a missing factor is not a lost session.
       const factor = await checkSecondFactor(db, rpFor(ctx.cfg), user, { code: b.code, passkey: b.passkey }, req.ip)
         .catch((e) => { throw e instanceof HttpError && e.status === 401 ? new HttpError(422, e.message, e.details) : e; });
-      if (factor && await recent(factor, a.id, (b.passkey as { id?: unknown } | undefined)?.id)) {
+      if (factor && await newFactor(a, factor, (b.passkey as { id?: unknown } | undefined)?.id)) {
         await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.deletion_refused', details: { request: r.id, proof: factor, recent: true } });
         throw new HttpError(409, t('This two-factor authentication was added less than {n} hours ago: confirm another way, or wait', { n: DELETION.settleHours }));
       }
@@ -153,10 +170,13 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
       const done = await markDeleted(q, r.items);
       needLast(done.last);
       await q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'backup-delete',$1,$2)`, [JSON.stringify({ deletionId: r.id }), a.id]);
-      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_confirmed', details: { request: r.id, proof, sites: done.sites, mail: done.mail, platform: done.platform, backups: done.lines.slice(0, 100), without_backup: done.last } });
+      await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_confirmed', details: { request: r.id, proof, sites: done.sites, mail: done.mail, platform: done.platform, without_backup: done.last.length } });
       // In the journal of each site too.
       for (const e of envs(await q.query(ENVS, [done.sites]))) await audit(q, { actorId: a.id, ip: a.ip, clientId: e.client_id, environmentId: e.environment_id, action: 'backup.deleted', details: { request: r.id, backups: e.ids } });
-      await mailTeam(q, 'security.backups_deleted', { by: a.name, count: total(done), ip: a.ip ?? '?', list: listed(done.lines), link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` });
+      const news = { by: a.name, count: total(done), ip: a.ip ?? '?', list: listed(done.lines), link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` };
+      // Also whoever was put out of the team today: removing them first would otherwise keep it quiet.
+      const out = (await q.query(`SELECT DISTINCT details->>'email' AS email FROM audit_events WHERE action IN ('team.member_updated','team.member_removed') AND at > ${since} AND details->>'email' IS NOT NULL`)).rows.map((x: any) => x.email as string);
+      for (const to of new Set([...await teamRecipients(q), ...out])) await queueMail(q, to, 'security.backups_deleted', news);
       return done;
     });
     for (const e of envs(await db.query(ENVS, [plan.sites]))) {

@@ -563,8 +563,8 @@ export async function recreateMailbox(ctx: Ctx, archive: any): Promise<{ id: num
 
 // ---------------------------------------------------------------- retention
 /** Removes the snapshots of the expired mail backups from their destinations. Returns the errors of those that refused. */
-export async function forgetExpiredMail(ctx: Ctx): Promise<string[]> {
-  const rows = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM mail_backups WHERE status='expired' AND snapshot_ref IS NOT NULL ORDER BY id LIMIT 500`)).rows;
+export async function forgetExpiredMail(ctx: Ctx, byHand = false): Promise<string[]> {
+  const rows = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM mail_backups WHERE status='expired' AND snapshot_ref IS NOT NULL ${byHand ? 'AND deleted_at IS NOT NULL' : ''} ORDER BY id LIMIT 500`)).rows;
   return forgetByTarget(ctx, rows, (b) => [b.snapshot_ref], (ids) => ctx.db.query(`UPDATE mail_backups SET snapshot_ref=NULL WHERE id = ANY($1::int[])`, [ids]));
 }
 
