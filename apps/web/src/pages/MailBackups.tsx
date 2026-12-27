@@ -456,7 +456,7 @@ export function MailBackupSettingsPage() {
             : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
         </form>
       )}
-      {f && erases(save.error) > 0 && <DeleteBackupsDialog choice={{ retention: { kind: 'mail', settings: f } }} onClose={() => save.reset()} onDeleted={() => void done()} />}
+      {f && erases(save.error) && <DeleteBackupsDialog choice={{ retention: { kind: 'mail', settings: f } }} onClose={() => save.reset()} onDeleted={() => void done()} />}
     </>
   );
 }

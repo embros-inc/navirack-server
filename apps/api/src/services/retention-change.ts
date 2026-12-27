@@ -25,10 +25,13 @@ export const retentionChangeSchema = z.discriminatedUnion('kind', [
 export type RetentionChange = z.infer<typeof retentionChangeSchema>;
 
 /**
- * Settings counted in days erase copies as these get older: what would go within this many days counts as erased by the
- * change, or keeping a day less than the age of the copies would do it without a word.
+ * Settings counted in days (deleted mailboxes, panel) erase copies as these get older: what would go within this many days
+ * counts as erased by the change, or keeping a day less than the age of the copies would do it without a word.
  */
 export const AHEAD_DAYS = 7;
+
+/** Highest number of copies a site can ask to keep. */
+const KEEP_MAX = 500;
 
 const who = (a: Actor) => ({ actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip });
 
@@ -54,7 +57,7 @@ async function saveSiteSchedule(q: Queryable, a: Actor, environmentId: number, s
     // Left out by callers written before the switch: their hours are the site's own.
     mode: z.enum(['default', 'custom', 'off']).default('custom'),
     hours: hoursSchema.optional(),
-    keep_last: z.number().int().min(1).max(500).nullable(),
+    keep_last: z.number().int().min(1).max(KEEP_MAX).nullable(),
     target_id: z.number().int().positive().nullable().optional(),
   }).parse(settings);
   if (b.mode === 'custom' && !b.hours) throw new HttpError(422, t('Choose at least one hour'));
@@ -98,14 +101,6 @@ async function save(q: Queryable, a: Actor, c: RetentionChange) {
   return { schedule };
 }
 
-/** What the settings of the moment let go, now and in the days ahead. */
-async function outlived(q: Queryable, kind: RetentionChange['kind']): Promise<Set<number>[]> {
-  const at = [new Date(), new Date(Date.now() + AHEAD_DAYS * 86400_000)];
-  const sets: Set<number>[] = [];
-  for (const now of at) sets.push(new Set(kind === 'mail' ? await outlivedMail(q, now) : kind === 'panel' ? (await outlivedPanels(q, now)).map((p) => p.id) : await outlivedBackups(q, now)));
-  return sets;
-}
-
 /**
  * Saves the settings in the caller's transaction, and says which stored copies they erase although those of before kept
  * them. The caller confirms or rolls back.
@@ -113,10 +108,17 @@ async function outlived(q: Queryable, kind: RetentionChange['kind']): Promise<Se
 export async function changeRetention(q: Queryable, a: Actor, c: RetentionChange) {
   // One change at a time: two of them, harmless apart, could erase copies together.
   await q.query(`SELECT pg_advisory_xact_lock(hashtext('backup-deletion'))`);
-  const before = await outlived(q, c.kind);
+  // The same moments before and after: a copy that ages meanwhile is not a loss.
+  const now = new Date(), ahead = new Date(now.getTime() + AHEAD_DAYS * 86400_000);
+  const outlived = async () => (c.kind === 'mail' ? [await outlivedMail(q, now), await outlivedMail(q, ahead)]
+    : c.kind === 'panel' ? [await outlivedPanels(q, now), await outlivedPanels(q, ahead)].map((l) => l.map((p) => p.id))
+      : [await outlivedBackups(q, now, c.kind === 'site' ? c.environmentId : null)]).map((l) => new Set(l));
+  const deletedDays = async () => (c.kind === 'mail' ? (await getMailBackupPolicy(q)).deletedKeepDays : 0);
+
+  const before = await outlived(), daysBefore = await deletedDays();
   const saved = await save(q, a, c);
-  const lost = new Set<number>();
-  (await outlived(q, c.kind)).forEach((after, i) => { for (const id of after) if (!before[i].has(id)) lost.add(id); });
+  const lost = new Set<number>(), daysAfter = await deletedDays();
+  (await outlived()).forEach((after, i) => { for (const id of after) if (!before[i].has(id)) lost.add(id); });
   const of = async (sql: string) => (lost.size ? (await q.query(sql, [[...lost]])).rows.map((r: any) => r.id as number) : []);
   // A copy without files is no loss.
   const erased: DeletionItems = {
@@ -124,19 +126,25 @@ export async function changeRetention(q: Queryable, a: Actor, c: RetentionChange
     mail: c.kind === 'mail' ? await of(`SELECT id FROM mail_backups WHERE id = ANY($1::int[]) AND snapshot_ref IS NOT NULL ORDER BY id`) : [],
     platform: c.kind === 'panel' ? await of(`SELECT id FROM platform_backups WHERE id = ANY($1::int[]) AND panel_ref IS NOT NULL AND deleted_at IS NULL ORDER BY id`) : [],
   };
-  return { saved, erased, count: erased.sites.length + erased.mail.length + erased.platform.length };
+  // Nothing goes yet, but deleting the mailboxes next would take all their copies along within days.
+  const exposed = daysAfter < daysBefore && daysAfter < AHEAD_DAYS
+    && (await q.query(`SELECT 1 FROM mail_backups b JOIN mail_archives a ON a.id=b.archive_id WHERE a.mailbox_id IS NOT NULL AND b.status='succeeded' AND b.snapshot_ref IS NOT NULL LIMIT 1`)).rows.length > 0;
+  const count = erased.sites.length + erased.mail.length + erased.platform.length;
+  const notes = exposed ? [t('Mailboxes deleted from now on: their backups will be kept {n} day(s) only', { n: daysAfter })] : [];
+  return { saved, erased, count, notes, proof: count > 0 || exposed };
 }
 
 /** Saves settings that erase no stored copy; refuses the others, which are confirmed as a deletion. */
 export async function saveRetention(db: Db, a: Actor, c: RetentionChange) {
   return db.tx(async (q) => {
-    const { saved, erased, count } = await changeRetention(q, a, c);
-    if (!count) return saved;
-    if (a.role === 'superadmin' && !a.token && !a.service) throw new HttpError(409, t('This setting would erase {n} backup(s) already stored: confirm it from the panel', { n: count }), { erases: count });
-    if (c.kind !== 'site') throw new HttpError(409, t('This setting would erase {n} backup(s) already stored: the platform administrator has to confirm it in the panel', { n: count }));
+    const { saved, erased, count, proof } = await changeRetention(q, a, c);
+    if (!proof) return saved;
+    if (a.role === 'superadmin' && !a.token && !a.service) throw new HttpError(409, t('This setting would erase backups already stored: confirm it from the panel'), { erases: count });
+    if (c.kind !== 'site') throw new HttpError(409, t('This setting would erase backups already stored: the platform administrator has to confirm it in the panel'));
     // The number that keeps them all, so that the person is not stuck.
     const least = (await q.query(`SELECT count(*)::int AS n FROM backups WHERE environment_id=$1 AND kind='scheduled' AND status='succeeded' AND id >= $2`, [c.environmentId, erased.sites[0]])).rows[0].n as number;
-    throw new HttpError(409, t('This setting would erase {n} backup(s) already stored, which only the platform administrator can do. Keep at least the last {least} backups.', { n: count, least }));
+    throw new HttpError(409, least > KEEP_MAX ? t('This setting would erase {n} backup(s) already stored, which only the platform administrator can do.', { n: count })
+      : t('This setting would erase {n} backup(s) already stored, which only the platform administrator can do. Keep at least the last {least} backups.', { n: count, least }));
   });
 }
 
@@ -144,14 +152,15 @@ class Undo extends Error {}
 
 /** What the settings would erase, for the person who confirms. Nothing is saved. */
 export async function planRetention(db: Db, a: Actor, c: RetentionChange) {
-  let plan: { erased: DeletionItems; count: number; lines: string[]; last: string[] } | undefined;
+  let plan = null as { erased: DeletionItems; count: number; lines: string[]; last: string[] } | null;
   await db.tx(async (q) => {
-    const { erased, count } = await changeRetention(q, a, c);
-    plan = { erased, count, ...(await describe(q, erased)) };
+    const { erased, count, notes, proof } = await changeRetention(q, a, c);
+    const { lines, last } = await describe(q, erased);
+    if (proof) plan = { erased, count, lines: [...notes, ...lines], last };
     throw new Undo();
   }).catch((e) => { if (!(e instanceof Undo)) throw e; });
-  if (!plan!.count) throw new HttpError(409, t('This setting no longer erases any backup: save it again'));
-  return plan!;
+  if (!plan) throw new HttpError(409, t('This setting no longer erases any backup: save it again'));
+  return plan;
 }
 
 /** One line per site or mailbox, and the deleted mailboxes left without any copy (a site and the panel always keep their latest one). */

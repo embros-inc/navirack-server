@@ -41,7 +41,7 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
       return post(`/backup-deletions/${p!.id}/confirm`, { word, accept_last: last, ...proof });
     },
     onSuccess: (r) => {
-      toast(setting ? t('Settings saved. {n} backup(s) will be erased.', { n: r.deleted }) : t('{n} backup(s) deleted. Their files are being erased.', { n: r.deleted }));
+      toast(setting && !r.deleted ? t('Settings saved') : setting ? t('Settings saved. {n} backup(s) will be erased.', { n: r.deleted }) : t('{n} backup(s) deleted. Their files are being erased.', { n: r.deleted }));
       for (const key of ['stored-backups', 'platform-backups', 'backup-policy', 'backup-targets', 'mail-backups', 'mail-archive', 'mail-archive-messages', 'env', 'activity']) queryClient.invalidateQueries({ queryKey: [key] });
       onDeleted?.();
       onClose();
@@ -68,7 +68,7 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
       {!p ? (plan.error ? <div className="space-y-4"><ErrorBox error={plan.error} /><div className="flex justify-end"><button className="btn-ghost" onClick={onClose}>{t('Close')}</button></div></div> : <Loading />) : (
         <div className="space-y-4 text-sm">
           <div>
-            {setting && <p className="mb-2">{t('This setting erases {n} backup(s) already stored, within the hour or in the coming days:', { n: p.count })}</p>}
+            {setting && p.count > 0 && <p className="mb-2">{t('This setting erases {n} backup(s) already stored, within the hour or in the coming days:', { n: p.count })}</p>}
             <ul className="max-h-56 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
               {(all ? p.lines : p.lines.slice(0, SHOWN)).map((l, i) => <li key={i} className="break-words px-3 py-1.5">{l}</li>)}
             </ul>

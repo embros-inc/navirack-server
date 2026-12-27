@@ -273,7 +273,7 @@ function LocalRotation() {
         {editable ? (f && <div className="flex gap-2 sm:col-span-3"><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
           : <p className="text-xs text-stone-500 sm:col-span-3">{t('Only the platform owner can change these settings.')}</p>}
       </form>
-      {f && erases(save.error) > 0 && <DeleteBackupsDialog choice={{ retention: { kind: 'rotation', settings: f } }} onClose={() => save.reset()} onDeleted={done} />}
+      {f && erases(save.error) && <DeleteBackupsDialog choice={{ retention: { kind: 'rotation', settings: f } }} onClose={() => save.reset()} onDeleted={done} />}
     </section>
   );
 }
@@ -372,7 +372,7 @@ function PanelBackupSchedule() {
           ? t('Last attempt {at} failed: {error}', { at: fmtDate(last.created_at), error: last.error ?? '' })
           : t('Last backup {at}, {size}, to {target}.', { at: fmtDate(last.created_at), size: fmtBytes(Number(last.panel_bytes ?? 0)), target: last.target_name ?? t('this server') })}
       </p>
-      {erases(save.error) > 0 && <DeleteBackupsDialog choice={{ retention: { kind: 'panel', settings: f } }} onClose={() => save.reset()} onDeleted={() => queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] })} />}
+      {erases(save.error) && <DeleteBackupsDialog choice={{ retention: { kind: 'panel', settings: f } }} onClose={() => save.reset()} onDeleted={() => queryClient.invalidateQueries({ queryKey: ['panel-backup-schedule'] })} />}
     </section>
   );
 }
