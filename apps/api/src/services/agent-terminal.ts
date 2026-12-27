@@ -59,7 +59,7 @@ export async function relayAgentTerminal(socket: WebSocket, s: AgentTerminal): P
   try {
     await agent.termCall(s.open.method, { ...s.open.args, session, cols, rows }, 60_000);
   } catch (e) {
-    const message = (e as Error).message;
+    const message = (e as Error).message.replace(/^agent : /, '');
     fail(/unknown method/.test(message) ? t("This server's agent is too old for this: update it first") : message);
     return finish(t('refused by the server'));
   }
