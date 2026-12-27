@@ -120,8 +120,8 @@ function applySetCookies(jar: Record<string, string>, setCookie: string[] | stri
 }
 
 /**
- * Puts the stand-ins and the script that shortens table names first in the page (with the nonce of the tool's own policy when it uses one) and the theme's
- * stylesheet last in the head, so that it wins over the tool's. Some pages (Adminer) have no <head> tag at all.
+ * Puts our scripts (stand-ins, table names) first in the page, with the nonce of the tool's own policy when it uses
+ * one, and the theme's stylesheet last in the head, so that it wins over the tool's. Some pages (Adminer) have no <head> tag at all.
  */
 export function injectIntoPage(html: string, stylesheet: string, toolPolicy: string): string {
   const nonce = /'nonce-([A-Za-z0-9+/=_-]+)'/.exec(toolPolicy)?.[1];
