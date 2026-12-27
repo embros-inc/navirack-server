@@ -1,5 +1,8 @@
 /** French catalogue of the panel: English text in the code -> French shown to the user. */
 export const fr: Record<string, string> = {
+  "Settings saved. {n} backup(s) will be erased.": "Réglages enregistrés. {n} sauvegarde(s) seront effacées.",
+  "Keep fewer backups": "Garder moins de sauvegardes",
+  "This setting erases {n} backup(s) already stored, within the hour or in the coming days:": "Ce réglage efface {n} sauvegarde(s) déjà enregistrée(s), dans l'heure ou dans les prochains jours :",
   "{n} backup(s) deleted. Their files are being erased.": "{n} sauvegarde(s) supprimée(s). Leurs fichiers sont en cours d'effacement.",
   "Delete {n} backup(s) for good": "Supprimer définitivement {n} sauvegarde(s)",
   "Delete backups": "Supprimer des sauvegardes",

@@ -6,7 +6,9 @@ import { api, post, queryClient } from '../api';
 import { t } from '../i18n';
 import { ErrorBox, Loading, Modal, useToast } from './ui';
 
-export interface BackupChoice { sites?: number[]; mail?: number[]; platform?: number[] }
+/** Settings that keep fewer copies than what is stored, as their form sends them. */
+export interface RetentionChange { kind: 'site' | 'rotation' | 'mail' | 'panel'; environmentId?: number; settings: object }
+export interface BackupChoice { sites?: number[]; mail?: number[]; platform?: number[]; retention?: RetentionChange }
 interface Plan { id: number; count: number; lines: string[]; last: string[]; can_mail: boolean; mail_doubt: 'changed' | 'hosted' | null; email: string; second_factor: boolean; minutes: number }
 type Proof = 'email' | 'factor';
 
@@ -15,10 +17,11 @@ const SHOWN = 8;
 
 /**
  * Deletion of stored backups, for good. What goes is shown first; the person then proves who they are (code sent by e-mail,
- * or their second factor when no mail arrives) and types the word.
+ * or their second factor when no mail arrives) and types the word. Settings that would erase copies are confirmed here too.
  */
 export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: BackupChoice; onClose: () => void; onDeleted?: () => void }) {
   const toast = useToast();
+  const setting = !!choice.retention;
   const [word, setWord] = useState('');
   const [last, setLast] = useState(false);
   const [all, setAll] = useState(false);
@@ -38,7 +41,7 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
       return post(`/backup-deletions/${p!.id}/confirm`, { word, accept_last: last, ...proof });
     },
     onSuccess: (r) => {
-      toast(t('{n} backup(s) deleted. Their files are being erased.', { n: r.deleted }));
+      toast(setting ? t('Settings saved. {n} backup(s) will be erased.', { n: r.deleted }) : t('{n} backup(s) deleted. Their files are being erased.', { n: r.deleted }));
       for (const key of ['stored-backups', 'platform-backups', 'backup-policy', 'backup-targets', 'mail-backups', 'mail-archive', 'mail-archive-messages', 'env', 'activity']) queryClient.invalidateQueries({ queryKey: [key] });
       onDeleted?.();
       onClose();
@@ -61,10 +64,11 @@ export function DeleteBackupsDialog({ choice, onClose, onDeleted }: { choice: Ba
   );
 
   return (
-    <Modal open onClose={close} size="lg" title={p ? t('Delete {n} backup(s) for good', { n: p.count }) : t('Delete backups')}>
+    <Modal open onClose={close} size="lg" title={setting ? t('Keep fewer backups') : p ? t('Delete {n} backup(s) for good', { n: p.count }) : t('Delete backups')}>
       {!p ? (plan.error ? <div className="space-y-4"><ErrorBox error={plan.error} /><div className="flex justify-end"><button className="btn-ghost" onClick={onClose}>{t('Close')}</button></div></div> : <Loading />) : (
         <div className="space-y-4 text-sm">
           <div>
+            {setting && <p className="mb-2">{t('This setting erases {n} backup(s) already stored, within the hour or in the coming days:', { n: p.count })}</p>}
             <ul className="max-h-56 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
               {(all ? p.lines : p.lines.slice(0, SHOWN)).map((l, i) => <li key={i} className="break-words px-3 py-1.5">{l}</li>)}
             </ul>

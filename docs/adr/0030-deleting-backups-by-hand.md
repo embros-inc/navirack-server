@@ -43,4 +43,5 @@ had to work on the server. Yet backups are what is left after an attack: a stole
 - Someone with root access to the server can still delete the files; only an external storage with object lock prevents it.
 - Going back to the version before an update (`navirack rollback`) brings back the panel's data of that time: copies deleted
   since show again as usable although their files are gone, and restoring one fails.
+- Lowering the retention is confirmed the same way when it erases copies: [0031](0031-shorter-retention-confirmed.md).
 - Tests: `backup-deletion.test.ts`.
