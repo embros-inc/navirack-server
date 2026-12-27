@@ -240,7 +240,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const term = /^t-([0-9a-f]{24})$/.exec(b.username);
     if (term) {
       const session = (await db.query(
-        `UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND status='pending' AND created_at > now() - interval '60 seconds' RETURNING environment_id`, [term[1]])).rows[0];
+        `UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND public_key<>'' AND status='pending' AND created_at > now() - interval '60 seconds' RETURNING environment_id`, [term[1]])).rows[0];
       if (!session) throw new HttpError(404, t('unknown or already used terminal session'));
       const env = (await db.query(
         `SELECT e.slug AS env_slug, e.runtime_branch, e.env_vars, s.runtime_pack, s.mode, p.memory_mb, p.cpu_limit
