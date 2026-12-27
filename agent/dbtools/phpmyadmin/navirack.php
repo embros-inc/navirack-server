@@ -41,12 +41,20 @@ $cfg['ZeroConf'] = false;
 $cfg['ThemeDefault'] = 'bootstrap';
 $cfg['ThemeManager'] = false;
 $cfg['NavigationDisplayLogo'] = false;
-// Less chrome: text links instead of icon sprites (they do not follow the theme), no recent or favourite
-// tables, no database grouping (there is only one database).
-$cfg['ActionLinksMode'] = 'text';
+// One set of icons for the actions (their name on hover), text for the tabs. No recent or favourite tables, no
+// database grouping (there is only one database), every table in one list with its filter.
+$cfg['ActionLinksMode'] = 'icons';
 $cfg['TabsMode'] = 'text';
-$cfg['RowActionType'] = 'text';
-$cfg['PropertiesIconic'] = false;
+$cfg['RowActionType'] = 'icons';
+$cfg['MaxNavigationItems'] = 500;
+$cfg['NavigationTreeDisplayItemFilterMinimum'] = 1;
+$cfg['NavigationTreeDefaultTabTable'] = 'browse';
+$cfg['NavigationWidth'] = 248;
+$cfg['RepeatCells'] = 0;
+// The query stays above its result.
+$cfg['RetainQueryBox'] = true;
+// Its own settings tables are never installed in a customer's database: no warning about them.
+$cfg['PmaNoRelation_DisableWarning'] = true;
 $cfg['NumRecentTables'] = 0;
 $cfg['NumFavoriteTables'] = 0;
 $cfg['NavigationTreeEnableGrouping'] = false;

@@ -27,6 +27,7 @@ import { assertNotPrivateForStaff, assertSitePermission, envFor, isStaff, requir
 import { audit, decryptSecret, HttpError, sha256 } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DB_TOOL_IDS, DB_TOOLS, getSettings, grantsFor, instanceKey, instanceOf, MAX_SESSION_MS, saveSettings, settingsSchema, themeVariables, TOOL_CSS, toolKey, type DbToolId, type Grant, type GrantScope } from '../lib/db-tools.js';
+import { NAMES_SCRIPT, outrank, SESSION_CSS } from '../lib/db-tool-styles.js';
 import { NAVIRACK, type Palette } from '../services/themes.js';
 import { requireFeature } from './api.js';
 import { disabledFeatures } from '../services/branding.js';
@@ -119,12 +120,12 @@ function applySetCookies(jar: Record<string, string>, setCookie: string[] | stri
 }
 
 /**
- * Puts the stand-ins first in the page (with the nonce of the tool's own policy when it uses one) and the theme's
- * stylesheet last in the head, so that it wins over the tool's. Some pages (Adminer) have no <head> tag at all.
+ * Puts our scripts (stand-ins, table names) first in the page, with the nonce of the tool's own policy when it uses
+ * one, and the theme's stylesheet last in the head, so that it wins over the tool's. Some pages (Adminer) have no <head> tag at all.
  */
 export function injectIntoPage(html: string, stylesheet: string, toolPolicy: string): string {
   const nonce = /'nonce-([A-Za-z0-9+/=_-]+)'/.exec(toolPolicy)?.[1];
-  const shim = `<script${nonce ? ` nonce="${nonce}"` : ''}>${SHIM}</script>`;
+  const shim = `<script${nonce ? ` nonce="${nonce}"` : ''}>${SHIM}${NAMES_SCRIPT}</script>`;
   // First: right after <head>, else after <html>, else after the doctype; never before the doctype (quirks mode).
   const first = /<head(\s[^>]{0,500})?>/i.exec(html) ?? /<html(\s[^>]{0,500})?>/i.exec(html) ?? /<!doctype[^>]{0,500}>/i.exec(html);
   const at = first ? first.index + first[0].length : 0;
@@ -338,7 +339,7 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
     const row = (await db.query(`SELECT palettes FROM themes WHERE is_default LIMIT 1`)).rows[0];
     const palettes: { light: Palette; dark: Palette } = row?.palettes ?? NAVIRACK;
     return reply.header('content-type', 'text/css; charset=utf-8').header('cache-control', 'public, max-age=600').header('access-control-allow-origin', '*')
-      .send(themeVariables({ ...palettes, mode: null }, fontFaces('/api/catalog-theme/')) + TOOL_CSS[m[1] as DbToolId]);
+      .send(themeVariables({ ...palettes, mode: null }, fontFaces('/api/catalog-theme/')) + (m[1] === 'phpmyadmin' ? outrank(TOOL_CSS.phpmyadmin) : TOOL_CSS[m[1] as DbToolId]));
   });
   app.get('/api/catalog-theme/navirack-font/:name', async (req, reply) => {
     const name = String((req.params as any).name ?? '');
@@ -592,7 +593,12 @@ export function registerDbTools(app: FastifyInstance, ctx: Ctx) {
       if (rest === 'navirack-theme.css') {
         const th = s.theme ?? { ...NAVIRACK, mode: null };
         return reply.header('content-type', 'text/css; charset=utf-8').header('cache-control', 'private, max-age=600')
-          .send(themeVariables(th, fontFaces(base)) + TOOL_CSS[s.tool]);
+          .send(themeVariables(th, fontFaces(base)) + TOOL_CSS[s.tool] + SESSION_CSS[s.tool]);
+      }
+
+      // phpMyAdmin's home page is about the server, nearly empty here: open on the site's tables.
+      if (s.tool === 'phpmyadmin' && req.method === 'GET' && req.url === base) {
+        return reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').redirect(`${base}index.php?route=/database/structure&db=${encodeURIComponent(s.db_name)}`);
       }
 
       // Every minute at most: the session is in use.
