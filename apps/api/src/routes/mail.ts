@@ -303,7 +303,7 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
   async function sendingView(a: Actor, env: { client_id: number }, domain: string) {
     const ip = await directIp();
     const dns = ip ? await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id).catch(() => null) : null;
-    return { domain, ip, dns, can_publish: !!dns && !dns.ready && !!(await dnsZoneOf(ctx, a, domain, env.client_id)) };
+    return { domain, ip, dns, can_publish: !!dns && (!dns.ready || dns.wildcard === 'lost') && !!(await dnsZoneOf(ctx, a, domain, env.client_id)) };
   }
   app.post('/api/environments/:id/mail/publish-dns', async (req) => {
     const a = me(req);

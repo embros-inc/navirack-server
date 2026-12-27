@@ -3,7 +3,7 @@ import { Check, CheckCircle2, CircleAlert, Copy } from 'lucide-react';
 import { t } from '../i18n';
 
 export type SendingRecord = { id: 'spf' | 'dkim' | 'dmarc'; type: string; name: string; host: string; value: string; ok: boolean; found: string | null; replace: boolean };
-export type SendingDns = { domain: string; zone: string | null; records: SendingRecord[]; ready: boolean };
+export type SendingDns = { domain: string; zone: string | null; records: SendingRecord[]; ready: boolean; wildcard?: 'maybe' | 'lost' | null };
 
 const ROLE: Record<SendingRecord['id'], [string, string]> = {
   spf: [t('Allow this server to send'), 'SPF'],
@@ -27,13 +27,28 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** The domain only has the address of the "*" record of its zone: any record added under its name takes it away. */
+export function WildcardNotice({ state, domain, host, managed = false }: { state: 'maybe' | 'lost'; domain: string; host: string; managed?: boolean }) {
+  return (
+    <div role={state === 'lost' ? 'alert' : undefined} className={`mb-4 max-w-prose rounded-lg border p-3 text-sm ${state === 'lost' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+      <p className="font-medium">{state === 'lost' ? t('{domain} has no address any more: it cannot be opened', { domain }) : t('First, check that {domain} has its own address', { domain })}</p>
+      <p className="mt-1">{state === 'lost' ? t('It used the “*” record of your DNS, which stops working for a name as soon as another record is added to it.')
+        : t('It seems to use the “*” record of your DNS. That record stops working for a name as soon as another one is added to it: {domain} could no longer be opened.', { domain })}</p>
+      <p className="mt-1">{managed ? t('The button above gives it its own address.')
+        : t('In your DNS, add a record of type A named {host}, with the same value as the “*” record (and the same proxy setting at Cloudflare). If it is already there, there is nothing to do.', { host })}</p>
+    </div>
+  );
+}
+
 /** The records that prove a domain's e-mails come from here: done, or what to copy and where. `managed`: the panel can add them, so they are folded. */
 export function SendingRecords({ dns, managed = false }: { dns: SendingDns; managed?: boolean }) {
   const missing = dns.records.filter((r) => !r.ok);
-  if (managed && missing.length) {
-    return <details><summary className="cursor-pointer text-sm text-stone-600">{t('See the records')}</summary><div className="mt-3"><RecordList dns={dns} /></div></details>;
+  const host = dns.zone && dns.domain.endsWith(`.${dns.zone}`) ? dns.domain.slice(0, -dns.zone.length - 1) : dns.domain;
+  if (managed && (missing.length || dns.wildcard === 'lost')) {
+    return <>{dns.wildcard === 'lost' && <WildcardNotice state="lost" domain={dns.domain} host={host} managed />}<details><summary className="cursor-pointer text-sm text-stone-600">{t('See the records')}</summary><div className="mt-3"><RecordList dns={dns} /></div></details></>;
   }
-  return <RecordList dns={dns} help={missing.length > 0} />;
+  const notice = dns.wildcard === 'lost' || (dns.wildcard === 'maybe' && missing.length) ? dns.wildcard : null;
+  return <>{notice && <WildcardNotice state={notice} domain={dns.domain} host={host} />}<RecordList dns={dns} help={missing.length > 0} /></>;
 }
 
 function RecordList({ dns, help = false }: { dns: SendingDns; help?: boolean }) {
