@@ -31,7 +31,8 @@ without any: "keep 1" on a site, or a rotation of one day, and the next hourly p
 
 - Copies made after the change follow the new settings, so the old ones still leave as new ones come. A site saved every hour
   with a small number to keep renews its copies within hours: an external storage with object lock is what resists that.
-- Eight days or more for the deleted mailboxes is a plain change when nothing goes: the team has a week to see that mailboxes are gone.
+- Seven days or more for the deleted mailboxes is a plain change when nothing goes: the team has a week to see that mailboxes are gone.
+- A site can always go back from its own number to the plan: its copies then leave on the date fixed when they were made, except the latest.
 - Bringing a site again from another server (`server-move`) takes the number to keep that it has there, without this check.
 - A destination that holds panel backups can no longer be removed from Navirack, like one that holds sites or mailboxes.
 - Tests: `retention-change.test.ts`.

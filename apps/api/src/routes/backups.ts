@@ -144,7 +144,7 @@ export function registerBackups(app: FastifyInstance, ctx: Ctx) {
                                           + (SELECT count(*) FROM mail_backups WHERE target_id=$1 AND status='expired' AND deleted_at IS NOT NULL AND snapshot_ref IS NOT NULL)
                                           + (SELECT count(*) FROM platform_backups WHERE target_id=$1 AND deleted_at IS NOT NULL AND panel_ref IS NOT NULL) AS n`, [target.id])).rows[0].n;
     if (target.used === 0 && Number(erasing) > 0) throw new HttpError(409, t('{n} deleted backup(s) are still being erased from this destination: try again once it is done', { n: Number(erasing) }));
-    if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one and wait for them to expire', { used: target.used }));
+    if (target.used > 0) throw new HttpError(409, t('{used} usable backup(s) are on this destination: choose another default one, then wait for them to expire or delete them in Stored backups', { used: target.used }));
     await db.query(`DELETE FROM backup_targets WHERE id=$1`, [target.id]);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'backup.target_deleted', details: { name: target.name } });
     return { ok: true };
