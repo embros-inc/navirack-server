@@ -308,7 +308,8 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
   const dep = (await ctx.db.query(`SELECT * FROM deployments WHERE id=$1`, [depId])).rows[0];
   if (!dep || dep.status !== 'queued') return null;
   const secrets = Object.values(env.env_vars ?? {}).map(String);
-  const previousStatus = env.status;
+  // What the site goes back to when nothing new is put online: the previous container keeps serving traffic.
+  const back = env.status === 'deploying' || env.status === 'provisioning' ? 'error' : env.status;
   await setDeployment(ctx, env, depId, { status: 'running', started_at: new Date().toISOString() });
   await setEnvStatus(ctx, env, 'deploying');
   let step = 1;
@@ -319,11 +320,10 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
     await log(ctx, env, depId, step, msg, 'error', secrets);
     await setStep(ctx, env, depId, step, 'failed');
     // Cancelled by a user just before: it stays so, and nobody is told of a failure.
-    if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0]?.status === 'cancelled') { await setEnvStatus(ctx, env, previousStatus); return null; }
+    if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0]?.status === 'cancelled') { await setEnvStatus(ctx, env, back); return null; }
     for (let s = step + 1; s <= DEPLOY_STEPS.length; s++) await setStep(ctx, env, depId, s, 'skipped');
     await setDeployment(ctx, env, depId, { status: 'failed', finished_at: new Date().toISOString() });
-    // The previous container keeps serving traffic: restore the previous visible status.
-    await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
+    await setEnvStatus(ctx, env, back);
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
     for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
@@ -402,7 +402,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
     let lostSince = 0;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
-      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return null; }
+      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, back); return null; }
       let d: Awaited<ReturnType<typeof ctx.orch.getDeployment>>;
       try { d = await ctx.orch.getDeployment(handle.deploymentRef); lostSince = 0; } catch (e) {
         // The engine goes on without the panel: a moment without an answer (agent restarting) is not a failure.

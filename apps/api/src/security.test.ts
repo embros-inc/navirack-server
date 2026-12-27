@@ -225,7 +225,7 @@ describe('antivirus on the whole server', () => {
     agent.scanMalwareMany = async (slugs: string[]) => ({ results: {}, skipped: Object.fromEntries(slugs.map((s) => [s, 'volume missing'])) });
     await call('POST', '/api/security/server-scan', {});
     await drain();
-    expect((await call('GET', '/api/security/server-scan')).body.last).toMatchObject({ status: 'failed', error: expect.stringContaining('volume missing') });
+    expect((await call('GET', '/api/security/server-scan')).body.last).toMatchObject({ status: 'failed', error: "Aucun site n'a pu être analysé : les fichiers de 3 site(s) n'ont pas pu être lus" });
     agent.scanMalwareMany = orig;
     await ctx.db.query(`UPDATE environments SET server_id=NULL WHERE id=$1`, [envs[2].id]);
     await ctx.db.query(`DELETE FROM environment_placements WHERE server_id=$1`, [second]);
