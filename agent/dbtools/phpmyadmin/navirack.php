@@ -46,7 +46,6 @@ $cfg['NavigationDisplayLogo'] = false;
 $cfg['ActionLinksMode'] = 'icons';
 $cfg['TabsMode'] = 'text';
 $cfg['RowActionType'] = 'icons';
-$cfg['PropertiesIconic'] = true;
 $cfg['MaxNavigationItems'] = 500;
 $cfg['NavigationTreeDisplayItemFilterMinimum'] = 1;
 $cfg['NavigationTreeDefaultTabTable'] = 'browse';

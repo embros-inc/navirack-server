@@ -485,6 +485,13 @@ describe('database managers', () => {
 });
 
 describe('the look of the managers', () => {
+  it('shows the full texts that were asked for, and says when a text is cut', async () => {
+    const { TOOL_CSS } = await import('./lib/db-tools.js');
+    // phpMyAdmin puts each value in an element of its own: the rules must reach it, not only the cell.
+    expect(TOOL_CSS.phpmyadmin).toContain('td.data *{white-space:nowrap;text-overflow:ellipsis}');
+    expect(TOOL_CSS.phpmyadmin).toContain('[value=F]:checked) .table_results tbody td.data *{white-space:inherit}');
+  });
+
   it('uses only colours the installed theme gives, readable in every tone, light and dark', async () => {
     const { themeVariables, TOOL_CSS } = await import('./lib/db-tools.js');
     const { NAVIRACK, contrast } = await import('./services/themes.js');
