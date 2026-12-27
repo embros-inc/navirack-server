@@ -138,15 +138,18 @@ export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Named,
   const inside = (n: string) => n.endsWith(`.${zone}`);
   const before = records.map((x) => ({ ...x, name: cleanName(x.name) }));
   const after: Named[] = [...before.filter((x) => x.id !== opts.replaced?.id), { type: r.type, name: target }];
-  const served = (opts.served ?? []).map(cleanName).filter(inside);
+  // Someone who edits the wildcard itself wants that change for the names it covers: only what is below the new name is kept.
+  const wildcardEdited = cleanName(opts.replaced?.name ?? '').startsWith('*.');
+  const served = (opts.served ?? []).map(cleanName).filter((n) => inside(n) && (!wildcardEdited || n === target || n.endsWith(`.${target}`)));
   const names = [target];
   for (let n = above(target); inside(n); n = above(n)) names.push(n);
   const depth = (n: string) => n.split('.').length;
   const out: RecordInput[] = [];
   const copy = (n: string, had: (typeof before)[number][], onlyAddress = false) => {
     const now = answerFor(zone, after, n), has = (...types: RecordType[]) => now.records.some((x) => types.includes(x.type));
-    if (has('CNAME', 'NS')) return;
-    const missing = had.filter((w) => w.type === 'A' ? !has('A') : w.type === 'AAAA' ? !has('A', 'AAAA')
+    // Still on a wildcard: nothing to keep when it gives an address, else everything, as the first copy takes the name off it.
+    if (now.wild ? has('A', 'AAAA', 'CNAME') : has('CNAME', 'NS')) return;
+    const missing = had.filter((w) => now.wild ? isAddress(w.type) || (w.type === 'MX' && !onlyAddress) : w.type === 'A' ? !has('A') : w.type === 'AAAA' ? !has('A', 'AAAA')
       : w.type === 'CNAME' ? !has('A') : w.type === 'MX' ? !onlyAddress && !has('MX') : false);
     for (const w of missing) {
       if (w.type === 'CNAME' && !now.wild && now.records.length) { // also an AAAA, which would drop the IPv4 address
@@ -208,13 +211,16 @@ export async function addRecord(provider: DnsProvider, zone: DnsZone, r: RecordI
   // The copies stay when this fails: the provider may have written the record and its answer been lost.
   return provider.createRecord(zone, r);
 }
-/** Replaces a record. The copies come after it: one of them may be the very record that goes away. */
+/** Replaces a record. The copies for the name it leaves come after it: one of them may be the very record that goes away. */
 export async function replaceRecord(provider: DnsProvider, zone: DnsZone, id: string, r: RecordInput, opts: WildcardOptions = {}): Promise<DnsRecord> {
   const records = await provider.listRecords(zone), replaced = records.find((x) => x.id === id);
   const moved = replaced && (cleanName(replaced.name) !== cleanName(r.name) || replaced.type !== r.type);
+  if (!replaced) throw new HttpError(409, t('This record has changed since the page was opened. Reload the page.'));
   const copies = moved ? wildcardCopies(zone.name, records, r, { ...opts, replaced }) : [];
+  const same = (c: RecordInput) => cleanName(c.name) === cleanName(replaced.name);
+  await writeCopies(provider, zone, copies.filter((c) => !same(c)));
   const out = await provider.updateRecord(zone, id, r);
-  await writeCopies(provider, zone, copies);
+  await writeCopies(provider, zone, copies.filter(same));
   return out;
 }
 /** Makes a name lead to one address only, whatever it had. */
