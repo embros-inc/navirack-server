@@ -15,7 +15,7 @@ import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
 import { sessionCookie } from '../services/auth.js';
 import { t } from '../lib/i18n.js';
 import { createPasswordLink } from '../services/password-links.js';
-import { mailTeam, queueMail } from '../services/mail.js';
+import { queueMail, teamRecipients } from '../services/mail.js';
 import type { Queryable } from '../db/index.js';
 import { createUser } from './api.js';
 
@@ -39,8 +39,10 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     Number((await db.query(`SELECT count(*)::int AS n FROM users u WHERE COALESCE(u.staff_role, u.role)='superadmin' AND NOT u.disabled AND NOT u.is_service AND u.id <> $1`, [exceptId ?? 0])).rows[0].n);
 
   /** The rest of the team hears about every new administrator: a stolen session could make itself one. */
-  const tellOwnerAdded = (q: Queryable, a: Actor, name: string, email: string) =>
-    mailTeam(q, 'security.owner_added', { name, email, by: a.name, ip: a.ip ?? '?', link: `${ctx.cfg.publicUrl.replace(/\/+$/, '')}/team` });
+  const tellOwnerAdded = async (q: Queryable, a: Actor, name: string, email: string) => {
+    const link = `${ctx.cfg.publicUrl.replace(/\/+$/, '')}/team`;
+    for (const to of await teamRecipients(q)) if (to.toLowerCase() !== email.toLowerCase()) await queueMail(q, to, 'security.owner_added', { name, email, by: a.name, ip: a.ip ?? '?', link });
+  };
 
   /** The member, with `team_role` (their role in the team) and `dual` (also a customer's user). */
   async function member(a: Actor, uid: number) {
