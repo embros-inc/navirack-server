@@ -84,6 +84,8 @@ type Args struct {
 	Unit string `json:"unit"`
 	// BuildCacheHours: build cache younger than this is kept by dockerCleanup.
 	BuildCacheHours int `json:"buildCacheHours"`
+	// diskClean: the kinds of things to delete.
+	Items []string `json:"items"`
 	// gitHostKeys: the SSH server of a Git host, read before a deploy key is used with it.
 	GitHost string `json:"gitHost"`
 	GitPort int    `json:"gitPort"`
@@ -280,6 +282,10 @@ func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader)
 		return a.usage(x.EnvSlug)
 	case "dockerCleanup":
 		return a.dockerCleanup(x.MinDiskPct, x.BuildCacheHours)
+	case "diskUsage":
+		return a.diskUsage(x.Kind)
+	case "diskClean":
+		return a.diskClean(x.Items)
 	case "hostServices":
 		return a.hostServices()
 	case "hostServiceAction":

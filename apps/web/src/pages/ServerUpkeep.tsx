@@ -7,8 +7,10 @@ import { t } from '../i18n';
 
 const fmtMb = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go` : `${Math.round(mb).toLocaleString('fr-FR')} Mo`);
 
-/** Builds at the same time, Docker cleanup and orphan volumes of one server. */
-export function ServerUpkeep({ serverId, canEdit }: { serverId: number; canEdit: boolean }) {
+const FIELDS = { builds: ['build_concurrency', 'build_timeout_min'], cleanup: ['cleanup_enabled', 'cleanup_disk_pct', 'cleanup_build_cache_hours'] };
+
+/** One server: its builds at the same time, or the automatic cleaning of its disk with the volumes no site owns any more. */
+export function ServerUpkeep({ serverId, canEdit, part }: { serverId: number; canEdit: boolean; part: 'builds' | 'cleanup' }) {
   const toast = useToast();
   const key = ['servers', serverId, 'upkeep'];
   const q = useQuery({
@@ -32,18 +34,20 @@ export function ServerUpkeep({ serverId, canEdit }: { serverId: number; canEdit:
   // An automatic one that waits for a quieter server does not prevent asking for it now.
   const busy = d.cleanups.some((o: any) => o.status === 'running' || (o.status === 'queued' && o.manual));
   const last = d.last_cleanup;
-  const changed = JSON.stringify(form) !== JSON.stringify(d.settings);
+  const mine = Object.fromEntries(FIELDS[part].map((k) => [k, form[k]]));
+  const changed = FIELDS[part].some((k) => form[k] !== d.settings[k]);
   const num = (k: string, min: number, max: number) => (
     <input id={`upkeep-${k}`} type="number" className="input w-24" min={min} max={max} disabled={!canEdit} value={form[k]}
       onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })} />
   );
   return (
     <section className="card mb-6 p-4 text-sm" aria-labelledby="upkeep">
-      <h3 id="upkeep" className="font-semibold">{t('Builds and disk upkeep')}</h3>
-      <p className="mb-3 mt-0.5 text-stone-600">{t('How many sites this server builds at the same time, and how Docker\'s disk space is kept in check.')}</p>
-      <div className="grid gap-6 lg:grid-cols-2">
+      {part === 'builds' ? (
         <div className="space-y-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">{t('Builds')}</h4>
+          <div>
+            <h3 id="upkeep" className="font-semibold">{t('Builds')}</h3>
+            <p className="mt-0.5 text-stone-600">{t('How many sites this server builds at the same time.')}</p>
+          </div>
           <p className="text-stone-600">{t('Right now: {running} running, {queued} waiting.', { running: d.builds.running, queued: d.builds.queued })}</p>
           <div className="flex flex-wrap items-end gap-4">
             <div><label className="label" htmlFor="upkeep-build_concurrency">{t('At the same time')}</label>{num('build_concurrency', 1, 16)}</div>
@@ -51,8 +55,12 @@ export function ServerUpkeep({ serverId, canEdit }: { serverId: number; canEdit:
           </div>
           <p className="text-xs text-stone-500">{t('Further builds wait their turn. A build past the limit is stopped and the previous version stays online.')}</p>
         </div>
+      ) : (
         <div className="space-y-3">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-stone-500">{t('Docker cleanup')}</h4>
+          <div>
+            <h3 id="upkeep" className="font-semibold">{t('Automatic cleaning')}</h3>
+            <p className="mt-0.5 text-stone-600">{t('Navirack makes room by itself when the disk fills up.')}</p>
+          </div>
           <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEdit} checked={form.cleanup_enabled} onChange={(e) => setForm({ ...form, cleanup_enabled: e.target.checked })} />
             {t('Clean automatically (checked every hour)')}</label>
           <div className="flex flex-wrap items-end gap-4">
@@ -68,9 +76,9 @@ export function ServerUpkeep({ serverId, canEdit }: { serverId: number; canEdit:
           {d.cleanups[0]?.status === 'failed' && <p className="text-xs text-red-700">{t('Last cleanup failed: {error}', { error: d.cleanups[0].error })}</p>}
           {canEdit && <button type="button" className="btn-ghost" disabled={busy || clean.isPending || !d.online} onClick={() => clean.mutate()}>{busy ? t('Cleaning…') : t('Clean now')}</button>}
         </div>
-      </div>
-      {canEdit && <div className="mt-4 flex justify-end"><button type="button" className="btn" disabled={!changed || save.isPending} onClick={() => save.mutate(form)}>{t('Save')}</button></div>}
-      <OrphanVolumes serverId={serverId} canEdit={canEdit} />
+      )}
+      {canEdit && <div className="mt-4 flex justify-end"><button type="button" className="btn" disabled={!changed || save.isPending} onClick={() => save.mutate(mine)}>{t('Save')}</button></div>}
+      {part === 'cleanup' && <OrphanVolumes serverId={serverId} canEdit={canEdit} />}
     </section>
   );
 }

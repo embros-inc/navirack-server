@@ -24,7 +24,7 @@ images pruned per environment, nothing else cleaned on the Docker disk.
   The agent checks the fill rate of Docker's root directory itself and only cleans above `cleanup_disk_pct` (default
   80 %): dangling images, build cache older than `cleanup_build_cache_hours` (default 72), stopped tool containers
   labelled `managed-by=navirack-agent`. It never runs `-a`, `system prune` or `volume prune`: tagged images (current and
-  rollback) and volumes are never touched. "Clean now" runs whatever the disk.
+  rollback) and volumes are never touched. "Clean now" runs whatever the disk. (Builders and Coolify: see 0029.)
 - **Orphan volumes** are only listed: a Navirack volume whose environment label names no environment or service the
   panel knows, mounted by no container (running or stopped). The platform owner removes one at a time, typing its
   name; the agent checks the Navirack label and the mounts again before `docker volume rm`.
