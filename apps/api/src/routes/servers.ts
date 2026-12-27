@@ -13,6 +13,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { requireStaff, requireSuperadmin } from '../app-context.js';
 import { audit, HttpError, notFound, sha256 } from '../lib/core.js';
+import { diskReportKey } from '../services/disk-usage.js';
 import type { ServerLoad } from '../lib/placement.js';
 import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
@@ -304,6 +305,7 @@ export function registerServers(app: FastifyInstance, ctx: Ctx) {
     if ((await db.query(`SELECT 1 FROM service_instances WHERE server_id=$1 AND status <> 'removed' LIMIT 1`, [sid])).rows.length) throw new HttpError(409, t('Services still run on this server'));
     await db.query(`DELETE FROM service_instances WHERE server_id=$1`, [sid]);
     await db.query(`DELETE FROM servers WHERE id=$1`, [sid]);
+    await db.query(`DELETE FROM navirack_meta WHERE key=$1`, [diskReportKey(sid)]);
     ctx.hub.onServersChanged();
     await audit(db, { actorId: a.id, ip: a.ip, action: 'server.deleted', details: { name: s.name } });
     return { ok: true };

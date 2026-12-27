@@ -444,3 +444,73 @@ describe('health monitor', () => {
     await rollupUsage(ctx, new Date());
   });
 });
+
+describe('Disk space', () => {
+  it('nothing is measured until asked; the analysis names what takes the room, whose it is, and what can go', async () => {
+    const sv = await localServer();
+    const env = await newSite('Disque');
+    const other = await newSite('Secret');
+    const hidden = (await call('POST', '/api/clients', { name: 'Discret', plan_id: (await call('GET', '/api/plans')).body[0].id })).body.client.id;
+    await ctx.db.query(`UPDATE clients SET private=true WHERE id=$1`, [hidden]);
+    await ctx.db.query(`UPDATE sites SET client_id=$2 WHERE id=(SELECT site_id FROM environments WHERE id=$1)`, [other.id, hidden]);
+    agent.disk.volumes = [
+      { type: 'volume', owner: 'navirack', name: `navirack_vol_${env.slug}`, env: env.slug, bytes: 3e9, disk: '/', inUse: true },
+      { type: 'volume', owner: 'navirack', name: `navirack_vol_${other.slug}`, env: other.slug, bytes: 2e9, disk: '/', inUse: true },
+      { type: 'volume', owner: 'navirack', name: 'navirack_vol_gone', env: 'gone', bytes: 1e9, disk: '/', inUse: false },
+      { type: 'volume', owner: 'coolify', name: 'coolify-db', bytes: 5e8, disk: '/', inUse: true },
+      ...Array.from({ length: 15 }, (_, i) => ({ type: 'volume' as const, owner: 'navirack' as const, name: `v${i}`, env: `v${i}`, bytes: 1e6, disk: '/', inUse: true })),
+    ];
+    let d = (await call('GET', `/api/servers/${sv}/disk`)).body;
+    expect(d).toMatchObject({ report: null, analysis: null, cleanable: [], error: null });
+    expect(d.disks[0]).toMatchObject({ path: '/', used: 28e9 });
+    expect((await tech('GET', `/api/servers/${sv}/disk`)).status).toBe(200);
+    expect((await tech('POST', `/api/servers/${sv}/disk/analysis`)).status).toBe(403);
+    expect((await call('POST', `/api/servers/${sv}/disk/analysis`)).status).toBe(200);
+    expect((await call('POST', `/api/servers/${sv}/disk/analysis`)).status).toBe(409);
+    expect((await call('GET', '/api/activity')).body.active.find((i: any) => i.kind === 'disk-analysis').target).toBe(String(sv));
+    await drain();
+    d = (await call('GET', `/api/servers/${sv}/disk`)).body;
+    expect(d.analysis.status).toBe('succeeded');
+    const g = Object.fromEntries(d.report.groups.map((x: any) => [x.key, x]));
+    expect(d.report.groups.reduce((n: number, x: any) => n + x.bytes, 0)).toBe(28e9); // every used byte is in one group
+    expect(g.sites.items[0]).toMatchObject({ label: expect.stringContaining('Disque'), href: `/environments/${env.id}` });
+    expect(g.sites.more).toEqual({ count: 6, bytes: 6e6 });
+    expect(g.others.bytes).toBe(1.7e9);
+    expect(d.report.leftover).toBe(1e9); // the volume of a deleted site, for the owner to decide
+    expect(g.backups.bytes).toBe(5.1e9);
+    const text = JSON.stringify(d);
+    expect(text).not.toContain('Secret');
+    expect(text).not.toContain(other.slug);
+    // Made before the current names: no label says whose it is, only its name.
+    agent.disk.volumes = [{ type: 'volume', owner: 'navirack', name: `gsm-old-${other.slug}`, bytes: 2e9, disk: '/', inUse: true }];
+    await call('POST', `/api/servers/${sv}/disk/analysis`);
+    await drain();
+    expect(JSON.stringify((await call('GET', `/api/servers/${sv}/disk`)).body)).not.toContain(other.slug);
+    // An answer that makes no sense is refused, and the last good one stays on the page.
+    agent.disk.volumes = [{ type: 'volume', name: { x: 1 }, bytes: 'many' } as any];
+    await call('POST', `/api/servers/${sv}/disk/analysis`);
+    await drain();
+    const after = await call('GET', `/api/servers/${sv}/disk`);
+    expect([after.status, after.body.analysis.status, !!after.body.report]).toEqual([200, 'failed', true]);
+    const key = `disk-usage:${sv}`, kept = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [key])).rows[0].value;
+    await ctx.db.query(`UPDATE navirack_meta SET value='{"at":"x","parts":{}}' WHERE key=$1`, [key]);
+    expect((await call('GET', `/api/servers/${sv}/disk`)).body.report).toBeNull();
+    await ctx.db.query(`UPDATE navirack_meta SET value=$2 WHERE key=$1`, [key, kept]);
+    expect(d.cleanable.map((c: any) => c.key)).toEqual(['build-cache', 'packages']);
+  });
+
+  it('cleaning is for the platform owner, takes known kinds only, and refreshes the figures', async () => {
+    const sv = await localServer();
+    expect((await tech('POST', `/api/servers/${sv}/disk/clean`, { items: ['packages'] })).status).toBe(403);
+    expect((await call('POST', `/api/servers/${sv}/disk/clean`, { items: [] })).status).toBe(422);
+    expect((await call('POST', `/api/servers/${sv}/disk/clean`, { items: ['volumes'] })).status).toBe(422);
+    expect((await call('POST', `/api/servers/${sv}/disk/clean`, { items: ['build-cache'] })).status).toBe(200);
+    await drain();
+    expect(agent.diskCleaned).toEqual([['build-cache']]);
+    const d = (await call('GET', `/api/servers/${sv}/disk`)).body;
+    expect(d.clean).toMatchObject({ status: 'succeeded', result: { freed: 6.1e9, failed: {} } });
+    expect(d.cleanable.map((c: any) => c.key)).toEqual(['packages']);
+    const log = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='server.disk_cleaned'`)).rows;
+    expect(log).toHaveLength(1);
+  });
+});
