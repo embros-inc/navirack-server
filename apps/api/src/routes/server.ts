@@ -107,7 +107,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const { reason } = await directReady(db, ctx.cfg);
     if (reason) return { items: [reason === 'port' ? 'mail_port' : 'mail_sender'] };
     const check = await lastDirectCheck(db);
-    return { items: check?.dns && !check.dns.ready ? ['mail_dns'] : [] };
+    return { items: check?.dns && (!check.dns.ready || check.dns.wildcard === 'lost') ? ['mail_dns'] : [] };
   });
 
   /** The server sending by itself: its state in one line. */
@@ -121,7 +121,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
   const directView = async (a: Actor) => {
     const settings = await directSettings(db), check = await lastDirectCheck(db);
     return { settings, sender: directSender(ctx.cfg, settings), check, queue: await queueSummary(db),
-      can_publish: !!check?.dns && !check.dns.ready && a.role === 'superadmin' && !!(await dnsZoneOf(ctx, a, check.dns.domain)) };
+      can_publish: !!check?.dns && (!check.dns.ready || check.dns.wildcard === 'lost') && a.role === 'superadmin' && !!(await dnsZoneOf(ctx, a, check.dns.domain)) };
   };
   const globalView = async (a: Actor) => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), saved: await savedRelay(db, ctx.cfg), direct: await directView(a), presets: RELAY_PRESETS });
   const testBody = z.object({ to: z.string().trim().email().max(320) });

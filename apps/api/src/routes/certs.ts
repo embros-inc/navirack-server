@@ -21,7 +21,7 @@ import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
-import { ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
+import { addRecord, ORIGIN_CERT_DAYS, type DnsProvider, type DnsRecord, type DnsZone } from '../lib/dns.js';
 import { certInfo, csr, newKey } from '../lib/x509.js';
 import { AcmeClient, LETSENCRYPT } from '../lib/acme.js';
 import type { KeyObject } from 'node:crypto';
@@ -83,7 +83,7 @@ export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: Dn
   const account = await client.register();
   if (!row) await ctx.db.query(`INSERT INTO acme_accounts (directory, key_enc, kid) VALUES ($1,$2,$3) ON CONFLICT (directory) DO NOTHING`, [directory, encryptSecret(ctx.cfg.appKey, keyPem), account.kid]);
   return client.issue(names, key, {
-    add: async (d, value) => (await provider.createRecord(zone, { type: 'TXT', name: `_acme-challenge.${d}`, content: value, ttl: 60, priority: null, proxied: null })).id,
+    add: async (d, value) => (await addRecord(provider, zone, { type: 'TXT', name: `_acme-challenge.${d}`, content: value, ttl: 60, priority: null, proxied: null })).id,
     remove: async (_d, ref) => { await provider.deleteRecord(zone, ref); },
   });
 }
@@ -277,7 +277,7 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
       const cur = records.filter((r) => r.name === n && WEB.includes(r.type));
       if (cur.length === 1 && cur[0].type === 'A' && cur[0].content === target && !!cur[0].proxied === proxied) continue;
       for (const r of cur) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => provider.createRecord(zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }));
+      await wrap(() => addRecord(provider, zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }));
     }
     steps.push({ step: 'dns', ok: true, detail: proxied ? t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) : t('{value} → {target}, direct (outside the proxy)', { value: names.join(', '), target }) });
 

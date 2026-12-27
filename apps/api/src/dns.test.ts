@@ -4,7 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { CloudflareDns, FakeDns, normalizeRecord, PowerDns } from './lib/dns.js';
+import { addRecord, CloudflareDns, FakeDns, keepWildcard, normalizeRecord, PowerDns, wildcardCopies, wildcardCover } from './lib/dns.js';
 
 let app: any, ctx: any, envId = 0, clientId = 0;
 const cf = new FakeDns('cloudflare', ['kouadio.ci', 'autre.ci']);
@@ -122,5 +122,60 @@ describe('DNS drivers (call format)', () => {
     await d.createRecord({ ref: 'k.ci.', name: 'k.ci', status: 'active', nameServers: [] }, normalizeRecord('k.ci', { type: 'TXT', name: '@', content: 'v=spf1 a mx -all' }));
     expect(calls[1]).toMatchObject({ url: 'http://pdns:8081/api/v1/servers/localhost/zones/k.ci.', method: 'PATCH', key: 'k',
       body: { rrsets: [{ name: 'k.ci.', type: 'TXT', changetype: 'REPLACE', records: [{ content: '"v=spf1 a mx -all"', disabled: false }] }] } });
+  });
+});
+
+describe('names that live on a wildcard record', () => {
+  const rec = (type: any, name: string, content: string, more = {}) => ({ id: `${type}${name}${content}`, type, name, content, ttl: 1, priority: null, proxied: null, ...more });
+  const star = rec('A', '*.x.ci', '203.0.113.7', { proxied: true });
+  const copies = (records: any[], type: any, name: string, repair?: string) => wildcardCopies('x.ci', records, { type, name }, repair).map((r) => `${r.type} ${r.name} ${r.content}`);
+
+  it('a name keeps its address when a record is written at it or below it', () => {
+    expect(copies([star], 'TXT', 'panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star], 'TXT', '_dmarc.panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star], 'TXT', 'k._domainkey.a.b.x.ci')).toEqual(['A b.x.ci 203.0.113.7', 'A a.b.x.ci 203.0.113.7']);
+    expect(wildcardCopies('x.ci', [star], { type: 'TXT', name: 'panel.x.ci' })[0].proxied).toBe(true);
+  });
+  it('nothing is copied for a name that exists, the domain itself, or an address being written', () => {
+    expect(copies([star, rec('A', 'panel.x.ci', '203.0.113.9')], 'TXT', '_dmarc.panel.x.ci')).toEqual([]);
+    expect(copies([star, rec('TXT', 'panel.x.ci', 'x')], 'TXT', '_dmarc.panel.x.ci')).toEqual([]);
+    expect(copies([star], 'TXT', '_dmarc.x.ci')).toEqual([]);
+    expect(copies([star], 'A', 'shop.x.ci')).toEqual([]);
+    expect(copies([star], 'A', 'www.shop.x.ci')).toEqual(['A shop.x.ci 203.0.113.7']);
+    expect(copies([star], 'A', '*.shop.x.ci')).toEqual(['A shop.x.ci 203.0.113.7']);
+    expect(copies([], 'TXT', 'panel.x.ci')).toEqual([]);
+    // The nearest existing name decides (RFC 4592): b.x.ci exists, *.x.ci says nothing about what is below it.
+    expect(copies([star, rec('TXT', 'b.x.ci', 'x')], 'TXT', 'a.b.x.ci')).toEqual([]);
+  });
+  it('a name already cut off gets its address back', () => {
+    expect(copies([star, rec('TXT', 'panel.x.ci', 'v=spf1')], 'TXT', 'panel.x.ci', 'panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star, rec('AAAA', 'panel.x.ci', '2001:db8::1')], 'TXT', 'panel.x.ci', 'panel.x.ci')).toEqual([]);
+  });
+  it('mail servers follow; a CNAME wildcard is refused where it cannot be copied', () => {
+    expect(copies([star, rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 })], 'TXT', 'panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7', 'MX panel.x.ci mx.x.ci']);
+    const alias = rec('CNAME', '*.x.ci', 'host.x.ci');
+    expect(copies([alias], 'TXT', '_acme-challenge.panel.x.ci')).toEqual(['CNAME panel.x.ci host.x.ci']);
+    expect(() => copies([alias], 'TXT', 'panel.x.ci')).toThrow(/panel\.x\.ci/);
+  });
+  it('the address is written before the record', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star);
+    await addRecord(p, zone, rec('TXT', '_dmarc.panel.x.ci', 'v=DMARC1'));
+    await keepWildcard(p, zone, { type: 'TXT', name: 'panel.x.ci' }, 'panel.x.ci');
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`)).toEqual(['A *.x.ci', 'A panel.x.ci', 'TXT _dmarc.panel.x.ci']);
+  });
+  it('seen from outside', async () => {
+    const none = (code = 'ENODATA') => Object.assign(new Error(code), { code });
+    const net = (own: string[] | Error, other: string[] | Error, everywhere: string[] = []) => ({
+      resolve4: async (h: string) => { const v = h === 'panel.x.ci' ? own : other; if (v instanceof Error) throw v; return v; },
+      resolveTxt: async () => everywhere.map((x) => [x]) });
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1']), 'panel.x.ci', [])).toBe('maybe');
+    expect(await wildcardCover(net(none(), ['1.1.1.1']), 'panel.x.ci', ['v=spf1'])).toBe('lost');
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1']), 'panel.x.ci', ['v=spf1'])).toBe(null);
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1'], ['v=spf1']), 'panel.x.ci', ['v=spf1'])).toBe('maybe');
+    expect(await wildcardCover(net(['2.2.2.2'], ['1.1.1.1']), 'panel.x.ci', [])).toBe(null);
+    expect(await wildcardCover(net(['1.1.1.1'], none('ENOTFOUND')), 'panel.x.ci', [])).toBe(null);
+    // DNS that does not answer proves nothing.
+    expect(await wildcardCover(net(none('ETIMEOUT'), ['1.1.1.1']), 'panel.x.ci', [])).toBe(null);
   });
 });
