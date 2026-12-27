@@ -27,7 +27,8 @@ was never cleaned. It also emptied caches and untagged images that belong to Coo
   Docker's default cache alone when Coolify is on the server.
 - **Images are removed one by one**, never by "docker image prune": on Docker 29 that command, even with nothing to remove,
   makes every image being loaded or pulled at that moment fail (5 deployments out of 5; none with "image rm").
-- **Coolify is there** when a container of its own exists or its folder `/data/coolify` does. Docker's default build cache
+- **Coolify is there** when a container of its own exists or its folder `/data/coolify` does (remove that folder
+  once Coolify is gone, or its share stays untouched). Docker's default build cache
   may be anyone's: the page only shows it. The automatic cleanup empties it, past the age limit, where there is no Coolify.
 - **Mounts**: links and folders mounted twice are resolved first, so that Docker on a data disk is not taken for unknown
   files. A network share that does not answer within 5 seconds makes the disk it is on "not measured".
