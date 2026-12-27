@@ -648,4 +648,11 @@ describe('database tools from the catalogue dressed in the theme', () => {
     expect(spec.containers[0].command.join(' ')).toContain('https://panel.example.com');
     expect(spec.containers[0].command.join(' ')).not.toContain('{{panel}}');
   });
+
+  it('lets phpMyAdmin load the theme from the panel: its own policy refuses other addresses', async () => {
+    const entry = (await loadCatalog()).entries.find((e) => e.id === 'phpmyadmin')!;
+    const app = buildSpec(templateOf(entry), {}, 'db.atelier.test', [], 'https://panel.example.com/').containers[0];
+    expect(app.env!.NAVIRACK_PANEL_URL).toBe('https://panel.example.com');
+    expect(Buffer.from(app.env!.PMA_USER_CONFIG_BASE64, 'base64').toString()).toContain("$cfg['CSPAllow'] = (string) getenv('NAVIRACK_PANEL_URL');");
+  });
 });

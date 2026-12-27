@@ -492,6 +492,12 @@ describe('the look of the managers', () => {
     expect(TOOL_CSS.phpmyadmin).toContain('[value=F]:checked) .table_results tbody td.data *{white-space:inherit}');
   });
 
+  it("keeps the button of a group of databases on the group's own line", async () => {
+    const { TOOL_CSS } = await import('./lib/db-tools.js');
+    // 18px lower, it sat on the next group and opened the wrong one.
+    expect(TOOL_CSS.phpmyadmin).toContain('li.navGroup:not([class*=Container]) > .block:has(>.container){top:1px}');
+  });
+
   it('uses only colours the installed theme gives, readable in every tone, light and dark', async () => {
     const { themeVariables, TOOL_CSS } = await import('./lib/db-tools.js');
     const { NAVIRACK, contrast } = await import('./services/themes.js');
