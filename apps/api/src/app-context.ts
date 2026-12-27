@@ -20,6 +20,8 @@ export interface Ctx {
   mailer: Mailer;
   agent: Agent;
   mailServer: MailServer;
+  /** The server's load right now, read over a few seconds; null when cut short (tests inject a fake). */
+  loadNow?: (signal: AbortSignal) => Promise<import('./services/monitoring.js').LoadNow | null>;
   /** HTTP probe for uptime checks (tests inject a fake). */
   probe?: import('./services/uptime.js').HttpProbe;
   /** HTTP client of forge connections (GitHub, GitLab, Gitea, Bitbucket APIs; tests inject a fake forge). */

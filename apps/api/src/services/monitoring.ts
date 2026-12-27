@@ -4,7 +4,8 @@
  * 48 hours and hourly averages/peaks 90 days. SSH events and daily compressed archives come from the agent.
  */
 import os from 'node:os';
-import { statfs } from 'node:fs/promises';
+import { readFile, statfs } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Ctx } from '../app-context.js';
 import { queueMail } from './mail.js';
 import { t } from '../lib/i18n.js';
@@ -38,6 +39,31 @@ export async function readHost(): Promise<HostSample> {
   const total = os.totalmem(), free = os.freemem();
   return { cpu_pct: cpuPercent(), load1: Math.round(os.loadavg()[0] * 100) / 100, mem_used_mb: Math.round((total - free) / 1048576), mem_total_mb: Math.round(total / 1048576),
     disk_used_gb, disk_total_gb, panel_rss_mb: Math.round(process.memoryUsage().rss / 1048576) };
+}
+
+export interface LoadNow { cpu_pct: number; load: number; mem_pct: number }
+/** Processes running or waiting for the disk at this instant, the panel's own reading left out. */
+async function activeProcesses(): Promise<number> {
+  const stat = await readFile('/proc/stat', 'utf8').catch(() => '');
+  const n = (key: string) => Number(new RegExp(`^${key} (\\d+)$`, 'm').exec(stat)?.[1] ?? NaN);
+  const active = n('procs_running') - 1 + n('procs_blocked');
+  return Number.isFinite(active) ? Math.max(0, active) : os.loadavg()[0];
+}
+/**
+ * The server over the next seconds only. The minute's sample and the kernel's load average still hold work that has just
+ * ended; this holds none of it. Kept apart from the samples: their window is not shortened. Null when
+ * cut short.
+ */
+export async function readLoadNow(signal?: AbortSignal, seconds = 10): Promise<LoadNow | null> {
+  const from = cpuTimes();
+  let active = 0;
+  for (let i = 0; i < seconds; i++) {
+    await sleep(1000, undefined, { signal }).catch(() => undefined);
+    if (signal?.aborted) return null;
+    active += await activeProcesses();
+  }
+  const to = cpuTimes(), total = to.total - from.total;
+  return { cpu_pct: total > 0 ? 100 * (1 - (to.idle - from.idle) / total) : 0, load: active / seconds, mem_pct: 100 * (1 - os.freemem() / os.totalmem()) };
 }
 
 export async function recordSample(ctx: Ctx, at: Date, s: HostSample) {

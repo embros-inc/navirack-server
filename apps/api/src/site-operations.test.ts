@@ -4,7 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { workOnce } from './services/operations.js';
+import { nudgeWorker, startWorker, workOnce } from './services/operations.js';
 import { hashPassword } from './services/auth.js';
 import { insertSample, rollupUsage } from './services/usage.js';
 import { scheduleDockerCleanups } from './services/docker-cleanup.js';
@@ -178,6 +178,7 @@ describe('Docker cleanup', () => {
     const busy = { cpu_pct: 20, load1: 0.1, mem_used_mb: 7800, mem_total_mb: 8000, disk_used_gb: 10, disk_total_gb: 100, panel_rss_mb: 80 };
     await ctx.db.query(`DELETE FROM host_samples`);
     await recordSample(ctx, new Date(), busy);
+    ctx.loadNow = async () => ({ cpu_pct: 20, load: 0.1, mem_pct: 97 }); // still busy when read again: earlier tests have just run heavy work
     await scheduleDockerCleanups(ctx);
     await drain();
     const mine = async () => (await call('GET', '/api/activity')).body.active.find((i: any) => i.kind === 'docker-cleanup');
@@ -198,6 +199,119 @@ describe('Docker cleanup', () => {
     expect(await mine()).toBeUndefined();
     expect((await call('GET', `/api/servers/${sv}/upkeep`)).body.last_cleanup).toMatchObject({ skipped: false, manual: true });
     await ctx.db.query(`DELETE FROM host_samples`);
+    delete ctx.loadNow;
+  });
+
+  it('Navirack\'s own work is not taken for sites that need the machine; sites that do still put it off', async () => {
+    const sv = await localServer();
+    const own = async (kind: string, status: string, started: string, finished: string | null) => (await ctx.db.query(
+      `INSERT INTO operations (environment_id, kind, payload, status, started_at, finished_at) VALUES (NULL,$1,'{}',$2, now() - $3::interval, now() - $4::interval) RETURNING id`, [kind, status, started, finished])).rows[0].id;
+    const quiet = { cpu_pct: 12, load: 0.2, mem_pct: 40 };
+    let reads = 0;
+    const attempt = async (now: typeof quiet) => {
+      reads = 0;
+      ctx.loadNow = async () => { reads++; return now; };
+      await ctx.db.query(`DELETE FROM operations WHERE kind='docker-cleanup'`);
+      await scheduleDockerCleanups(ctx);
+      await workOnce(ctx);
+      const o = (await ctx.db.query(`SELECT status, round(extract(epoch FROM not_before - now()) / 60)::int AS wait FROM operations WHERE kind='docker-cleanup'`)).rows[0];
+      return [o.status, o.wait];
+    };
+    await ctx.db.query(`DELETE FROM host_samples`);
+    await ctx.db.query(`DELETE FROM operations`);
+    await recordSample(ctx, new Date(), { cpu_pct: 99, load1: 200, mem_used_mb: 4000, mem_total_mb: 8000, disk_used_gb: 10, disk_total_gb: 100, panel_rss_mb: 80 });
+    // Nothing of ours in what was measured: the sites are busy, no second look.
+    expect([await attempt(quiet), reads]).toEqual([['queued', 5], 0]);
+    // The sample's minute, one minute between samples, two more for the load average.
+    await ctx.db.query(`UPDATE host_samples SET at = date_trunc('minute', now()) - interval '1 minute'`);
+    const at = (await ctx.db.query(`SELECT extract(epoch FROM now() - at) AS s FROM host_samples`)).rows[0].s;
+    await own('scan-server', 'succeeded', '40 minutes', `${Number(at) + 200} seconds`);
+    expect([await attempt(quiet), reads]).toEqual([['queued', 5], 0]);
+    const inside = await own('restore', 'succeeded', '40 minutes', `${Number(at) + 160} seconds`);
+    expect([await attempt(quiet), reads]).toEqual([['succeeded', null], 1]);
+    await ctx.db.query(`DELETE FROM operations WHERE id=$1 OR kind='docker-cleanup'`, [inside]);
+    // An antivirus scan that has just ended explains the figures: the server is read again, and decides.
+    const scan = await own('scan-server', 'succeeded', '40 minutes', '30 seconds');
+    expect([await attempt(quiet), reads]).toEqual([['succeeded', null], 1]);
+    for (const loaded of [{ ...quiet, cpu_pct: 97 }, { ...quiet, load: 500 }, { ...quiet, mem_pct: 96 }]) expect([await attempt(loaded), reads]).toEqual([['queued', 5], 1]);
+    // Several jobs waiting: one reading while nothing runs, a new one after each job run.
+    const both = async (...answers: (typeof quiet)[]) => {
+      reads = 0;
+      ctx.loadNow = async () => answers[Math.min(reads++, answers.length - 1)];
+      await ctx.db.query(`DELETE FROM operations WHERE kind='docker-cleanup'`);
+      await scheduleDockerCleanups(ctx);
+      await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload) SELECT environment_id, kind, payload FROM operations WHERE kind='docker-cleanup'`);
+      await ctx.db.query(`UPDATE operations SET not_before = now() - interval '1 second' WHERE kind='docker-cleanup'`);
+      await workOnce(ctx);
+      return [reads, (await ctx.db.query(`SELECT status FROM operations WHERE kind='docker-cleanup' ORDER BY id`)).rows.map((o: any) => o.status)];
+    };
+    expect(await both({ ...quiet, cpu_pct: 97 })).toEqual([1, ['queued', 'queued']]);
+    expect(await both(quiet, { ...quiet, cpu_pct: 97 })).toEqual([2, ['succeeded', 'queued']]);
+    // Asked for by hand and ready to start: no reading before it. Nothing starts once stopped.
+    reads = 0;
+    await ctx.db.query(`DELETE FROM operations WHERE kind='docker-cleanup'`);
+    await scheduleDockerCleanups(ctx);
+    await ctx.db.query(`UPDATE operations SET not_before = now() - interval '1 second' WHERE kind='docker-cleanup'`);
+    const asked = (await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'scan-server','{}',(SELECT min(id) FROM users)) RETURNING id`)).rows[0].id;
+    const askedStatus = async () => (await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [asked])).rows[0].status;
+    expect([await workOnce(ctx, 'heavy', () => true), await askedStatus()]).toEqual([0, 'queued']);
+    await workOnce(ctx);
+    expect([reads, await askedStatus()]).not.toContain('queued');
+    expect(reads).toBe(0);
+    await ctx.db.query(`DELETE FROM operations WHERE id=$1`, [asked]);
+    // A build that starts during the reading is ours too.
+    ctx.loadNow = async () => { await own('deploy', 'running', '1 second', null); return { ...quiet, cpu_pct: 97 }; };
+    await ctx.db.query(`DELETE FROM operations WHERE kind='docker-cleanup'`);
+    await scheduleDockerCleanups(ctx);
+    await ctx.db.query(`UPDATE operations SET not_before = now() - interval '1 second' WHERE kind='docker-cleanup'`);
+    await workOnce(ctx);
+    expect((await ctx.db.query(`SELECT round(extract(epoch FROM not_before - now()) / 60)::int AS wait FROM operations WHERE kind='docker-cleanup'`)).rows[0].wait).toBe(1);
+    await ctx.db.query(`DELETE FROM operations WHERE kind='deploy' OR id=$1`, [scan]);
+    // A build under way: looked at again sooner, never started on top of it.
+    const build = await own('deploy', 'running', '2 minutes', null);
+    await ctx.db.query(`UPDATE operations SET environment_id=(SELECT min(id) FROM environments) WHERE id=$1`, [build]);
+    expect([await attempt(quiet), reads]).toEqual([['queued', 1], 0]);
+    // Another heavy operation under way: still one at a time, whatever the load.
+    await ctx.db.query(`DELETE FROM operations WHERE id=$1`, [build]);
+    const site = (await ctx.db.query(`SELECT min(id) AS id FROM environments`)).rows[0].id;
+    await ctx.db.query(`UPDATE operations SET environment_id=$2 WHERE id=$1`, [await own('backup', 'running', '1 minute', null), site]);
+    expect([await attempt(quiet), reads]).toEqual([['queued', null], 0]);
+    await ctx.db.query(`DELETE FROM operations`);
+    await ctx.db.query(`DELETE FROM host_samples`);
+    delete ctx.loadNow;
+  });
+
+  it('work asked for by hand does not wait behind the reading of the server; a stop cuts it short', async () => {
+    await ctx.db.query(`DELETE FROM operations`);
+    await ctx.db.query(`DELETE FROM host_samples`);
+    await recordSample(ctx, new Date(), { cpu_pct: 99, load1: 200, mem_used_mb: 4000, mem_total_mb: 8000, disk_used_gb: 10, disk_total_gb: 100, panel_rss_mb: 80 });
+    await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, status, started_at, finished_at) VALUES (NULL,'scan-server','{}','succeeded', now() - interval '5 minutes', now())`);
+    let begun = 0;
+    ctx.loadNow = (signal: AbortSignal) => { begun++; return new Promise((r) => signal.addEventListener('abort', () => r(null))); };
+    const until = async (ok: () => Promise<boolean> | boolean) => { for (let i = 0; i < 60 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 50)); expect(await ok()).toBe(true); };
+    const status = async (id: number) => (await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [id])).rows[0].status;
+    const add = async (kind: string, by: string) => (await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,$1,'{}',${by}) RETURNING id`, [kind])).rows[0].id;
+    const stop = startWorker(ctx, { intervalMs: 30_000, idleMaxMs: 30_000, tickMs: 600_000, deliveryMs: 600_000 });
+    let waiting = 0;
+    try {
+      await new Promise((r) => setTimeout(r, 1500)); // the scheduler's first turn queues work and wakes the lanes too
+      await ctx.db.query(`UPDATE operations SET status='cancelled' WHERE status='queued'`);
+      begun = 0;
+      waiting = await add('backup-integrity', 'NULL');
+      nudgeWorker();
+      await until(() => begun === 1);
+      const asked = await add('scan-server', '(SELECT min(id) FROM users)');
+      nudgeWorker();
+      await until(async () => !['queued', 'running'].includes(await status(asked)));
+      expect(await status(waiting)).toBe('queued');
+      await ctx.db.query(`UPDATE operations SET not_before = now() WHERE id=$1`, [waiting]);
+      nudgeWorker();
+      await until(() => begun === 2);
+    } finally { await stop(); }
+    expect(await status(waiting)).toBe('queued');
+    await ctx.db.query(`DELETE FROM operations`);
+    await ctx.db.query(`DELETE FROM host_samples`);
+    delete ctx.loadNow;
   });
 
   it('work put off once holds nothing after its pause either, except a WordPress update before what replaces the site', async () => {
