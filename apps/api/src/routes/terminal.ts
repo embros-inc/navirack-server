@@ -1,10 +1,18 @@
-/** Web terminal per environment: browser ⇄ WebSocket ⇄ panel ⇄ SSH (disposable key) ⇄ gateway ⇄ tool container. */
+/**
+ * Web terminal per environment: browser ⇄ WebSocket ⇄ panel ⇄ agent of the site's server ⇄ container made from the
+ * site's image (agent/siteterm.go). Nothing to configure, on any server. With an SSH gateway set (TERMINAL_SSH_HOST),
+ * the panel goes through it instead, with a disposable key.
+ */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
 import { envFor, isStaff } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
-import { checkGatewayHostKey, closeTerminalSession, createTerminalSession, IDLE_LIMIT_MS, MAX_DURATION_MS, MAX_OPEN_PER_USER, takePrivateKey } from '../services/terminal.js';
+import { checkGatewayHostKey, closeTerminalSession, createTerminalSession, openTerminalSession, IDLE_LIMIT_MS, MAX_DURATION_MS, MAX_OPEN_PER_USER, takePrivateKey } from '../services/terminal.js';
+import { relayAgentTerminal } from '../services/agent-terminal.js';
+import { agentOfServer, type ServerRef } from '../services/security-tools.js';
+import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 import { requireFeature } from './api.js';
 import { t } from '../lib/i18n.js';
 
@@ -13,15 +21,20 @@ const id = z.coerce.number().int().positive();
 
 export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
+  const serverOf = async (envId: number) => (await db.query(`SELECT s.id, s.name, s.is_local FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=$1`, [envId])).rows[0] as ServerRef | undefined;
 
   app.post('/api/environments/:id/terminal', async (req) => {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'ssh');
     if (!isStaff(a) && a.clientId) await requireFeature(db, a.clientId, 'ssh');
-    if (!ctx.terminalTarget) throw new HttpError(409, t('Terminal unavailable: the SSH gateway is not configured on this server (TERMINAL_SSH_HOST).'));
+    if (!ctx.terminalTarget) {
+      if (ctx.cfg.orchestrator === 'kubernetes') throw new HttpError(409, t('The terminal of a site is not available on Kubernetes yet'));
+      const s = await serverOf(env.id);
+      if (s && !s.is_local && !ctx.hub.online(s.id)) throw new HttpError(409, t("This server's agent is not connected"));
+    }
     const open = (await db.query(`SELECT count(*)::int AS n FROM terminal_sessions WHERE user_id=$1 AND status IN ('pending','open') AND created_at > now() - interval '4 hours'`, [a.id])).rows[0].n;
     if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, t('{MAX_OPEN_PER_USER} open terminals at most: close one first', { MAX_OPEN_PER_USER }));
-    const sid = await createTerminalSession(ctx, env.id, a.id, a.ip);
+    const sid = await createTerminalSession(ctx, env.id, a.id, a.ip, !!ctx.terminalTarget);
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'terminal.opened', details: { session: sid } });
     return { id: sid };
   });
@@ -32,6 +45,41 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
     return (await db.query(`SELECT t.id, t.status, t.ip, t.created_at, t.opened_at, t.closed_at, t.bytes_in, t.bytes_out, t.close_reason, u.name AS user_name
                               FROM terminal_sessions t LEFT JOIN users u ON u.id=t.user_id WHERE t.environment_id=$1 ORDER BY t.created_at DESC LIMIT 20`, [env.id])).rows;
   });
+
+  const throughAgent = async (socket: WebSocket, s: { id: string; environment_id: number }, actor: Actor, fail: (msg: string) => void) => {
+    // Taken once, whatever two pages ask at the same time.
+    const taken = await openTerminalSession(ctx, s.id);
+    if (!taken) { await closeTerminalSession(ctx, s.id, t('key expired'), 0, 0); return fail(t('Session expired: reopen the terminal')); }
+    try {
+      const env = await envFor(db, actor, s.environment_id, 'ssh');
+      const server = await serverOf(env.id);
+      const wordpress = env.runtime_pack === 'php' && (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
+      await relayAgentTerminal(socket, {
+        agent: server ? agentOfServer(ctx, server) : ctx.agent, session: s.id, fail,
+        open: { method: 'termOpenSite', args: { envSlug: env.slug, wordpress } },
+        onOpen: async () => {},
+        stillAllowed: () => refusal(s.environment_id, actor),
+        onClose: (reason, bytesIn, bytesOut) => closeTerminalSession(ctx, s.id, reason, bytesIn, bytesOut),
+      });
+    } catch (e) {
+      await closeTerminalSession(ctx, s.id, t('connection error'), 0, 0);
+      throw e;
+    }
+  };
+
+  /** Access withdrawn while the terminal is open (account, site or plan): why, or null. */
+  const refusal = async (envId: number, actor: Actor): Promise<string | null> => {
+    try {
+      const u = (await db.query(`SELECT disabled FROM users WHERE id=$1`, [actor.id])).rows[0];
+      if (!u || u.disabled) return t('Not signed in');
+      const env = await envFor(db, actor, envId, 'ssh');
+      if (!isStaff(actor)) {
+        if (env.client_status !== 'active') return t('account or customer suspended');
+        if (actor.clientId) await requireFeature(db, actor.clientId, 'ssh');
+      }
+      return null;
+    } catch (e) { return e instanceof HttpError ? e.message : null; }
+  };
 
   app.get('/api/terminal/:sid', { websocket: true }, (socket, req) => {
     const sid = String((req.params as any).sid);
@@ -44,8 +92,9 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
     void (async () => {
       const s = (await db.query(`SELECT * FROM terminal_sessions WHERE id=$1`, [sid])).rows[0];
       if (!s || s.user_id !== actor.id || s.status !== 'pending') return fail(t('Unknown or already used terminal session'));
+      if (!ctx.terminalTarget) return throughAgent(socket, s, actor, fail);
       const privateKey = takePrivateKey(sid);
-      if (!privateKey || !ctx.terminalTarget) { await closeTerminalSession(ctx, sid, t('key expired'), 0, 0); return fail(t('Session expired: reopen the terminal')); }
+      if (!privateKey) { await closeTerminalSession(ctx, sid, t('key expired'), 0, 0); return fail(t('Session expired: reopen the terminal')); }
       const { Client } = await (await import('../lib/ssh2.js')).loadSsh2();
       const conn = new Client();
       let bytesIn = 0, bytesOut = 0, closed = false, last = Date.now();

@@ -116,3 +116,86 @@ describe('terminal web', () => {
     expect((await post('/containerssh/config', { username: `t-${s.body.id}` })).status).toBe(404);
   });
 });
+
+describe('terminal without an SSH gateway (every installed server)', () => {
+  let app2: any, ctx2: any, b2 = '', agent: FakeAgent, own = '', env2 = 0, cid = 0;
+  const call = async (method: string, url: string, body?: unknown) => {
+    const r = await fetch(b2 + url, { method, headers: { cookie: own, ...(body ? { 'content-type': 'application/json' } : {}), origin: b2 }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  const open = (sid: string, lines: string[]) => new Promise<{ out: string; error?: string }>((resolve) => {
+    const ws = new WebSocket(`${b2.replace('http', 'ws')}/api/terminal/${sid}`, { headers: { cookie: own, origin: b2 } });
+    let out = '', error: string | undefined, step = 0;
+    ws.on('message', (m: Buffer, bin: boolean) => {
+      const s = m.toString();
+      if (!bin && s.startsWith('{')) { const j = JSON.parse(s); if (j.t === 'error') error = j.message; return; }
+      out += s;
+      if (/[$#] $/.test(out) && step < lines.length) ws.send(JSON.stringify({ t: 'd', d: lines[step++] }));
+    });
+    ws.on('close', () => resolve({ out, error }));
+  });
+  beforeAll(async () => {
+    agent = new FakeAgent();
+    ({ app: app2, ctx: ctx2 } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', sshHost: '' }, orch: new FakeOrchestrator(), agent, mailer: new LogMailer(), pollMs: 0 }));
+    await app2.listen({ port: 0, host: '127.0.0.1' });
+    b2 = `http://127.0.0.1:${app2.server.address().port}`;
+    await seed(ctx2.db, { email: 'admin@navirack.test', password: 'admin-password-123' });
+    const signIn = async (email: string, password: string) => {
+      const r = await fetch(`${b2}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
+      return r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    };
+    own = await signIn('admin@navirack.test', 'admin-password-123');
+    const plan = (await call('GET', '/api/plans')).body[0];
+    const c = (await call('POST', '/api/clients', { name: 'Koné', plan_id: plan.id, owner: { name: 'Awa', email: 'awa@kone.ci' } })).body;
+    cid = c.client.id;
+    own = await signIn('awa@kone.ci', c.initialPassword);
+    env2 = (await call('POST', '/api/sites', { client_id: cid, name: 'Vitrine', runtime_pack: 'php', mode: 'files' })).body.environment.id;
+    for (let i = 0; i < 20 && (await workOnce(ctx2)) > 0; i++);
+  });
+  afterAll(async () => { await app2.close(); await ctx2.db.close(); });
+
+  it('opens through the agent, once, and is logged', async () => {
+    const s = await call('POST', `/api/environments/${env2}/terminal`);
+    expect(s.status).toBe(200);
+    const r = await open(s.body.id, ['php -v\r', 'exit\r']);
+    expect(r.error).toBeUndefined();
+    expect(r.out).toContain('php -v');
+    const slug = (await ctx2.db.query('SELECT slug FROM environments WHERE id=$1', [env2])).rows[0].slug;
+    expect(agent.siteTerms).toEqual([{ envSlug: slug, wordpress: false }]);
+    const row = (await ctx2.db.query('SELECT status, bytes_out FROM terminal_sessions WHERE id=$1', [s.body.id])).rows[0];
+    expect(row.status).toBe('closed');
+    expect(Number(row.bytes_out)).toBeGreaterThan(0);
+    expect((await open(s.body.id, [])).error).toContain('déjà utilisée');
+    expect(agent.siteTerms.length).toBe(1);
+    // The gateway's webhook knows nothing of these sessions, which have no key.
+    const p = await call('POST', `/api/environments/${env2}/terminal`);
+    const hook = await fetch(`${b2}/hooks/containerssh/pubkey`, { method: 'POST', headers: { ...HOOK, 'content-type': 'application/json' }, body: JSON.stringify({ username: `t-${p.body.id}`, publicKey: '' }) });
+    expect((await hook.json()).success).toBe(false);
+    await ctx2.db.query(`UPDATE terminal_sessions SET created_at = now() - interval '2 minutes' WHERE id=$1`, [p.body.id]);
+    expect((await open(p.body.id, [])).error).toContain('expirée');
+  });
+  it('permission withdrawn between the request and the connection: nothing opens', async () => {
+    const before = agent.siteTerms.length;
+    const s = await call('POST', `/api/environments/${env2}/terminal`);
+    await ctx2.db.query(`UPDATE users SET client_role='collaborator' WHERE email='awa@kone.ci'`);
+    expect((await open(s.body.id, [])).error).toBeTruthy();
+    expect(agent.siteTerms.length).toBe(before);
+    await ctx2.db.query(`UPDATE users SET client_role='owner' WHERE email='awa@kone.ci'`);
+  });
+  it('the agent refuses or is too old: said in plain words, session closed', async () => {
+    const real = agent.termCall.bind(agent);
+    agent.termCall = async (m: string, a: any) => { if (m === 'termOpenSite') throw new Error('unknown method termOpenSite'); return real(m, a); };
+    const s = await call('POST', `/api/environments/${env2}/terminal`);
+    expect((await open(s.body.id, [])).error).toMatch(/trop ancien/);
+    expect((await ctx2.db.query('SELECT status FROM terminal_sessions WHERE id=$1', [s.body.id])).rows[0].status).toBe('closed');
+    agent.termCall = real;
+  });
+  it('no SSH account is offered or created, SFTP ones are', async () => {
+    expect((await call('GET', '/api/auth/me')).body.siteSsh ?? false).toBe(false);
+    expect((await call('GET', `/api/environments/${env2}/access`)).body.hosts.ssh).toBe('');
+    const r = await call('POST', `/api/environments/${env2}/access`, { kind: 'ssh', generate_key: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toContain('SFTP');
+    expect((await call('POST', `/api/environments/${env2}/access`, { kind: 'sftp' })).status).toBe(200);
+  });
+});

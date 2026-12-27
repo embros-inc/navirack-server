@@ -339,13 +339,13 @@ try {
     const k = await (await import('node:fs/promises')).readFile(await dl.path(), 'utf8'); if (!k.includes('BEGIN OPENSSH PRIVATE KEY')) throw new Error('private key'); }
   await shot('ssh-key-generated');
   await page.click('a:has-text("Terminal")'); await page.click('button:has-text("Ouvrir le terminal")');
-  await page.waitForSelector('text=Connecté — clé ed25519 jetable', { timeout: 20000 });
+  await page.waitForSelector('text=Connecté : session journalisée', { timeout: 20000 });
   await page.locator('[data-testid=terminal]').click(); await page.keyboard.type('php -v'); await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('[data-testid=terminal]')?.textContent?.includes('PHP 8.5.0'), null, { timeout: 10000 });
   await shot('terminal');
   await page.click('button:has-text("Fermer le terminal")'); await page.waitForSelector('text=Session terminée');
   await page.waitForSelector('td:has-text("fermé par l")', { timeout: 10000 });
-  ok('clé SSH générée par défaut (clé privée téléchargée une fois), terminal web par clé jetable, session journalisée');
+  ok('clé SSH générée par défaut (clé privée téléchargée une fois), terminal web, session journalisée');
   step = 'app-install';
   await page.goto(B + '/sites'); await page.click('button:has-text("Nouveau site")');
   { await page.click('[role=dialog] button:has-text("Appli prête")'); await page.click('[role=dialog] button:has-text("Blog, site vitrine")');

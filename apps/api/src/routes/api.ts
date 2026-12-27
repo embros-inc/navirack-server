@@ -397,7 +397,7 @@ export function registerApi(app: FastifyInstance, ctx: Ctx) {
     const client = a.clientId ? (await db.query(`SELECT id, name, slug, status, is_reseller, parent_id FROM clients WHERE id=$1`, [a.clientId])).rows[0] : null;
     const off = a.clientId ? await disabledFeatures(db, a.clientId) : [];
     const uiMode = (await db.query(`SELECT view_mode FROM users WHERE id=$1`, [a.id])).rows[0]?.view_mode ?? null;
-    return { ...a, client, uiMode: uiMode ?? defaultUiMode(a), uiModeChosen: uiMode !== null, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, cloudReadOnly: cloudLinkState.readOnly, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
+    return { ...a, client, uiMode: uiMode ?? defaultUiMode(a), uiModeChosen: uiMode !== null, permissions: PERMISSIONS, features: FEATURE_KEYS.filter((f) => !off.includes(f)), edition: ctx.cfg.edition, cloudReadOnly: cloudLinkState.readOnly, siteSsh: !!ctx.cfg.sshHost, compliance: isStaff(a) ? await complianceEnabled(ctx) : undefined, require2fa: ctx.cfg.requireStaff2fa && isStaff(a) && !a.mfa };
   });
 
   // Support sessions opened on the customer's account: who, when, why, read-only or not, and how many changes were made.
