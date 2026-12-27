@@ -29,7 +29,8 @@ export function ServerUpkeep({ serverId, canEdit }: { serverId: number; canEdit:
   });
   if (!q.data || !form) return null;
   const d = q.data;
-  const busy = d.cleanups.some((o: any) => ['queued', 'running'].includes(o.status));
+  // An automatic one that waits for a quieter server does not prevent asking for it now.
+  const busy = d.cleanups.some((o: any) => o.status === 'running' || (o.status === 'queued' && o.manual));
   const last = d.last_cleanup;
   const changed = JSON.stringify(form) !== JSON.stringify(d.settings);
   const num = (k: string, min: number, max: number) => (

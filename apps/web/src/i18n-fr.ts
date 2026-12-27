@@ -2848,6 +2848,7 @@ export const fr: Record<string, string> = {
   "{h} h {m} min": "{h} h {m} min",
   "You can leave this page: the work goes on, and the top bar leads back here.": "Vous pouvez quitter cette page : le travail continue, et la barre du haut ramène ici.",
   "Waiting for its turn": "En attente de son tour",
+  "Waits for the server to be less busy, until {time} at the latest": "Attend que le serveur soit moins occupé, jusqu'à {time} au plus tard",
   "Starts as soon as Navirack has restarted": "Démarrera dès que Navirack aura redémarré",
   "The update goes on by itself as soon as they are finished.": "La mise à jour continue toute seule dès qu'elles sont terminées.",
   "Change of server": "Changement de serveur",
