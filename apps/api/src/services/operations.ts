@@ -305,6 +305,8 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
     if (engineJob) await ctx.orch.cancelDeployment(engineJob).catch(() => { /* unreachable, or already over */ });
     await log(ctx, env, depId, step, msg, 'error', secrets);
     await setStep(ctx, env, depId, step, 'failed');
+    // Cancelled by a user just before: it stays so, and nobody is told of a failure.
+    if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0]?.status === 'cancelled') { await setEnvStatus(ctx, env, previousStatus); return null; }
     for (let s = step + 1; s <= DEPLOY_STEPS.length; s++) await setStep(ctx, env, depId, s, 'skipped');
     await setDeployment(ctx, env, depId, { status: 'failed', finished_at: new Date().toISOString() });
     // The previous container keeps serving traffic: restore the previous visible status.
@@ -313,7 +315,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
     for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
     }
-    return maskSecrets(msg, secrets);
+    return msg;
   };
   try {
     // 1. Preparation: generate the image definition and runtime configuration from the pack.
@@ -423,7 +425,8 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<
     await setStep(ctx, env, depId, 4, 'succeeded');
     return null;
   } catch (e) {
-    return fail(`Erreur interne : ${(e as Error).message}`);
+    // The detail stays in the log, which has a permission of its own.
+    return (await fail(`Erreur interne : ${(e as Error).message}`)) && t('Internal error: see the log of the deploy');
   }
 }
 

@@ -215,12 +215,23 @@ describe('antivirus on the whole server', () => {
     agent.scanMalwareMany = async (slugs: string[]) => { if (slugs.includes(envs[2].slug)) throw new Error('agent : ClamAV absent'); return orig(slugs); };
     await call('POST', '/api/security/server-scan', {});
     await drain();
+    const failed = (await call('GET', '/api/security/server-scan')).body.last;
+    // Switched off there on purpose: the others were scanned, nothing failed.
+    agent.scanMalwareMany = async (slugs: string[]) => { if (slugs.includes(envs[2].slug)) throw new Error('agent : The antivirus is switched off on this server: switch it on'); return orig(slugs); };
+    await call('POST', '/api/security/server-scan', {});
+    await drain();
+    expect((await call('GET', '/api/security/server-scan')).body.last.status).toBe('succeeded');
+    // No site could be read: nothing was scanned.
+    agent.scanMalwareMany = async (slugs: string[]) => ({ results: {}, skipped: Object.fromEntries(slugs.map((s) => [s, 'volume missing'])) });
+    await call('POST', '/api/security/server-scan', {});
+    await drain();
+    expect((await call('GET', '/api/security/server-scan')).body.last).toMatchObject({ status: 'failed', error: expect.stringContaining('volume missing') });
     agent.scanMalwareMany = orig;
     await ctx.db.query(`UPDATE environments SET server_id=NULL WHERE id=$1`, [envs[2].id]);
     await ctx.db.query(`DELETE FROM environment_placements WHERE server_id=$1`, [second]);
     await ctx.db.query(`DELETE FROM servers WHERE id=$1`, [second]);
-    expect((await call('GET', '/api/security/server-scan')).body.last).toMatchObject({ status: 'failed', error: expect.stringMatching(/ClamAV absent/) });
-    expect((await ctx.db.query(`SELECT details->>'scanned' AS scanned FROM audit_events WHERE action='security.server_scan' ORDER BY id DESC LIMIT 1`)).rows[0].scanned).toBe('2');
+    expect(failed).toMatchObject({ status: 'failed', error: 'Second : agent : ClamAV absent' });
+    expect((await ctx.db.query(`SELECT details->>'scanned' AS scanned FROM audit_events WHERE action='security.server_scan' ORDER BY id DESC LIMIT 3`)).rows.map((r: any) => r.scanned)).toEqual(['0', '2', '2']);
   });
 });
 
