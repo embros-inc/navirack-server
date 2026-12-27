@@ -25,7 +25,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'disk-analysis' | 'disk-clean' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
 /** What a person asks for that replaces the content of a site. */
 const REPLACES = new Set<OpKind>(['restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'app-install', 'wp-update']);
@@ -75,7 +75,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy', 'move-switch']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'disk-analysis', 'disk-clean', 'move-copy', 'move-switch']);
 
 
 /** The server that builds an environment, with its limits. */
@@ -213,6 +213,8 @@ async function runOperation(ctx: Ctx, op: any): Promise<unknown> {
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
     if (op.kind === 'move-prepare') return (await import('./server-move.js')).runMovePrepare(ctx, op);
     if (op.kind === 'docker-cleanup') { await (await import('./docker-cleanup.js')).runDockerCleanup(ctx, op); return; }
+    if (op.kind === 'disk-analysis') return (await import('./disk-usage.js')).runDiskAnalysis(ctx, op);
+    if (op.kind === 'disk-clean') return (await import('./disk-usage.js')).runDiskClean(ctx, op);
     if (op.kind === 'scan-server') {
       const sec = await import('./security.js');
       await sec.runServerScan(ctx, op.payload.serverId ?? null, op.requested_by, op.payload.envIds ?? undefined);

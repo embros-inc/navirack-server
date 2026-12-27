@@ -1,6 +1,6 @@
 /**
  * Upkeep of each server: builds at the same time and their longest duration, Docker cleanup (threshold, build cache
- * window, last result, clean now) and the Navirack volumes no environment owns any more. Staff read; the platform
+ * window, last result, clean now), what takes the room on the disks, and the Navirack volumes no environment owns any more. Staff read; the platform
  * owner changes.
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -11,6 +11,7 @@ import { audit, HttpError, notFound } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { nudgeWorker } from '../services/operations.js';
 import { agentOfServer } from '../services/security-tools.js';
+import { CLEAN_KEYS, diskPage } from '../services/disk-usage.js';
 import { volumesOf } from '../services/docker-cleanup.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -84,6 +85,31 @@ export function registerServerUpkeep(app: FastifyInstance, ctx: Ctx) {
     nudgeWorker();
     return { operationId: op.id };
   });
+
+  // ---------------------------------------------------------------- what takes the room on the disks (services/disk-usage.ts)
+  app.get('/api/servers/:id/disk', async (req) => {
+    requireStaff(me(req));
+    return diskPage(ctx, await serverOf(req));
+  });
+
+  const queueDisk = async (req: FastifyRequest, kind: 'disk-analysis' | 'disk-clean', asked: () => Record<string, unknown> = () => ({})) => {
+    const a = me(req); owner(a);
+    const more = asked();
+    const s = await serverOf(req);
+    if (!online(s)) throw new HttpError(409, t("This server's agent is not connected"));
+    const op = (await db.query(
+      `INSERT INTO operations (environment_id, kind, payload, requested_by)
+       SELECT NULL, $2, $3, $4 WHERE NOT EXISTS (SELECT 1 FROM operations WHERE kind=$2 AND status IN ('queued','running') AND (payload->>'serverId')::int=$1) RETURNING id`,
+      [s.id, kind, JSON.stringify({ serverId: s.id, ...more }), a.id])).rows[0];
+    if (!op) throw new HttpError(409, t('Already under way on this server'));
+    nudgeWorker();
+    return { operationId: op.id };
+  };
+  app.post('/api/servers/:id/disk/analysis', (req) => queueDisk(req, 'disk-analysis'));
+  app.post('/api/servers/:id/disk/clean', (req) => queueDisk(req, 'disk-clean', () => {
+    const { items } = z.object({ items: z.array(z.enum(CLEAN_KEYS)).min(1).max(CLEAN_KEYS.length) }).strict().parse(req.body ?? {});
+    return { items: [...new Set(items)] };
+  }));
 
   app.get('/api/servers/:id/volumes', async (req) => {
     requireStaff(me(req));

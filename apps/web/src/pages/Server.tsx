@@ -10,6 +10,7 @@ import { Bar, InstallState, JoinCommand, ServerAdmin, STATUS } from './Servers';
 import { useMe } from '../me';
 import { serverArea } from '../areas';
 import { t } from '../i18n';
+import { DiskUsage } from './DiskUsage';
 import { CapacitySection } from './Capacity';
 import { ResourcesSection } from './Resources';
 import { ServerMailRelay } from './MailRelay';
@@ -57,7 +58,9 @@ export function ServerPage() {
       {page === 'health' && <><HealthMonitor canEdit={canEdit} /><History /></>}
       {page === 'firewall' && <FirewallSection serverId={s.id} canEdit={canEdit} />}
       {page === 'security-tools' && <SecurityTools serverId={s.id} canEdit={canEdit} />}
-      {page === 'upkeep' && <ServerUpkeep serverId={s.id} canEdit={canEdit} />}
+      {page === 'upkeep' && <ServerUpkeep key={page} part="builds" serverId={s.id} canEdit={canEdit} />}
+      {page === 'disk' && <DiskUsage key={s.id} serverId={s.id} canEdit={canEdit} />}
+      {page === 'disk-cleanup' && <ServerUpkeep key={page} part="cleanup" serverId={s.id} canEdit={canEdit} />}
       {page === 'capacity' && <CapacitySection key={s.id} serverId={s.id} canEdit={canEdit} />}
       {page === 'resources' && <ResourcesSection />}
       {page === 'database-managers' && <DbToolsSection />}

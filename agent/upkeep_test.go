@@ -56,7 +56,8 @@ func TestDockerCleanupSkipsBelowThreshold(t *testing.T) {
 }
 
 func TestDockerCleanupNeverPrunesTaggedImagesOrVolumes(t *testing.T) {
-	a, fr, _ := newTestAgent(t)
+	a, fr := diskTest(t, quickAnswers(false), oneDisk)
+	a.cfg.Engine.Builder = ""
 	withDisk(t, 91, 70)
 	fr.docker = func(c Cmd) (Result, bool) {
 		switch c.Args[0] {
