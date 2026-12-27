@@ -133,6 +133,7 @@ describe('platform backup', () => {
     await finalizePlatformBackups(ctx);
     await drain();
     expect((await q(`SELECT status, panel_ref FROM platform_backups WHERE id=$1`, [id]))[0]).toMatchObject({ status: 'partial', panel_ref: expect.any(String) });
+    expect((await q(`SELECT status, error FROM operations WHERE kind='platform-backup' ORDER BY id DESC LIMIT 1`))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('site') });
 
     const alone = (await call('POST', '/api/platform-backups', { scope: 'panel' })).body.id;
     await q(`UPDATE platform_backups SET status='running' WHERE id=$1`, [alone]);
