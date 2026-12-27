@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,32 +110,140 @@ func TestWpProgramIsTakenOnce(t *testing.T) {
 	}
 }
 
-// Only a folder still owned by root is handed over, by a container that sees the site alone.
+// The files are handed over by the agent alone: no program of the site's image runs for it, and links are not followed.
 func TestOwnStaticFolder(t *testing.T) {
 	a, f, _ := newTestAgent(t)
 	a.cfg.SiteUID = 33
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to change owners")
 	}
-	dir := t.TempDir()
+	dir, outside := t.TempDir(), t.TempDir()
 	f.volume = map[string]string{a.volumeName("s"): dir}
-	var runs []string
+	secret := filepath.Join(outside, "secret")
+	os.WriteFile(secret, []byte("x"), 0o600)
+	os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755)
+	os.WriteFile(filepath.Join(dir, "a", "b", "index.html"), []byte("x"), 0o644)
+	os.Symlink(outside, filepath.Join(dir, "folder-link"))
+	os.Symlink(secret, filepath.Join(dir, "file-link"))
 	f.docker = func(c Cmd) (Result, bool) {
 		if c.Args[0] == "run" {
-			runs = append(runs, strings.Join(c.Args, " "))
-			return Result{}, true
+			t.Errorf("a container was started: %v", c.Args)
 		}
 		return Result{}, false
 	}
-	a.ownStaticFolder("s", "c1", "sha256:abc")
-	if len(runs) != 1 || !strings.Contains(runs[0], "--volumes-from c1 --network none") || !strings.Contains(runs[0], "--cap-drop ALL") || !strings.Contains(runs[0], "chown -h 33:33") {
-		t.Fatal(runs)
+	owner := func(p string) int {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := ownerOf(fi)
+		return u
 	}
-	if err := os.Chown(dir, 33, 33); err != nil {
+	a.ownStaticFolder("s")
+	for _, p := range []string{".", "a", "a/b", "a/b/index.html", "folder-link", "file-link"} {
+		if u := owner(filepath.Join(dir, p)); u != 33 {
+			t.Errorf("%s belongs to %d", p, u)
+		}
+	}
+	for _, p := range []string{outside, secret} {
+		if u := owner(p); u != 0 {
+			t.Errorf("%s, outside the site, was given to %d", p, u)
+		}
+	}
+	// Already the site's: left as it is.
+	os.WriteFile(filepath.Join(dir, "later"), nil, 0o644)
+	a.ownStaticFolder("s")
+	if u := owner(filepath.Join(dir, "later")); u != 0 {
+		t.Fatal(u)
+	}
+}
+
+func startSleep(t *testing.T, id, site string) *hostTerm {
+	t.Helper()
+	if err := startTerm(termArgs{Session: id, Cols: 80, Rows: 24}, exec.Command("sleep", "60"), site, nil, nil); err != nil {
+		t.Skip("no terminal here: ", err)
+	}
+	termsMu.Lock()
+	defer termsMu.Unlock()
+	return terms[id]
+}
+
+func ended(x *hostTerm) bool {
+	select {
+	case <-x.done:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+// A session nobody reads any more is really ended, not only forgotten.
+func TestIdleTerminalIsStopped(t *testing.T) {
+	x := startSleep(t, "cccccccccccccccccccccccc", "s")
+	x.mu.Lock()
+	x.seen = time.Now().Add(-2 * termIdle)
+	x.mu.Unlock()
+	termsMu.Lock()
+	reapTermsLocked()
+	termsMu.Unlock()
+	if !ended(x) {
+		t.Fatal("its command still runs")
+	}
+}
+
+// Stopping or replacing a site ends its terminals only, removes containers without a session, and lets none in meanwhile.
+func TestCloseSiteTerminals(t *testing.T) {
+	a, f, _ := newTestAgent(t)
+	mine, other := startSleep(t, "dddddddddddddddddddddddd", "s"), startSleep(t, "eeeeeeeeeeeeeeeeeeeeeeee", "other")
+	defer closeHostTerm("eeeeeeeeeeeeeeeeeeeeeeee")
+	orphan := siteTermName("ffffffffffffffffffffffff")
+	left := orphan + "\n"
+	f.docker = func(c Cmd) (Result, bool) {
+		switch c.Args[0] {
+		case "ps":
+			for _, x := range c.Args {
+				if strings.Contains(x, roleTerminal) {
+					return Result{Stdout: []byte(left)}, true
+				}
+			}
+			return Result{Stdout: []byte("c1\t" + containerName("s") + "\t\t\n")}, true
+		case "inspect":
+			return Result{Stdout: []byte("sha256:abc\t/app\n")}, true
+		case "rm":
+			if c.Args[2] == orphan {
+				left = ""
+			}
+			return Result{}, true
+		}
+		return Result{}, true
+	}
+	reopen := a.closeSiteTerms("s")
+	if !ended(mine) || left != "" {
+		t.Fatal("something of the site is still open", left)
+	}
+	select {
+	case <-other.done:
+		t.Fatal("the terminal of another site was closed")
+	default:
+	}
+	x := termArgs{Session: "abababababababababababab", EnvSlug: "s"}
+	if err := a.openSiteTerm(x); err != errSiteChanging {
 		t.Fatal(err)
 	}
-	a.ownStaticFolder("s", "c1", "sha256:abc")
-	if len(runs) != 1 {
-		t.Fatal(runs)
+	reopen()
+	if len(siteClosing) != 0 {
+		t.Fatal(siteClosing)
+	}
+	// Prepared before the site changed, ready after: refused as well.
+	inspect := f.docker
+	f.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "inspect" {
+			f.docker = inspect
+			a.closeSiteTerms("s")()
+		}
+		return inspect(c)
+	}
+	if err := a.openSiteTerm(x); err != errSiteChanging {
+		t.Fatal(err)
 	}
 }

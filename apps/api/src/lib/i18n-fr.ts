@@ -847,6 +847,8 @@ export const fr: Record<string, string> = {
   "{kind} removed": "{kind} retiré",
   "{label} added ({envVar})": "{label} ajouté ({envVar})",
   "{MAX_JOBS} tasks at most per environment": "{MAX_JOBS} tâches au maximum par environnement",
+  "{max} terminals open at most for one customer: close one first": "{max} terminaux ouverts au plus pour un même client : fermez-en un d'abord",
+  "panel restarted": "panneau redémarré",
   "{MAX_OPEN_PER_USER} open terminals at most: close one first": "{MAX_OPEN_PER_USER} terminaux ouverts au plus : fermez-en un d'abord",
   "{MAX_PASSKEYS_PER_USER} passkeys at most": "{MAX_PASSKEYS_PER_USER} clés d'accès au maximum",
   "{mode}: “{fn}” on “{bn}” only reaches {value}:1 (minimum {MIN_TEXT_CONTRAST}:1).": "{mode} : « {fn} » sur « {bn} » n'atteint que {value}:1 (minimum {MIN_TEXT_CONTRAST}:1).",

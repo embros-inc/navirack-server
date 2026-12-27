@@ -24,6 +24,14 @@ const siteShell = `if command -v bash >/dev/null 2>&1; then exec bash --norc --n
 
 var errSiteNotRunning = errors.New("the site is not running: start it, then open the terminal again")
 
+var errSiteChanging = errors.New("the site is being deployed, restarted or stopped: open the terminal again in a moment")
+
+// Both under termsMu: sites whose terminals may not open right now, and how many times those of a site were closed.
+var (
+	siteClosing = map[string]int{}
+	siteTurns   = map[string]int{}
+)
+
 // siteTermMax: site terminals open at once on the server, each one may take 512 MB.
 func siteTermMax() int {
 	if n, err := strconv.Atoi(os.Getenv("AGENT_SITE_TERMINALS")); err == nil && n > 0 {
@@ -61,6 +69,9 @@ func (a *Agent) openSiteTerm(x termArgs) error {
 	if err := checkSlug(x.EnvSlug); err != nil {
 		return err
 	}
+	termsMu.Lock()
+	turn := siteTurns[x.EnvSlug]
+	termsMu.Unlock()
 	cid, err := a.container(x.EnvSlug)
 	if err != nil {
 		return errSiteNotRunning
@@ -75,7 +86,7 @@ func (a *Agent) openSiteTerm(x termArgs) error {
 		s.workdir = a.siteFolder(x.EnvSlug)
 	}
 	if x.Static {
-		a.ownStaticFolder(x.EnvSlug, cid, image)
+		a.ownStaticFolder(x.EnvSlug)
 	}
 	if f := filepath.Join(a.engineDir(x.EnvSlug), "env"); isFile(f) {
 		s.envFile = f
@@ -85,7 +96,13 @@ func (a *Agent) openSiteTerm(x termArgs) error {
 	}
 	go a.sweepSiteTerms()
 	cmd := exec.Command("docker", siteTermArgs(a.cfg, x, s)...)
-	return startTerm(x, cmd, x.EnvSlug, func() {
+	return startTerm(x, cmd, x.EnvSlug, func() error {
+		// The site was stopped, replaced or removed while this was being prepared, or is about to be.
+		if siteClosing[x.EnvSlug] > 0 || siteTurns[x.EnvSlug] != turn {
+			return errSiteChanging
+		}
+		return nil
+	}, func() {
 		// The end of the docker command does not always stop its container (session closed from the browser).
 		_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"rm", "-f", siteTermName(x.Session)}, Timeout: time.Minute})
 	})
@@ -98,6 +115,11 @@ func isFile(f string) bool {
 
 // siteOwner is the "uid:gid" the site's files belong to, so that what the terminal writes stays the site's. Never root.
 func (a *Agent) siteOwner(slug string) string {
+	uid, gid := a.siteOwnerIDs(slug)
+	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid)
+}
+
+func (a *Agent) siteOwnerIDs(slug string) (int, int) {
 	uid, gid := a.cfg.SiteUID, a.cfg.SiteUID
 	if uid <= 0 {
 		uid, gid = 33, 33
@@ -109,13 +131,13 @@ func (a *Agent) siteOwner(slug string) string {
 			}
 		}
 	}
-	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid)
+	return uid, gid
 }
 
 // ownStaticFolder gives the files of a static site to the site's user. The nginx image leaves the folder to root: the file
-// manager and SFTP write there all the same, the terminal could not. Done once, from a container that sees nothing but
-// the site, so that a link among its files leads nowhere else.
-func (a *Agent) ownStaticFolder(slug, cid, image string) {
+// manager and SFTP write there all the same, the terminal could not. Done once, by the agent itself: no program of the
+// site's image ever runs as root for this.
+func (a *Agent) ownStaticFolder(slug string) {
 	p, err := a.volumePath(slug)
 	if err != nil {
 		return
@@ -125,11 +147,9 @@ func (a *Agent) ownStaticFolder(slug, cid, image string) {
 	} else if u, _ := ownerOf(fi); u != 0 {
 		return
 	}
-	if _, err := a.must(Cmd{Name: "docker", Args: []string{"run", "--rm", "--name", toolName(), "--pull", "never", "--volumes-from", cid, "--network", "none", "--user", "0:0",
-		"--memory", "256m", "--cpus", "1", "--pids-limit", "64", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
-		"--label", "managed-by=navirack-agent", "--label", labelRole + "=tool", "--entrypoint", "find", image,
-		a.siteFolder(slug), "-xdev", "-user", "0", "-exec", "chown", "-h", a.siteOwner(slug), "{}", "+"}, Timeout: 50 * time.Second}); err != nil {
-		log.Printf("terminal of %s: the site's files stay read-only there: %v", slug, err)
+	uid, gid := a.siteOwnerIDs(slug)
+	if err := chownTreeNoFollow(p, uid, gid); err != nil {
+		log.Printf("terminal of %s: some of the site's files stay read-only there: %v", slug, err)
 	}
 }
 
@@ -211,30 +231,46 @@ func (a *Agent) sweepSiteTerms() {
 }
 
 // closeSiteTerms ends the terminals of a site and waits for their containers to go, so that they hold neither its volume
-// nor its network.
-func (a *Agent) closeSiteTerms(slug string) {
+// nor its network. None opens again until the returned function is called, once the site's container has changed.
+func (a *Agent) closeSiteTerms(slug string) (reopen func()) {
 	termsMu.Lock()
-	var ids []string
+	siteClosing[slug]++
+	siteTurns[slug]++
+	var open []*hostTerm
 	for id, t := range terms {
 		if t.site == slug {
-			ids = append(ids, id)
+			open = append(open, t)
+			delete(terms, id)
 		}
 	}
 	termsMu.Unlock()
-	if len(ids) == 0 {
-		return
+	for _, t := range open {
+		t.end()
 	}
-	for _, id := range ids {
-		closeHostTerm(id)
+	limit := time.After(10 * time.Second)
+	for _, t := range open {
+		select {
+		case <-t.done:
+		case <-limit:
+			limit = time.After(0)
+		}
 	}
+	// Those no session holds any more are removed as well.
 	for try := 0; try < 20; try++ {
 		left := a.siteTermContainers("label=" + a.cfg.ContainerLabel + "=" + slug)
 		if len(left) == 0 {
-			return
+			break
 		}
 		for _, n := range left {
 			_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"rm", "-f", n}, Timeout: time.Minute})
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	return func() {
+		termsMu.Lock()
+		defer termsMu.Unlock()
+		if siteClosing[slug]--; siteClosing[slug] <= 0 {
+			delete(siteClosing, slug)
+		}
 	}
 }
