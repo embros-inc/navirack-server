@@ -1812,7 +1812,9 @@ var fr = {
   "\u201C{reseller}\u201D is no longer a reseller here: \u201C{name}\u201D was added as a customer of yours": "\xAB {reseller} \xBB n'est plus revendeur ici : \xAB {name} \xBB a \xE9t\xE9 ajout\xE9 comme client direct",
   "It now belongs to its reseller \u201C{reseller}\u201D here too": "Il d\xE9pend maintenant de son revendeur \xAB {reseller} \xBB ici aussi",
   "It is a customer of yours here, not of its reseller \u201C{reseller}\u201D": "C'est un client direct ici, il ne d\xE9pend pas de son revendeur \xAB {reseller} \xBB",
-  "brand": "marque"
+  "brand": "marque",
+  "{name} gets its address from the record {wildcard}, a CNAME: this record would cut it off. First give {name} its own A record.": "{name} tient son adresse de la ligne {wildcard}, un CNAME : cet enregistrement la lui ferait perdre. Donnez d'abord \xE0 {name} sa propre ligne A.",
+  "This record has changed since the page was opened. Reload the page.": "Cet enregistrement a chang\xE9 depuis l'ouverture de la page. Rechargez la page."
 };
 
 // apps/api/src/lib/i18n.ts

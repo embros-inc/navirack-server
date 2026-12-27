@@ -503,6 +503,35 @@ describe('what the owner sees', () => {
     } finally { ctx.dns.local = former; await ctx.db.query(`DELETE FROM dns_zones`); }
   });
 
+  it('a panel that only has the address of a wildcard record keeps it, or gets it back', async () => {
+    const zone = { records: [{ id: '1', type: 'A', name: '*.agence.ci', content: IP, ttl: 1, proxied: true }] as any[] };
+    const former = { local: ctx.dns.local, a: dns.a, txt: dns.txt, soa: [...dns.soa] };
+    ctx.dns.local = { kind: 'local', listRecords: async () => zone.records, createRecord: async (_z: any, r: any) => { zone.records.push({ ...r, id: String(zone.records.length + 1) }); return r; }, updateRecord: async (_z: any, id: string, r: any) => { Object.assign(zone.records.find((x) => x.id === id), r); }, deleteRecord: async () => undefined };
+    await ctx.db.query(`INSERT INTO dns_zones (provider, name, provider_ref) VALUES ('local','agence.ci','z1')`);
+    // DNS answers from the zone, with its wildcard.
+    const node = (h: string) => zone.records.some((r) => r.name === h || r.name.endsWith(`.${h}`));
+    const at = (h: string, type: string) => !h.endsWith('.agence.ci') ? [] : zone.records.filter((r) => r.type === type && r.name === (node(h) ? h : '*.agence.ci')).map((r) => r.content);
+    dns.a = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'A'); return v.length ? v : undefined; } }) as any;
+    dns.txt = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'TXT'); return v.length ? v : undefined; } }) as any;
+    dns.soa.clear(); dns.soa.add('agence.ci');
+    try {
+      const check = async () => (await admin.call('POST', '/api/settings/mail/direct/check')).body.direct;
+      expect((await check()).check.dns.wildcard).toBe('maybe');
+      const after = (await admin.call('POST', '/api/settings/mail/direct/publish-dns')).body.direct;
+      expect(zone.records[1]).toMatchObject({ type: 'A', name: 'panel.agence.ci', content: IP, proxied: true });
+      expect(after.check.dns).toMatchObject({ ready: true, wildcard: null });
+      // The same records added by hand, without the address.
+      zone.records.splice(1, 1);
+      const lost = await check();
+      expect(lost.check.dns).toMatchObject({ ready: false, wildcard: 'lost' });
+      expect(lost.can_publish).toBe(true);
+      expect((await admin.call('POST', '/api/settings/mail/direct/publish-dns')).body.direct.check.dns.wildcard).toBe(null);
+    } finally {
+      ctx.dns.local = former.local; dns.a = former.a; dns.txt = former.txt; dns.soa.clear(); former.soa.forEach((s) => dns.soa.add(s));
+      await ctx.db.query(`DELETE FROM dns_zones`);
+    }
+  });
+
   it('mailboxes opened later on a sending domain keep its key', async () => {
     const key = (await owner.call('GET', `/api/environments/${prod.id}/mail`)).body.sending.dns.records.find((r: any) => r.id === 'dkim');
     const d = (await owner.call('POST', '/api/mail/domains', { domain: 'boutique.ci' })).body;

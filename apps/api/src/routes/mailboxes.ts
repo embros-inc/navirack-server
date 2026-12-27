@@ -10,7 +10,9 @@ import { assertNotPrivateForStaff, isStaff } from '../app-context.js';
 import { audit, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
 import { assertNotPanelDomain, createMailDomain, keepSigningKey } from '../services/mail-domains.js';
+import { servedNames } from '../services/served-names.js';
 import { mergeSpf } from './mail.js';
+import { wildcardCover, type CoverNet } from '../lib/dns.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -19,7 +21,7 @@ const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 const LOCAL = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 export const mailHost = () => process.env.MAIL_HOSTNAME ?? 'mail.example.invalid';
 
-export type MailResolver = { resolveMx(h: string): Promise<{ exchange: string; priority: number }[]>; resolveTxt(h: string): Promise<string[][]> };
+export type MailResolver = { resolveMx(h: string): Promise<{ exchange: string; priority: number }[]>; resolveTxt(h: string): Promise<string[][]>; resolve4?(h: string): Promise<string[]>; resolve6?(h: string): Promise<string[]>; resolveSoa?(h: string): Promise<unknown> };
 
 /** Records the customer publishes at the domain's DNS provider. */
 export function mailRecords(domain: string, selector: string, publicKeyB64: string, existingSpf?: string) {
@@ -37,20 +39,25 @@ export function mailRecords(domain: string, selector: string, publicKeyB64: stri
   ];
 }
 
-export async function checkMailDomain(domain: string, selector: string, publicKeyB64: string, resolver: MailResolver = dnsp) {
+export async function checkMailDomain(domain: string, selector: string, publicKeyB64: string, resolver: MailResolver = dnsp, served = false) {
   const txt = async (h: string) => { try { return (await resolver.resolveTxt(h)).map((r) => r.join('')); } catch { return []; } };
   let mx: { exchange: string; priority: number }[] = [];
   try { mx = await resolver.resolveMx(domain); } catch { /* none */ }
-  const spfs = (await txt(domain)).filter((r) => r.toLowerCase().startsWith('v=spf1'));
-  const dkim = (await txt(`${selector}._domainkey.${domain}`)).join('');
-  const dmarc = (await txt(`_dmarc.${domain}`)).find((r) => r.toLowerCase().startsWith('v=dmarc1'));
+  const [root, dkimTxt, dmarcTxt] = [await txt(domain), await txt(`${selector}._domainkey.${domain}`), await txt(`_dmarc.${domain}`)];
+  const spfs = root.filter((r) => r.toLowerCase().startsWith('v=spf1'));
+  const dkim = dkimTxt.join('');
+  const dmarc = dmarcTxt.find((r) => r.toLowerCase().startsWith('v=dmarc1'));
   const host = mailHost().toLowerCase();
+  let zone: string | null = null;
+  const until = Date.now() + 5000; // DNS that is down must not hold the page
+  for (let h = domain; resolver.resolveSoa && Date.now() < until && !zone && h.includes('.'); h = h.slice(h.indexOf('.') + 1)) if (await resolver.resolveSoa(h).then(() => true, () => false)) zone = h;
   return {
     mx: { ok: mx.some((m) => m.exchange.toLowerCase().replace(/\.$/, '') === host), found: mx.map((m) => `${m.priority} ${m.exchange}`) },
     spf: { ok: spfs.length === 1 && /\bmx\b/.test(spfs[0]), found: spfs, duplicate: spfs.length > 1 },
     dkim: { ok: dkim.replace(/\s/g, '').includes(publicKeyB64.slice(0, 60)), found: dkim ? t('present') : null },
     dmarc: { ok: !!dmarc, found: dmarc ?? null },
     spfExisting: spfs[0],
+    wildcard: resolver.resolve4 && zone ? await wildcardCover(resolver as CoverNet, domain, zone, [...root, ...dkimTxt, ...dmarcTxt], served) : null,
   };
 }
 
@@ -112,7 +119,7 @@ export function registerMailboxes(app: FastifyInstance, ctx: Ctx, opts: { resolv
     const aliases = (await db.query(
       `SELECT x.id, x.address, x.mailbox_ids, (SELECT array_agg(m.address ORDER BY m.address) FROM mailboxes m WHERE m.id = ANY(x.mailbox_ids)) AS targets
          FROM mail_aliases x WHERE x.domain_id=$1 ORDER BY x.address`, [d.id])).rows;
-    const dns = await checkMailDomain(d.domain, d.dkim_selector, d.dkim_public, opts.resolver);
+    const dns = await checkMailDomain(d.domain, d.dkim_selector, d.dkim_public, opts.resolver, (await servedNames(db, ctx.cfg.publicUrl)).includes(d.domain));
     const plan = await planOfClient(d.client_id);
     const used = Number((await db.query(`SELECT count(*)::int AS n FROM mailboxes m JOIN mail_domains x ON x.id=m.domain_id WHERE x.client_id=$1`, [d.client_id])).rows[0].n);
     return {

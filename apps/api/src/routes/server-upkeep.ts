@@ -70,10 +70,16 @@ export function registerServerUpkeep(app: FastifyInstance, ctx: Ctx) {
     const a = me(req); owner(a);
     const s = await serverOf(req);
     if (!online(s)) throw new HttpError(409, t("This server's agent is not connected"));
-    const busy = (await db.query(`SELECT 1 FROM operations WHERE kind='docker-cleanup' AND status IN ('queued','running') AND (payload->>'serverId')::int=$1`, [s.id])).rows.length;
-    if (busy) throw new HttpError(409, t('A cleanup is already under way on this server'));
-    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'docker-cleanup',$1,$2) RETURNING id`,
-      [JSON.stringify({ serverId: s.id, manual: true }), a.id])).rows[0];
+    // An automatic cleanup still waiting (server busy) becomes the one asked for, and starts now.
+    const payload = JSON.stringify({ serverId: s.id, manual: true });
+    let op = (await db.query(
+      `UPDATE operations SET payload=$2, requested_by=$3, not_before=NULL
+        WHERE kind='docker-cleanup' AND status='queued' AND requested_by IS NULL AND (payload->>'serverId')::int=$1 RETURNING id`, [s.id, payload, a.id])).rows[0];
+    if (!op) {
+      const busy = (await db.query(`SELECT 1 FROM operations WHERE kind='docker-cleanup' AND status IN ('queued','running') AND (payload->>'serverId')::int=$1`, [s.id])).rows.length;
+      if (busy) throw new HttpError(409, t('A cleanup is already under way on this server'));
+      op = (await db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'docker-cleanup',$1,$2) RETURNING id`, [payload, a.id])).rows[0];
+    }
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, action: 'server.docker_cleanup_requested', details: { server: s.name } });
     nudgeWorker();
     return { operationId: op.id };

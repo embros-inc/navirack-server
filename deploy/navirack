@@ -1629,12 +1629,13 @@ cmd_pro() {
       chown -R 0:0 "$tmp"; chmod -R u+rwX,go+rX,go-w "$tmp"
       rm -rf "$dest.old"; if [ -d "$dest" ]; then mv "$dest" "$dest.old"; fi; mv "$tmp" "$dest"
       set_env NAVIRACK_PRO 1; set_env NAVIRACK_PRO_HOST_DIR "$dest"; NAVIRACK_PRO=1
-      dc up -d "$PANEL_SVC" >/dev/null
+      # Recreated even when nothing changed in its settings: the running panel holds the folder that was just replaced.
+      dc up -d --force-recreate --no-deps "$PANEL_SVC" >/dev/null
       if wait_healthy 90; then rm -rf "$dest.old"; ok "Module installé dans $dest. État de la licence : navirack licence status"
       else
         warn "le panneau ne démarre pas avec ce module : retour à la version précédente."
         rm -rf "$dest"; if [ -d "$dest.old" ]; then mv "$dest.old" "$dest"; else set_env NAVIRACK_PRO 0; NAVIRACK_PRO=0; fi
-        dc up -d "$PANEL_SVC" >/dev/null; die "module refusé (navirack logs panel)"
+        dc up -d --force-recreate --no-deps "$PANEL_SVC" >/dev/null; die "module refusé (navirack logs panel)"
       fi ;;
     remove)
       set_env NAVIRACK_PRO 0; NAVIRACK_PRO=0

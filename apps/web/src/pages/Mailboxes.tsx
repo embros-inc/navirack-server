@@ -8,6 +8,7 @@ import { isStaff, useMe } from '../me';
 import { Gauge } from './Mail';
 import { MailTabs } from './MailBackups';
 import { MailboxTools } from './MailboxTools';
+import { WildcardNotice } from '../components/SendingRecords';
 import { t } from '../i18n';
 
 const go = (mb: number) => (mb >= 1024 ? `${+(mb / 1024).toFixed(1)} Go` : `${mb} Mo`);
@@ -167,6 +168,7 @@ export function MailDomainPage() {
               </div>
             ))}
           </div>
+          {d.dns.wildcard && <WildcardNotice state={d.dns.wildcard} domain={d.domain} host={d.domain} />}
           <p className="text-sm text-stone-600">À créer chez le gestionnaire DNS du domaine. S'il existe déjà un enregistrement SPF, remplacez-le par la valeur ci-dessous (un seul SPF par domaine).</p>
           <div className="card overflow-x-auto"><table className="w-full">
             <thead className="bg-stone-50"><tr><th className="th">Type</th><th className="th">{t('Name')}</th><th className="th">Valeur</th><th className="th">{t('Role')}</th></tr></thead>

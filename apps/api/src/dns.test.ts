@@ -4,7 +4,7 @@ import { seed } from './seed.js';
 import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
-import { CloudflareDns, FakeDns, normalizeRecord, PowerDns } from './lib/dns.js';
+import { addRecord, CloudflareDns, FakeDns, keepWildcard, normalizeRecord, PowerDns, replaceRecord, wildcardCopies, wildcardCover } from './lib/dns.js';
 
 let app: any, ctx: any, envId = 0, clientId = 0;
 const cf = new FakeDns('cloudflare', ['kouadio.ci', 'autre.ci']);
@@ -72,6 +72,31 @@ describe('DNS', () => {
     expect((await owner.call('DELETE', `/api/dns/zones/${zid}/records/${id}`)).status).toBe(200);
   });
 
+  it('names served by a wildcard: pointing them, writing below them, renaming their only record', async () => {
+    const zid = (await owner.call('GET', '/api/dns')).body.zones[0].id;
+    const add = (r: any) => owner.call('POST', `/api/dns/zones/${zid}/records`, r);
+    const of = async (n: string) => (await owner.call('GET', `/api/dns/zones/${zid}/records`)).body.records.filter((r: any) => r.name === n).map((r: any) => `${r.type} ${r.content}`);
+    const domains = (await ctx.db.query('SELECT domains FROM environments WHERE id=$1', [envId])).rows[0].domains;
+    await ctx.db.query('UPDATE environments SET domains=$2 WHERE id=$1', [envId, JSON.stringify(['www.shop.kouadio.ci', 'shop.kouadio.ci'])]);
+    try {
+      expect((await add({ type: 'A', name: '*', content: '198.51.100.9' })).status).toBe(200);
+      await add({ type: 'TXT', name: '_dmarc.shop', content: 'v=DMARC1; p=none' });
+      expect([await of('shop.kouadio.ci'), await of('www.shop.kouadio.ci')]).toEqual([['A 198.51.100.9'], ['A 198.51.100.9']]);
+      // In this order, writing the first name gives the second one its former address: replaced all the same.
+      const z = cf.zones.get('z-kouadio.ci')!;
+      z.records = z.records.filter((r) => !r.name.endsWith('shop.kouadio.ci'));
+      expect((await owner.call('POST', `/api/dns/zones/${zid}/point`, { environment_id: envId })).status).toBe(200);
+      expect([await of('shop.kouadio.ci'), await of('www.shop.kouadio.ci')]).toEqual([['A 203.0.113.10'], ['A 203.0.113.10']]);
+      const own = z.records.find((r) => r.name === 'shop.kouadio.ci')!;
+      expect((await owner.call('PUT', `/api/dns/zones/${zid}/records/${own.id}`, { type: 'TXT', name: '_x.shop', content: 'x' })).status).toBe(200);
+      expect(await of('shop.kouadio.ci')).toEqual(['A 198.51.100.9']); // back to what the wildcard gives, not offline
+    } finally {
+      const z = cf.zones.get('z-kouadio.ci')!;
+      z.records = z.records.filter((r) => !/shop|\*/.test(r.name));
+      await ctx.db.query('UPDATE environments SET domains=$2 WHERE id=$1', [envId, JSON.stringify(domains)]);
+    }
+  });
+
   it('Cloudflare security per zone: strict SSL, forced HTTPS, under attack mode; flexible SSL rejected; cache purge', async () => {
     const zid = (await owner.call('GET', '/api/dns')).body.zones[0].id;
     const set = (setting: string, value: string) => owner.call('PUT', `/api/dns/zones/${zid}/security`, { setting, value });
@@ -122,5 +147,139 @@ describe('DNS drivers (call format)', () => {
     await d.createRecord({ ref: 'k.ci.', name: 'k.ci', status: 'active', nameServers: [] }, normalizeRecord('k.ci', { type: 'TXT', name: '@', content: 'v=spf1 a mx -all' }));
     expect(calls[1]).toMatchObject({ url: 'http://pdns:8081/api/v1/servers/localhost/zones/k.ci.', method: 'PATCH', key: 'k',
       body: { rrsets: [{ name: 'k.ci.', type: 'TXT', changetype: 'REPLACE', records: [{ content: '"v=spf1 a mx -all"', disabled: false }] }] } });
+  });
+});
+
+describe('names that live on a wildcard record', () => {
+  const rec = (type: any, name: string, content: string, more = {}) => ({ id: `${type}${name}${content}`, type, name, content, ttl: 1, priority: null, proxied: null, ...more });
+  const star = rec('A', '*.x.ci', '203.0.113.7', { proxied: true });
+  const copies = (records: any[], type: any, name: string, opts?: any) => wildcardCopies('x.ci', records, { type, name }, opts).map((r) => `${r.type} ${r.name} ${r.content}`);
+
+  it('a name keeps its address when a record is written at it or below it', () => {
+    expect(copies([star], 'TXT', 'panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star], 'TXT', '_dmarc.panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star], 'TXT', 'k._domainkey.a.b.x.ci')).toEqual(['A b.x.ci 203.0.113.7', 'A a.b.x.ci 203.0.113.7']);
+    expect(wildcardCopies('x.ci', [star], { type: 'TXT', name: 'panel.x.ci' })[0].proxied).toBe(true);
+  });
+  it('nothing is copied for a name that exists, the domain itself, or an address being written', () => {
+    expect(copies([star, rec('A', 'panel.x.ci', '203.0.113.9')], 'TXT', '_dmarc.panel.x.ci')).toEqual([]);
+    expect(copies([star, rec('TXT', 'panel.x.ci', 'x')], 'TXT', '_dmarc.panel.x.ci')).toEqual([]);
+    expect(copies([star], 'TXT', '_dmarc.x.ci')).toEqual([]);
+    expect(copies([star], 'A', 'shop.x.ci')).toEqual([]);
+    expect(copies([star], 'A', 'www.shop.x.ci')).toEqual(['A shop.x.ci 203.0.113.7']);
+    expect(copies([star], 'A', '*.shop.x.ci')).toEqual(['A shop.x.ci 203.0.113.7']);
+    expect(copies([], 'TXT', 'panel.x.ci')).toEqual([]);
+    // The nearest existing name decides (RFC 4592): b.x.ci exists, *.x.ci says nothing about what is below it.
+    expect(copies([star, rec('TXT', 'b.x.ci', 'x')], 'TXT', 'a.b.x.ci')).toEqual([]);
+  });
+  it('a name already cut off gets its address back', () => {
+    expect(copies([star, rec('TXT', 'panel.x.ci', 'v=spf1')], 'TXT', 'panel.x.ci', { repair: 'panel.x.ci' })).toEqual(['A panel.x.ci 203.0.113.7']);
+    expect(copies([star, rec('AAAA', 'panel.x.ci', '2001:db8::1')], 'TXT', 'panel.x.ci', { repair: 'panel.x.ci' })).toEqual([]);
+  });
+  it('mail servers follow; a CNAME wildcard is refused where it cannot be copied', () => {
+    expect(copies([star, rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 })], 'TXT', 'panel.x.ci')).toEqual(['A panel.x.ci 203.0.113.7', 'MX panel.x.ci mx.x.ci']);
+    const alias = rec('CNAME', '*.x.ci', 'host.x.ci');
+    expect(copies([alias], 'TXT', '_acme-challenge.panel.x.ci')).toEqual(['CNAME panel.x.ci host.x.ci']);
+    expect(() => copies([alias], 'TXT', 'panel.x.ci', { served: ['panel.x.ci'] })).toThrow(/panel\.x\.ci/);
+    // Not a name of the panel: the person's choice, as with any DNS provider.
+    expect(copies([alias], 'TXT', 'google123.x.ci')).toEqual([]);
+  });
+  it('names of the panel below it keep theirs too; one address type does not drop the others', () => {
+    expect(copies([star], 'TXT', 'shop.x.ci', { served: ['www.shop.x.ci', 'other.x.ci', 'elsewhere.ci'] })).toEqual(['A shop.x.ci 203.0.113.7', 'A www.shop.x.ci 203.0.113.7']);
+    expect(copies([star], 'TXT', '*.shop.x.ci', { served: ['a.shop.x.ci'] })).toEqual(['A shop.x.ci 203.0.113.7', 'A *.shop.x.ci 203.0.113.7']);
+    expect(copies([star], 'AAAA', 'shop.x.ci')).toEqual(['A shop.x.ci 203.0.113.7']);
+    const mx = rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 });
+    expect(copies([star, mx], 'A', 'shop.x.ci')).toEqual(['MX shop.x.ci mx.x.ci']);
+    expect(copies([star, mx], 'CNAME', 'shop.x.ci')).toEqual([]);
+  });
+  it('a deep name is repaired, and a renamed record counts as gone', () => {
+    expect(copies([star, rec('TXT', 'a.b.x.ci', 'v=spf1')], 'TXT', 'a.b.x.ci', { repair: 'a.b.x.ci' })).toEqual(['A a.b.x.ci 203.0.113.7']);
+    const own = rec('A', 'shop.x.ci', '203.0.113.9');
+    expect(copies([star, own], 'TXT', '_x.shop.x.ci', { replaced: own })).toEqual(['A shop.x.ci 203.0.113.7']);
+  });
+  it('replacing a record: the name it leaves goes back to the wildcard, without colliding with it', async () => {
+    const after = async (old: any, now: any, wild = [star]) => {
+      const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+      for (const w of wild) await p.createRecord(zone, w);
+      const { id } = await p.createRecord(zone, old);
+      await replaceRecord(p, zone, id, now, { served: ['shop.x.ci'] });
+      return (await p.listRecords(zone)).filter((r) => !r.name.startsWith('*')).map((r) => `${r.type} ${r.name} ${r.content}`).sort();
+    };
+    const mx = rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 }), same = rec('A', 'shop.x.ci', '203.0.113.7'), alias = rec('CNAME', 'shop.x.ci', 'h.x.ci');
+    expect(await after(same, rec('TXT', 'shop.x.ci', 'x'))).toEqual(['A shop.x.ci 203.0.113.7', 'TXT shop.x.ci x']);
+    expect(await after(same, rec('TXT', '_x.shop.x.ci', 'x'))).toEqual(['A shop.x.ci 203.0.113.7', 'TXT _x.shop.x.ci x']);
+    expect(await after(alias, rec('A', 'shop.x.ci', '203.0.113.9'), [star, mx])).toEqual(['A shop.x.ci 203.0.113.9']);
+    expect(await after(alias, rec('TXT', 'shop.x.ci', 'x'))).toEqual(['A shop.x.ci 203.0.113.7', 'TXT shop.x.ci x']);
+    expect(await after(rec('A', 'shop.x.ci', '9.9.9.9'), rec('AAAA', 'shop.x.ci', '2001:db8::1'))).toEqual(['AAAA shop.x.ci 2001:db8::1']);
+  });
+  it('editing the wildcard itself writes nothing on the names it covers', () => {
+    const mx = rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 }), six = rec('AAAA', '*.x.ci', '2001:db8::1'), served = ['shop.x.ci', 'www.shop.x.ci', 'blog.x.ci'];
+    expect(copies([star, mx], 'MX', 'x.ci', { served, replaced: mx })).toEqual([]);
+    expect(copies([star, mx], 'TXT', '*.x.ci', { served, replaced: mx })).toEqual([]);
+    expect(copies([star, mx, six], 'A', 'other.x.ci', { served, replaced: star })).toEqual(['MX other.x.ci mx.x.ci']);
+    // Unless the record takes the place of one of them.
+    expect(copies([star, mx], 'TXT', 'shop.x.ci', { served, replaced: mx })).toEqual(expect.arrayContaining(['A shop.x.ci 203.0.113.7', 'A www.shop.x.ci 203.0.113.7']));
+    // A nested wildcard without an address: it gets the address of the one above.
+    expect(copies([star, mx], 'MX', '*.shop.x.ci', { served: ['a.shop.x.ci'] })).toEqual(['A shop.x.ci 203.0.113.7', 'MX shop.x.ci mx.x.ci', 'A *.shop.x.ci 203.0.113.7']);
+  });
+  it('replacing: the names it cuts off are written first; a record that is gone is refused', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star);
+    const { id } = await p.createRecord(zone, rec('TXT', 'note.x.ci', 'x'));
+    const update = p.updateRecord.bind(p);
+    p.updateRecord = async (z, i, r) => { await update(z, i, r); throw new Error('timeout'); };
+    await expect(replaceRecord(p, zone, id, rec('TXT', 'shop.x.ci', 'x'))).rejects.toThrow('timeout');
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`).sort()).toEqual(['A *.x.ci', 'A shop.x.ci', 'TXT shop.x.ci']);
+    await expect(replaceRecord(p, zone, 'gone', rec('TXT', 'shop.x.ci', 'x'))).rejects.toMatchObject({ status: 409 });
+  });
+  it('the answer of the provider is lost after the record was written: the address stays', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star);
+    const create = p.createRecord.bind(p);
+    p.createRecord = async (z, r) => { const out = await create(z, r); if (r.type === 'TXT') throw new Error('timeout'); return out; };
+    await expect(addRecord(p, zone, rec('TXT', 'shop.x.ci', 'x'))).rejects.toThrow('timeout');
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`)).toEqual(['A *.x.ci', 'A shop.x.ci', 'TXT shop.x.ci']);
+  });
+  it('a name hidden from the wildcard by the one above it is repaired; CNAME wildcards below a new name', () => {
+    expect(copies([star, rec('A', 'shop.x.ci', '203.0.113.9')], 'TXT', 'www.shop.x.ci', { repair: 'www.shop.x.ci' })).toEqual(['A www.shop.x.ci 203.0.113.7']);
+    const alias = rec('CNAME', '*.x.ci', 'host.x.ci'), served = ['shop.x.ci', 'www.shop.x.ci'];
+    expect(copies([alias], 'TXT', '*.shop.x.ci', { served })).toEqual(['CNAME shop.x.ci host.x.ci', 'CNAME www.shop.x.ci host.x.ci']);
+    expect(() => copies([alias], 'AAAA', 'shop.x.ci', { served })).toThrow(/shop\.x\.ci/);
+  });
+  it('all the copies or none; one written meanwhile is not an error', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star); await p.createRecord(zone, rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 }));
+    const create = p.createRecord.bind(p);
+    p.createRecord = async (z, r) => { if (r.type === 'MX') throw new Error('refused'); return create(z, r); };
+    await expect(addRecord(p, zone, rec('TXT', 'shop.x.ci', 'x'))).rejects.toThrow('refused');
+    expect((await p.listRecords(zone)).length).toBe(2);
+    p.createRecord = async (z, r) => { if (r.type !== 'TXT') await create(z, r); return create(z, r); };
+    await addRecord(p, zone, rec('TXT', 'shop.x.ci', 'x'));
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`).slice(2)).toEqual(['A shop.x.ci', 'MX shop.x.ci', 'TXT shop.x.ci']);
+  });
+  it('the address is written before the record', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star);
+    await addRecord(p, zone, rec('TXT', '_dmarc.panel.x.ci', 'v=DMARC1'));
+    await keepWildcard(p, zone, { type: 'TXT', name: 'panel.x.ci' }, { repair: 'panel.x.ci' });
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`)).toEqual(['A *.x.ci', 'A panel.x.ci', 'TXT _dmarc.panel.x.ci']);
+  });
+  it('seen from outside', async () => {
+    const none = (code = 'ENODATA') => Object.assign(new Error(code), { code });
+    const net = (own: string[] | Error, other: string[] | Error, everywhere: string[] = []) => ({
+      resolve4: async (h: string) => { const v = h === 'panel.x.ci' ? own : other; if (v instanceof Error) throw v; return v; },
+      resolveTxt: async () => everywhere.map((x) => [x]) });
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1']), 'panel.x.ci', 'x.ci', [], true)).toBe('maybe');
+    expect(await wildcardCover(net(none(), ['1.1.1.1']), 'panel.x.ci', 'x.ci', ['v=spf1'], true)).toBe('lost');
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1']), 'panel.x.ci', 'x.ci', ['v=spf1'], true)).toBe(null);
+    expect(await wildcardCover(net(['1.1.1.1'], ['1.1.1.1'], ['v=spf1']), 'panel.x.ci', 'x.ci', ['v=spf1'], true)).toBe('maybe');
+    expect(await wildcardCover(net(['2.2.2.2'], ['1.1.1.1']), 'panel.x.ci', 'x.ci', [], true)).toBe(null);
+    expect(await wildcardCover(net(['1.1.1.1'], none('ENOTFOUND')), 'panel.x.ci', 'x.ci', [], true)).toBe(null);
+    // Reached over IPv6 only, or a name that only sends mail: nothing is lost.
+    expect(await wildcardCover({ ...net(none(), ['1.1.1.1']), resolve6: async (h: string) => { if (h === 'panel.x.ci') return ['2001:db8::1']; throw none(); } }, 'panel.x.ci', 'x.ci', ['v=spf1'], true)).toBe(null);
+    expect(await wildcardCover(net(none(), ['1.1.1.1']), 'panel.x.ci', 'x.ci', ['v=spf1'], false)).toBe(null);
+    expect(await wildcardCover(net(none(), ['1.1.1.1']), 'x.ci', 'x.ci', [], true)).toBe(null);
+    // DNS that does not answer proves nothing.
+    expect(await wildcardCover(net(none('ETIMEOUT'), ['1.1.1.1']), 'panel.x.ci', 'x.ci', [], true)).toBe(null);
   });
 });

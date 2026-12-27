@@ -21,6 +21,7 @@ import { hashPassword, reserveAttempt, verifyPassword } from '../services/auth.j
 import { reservedHosts } from '../lib/domain-claims.js';
 import { envRecipients, queueMail } from '../services/mail.js';
 import { resolveRelay } from '../services/mail-relay.js';
+import { servedNames } from '../services/served-names.js';
 import { clearMailQueue, directSender, directSettings, fillMessage, lastDirectCheck, NoRoom, openMessage, publishSendingDns, refusalHint, sendingAllowed, sendingDns } from '../services/mail-direct.js';
 import { dnsZoneOf } from './dns.js';
 import { t } from '../lib/i18n.js';
@@ -302,7 +303,7 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
   /** The records of the site's domain, and whether the panel can publish them (a DNS zone the person manages here). */
   async function sendingView(a: Actor, env: { client_id: number }, domain: string) {
     const ip = await directIp();
-    const dns = ip ? await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id).catch(() => null) : null;
+    const dns = ip ? await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id, await servedNames(db, ctx.cfg.publicUrl)).catch(() => null) : null;
     return { domain, ip, dns, can_publish: !!dns && !dns.ready && !!(await dnsZoneOf(ctx, a, domain, env.client_id)) };
   }
   app.post('/api/environments/:id/mail/publish-dns', async (req) => {
@@ -311,7 +312,8 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     const domain = (env.domains as string[]).find((d) => !d.endsWith('.localhost'));
     const ip = await directIp(), z = domain ? await dnsZoneOf(ctx, a, domain, env.client_id) : null;
     if (!domain || !ip || !z) throw new HttpError(409, t('This domain is not managed in the panel: publish the records at its DNS provider'));
-    const published = await publishSendingDns(z.provider, z.zone, await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id), ip).catch((e) => { throw new HttpError(502, (e as Error).message); });
+    const served = await servedNames(db, ctx.cfg.publicUrl, z.clientId);
+    const published = await publishSendingDns(z.provider, z.zone, await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id, served), ip, served).catch((e) => { throw e instanceof HttpError ? e : new HttpError(502, (e as Error).message); });
     proven.clear();
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.dns_published', details: { domain, records: published } });
     return { published };
