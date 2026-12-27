@@ -120,30 +120,37 @@ export const BUSY_WAIT_HOURS = 2;
 /** The queued operations put off because the server is busy (moves and safety restores wait for something else). */
 export const waitsForQuietServer = (o: { kind: string; status: string; requested_by: number | null; not_before: string | Date | null }) =>
   o.status === 'queued' && o.requested_by == null && HEAVY.has(o.kind) && !o.kind.startsWith('move-') && o.not_before != null && new Date(o.not_before).getTime() > Date.now();
+/**
+ * x, queued before o, does not hold it: a move waiting for the other server, or automatic heavy work put off once because the
+ * server was busy, until it runs. A WordPress update still holds what replaces the site: run after a restore, it would undo it.
+ */
+const LETS_PASS = `((x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE))
+        OR (x.not_before IS NOT NULL AND x.requested_by IS NULL AND x.kind = ANY($2) AND x.kind NOT LIKE 'move-%' AND NOT (x.kind = 'wp-update' AND o.kind = ANY($4))))`;
 /** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
 export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
-        AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
-                       AND NOT (x.kind <> 'safety-restore' AND COALESCE(x.not_before > now(), FALSE)) -- put off (server busy, other server awaited): nothing else waits with it, except behind a site to put back
-                     ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
+        AND NOT EXISTS (SELECT 1 FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
+                       AND ((x.kind='safety-restore') > (o.kind='safety-restore') OR ((x.kind='safety-restore') = (o.kind='safety-restore') AND x.id < o.id)) -- queued before it
+                       AND NOT ${LETS_PASS})
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}
       ORDER BY o.kind='move-switch' DESC, -- a site closed for its switch goes first
         (o.kind='move-switch' AND EXISTS (SELECT 1 FROM move_items i WHERE i.id=(o.payload->>'itemId')::int AND i.state ? 'closed')) DESC, o.id LIMIT 20
-     `, [lane ?? null, [...HEAVY], [...BUILD]]);
+     `, [lane ?? null, [...HEAVY], [...BUILD], [...REPLACES]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
-  for (const op of rows) {
+  for (const row of rows) {
+    let op = row;
     if (HEAVY.has(op.kind) && res) {
       // A limited number of heavy jobs at a time (1 by default, set in Resources), and automatic ones wait
       // (up to BUSY_WAIT_HOURS) while the server is busy.
       const running = (await ctx.db.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
       if (running >= res.heavyConcurrency) continue;
       if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (await hostBusy(ctx, res.busyCpuPct, res.busyMemPct))) {
-        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + interval '5 minutes', created_at + $2::int * interval '1 hour') WHERE id=$1`, [op.id, BUSY_WAIT_HOURS]);
+        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + interval '5 minutes', created_at + $2::int * interval '1 hour') WHERE id=$1 AND status='queued' AND requested_by IS NULL`, [op.id, BUSY_WAIT_HOURS]);
         continue;
       }
     }
@@ -161,9 +168,10 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
           if (n >= res.heavyConcurrency) return { rows: [] };
         }
         if (buildServer && (await runningBuilds(q, buildServer.id)) >= buildServer.build_concurrency) return { rows: [] };
-        return q.query(`UPDATE operations o SET status='running', started_at=now(), attempts=attempts+1 WHERE o.id=$1 AND o.status='queued' AND ${SOURCE_FREE} AND ${NOT_PAUSED} RETURNING o.id`, [op.id]);
+        return q.query(`UPDATE operations o SET status='running', started_at=now(), attempts=attempts+1 WHERE o.id=$1 AND o.status='queued' AND ${SOURCE_FREE} AND ${NOT_PAUSED} RETURNING o.*`, [op.id]);
       });
       if (!claimed.rows.length) continue;
+      op = claimed.rows[0]; // as it is now: it may have changed since it was read ("Clean now")
     } catch {
       continue; // unique index: another operation of this environment just started
     }
