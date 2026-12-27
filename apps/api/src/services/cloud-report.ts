@@ -65,7 +65,7 @@ export async function buildCloudReport(ctx: Ctx, now = new Date()): Promise<Clou
                 (SELECT count(*)::int FROM backups WHERE status='failed' AND created_at > $1::timestamptz - interval '24 hours') AS failed_24h,
                 (SELECT count(*)::int FROM backups WHERE verify_status='failed' AND verified_at > $1::timestamptz - interval '7 days') AS verify_failed_7d,
                 (SELECT max(verified_at) FROM backups WHERE verify_status='ok') AS last_verified_at,
-                (SELECT max(finished_at) FROM platform_backups WHERE status='succeeded') AS panel_ok_at,
+                (SELECT max(finished_at) FROM platform_backups WHERE status='succeeded' AND deleted_at IS NULL) AS panel_ok_at,
                 (SELECT status FROM platform_backups WHERE status IN ('succeeded','partial','failed') ORDER BY id DESC LIMIT 1) AS panel_last`,
         [now.toISOString()])).rows[0];
       return {

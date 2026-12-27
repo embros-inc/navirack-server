@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Navigate, useParams } from 'react-router';
-import { CheckCircle2, CircleAlert, FlaskConical, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { Archive, CheckCircle2, CircleAlert, FlaskConical, HardDriveDownload, Layers, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { api, get, post, queryClient, useLive } from '../api';
+import { DeleteBackupsDialog } from '../components/DeleteBackupsDialog';
 import { SectionTabs } from '../components/SectionTabs';
 import { ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
 import { t } from '../i18n';
 import { useMe } from '../me';
+import { StoredBackups } from './StoredBackups';
 import { BackupOverview, BackupsOffNotice, SitesBackupSchedule } from './BackupPolicy';
 
 const download = (text: string, name: string) => {
@@ -22,19 +24,23 @@ const TABS = [
   { key: 'tests', label: t('Restore tests'), to: '/backups/tests', icon: FlaskConical },
   { key: 'platform', label: t('Platform backups'), to: '/backups/platform', icon: Layers },
 ];
-const refresh = () => ['backup-targets', 'platform-backups', 'platform-restores', 'backup-policy'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+/** Platform owner only: they alone may delete backups. */
+const STORED_TAB = { key: 'stored', label: t('Stored backups'), to: '/backups/stored', icon: Archive };
+const refresh = () => ['backup-targets', 'stored-backups', 'platform-backups', 'platform-restores', 'backup-policy'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
 const useTargets = () => useQuery<any>({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets') });
 
 /** One subject per tab: state and general switch, hours and retention, storages, restore tests, whole-platform backups. */
 export function BackupsAdminPage() {
   const { tab } = useParams();
+  const owner = useMe().role === 'superadmin';
+  const tabs = owner ? [...TABS, STORED_TAB] : TABS;
   useLive((e) => { if (e.type === 'backup.updated') refresh(); }, []);
   const active = tab ?? 'overview';
-  if (!TABS.some((x) => x.key === active) || tab === 'overview') return <Navigate to="/backups" replace />;
+  if (!tabs.some((x) => x.key === active) || tab === 'overview') return <Navigate to="/backups" replace />;
   return (
     <>
       <PageHeader title={t('Backups')} subtitle={t('Everything that is saved on the platform. The backups of one site are in its own Backups tab.')} />
-      <SectionTabs tabs={TABS} active={active} />
+      <SectionTabs tabs={tabs} active={active} />
       <PendingRestores />
       {active !== 'overview' && <BackupsOffNotice />}
       {active === 'overview' && <BackupOverview />}
@@ -42,8 +48,14 @@ export function BackupsAdminPage() {
       {active === 'destinations' && <Destinations />}
       {active === 'tests' && <RestoreDrills />}
       {active === 'platform' && <PlatformBackups />}
+      {active === 'stored' && <Stored />}
     </>
   );
+}
+
+function Stored() {
+  const targets = useTargets();
+  return targets.data ? <StoredBackups targets={targets.data.targets} /> : <Loading error={targets.error} />;
 }
 
 /** Whole-platform restores waiting for a decision, on every tab: they are kept by themselves after the deadline. */
@@ -114,6 +126,8 @@ function PlatformBackups() {
   const toast = useToast();
   const pb = useQuery({ queryKey: ['platform-backups'], queryFn: () => get('/platform-backups'), refetchInterval: (q) => (q.state.data as any[])?.some((p) => ['queued', 'running'].includes(p.status)) ? 3000 : false });
   const [restoring, setRestoring] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const owner = useMe().role === 'superadmin';
   const [typed, setTyped] = useState('');
   const startAll = useMutation({ mutationFn: () => post('/platform-backups', {}), onSuccess: () => { toast(t('Platform backup started')); refresh(); } });
   const restoreAll = useMutation<any>({ mutationFn: () => post(`/platform-backups/${restoring.id}/restore`, { confirm: typed }),
@@ -139,13 +153,14 @@ function PlatformBackups() {
                 <td className="td tabular-nums">{p.scope === 'panel' ? t('Panel only') : `${p.sites_ok} / ${p.sites_total}`}</td>
                 <td className="td tabular-nums">{fmtBytes(Number(p.sites_bytes) + Number(p.panel_bytes ?? 0))}</td>
                 <td className="td text-stone-500">{p.target_name ?? t('server disk')}</td>
-                <td className="td text-right">{p.scope !== 'panel' && ['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}</td>
+                <td className="td text-right">{p.scope !== 'panel' && ['succeeded', 'partial'].includes(p.status) && <button className="btn-ghost" onClick={() => { setRestoring(p); setTyped(''); }}>{t('Restore every site')}</button>}{owner && !['queued', 'running'].includes(p.status) && (p.panel_ref || p.sites_ok > 0) && <button className="btn-ghost text-red-700" onClick={() => setDeleting(p.id)}>{t('Delete')}</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
         )}
       </section>
 
+      {deleting !== null && <DeleteBackupsDialog choice={{ platform: [deleting] }} onClose={() => setDeleting(null)} />}
       <Modal open={!!restoring} onClose={() => setRestoring(null)} title={t('Restore every site')}>
         {restoring && <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); restoreAll.mutate(); }}>
           <p>Les {restoring.sites_ok} site(s) de la sauvegarde globale du {fmtDate(restoring.created_at)} vont être restaurés. Chaque site est d'abord sauvegardé dans son état actuel, et vous pourrez <b>{t('put everything back as before')}</b> pendant 7 jours.</p>

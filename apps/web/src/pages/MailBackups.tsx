@@ -7,6 +7,7 @@ import { Link, useParams } from 'react-router';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { CalendarClock, ChevronRight, CircleAlert, CircleCheck, Folder, Inbox, MailSearch, Paperclip, RotateCcw, Save, Search, SlidersHorizontal, UserX } from 'lucide-react';
 import { api, get, post, queryClient } from '../api';
+import { DeleteBackupsDialog } from '../components/DeleteBackupsDialog';
 import { HourGrid, localHour } from '../components/HourGrid';
 import { SectionTabs } from '../components/SectionTabs';
 import { Empty, ErrorBox, fmtBytes, fmtDate, Loading, Modal, PageHeader, Status, useToast } from '../components/ui';
@@ -383,11 +384,13 @@ function RestoreDialog({ archive: a, scope, backup, folder, items, onClose, onDo
 }
 
 function History({ backups }: { backups: Archive['backups'] }) {
+  const owner = useMe().role === 'superadmin';
+  const [deleting, setDeleting] = useState<number | null>(null);
   return (
     <details className="card mt-6">
       <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">{t('Backup history')}</summary>
       <div className="overflow-x-auto border-t border-stone-100"><table className="w-full">
-        <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Status')}</th><th className="th">{t('Messages')}</th><th className="th">{t('Size')}</th><th className="th">{t('Added')}</th><th className="th">{t('Destination')}</th></tr></thead>
+        <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">{t('Status')}</th><th className="th">{t('Messages')}</th><th className="th">{t('Size')}</th><th className="th">{t('Added')}</th><th className="th">{t('Destination')}</th>{owner && <th className="th" />}</tr></thead>
         <tbody>{backups.map((b) => (
           <tr key={b.id}>
             <td className="td whitespace-nowrap">{day(b.created_at)}{b.kind === 'manual' && <span className="block text-xs text-stone-500">{b.by ? t('by {name}', { name: b.by }) : t('by hand')}</span>}</td>
@@ -396,9 +399,11 @@ function History({ backups }: { backups: Archive['backups'] }) {
             <td className="td whitespace-nowrap tabular-nums">{b.status === 'succeeded' ? fmtBytes(b.size_bytes) : '—'}</td>
             <td className="td whitespace-nowrap tabular-nums">{fmtBytes(b.added_bytes)}</td>
             <td className="td">{b.destination ?? t('Server disk')}</td>
+            {owner && <td className="td text-right">{b.status === 'succeeded' && <button className="btn-ghost text-red-700" onClick={() => setDeleting(b.id)}>{t('Delete')}</button>}</td>}
           </tr>
         ))}</tbody>
       </table></div>
+      {deleting !== null && <DeleteBackupsDialog choice={{ mail: [deleting] }} onClose={() => setDeleting(null)} />}
     </details>
   );
 }

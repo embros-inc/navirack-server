@@ -1868,3 +1868,19 @@ CREATE TABLE IF NOT EXISTS move_services (
 -- v76: customers brought from another server without a site of theirs, and the platform's brand: what there was to say about
 -- each ({clients: {<id there>: {notes, error}}, platform: {at, notes}}). docs/adr/0028.
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS brought JSONB NOT NULL DEFAULT '{}';
+
+-- v77: backups deleted by hand (services/backup-deletion.ts, docs/adr/0030). A request names the exact copies; it is
+-- confirmed within 15 minutes, by a code sent by e-mail (its hash is kept) or by the second factor of the person.
+CREATE TABLE IF NOT EXISTS backup_deletions (
+  id           SERIAL PRIMARY KEY,
+  user_id      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  items        JSONB NOT NULL,             -- {sites: [ids], mail: [ids], platform: [ids]}
+  code_hash    TEXT,
+  code_sent_at TIMESTAMPTZ,
+  attempts     INTEGER NOT NULL DEFAULT 0, -- wrong e-mail codes
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  confirmed_at TIMESTAMPTZ
+);
+-- Deleted by hand: the row stays, as a trace and so that the schedules do not take the copy as never made.
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;

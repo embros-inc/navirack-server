@@ -10,7 +10,7 @@ import type { Ctx } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { t } from '../lib/i18n.js';
 import { getBackupPolicy } from './backup-policy.js';
-import { storedOn } from './backups.js';
+import { forgetByTarget } from './backups.js';
 import { nudgeWorker } from './operations.js';
 
 export const PANEL_BACKUP_KEY = 'panel-backup-schedule';
@@ -66,6 +66,9 @@ export async function schedulePanelBackup(ctx: Ctx, now: Date): Promise<number |
   return p.id;
 }
 
+/** The panel's database and its secrets are two snapshots, recorded together (« db+secrets »). */
+export const panelRefs = (ref: string | null) => String(ref ?? '').split('+').filter(Boolean);
+
 /**
  * Forgets the scheduled panel backups past the retention, and keeps a single one per day after two days. The latest
  * successful one always stays. A row goes only once its snapshots are gone from the destination.
@@ -75,20 +78,18 @@ export async function purgePanelBackups(ctx: Ctx, now: Date) {
   const rows = (await ctx.db.query(
     `SELECT id, panel_ref, target_id FROM platform_backups p
       WHERE scheduled AND scope='panel' AND status NOT IN ('queued','running')
-        AND id <> COALESCE((SELECT max(id) FROM platform_backups WHERE scope='panel' AND status='succeeded'), 0)
+        AND id <> COALESCE((SELECT max(id) FROM platform_backups WHERE scope='panel' AND status='succeeded' AND deleted_at IS NULL), 0)
         AND (created_at < $1::timestamptz - make_interval(days => $2::int)
           OR (created_at < $1::timestamptz - interval '2 days' AND EXISTS (
-                SELECT 1 FROM platform_backups x WHERE x.scheduled AND x.scope='panel' AND x.status='succeeded' AND x.id > p.id
+                SELECT 1 FROM platform_backups x WHERE x.scheduled AND x.scope='panel' AND x.status='succeeded' AND x.deleted_at IS NULL AND x.id > p.id
                    AND (x.created_at AT TIME ZONE 'UTC')::date = (p.created_at AT TIME ZONE 'UTC')::date)))
       ORDER BY id LIMIT 200`, [now.toISOString(), s.keepDays])).rows;
-  const byTarget = new Map<number | null, any[]>();
-  for (const r of rows) byTarget.set(r.target_id, [...(byTarget.get(r.target_id) ?? []), r]);
-  for (const [target, list] of byTarget) {
-    // The panel's database and its secrets are two snapshots, recorded together (« db+secrets »).
-    const refs = list.flatMap((r) => String(r.panel_ref ?? '').split('+')).filter(Boolean);
-    try {
-      if (refs.length) await ctx.agent.forget(refs, await storedOn(ctx, target));
-      await ctx.db.query(`DELETE FROM platform_backups WHERE id = ANY($1)`, [list.map((r) => r.id)]);
-    } catch { /* destination unreachable: retried at the next run */ }
-  }
+  await forgetByTarget(ctx, rows, (r) => panelRefs(r.panel_ref), (ids) => ctx.db.query(`DELETE FROM platform_backups WHERE id = ANY($1)`, [ids]));
+  await forgetDeletedPanels(ctx); // those deleted by hand while their destination was out of reach
+}
+
+/** Removes the panel copies deleted by hand from their destinations; their rows stay (schedulePanelBackup counts from them). */
+export async function forgetDeletedPanels(ctx: Ctx): Promise<string[]> {
+  const rows = (await ctx.db.query(`SELECT id, panel_ref, target_id FROM platform_backups WHERE deleted_at IS NOT NULL AND panel_ref IS NOT NULL ORDER BY id LIMIT 200`)).rows;
+  return forgetByTarget(ctx, rows, (r) => panelRefs(r.panel_ref), (ids) => ctx.db.query(`UPDATE platform_backups SET panel_ref=NULL WHERE id = ANY($1)`, [ids]));
 }
