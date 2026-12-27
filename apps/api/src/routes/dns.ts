@@ -10,7 +10,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
 import { audit, decryptSecret, encryptSecret, forbidden, HttpError, notFound } from '../lib/core.js';
 import { serverTarget } from './certs.js';
-import { addRecord, CF_SETTINGS, keepWildcard, normalizeRecord, type CfSetting, type DnsProvider, type DnsZone } from '../lib/dns.js';
+import { addRecord, CF_SETTINGS, pointName, replaceRecord, normalizeRecord, type CfSetting, type DnsProvider, type DnsZone } from '../lib/dns.js';
 import { servedNames } from '../services/served-names.js';
 import { t } from '../lib/i18n.js';
 
@@ -23,7 +23,7 @@ const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
  * customer's), or the owner of the customer it belongs to. `clientId`: only that customer's zones, or the platform's
  * own for the team; without it, the platform's own only.
  */
-export async function dnsZoneOf(ctx: Ctx, a: Actor, name: string, clientId: number | null = null): Promise<{ zone: DnsZone; provider: DnsProvider } | null> {
+export async function dnsZoneOf(ctx: Ctx, a: Actor, name: string, clientId: number | null = null): Promise<{ zone: DnsZone; provider: DnsProvider; clientId: number | null } | null> {
   const staff = isStaff(a);
   if (!staff && (a.clientId !== clientId || a.clientRole !== 'owner')) return null;
   const labels = name.split('.');
@@ -32,7 +32,7 @@ export async function dnsZoneOf(ctx: Ctx, a: Actor, name: string, clientId: numb
     [labels.map((_, i) => labels.slice(i).join('.')), clientId, staff])).rows[0];
   if (!row || (staff && await hiddenFromStaff(ctx.db, a, row.client_id))) return null;
   const provider = row.provider === 'cloudflare' ? ctx.dns.cloudflare(decryptSecret(ctx.cfg.appKey, row.credentials_enc)) : ctx.dns.local;
-  return provider ? { zone: { ref: row.provider_ref, name: row.name, status: 'active', nameServers: [] }, provider } : null;
+  return provider ? { zone: { ref: row.provider_ref, name: row.name, status: 'active', nameServers: [] }, provider, clientId: row.client_id } : null;
 }
 
 export function registerDns(app: FastifyInstance, ctx: Ctx) {
@@ -153,7 +153,7 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const { row, zone, provider } = await zoneFor(a, id.parse((req.params as any).id));
     const r = normalizeRecord(row.name, req.body);
     if (r.proxied && row.provider !== 'cloudflare') r.proxied = null;
-    const served = await servedNames(db, ctx.cfg.publicUrl);
+    const served = await servedNames(db, ctx.cfg.publicUrl, row.client_id);
     const out = await wrap(() => addRecord(provider, zone, r, { served }));
     await log(a, row.client_id, 'dns.record_created', { zone: row.name, type: r.type, name: r.name });
     return out;
@@ -163,10 +163,8 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     const { row, zone, provider } = await zoneFor(a, id.parse((req.params as any).id));
     const r = normalizeRecord(row.name, req.body);
     const rid = String((req.params as any).rid);
-    const old = (await wrap(() => provider.listRecords(zone))).find((x) => x.id === rid);
-    // A record that takes another name or another type: like a new one.
-    if (old && (old.name !== r.name || old.type !== r.type)) { const served = await servedNames(db, ctx.cfg.publicUrl); await wrap(() => keepWildcard(provider, zone, r, { served, without: rid })); }
-    const out = await wrap(() => provider.updateRecord(zone, rid, r));
+    const served = await servedNames(db, ctx.cfg.publicUrl, row.client_id);
+    const out = await wrap(() => replaceRecord(provider, zone, rid, r, { served }));
     await log(a, row.client_id, 'dns.record_updated', { zone: row.name, type: r.type, name: r.name });
     return out;
   });
@@ -190,12 +188,8 @@ export function registerDns(app: FastifyInstance, ctx: Ctx) {
     if (!target) throw new HttpError(503, t('Public address of this site\'s server unknown: fill it in under Servers'));
     const names = (env.domains as string[]).filter((d) => d === row.name || d.endsWith(`.${row.name}`));
     if (!names.length) throw new HttpError(422, t('No domain of this environment belongs to {name}', { name: row.name }));
-    const served = await servedNames(db, ctx.cfg.publicUrl);
-    for (const n of names) {
-      const existing = await wrap(() => provider.listRecords(zone)); // again for each name: the one before may have written this one's address
-      for (const r of existing.filter((x) => x.name === n && ['A', 'AAAA', 'CNAME'].includes(x.type))) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => addRecord(provider, zone, { type: 'A', name: n, content: target, ttl: 300, priority: null, proxied: row.provider === 'cloudflare' ? b.proxied : null }, { served }));
-    }
+    const served = await servedNames(db, ctx.cfg.publicUrl, row.client_id);
+    for (const n of names) await wrap(() => pointName(provider, zone, { type: 'A', name: n, content: target, ttl: 300, priority: null, proxied: row.provider === 'cloudflare' ? b.proxied : null }, { served }));
     await log(a, row.client_id, 'dns.pointed', { zone: row.name, environment: env.name, names });
     return { names, target };
   });

@@ -312,7 +312,7 @@ export function registerMail(app: FastifyInstance, ctx: Ctx, opts: { txtResolver
     const domain = (env.domains as string[]).find((d) => !d.endsWith('.localhost'));
     const ip = await directIp(), z = domain ? await dnsZoneOf(ctx, a, domain, env.client_id) : null;
     if (!domain || !ip || !z) throw new HttpError(409, t('This domain is not managed in the panel: publish the records at its DNS provider'));
-    const served = await servedNames(db, ctx.cfg.publicUrl);
+    const served = await servedNames(db, ctx.cfg.publicUrl, z.clientId);
     const published = await publishSendingDns(z.provider, z.zone, await sendingDns(db, ctx.cfg.appKey, domain, ip, env.client_id, served), ip, served).catch((e) => { throw e instanceof HttpError ? e : new HttpError(502, (e as Error).message); });
     proven.clear();
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: req.ip, clientId: env.client_id, environmentId: env.id, action: 'mail.dns_published', details: { domain, records: published } });

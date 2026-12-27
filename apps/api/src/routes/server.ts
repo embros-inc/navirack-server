@@ -164,7 +164,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const { dns, ip } = await runDirectCheck(db, ctx.cfg, ctx.dns.target);
     const zone = dns && ip ? await dnsZoneOf(ctx, a, dns.domain) : null;
     if (!dns || !ip || !zone) throw new HttpError(409, t('This domain is not managed in the panel: publish the records at its DNS provider'));
-    const published = await publishSendingDns(zone.provider, zone.zone, dns, ip, await servedNames(db, ctx.cfg.publicUrl)).catch((e) => { throw e instanceof HttpError ? e : new HttpError(502, (e as Error).message); });
+    const published = await publishSendingDns(zone.provider, zone.zone, dns, ip, await servedNames(db, ctx.cfg.publicUrl, zone.clientId)).catch((e) => { throw e instanceof HttpError ? e : new HttpError(502, (e as Error).message); });
     await runDirectCheck(db, ctx.cfg, ctx.dns.target);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_dns_published', details: { domain: dns.domain, records: published } });
     return globalView(a);
