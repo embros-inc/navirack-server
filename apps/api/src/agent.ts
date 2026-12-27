@@ -47,6 +47,15 @@ export type RestoreOpts = { scope?: RestoreScope; tables?: string[]; create?: bo
 export interface ContainerUsage { name: string; role: string; cpuPct: number; memMb: number; netRxMb: number; netTxMb: number; blockReadMb: number; blockWriteMb: number }
 export interface EnvUsage { cpuPct: number; memMb: number; diskMb: number; netRxMb?: number; netTxMb?: number; containers?: ContainerUsage[] }
 export interface DockerCleanup { skipped: boolean; diskPctBefore: number; diskPctAfter: number; reclaimedMb: number; steps: string[] }
+export interface DiskSpace { path: string; total: number; used: number; free: number }
+/** One thing that takes room (agent/diskusage.go). env, svc: slug of its environment or application. */
+export interface DiskItem {
+  type: 'image' | 'image-shared' | 'build-cache' | 'container' | 'log' | 'volume' | 'database' | 'path' | 'swap';
+  owner: 'navirack' | 'coolify' | 'other' | 'system'; name: string; bytes: number; disk: string; env?: string; svc?: string; role?: string; inUse: boolean;
+}
+export type DiskPartName = 'disks' | 'quick' | 'volumes' | 'files';
+export interface DiskPart { disks: DiskSpace[]; items: DiskItem[]; cleanable: { key: string; bytes: number; count: number }[]; missed: string[] }
+export interface DiskCleanResult { freed: number; failed: Record<string, string> }
 export interface HostService { unit: string; description: string; active: string; sub: string; enabled: string; protected: boolean }
 export type HostServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
 export interface ValidationCheck { id: string; status: 'ok' | 'warn' | 'fail'; detail: string }
@@ -138,6 +147,10 @@ export interface Agent {
   usage(envSlug: string): Promise<EnvUsage>;
   /** Frees Docker disk space (dangling images, old build cache, leftover tool containers) when the disk is at least minDiskPct full. */
   dockerCleanup(minDiskPct: number, buildCacheHours: number): Promise<DockerCleanup>;
+  /** One part of what takes the room on the disks; "disks" only reads how full they are. */
+  diskUsage(part: DiskPartName): Promise<DiskPart>;
+  /** Deletes the kinds asked for among what is made again by itself; the bytes the disks gained. */
+  diskClean(items: string[]): Promise<DiskCleanResult>;
   /** Volumes Navirack created, with their environment and whether a container mounts them. */
   dockerVolumes(): Promise<ManagedVolume[]>;
   /** Removes one Navirack volume no container mounts. */
@@ -869,6 +882,32 @@ export class FakeAgent implements Agent {
     if (minDiskPct > 0 && before < minDiskPct) return { skipped: true, diskPctBefore: before, diskPctAfter: before, reclaimedMb: 0, steps: [] };
     this.dockerDiskPct = Math.max(0, before - 10);
     return { skipped: false, diskPctBefore: before, diskPctAfter: this.dockerDiskPct, reclaimedMb: 1024, steps: ['dangling images: 1024.0 MB', 'build cache: 0.0 MB', 'stopped tool containers: 0.0 MB'] };
+  }
+  /** What the disk page sees (tests); cleaning empties `cleanable`. */
+  disk: Record<'quick' | 'volumes' | 'files', DiskItem[]> = {
+    quick: [
+      { type: 'build-cache', owner: 'navirack', name: 'navirack-builder', bytes: 6_400_000_000, disk: '/', inUse: true },
+      { type: 'image', owner: 'navirack', name: 'navirack-local:1.4.0', bytes: 900_000_000, disk: '/', inUse: true },
+      { type: 'image', owner: 'coolify', name: 'ghcr.io/coollabsio/coolify:4', bytes: 1_200_000_000, disk: '/', inUse: true },
+    ],
+    volumes: [], files: [
+      { type: 'path', owner: 'system', name: '/usr', bytes: 3_800_000_000, disk: '/', inUse: true },
+      { type: 'path', owner: 'system', name: '/var/log', bytes: 800_000_000, disk: '/', inUse: true },
+      { type: 'path', owner: 'navirack', name: '/var/lib/navirack/backups', role: 'backups', bytes: 5_100_000_000, disk: '/', inUse: true },
+    ],
+  };
+  diskCleanable = [{ key: 'build-cache', bytes: 6_100_000_000, count: 0 }, { key: 'packages', bytes: 210_000_000, count: 48 }];
+  diskCleaned: string[][] = [];
+  async diskUsage(part: DiskPartName): Promise<DiskPart> {
+    const used = 28_000_000_000, total = 80_000_000_000;
+    return { disks: [{ path: '/', total, used, free: total - used }], items: part === 'disks' ? [] : this.disk[part].map((i) => ({ ...i })),
+      cleanable: part === 'quick' ? this.diskCleanable.map((c) => ({ ...c })) : [], missed: [] };
+  }
+  async diskClean(items: string[]): Promise<DiskCleanResult> {
+    this.diskCleaned.push(items);
+    const freed = this.diskCleanable.filter((c) => items.includes(c.key)).reduce((n, c) => n + c.bytes, 0);
+    this.diskCleanable = this.diskCleanable.filter((c) => !items.includes(c.key));
+    return { freed, failed: {} };
   }
   webFailures: WebAuthFailure[] = [];
   appliedBans: { ip: string; seconds: number }[] | null = null;

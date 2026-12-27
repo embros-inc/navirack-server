@@ -105,6 +105,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       `SELECT o.id, o.kind, o.status, o.error, o.requested_by, o.not_before, o.created_at, o.started_at, o.finished_at, o.environment_id,
               (o.payload->>'deploymentId')::int AS deployment_id, o.payload->'progress' AS progress,
               ${a.role === 'superadmin' ? `(SELECT i.move_id FROM move_items i WHERE o.kind IN ('move-prepare','move-copy','move-switch') AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_id,
+              ${staff ? `CASE WHEN o.kind IN ('docker-cleanup','disk-analysis','disk-clean') THEN o.payload->>'serverId' END` : 'NULL'} AS server_id,
               ${staff ? `(SELECT i.label FROM move_items i WHERE o.kind='move-prepare' AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_label,
               e.name AS environment_name, s.id AS site_id, s.name AS site_name, s.client_id, c.name AS client_name
          FROM operations o
@@ -178,7 +179,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       ...ops.filter((o: any) => allowed(o.client_id, o.site_id)).map((o: any): ActivityItem => ({
         ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,
-        subject: o.move_label ?? null, target: o.move_id ? String(o.move_id) : null,
+        subject: o.move_label ?? null, target: o.move_id ? String(o.move_id) : o.server_id ?? null,
         deployment_id: o.deployment_id ?? null, progress: progressOf(o), busy_until: waitsForQuietServer(o) ? new Date(new Date(o.created_at).getTime() + BUSY_WAIT_HOURS * 3600_000).toISOString() : null, service_id: null, service_name: null,
         created_at: o.created_at, started_at: o.started_at, finished_at: o.finished_at,
       })),

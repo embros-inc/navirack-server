@@ -32,6 +32,11 @@
   --nv-info: #0A46A2;
   --nv-shadow: rgb(26 29 69 / 0.16);
   --nv-chart: var(--nv-shell);
+  /* Parts of a whole, always given in this order (told apart by colour-blind people too, on both surfaces). */
+  --nv-part-1: #257de0;
+  --nv-part-2: #f47230;
+  --nv-part-3: #00b894;
+  --nv-part-4: #6a4ce2;
 }
 /* Dark mode of the brand palette (tokens approved on 2026-12-02, AA contrasts checked). */
 :root[data-mode="dark"] {
@@ -53,6 +58,10 @@
   --nv-info: #54A2CD;
   --nv-shadow: rgb(0 0 0 / 0.45);
   --nv-chart: var(--nv-ink-muted);
+  --nv-part-1: #338ced;
+  --nv-part-2: #e76624;
+  --nv-part-3: #00a888;
+  --nv-part-4: #9887ef;
 }
 
 @theme static {

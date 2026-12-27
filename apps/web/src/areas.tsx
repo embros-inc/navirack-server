@@ -112,9 +112,13 @@ export function serverArea(me: Me, s: any): Area {
         reachable && { to: `${base}/firewall`, label: t('Firewall'), icon: ShieldCheck, keywords: 'ports nftables' },
         reachable && { to: `${base}/security-tools`, label: t('Security tools'), icon: Wrench, keywords: 'clamav crowdsec fail2ban install' },
       ]],
+      [t('Disk'), HardDrive, [
+        reachable && { to: `${base}/disk`, label: t('Disk space'), icon: HardDrive, keywords: 'disk usage full free images docker storage clean delete' },
+        reachable && { to: `${base}/disk-cleanup`, label: t('Automatic cleaning'), icon: Sparkles, keywords: 'docker cleanup prune volumes cache' },
+      ]],
       [t('Configuration'), SlidersHorizontal, [
         reachable && { to: `${base}/capacity`, label: t('Capacity'), icon: Gauge, keywords: 'limits connections visitors proxy database memory upload performance' },
-        reachable && { to: `${base}/upkeep`, label: t('Builds and disk'), icon: Container, keywords: 'docker cleanup volumes cache' },
+        reachable && { to: `${base}/upkeep`, label: t('Builds'), icon: Container, keywords: 'docker deploy concurrency' },
         s.is_local && { to: `${base}/resources`, label: t('Background work'), icon: Cpu, keywords: 'resources queue limits frequency' },
         s.is_local && { to: `${base}/database-managers`, label: t('Database tools'), icon: Database, keywords: 'adminer phpmyadmin' },
         { to: `${base}/email`, label: t('E-mail sending'), icon: Mail, keywords: 'smtp relay' },
