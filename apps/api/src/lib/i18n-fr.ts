@@ -288,6 +288,7 @@ export const fr: Record<string, string> = {
   "Deploy #{number} online": "Déploiement #{number} en ligne",
   "Deploy #{number} succeeded: {env}": "Déploiement #{number} réussi — {env}",
   "Deploy already finished": "Déploiement déjà terminé",
+  "Internal error: see the log of the deploy": "Erreur interne : voir le journal du déploiement",
   "Deploy cancelled by a user": "Déploiement annulé par un utilisateur",
   "Deploy engine": "Moteur de déploiement",
   "Deploy from Git": "Déploiement depuis Git",

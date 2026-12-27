@@ -74,26 +74,28 @@ describe('activity of the top bar', () => {
     await drain();
     expect(await shown(failed)).toMatchObject({ kind: 'deploy', status: 'failed', error: 'Le moteur a signalé un échec ; la version précédente reste en ligne.' });
 
-    // Its reason never shows a value of the site's variables.
-    await ctx.db.query(`UPDATE environments SET env_vars='{"API_KEY":"s3cret-value"}' WHERE id=$1`, [env.id]);
+    // An internal detail stays in the log, which has a permission of its own.
     const status = orch.status;
-    orch.status = async () => { throw new Error('refused with s3cret-value'); };
+    orch.status = async () => { throw new Error('refused by 10.0.0.5'); };
     const broken = await deploy();
     await drain();
     orch.status = status;
-    const item = await shown(broken);
-    expect(item).toMatchObject({ status: 'failed', error: expect.stringContaining('refused with') });
-    expect(item.error).not.toContain('s3cret-value');
+    expect(await shown(broken)).toMatchObject({ status: 'failed', error: 'Erreur interne : voir le journal du déploiement' });
+    expect((await owner.call('GET', `/api/deployments/${broken}/logs`)).body.map((l: any) => l.line).join()).toContain('refused by 10.0.0.5');
 
-    const cancelled = await deploy();
-    const get = orch.getDeployment;
-    orch.getDeployment = async (ref: string) => {
-      orch.getDeployment = get;
-      expect((await owner.call('POST', `/api/deployments/${cancelled}/cancel`, {})).status).toBe(200);
-      return { ...(await get.call(orch, ref)), status: 'running' };
-    };
-    await drain();
-    expect(await shown(cancelled)).toMatchObject({ status: 'cancelled', error: null });
+    // Cancelled while it runs, also when the engine reports its failure at the same moment.
+    for (const engine of ['running', 'failed'] as const) {
+      const cancelled = await deploy();
+      const get = orch.getDeployment;
+      orch.getDeployment = async (ref: string) => {
+        orch.getDeployment = get;
+        expect((await owner.call('POST', `/api/deployments/${cancelled}/cancel`, {})).status).toBe(200);
+        return { ...(await get.call(orch, ref)), status: engine };
+      };
+      await drain();
+      expect(await shown(cancelled)).toMatchObject({ status: 'cancelled', error: null });
+      expect((await owner.call('GET', `/api/deployments/${cancelled}`)).body.status).toBe('cancelled');
+    }
 
     const good = await deploy();
     await drain();
