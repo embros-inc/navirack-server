@@ -180,6 +180,20 @@ describe('switch of a site to another Navirack server', () => {
     expect((await old.admin('POST', `/api/server-moves/gone/${envId}/back`)).status).toBe(409);
   });
 
+  it('a switch refused because the site already answers here is shown as failed', async () => {
+    const { db } = fresh.ctx;
+    const domains = (await fresh.env(hereId)).domains;
+    await db.query(`UPDATE environments SET domains='["boutique.ci"]' WHERE id=$1`, [hereId]);
+    await db.query(`UPDATE move_items SET status='switching' WHERE id=$1`, [itemId]);
+    const op = (await db.query(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'move-switch',$2) RETURNING id`, [hereId, JSON.stringify({ itemId })])).rows[0].id;
+    await fresh.drain();
+    expect((await db.query(`SELECT status, error FROM operations WHERE id=$1`, [op])).rows[0]).toEqual({ status: 'failed', error: expect.stringContaining('Déjà en service') });
+    expect(await item()).toMatchObject({ status: 'copied' });
+    expect(await old.env(envId)).toMatchObject({ status: 'running', moved: null });
+    await db.query(`UPDATE environments SET domains=$2 WHERE id=$1`, [hereId, JSON.stringify(domains)]);
+    await db.query(`UPDATE move_items SET error=NULL WHERE id=$1`, [itemId]);
+  });
+
   it('keeps the way back open when the site does not start again at once', async () => {
     await close();
     const start = old.orch.start.bind(old.orch);
