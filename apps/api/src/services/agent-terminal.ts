@@ -25,6 +25,18 @@ export function stillAllowedCheck(ask: () => Promise<string | null>, refuse: (re
   };
 }
 
+/**
+ * Records the end of a terminal. The database may be what is down: the terminal is closed all the same, the panel goes on,
+ * and it is tried again later, since a session left open would keep counting in the limits.
+ */
+export async function recordEnd(session: string, record: () => Promise<unknown>, retries = [5_000, 30_000, 120_000]) {
+  try { await record(); } catch (e) {
+    const [wait, ...left] = retries;
+    if (wait === undefined) return console.error(`terminal ${session}: its end was not recorded: ${(e as Error).message}`);
+    setTimeout(() => void recordEnd(session, record, left), wait).unref();
+  }
+}
+
 export interface AgentTerminal {
   agent: Agent;
   session: string;
@@ -50,8 +62,7 @@ export async function relayAgentTerminal(socket: WebSocket, s: AgentTerminal): P
     clearInterval(timer);
     await agent.termCall('termClose', { session }, 30_000).catch(() => {});
     try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
-    // The database may be what is down: the terminal is closed all the same, and the panel goes on.
-    await s.onClose(reason, bytesIn, bytesOut).catch((e) => console.error(`terminal ${session}: its end was not recorded: ${(e as Error).message}`));
+    await recordEnd(session, () => s.onClose(reason, bytesIn, bytesOut));
   };
   const check = stillAllowedCheck(s.stillAllowed, (reason) => { if (!closed) { fail(reason); void finish(reason); } });
   const timer = setInterval(() => {

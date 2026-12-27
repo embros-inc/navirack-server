@@ -123,6 +123,8 @@ func TestOwnStaticFolder(t *testing.T) {
 	os.WriteFile(secret, []byte("x"), 0o600)
 	os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755)
 	os.WriteFile(filepath.Join(dir, "a", "b", "index.html"), []byte("x"), 0o644)
+	// Made by the file manager: the outer folder is the site's, the one inside is not.
+	os.Chown(filepath.Join(dir, "a"), 33, 33)
 	os.Symlink(outside, filepath.Join(dir, "folder-link"))
 	os.Symlink(secret, filepath.Join(dir, "file-link"))
 	f.docker = func(c Cmd) (Result, bool) {

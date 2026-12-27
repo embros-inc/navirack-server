@@ -11,7 +11,7 @@ import { envFor, isStaff } from '../app-context.js';
 import { audit, HttpError } from '../lib/core.js';
 import { checkGatewayHostKey, closeTerminalSession, createTerminalSession, openTerminalSession, IDLE_LIMIT_MS, maxOpenPerCustomer, MAX_DURATION_MS, MAX_OPEN_PER_USER, OPEN_SESSION, takePrivateKey, terminalActor } from '../services/terminal.js';
 import { sessionCookie } from '../services/auth.js';
-import { CHECK, relayAgentTerminal, stillAllowedCheck } from '../services/agent-terminal.js';
+import { CHECK, recordEnd, relayAgentTerminal, stillAllowedCheck } from '../services/agent-terminal.js';
 import { agentOfServer, type ServerRef } from '../services/security-tools.js';
 import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 import { requireFeature } from './api.js';
@@ -39,9 +39,10 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
       if (s && !s.is_local && !ctx.hub.online(s.id)) throw new HttpError(409, t("This server's agent is not connected"));
     }
     const sid = await db.tx(async (q) => {
-      // Asked several times at once: counted one after the other, so that the limits hold.
-      await q.query(`SELECT 1 FROM clients WHERE id=$1 FOR UPDATE`, [env.client_id]);
-      await q.query(`SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, [a.id]);
+      // Asked several times at once: counted one after the other, so that the limits hold. NO KEY: a plain FOR UPDATE
+      // also blocks the foreign key checks of the audit log, which take these rows in the other order (deadlock).
+      await q.query(`SELECT 1 FROM clients WHERE id=$1 FOR NO KEY UPDATE`, [env.client_id]);
+      await q.query(`SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE`, [a.id]);
       const open = (await q.query(`SELECT count(*)::int AS n FROM terminal_sessions t WHERE t.user_id=$1 AND ${OPEN_SESSION}`, [a.id])).rows[0].n;
       if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, t('{MAX_OPEN_PER_USER} open terminals at most: close one first', { MAX_OPEN_PER_USER }));
       if (!isStaff(a)) {
@@ -130,7 +131,7 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
         clearInterval(timer);
         conn.end();
         try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
-        await closeTerminalSession(ctx, sid, reason, bytesIn, bytesOut).catch((e) => console.error(`terminal ${sid}: its end was not recorded: ${(e as Error).message}`));
+        await recordEnd(sid, () => closeTerminalSession(ctx, sid, reason, bytesIn, bytesOut));
       };
       const check = stillAllowedCheck(() => refusal(s.environment_id, req), (reason) => { if (!closed) { fail(reason); void finish(reason); } });
       const timer = setInterval(() => {
