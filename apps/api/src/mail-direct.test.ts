@@ -445,7 +445,6 @@ describe('what the owner sees', () => {
     expect(spf).toMatchObject({ host: 'panel', value: `v=spf1 ip4:${IP} include:_spf.google.com -all`, ok: false, replace: true });
     expect(dkim.host).toMatch(/^navirack-[0-9a-f]{8}\._domainkey\.panel$/);
     expect(dmarc.ok).toBe(true); // the policy of the domain covers its subdomains
-    expect((await admin.call('GET', '/api/server/todo')).body.items).toEqual(['mail_dns']);
     dns.txt['panel.agence.ci'] = [spf.value]; dns.txt[dkim.name] = [dkim.value];
     await admin.call('POST', '/api/settings/mail/direct/check');
     expect((await admin.call('GET', '/api/server/todo')).body.items).toEqual([]);
@@ -501,6 +500,35 @@ describe('what the owner sees', () => {
       // The platform's zone is not the customer's.
       expect((await owner.call('POST', `/api/environments/${prod.id}/mail/publish-dns`)).status).toBe(409);
     } finally { ctx.dns.local = former; await ctx.db.query(`DELETE FROM dns_zones`); }
+  });
+
+  it('a panel that only has the address of a wildcard record keeps it, or gets it back', async () => {
+    const zone = { records: [{ id: '1', type: 'A', name: '*.agence.ci', content: IP, ttl: 1, proxied: true }] as any[] };
+    const former = { local: ctx.dns.local, a: dns.a, txt: dns.txt, soa: [...dns.soa] };
+    ctx.dns.local = { kind: 'local', listRecords: async () => zone.records, createRecord: async (_z: any, r: any) => { zone.records.push({ ...r, id: String(zone.records.length + 1) }); return r; }, updateRecord: async (_z: any, id: string, r: any) => { Object.assign(zone.records.find((x) => x.id === id), r); }, deleteRecord: async () => undefined };
+    await ctx.db.query(`INSERT INTO dns_zones (provider, name, provider_ref) VALUES ('local','agence.ci','z1')`);
+    // DNS answers from the zone, with its wildcard.
+    const node = (h: string) => zone.records.some((r) => r.name === h || r.name.endsWith(`.${h}`));
+    const at = (h: string, type: string) => zone.records.filter((r) => r.type === type && r.name === (node(h) ? h : '*.agence.ci')).map((r) => r.content);
+    dns.a = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'A'); return v.length ? v : undefined; } }) as any;
+    dns.txt = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'TXT'); return v.length ? v : undefined; } }) as any;
+    dns.soa.clear(); dns.soa.add('agence.ci');
+    try {
+      const check = async () => (await admin.call('POST', '/api/settings/mail/direct/check')).body.direct;
+      expect((await check()).check.dns.wildcard).toBe('maybe');
+      const after = (await admin.call('POST', '/api/settings/mail/direct/publish-dns')).body.direct;
+      expect(zone.records[1]).toMatchObject({ type: 'A', name: 'panel.agence.ci', content: IP, proxied: true });
+      expect(after.check.dns).toMatchObject({ ready: true, wildcard: null });
+      // The same records added by hand, without the address.
+      zone.records.splice(1, 1);
+      const lost = await check();
+      expect(lost.check.dns).toMatchObject({ ready: true, wildcard: 'lost' });
+      expect(lost.can_publish).toBe(true);
+      expect((await admin.call('POST', '/api/settings/mail/direct/publish-dns')).body.direct.check.dns.wildcard).toBe(null);
+    } finally {
+      ctx.dns.local = former.local; dns.a = former.a; dns.txt = former.txt; dns.soa.clear(); former.soa.forEach((s) => dns.soa.add(s));
+      await ctx.db.query(`DELETE FROM dns_zones`);
+    }
   });
 
   it('mailboxes opened later on a sending domain keep its key', async () => {

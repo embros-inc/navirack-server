@@ -20,7 +20,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { Db, Queryable } from '../db/index.js';
 import { decryptSecret, encryptSecret, HttpError } from '../lib/core.js';
-import type { DnsProvider, DnsZone } from '../lib/dns.js';
+import { addRecord, keepWildcard, wildcardCover, type DnsProvider, type DnsZone, type WildcardCover } from '../lib/dns.js';
 import { isPrivateAddress } from '../lib/egress.js';
 import { t } from '../lib/i18n.js';
 import { dkimHeader, MessageRefused, prepareMessage } from '../lib/mail-message.js';
@@ -152,7 +152,9 @@ export async function signingKey(q: Queryable, appKey: Buffer, domain: string, c
 
 // ---------------------------------------------------------------- DNS records
 export interface SendingRecord { id: 'spf' | 'dkim' | 'dmarc'; type: 'TXT'; name: string; host: string; value: string; ok: boolean; found: string | null; replace: boolean }
-export interface SendingDns { domain: string; zone: string | null; records: SendingRecord[]; ready: boolean }
+export interface SendingDns { domain: string; zone: string | null; records: SendingRecord[]; ready: boolean;
+  /** The domain gets its address from a wildcard record: these records would take it away ('maybe'), or already did ('lost'). */
+  wildcard: WildcardCover }
 
 const txt = async (h: string) => { try { return (await network().resolveTxt(h)).map((r) => r.join('')); } catch (e) { if (noRecord(e)) return []; throw e; } };
 const spfTerms = (r: string) => r.trim().toLowerCase().split(/\s+/);
@@ -207,7 +209,8 @@ export async function sendingDns(q: Queryable, appKey: Buffer, domain: string, i
     rec('dkim', dkimName, `v=DKIM1; k=rsa; p=${key.publicKey}`, !!published && published.replace(/\s/g, '').includes(`p=${key.publicKey}`), published, !!published),
     rec('dmarc', dmarcName, policy ?? (elsewhere ? 'v=DMARC1; p=none' : 'v=DMARC1; p=quarantine'), !!policy, policy, false),
   ];
-  return { domain, zone, records, ready: records.every((r) => r.ok) };
+  const wildcard = zone && zone !== domain ? await wildcardCover(network(), domain, [...root, ...dkim, ...dmarc]) : null;
+  return { domain, zone, records, ready: records.every((r) => r.ok), wildcard };
 }
 
 /**
@@ -221,6 +224,8 @@ export async function sendingAllowed(q: Queryable, appKey: Buffer, domain: strin
 
 /** Publishes the missing records in a zone the panel manages, replacing an SPF record or a former key. */
 export async function publishSendingDns(provider: DnsProvider, zone: DnsZone, dns: SendingDns, ip: string): Promise<number> {
+  // First of all the address of the domain itself, when it only has the one of a wildcard record.
+  await keepWildcard(provider, zone, { type: 'TXT', name: dns.domain }, dns.domain);
   const existing = (await provider.listRecords(zone)).filter((r) => r.type === 'TXT');
   const bare = (s: string) => s.replace(/^"|"$/g, '').replace(/"\s+"/g, '');
   const same = { spf: /^v=spf1(\s|$)/i, dkim: /p=/, dmarc: /^v=dmarc1/i };
@@ -229,7 +234,7 @@ export async function publishSendingDns(provider: DnsProvider, zone: DnsZone, dn
     const old = existing.filter((x) => x.name.toLowerCase().replace(/\.$/, '') === r.name && same[r.id].test(bare(x.content)));
     const input = { type: 'TXT' as const, name: r.name, content: r.id === 'spf' ? spfWith(old.map((x) => bare(x.content)), ip) : r.value, ttl: 3600, priority: null, proxied: null };
     if (old.length) { await provider.updateRecord(zone, old[0].id, input); for (const x of old.slice(1)) await provider.deleteRecord(zone, x.id); }
-    else await provider.createRecord(zone, input);
+    else await addRecord(provider, zone, input);
     n++;
   }
   return n;

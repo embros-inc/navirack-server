@@ -4,7 +4,9 @@
  * for those who keep their DNS on their hosting (their domain's NS point to the platform's name servers).
  * Both behind one interface; records are always read live from the provider (never copied here).
  */
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { HttpError } from './core.js';
 import { t } from './i18n.js';
 
 export const RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'CAA', 'SRV', 'NS'] as const;
@@ -106,6 +108,71 @@ export function normalizeRecord(zoneName: string, r: unknown): RecordInput {
   if (b.type === 'CNAME' && name === zone) throw bad(t('No CNAME at the domain root: use A/AAAA'));
   return { type: b.type, name, content: b.content.replace(/\.$/, b.type === 'TXT' || b.type === 'CAA' ? '.' : ''), ttl: b.ttl,
     priority: b.type === 'MX' || b.type === 'SRV' ? b.priority ?? 10 : null, proxied: b.proxied ?? null };
+}
+
+// ------------------------------------------------------------------ names that live on a wildcard
+/**
+ * A wildcard (*.example.ci) answers only for names that do not exist, and a name exists as soon as any record is written
+ * at it or below it (RFC 4592): _dmarc.shop.example.ci alone takes the address of shop.example.ci away. The records to
+ * write before `r`, so that each name it brings into existence keeps the address and the mail servers it had. `repair`:
+ * a name in use that must have an address, even when an earlier record already took it off the wildcard.
+ */
+export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Pick<RecordInput, 'type' | 'name'>, repair?: string): RecordInput[] {
+  const clean = (n: string) => n.toLowerCase().replace(/\.$/, '');
+  const zone = clean(zoneName), all = records.map((x) => ({ ...x, name: clean(x.name) })), target = clean(r.name);
+  const above = (n: string) => n.slice(n.indexOf('.') + 1);
+  const inside = (n: string) => n.endsWith(`.${zone}`);
+  const exists = (n: string) => n === zone || all.some((x) => x.name === n || x.name.endsWith(`.${n}`));
+  const isAddress = (type: RecordType) => type === 'A' || type === 'AAAA' || type === 'CNAME';
+  const names: string[] = [];
+  for (let n = target; inside(n) && !exists(n); n = above(n)) names.push(n);
+  const lost = repair ? clean(repair) : null;
+  if (lost && inside(lost) && !names.includes(lost) && !all.some((x) => x.name === lost && isAddress(x.type))) names.push(lost);
+  const out: RecordInput[] = [];
+  for (const n of names.reverse()) {
+    if (/(^|\.)[_*]/.test(n)) continue; // service names and wildcards are not visited
+    if (n === target && (isAddress(r.type) || r.type === 'NS')) continue; // its address is what is being written
+    let parent = above(n);
+    while (!exists(parent)) parent = above(parent);
+    for (const w of all.filter((x) => x.name === `*.${parent}` && (isAddress(x.type) || x.type === 'MX'))) {
+      if (w.type === 'MX' && (all.some((x) => x.name === n) || (n === target && r.type === 'MX'))) continue;
+      if (w.type === 'CNAME' && (n === target || all.some((x) => x.name === n))) {
+        throw new HttpError(409, t('{name} gets its address from the record *.{parent}, a CNAME: this record would cut it off. First give {name} its own A record.', { name: n, parent }));
+      }
+      out.push({ type: w.type, name: n, content: w.content, ttl: w.ttl, priority: w.priority ?? null, proxied: w.proxied ?? null });
+    }
+  }
+  return out;
+}
+/** Writes these copies, before the record itself is written or renamed. */
+export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Pick<RecordInput, 'type' | 'name'>, repair?: string): Promise<void> {
+  for (const c of wildcardCopies(zone.name, await provider.listRecords(zone), r, repair)) await provider.createRecord(zone, c);
+}
+/** Creates a record without taking any name off its wildcard. */
+export async function addRecord(provider: DnsProvider, zone: DnsZone, r: RecordInput): Promise<DnsRecord> {
+  await keepWildcard(provider, zone, r);
+  return provider.createRecord(zone, r);
+}
+
+/**
+ * Seen from outside, where the zone cannot be read: does this name get its address from a wildcard? 'maybe': a name that
+ * does not exist beside it gets the same address. 'lost': it gets one and this name has none. `txt`: the TXT records found
+ * at the name or below it, which show that it exists.
+ */
+export type WildcardCover = 'maybe' | 'lost' | null;
+export async function wildcardCover(net: { resolve4(h: string): Promise<string[]>; resolveTxt(h: string): Promise<string[][]> }, domain: string, txt: string[]): Promise<WildcardCover> {
+  const absent = (e: unknown) => ['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENONAME'].includes((e as { code?: string })?.code ?? '');
+  const beside = `navirack-${randomBytes(6).toString('hex')}.${domain.slice(domain.indexOf('.') + 1)}`;
+  try {
+    const other = await net.resolve4(beside);
+    if (!other.length) return null;
+    const own = await net.resolve4(domain).catch((e) => { if (absent(e)) return [] as string[]; throw e; });
+    if (!own.length) return 'lost';
+    if (!own.some((ip) => other.includes(ip))) return null;
+    if (!txt.length) return 'maybe';
+    const everywhere = (await net.resolveTxt(beside).catch(() => [])).map((x) => x.join(''));
+    return txt.every((x) => everywhere.includes(x)) ? 'maybe' : null;
+  } catch { return null; }
 }
 
 // ------------------------------------------------------------------ Cloudflare (API v4)

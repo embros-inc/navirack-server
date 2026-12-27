@@ -11,6 +11,7 @@ import { audit, forbidden, HttpError, notFound } from '../lib/core.js';
 import { assertStrongPassword, hashPassword } from '../services/auth.js';
 import { assertNotPanelDomain, createMailDomain, keepSigningKey } from '../services/mail-domains.js';
 import { mergeSpf } from './mail.js';
+import { wildcardCover } from '../lib/dns.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -19,7 +20,7 @@ const DOMAIN = /^(?=.{4,253}$)(?!-)(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}$/;
 const LOCAL = /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/;
 export const mailHost = () => process.env.MAIL_HOSTNAME ?? 'mail.example.invalid';
 
-export type MailResolver = { resolveMx(h: string): Promise<{ exchange: string; priority: number }[]>; resolveTxt(h: string): Promise<string[][]> };
+export type MailResolver = { resolveMx(h: string): Promise<{ exchange: string; priority: number }[]>; resolveTxt(h: string): Promise<string[][]>; resolve4?(h: string): Promise<string[]> };
 
 /** Records the customer publishes at the domain's DNS provider. */
 export function mailRecords(domain: string, selector: string, publicKeyB64: string, existingSpf?: string) {
@@ -41,9 +42,10 @@ export async function checkMailDomain(domain: string, selector: string, publicKe
   const txt = async (h: string) => { try { return (await resolver.resolveTxt(h)).map((r) => r.join('')); } catch { return []; } };
   let mx: { exchange: string; priority: number }[] = [];
   try { mx = await resolver.resolveMx(domain); } catch { /* none */ }
-  const spfs = (await txt(domain)).filter((r) => r.toLowerCase().startsWith('v=spf1'));
-  const dkim = (await txt(`${selector}._domainkey.${domain}`)).join('');
-  const dmarc = (await txt(`_dmarc.${domain}`)).find((r) => r.toLowerCase().startsWith('v=dmarc1'));
+  const [root, dkimTxt, dmarcTxt] = [await txt(domain), await txt(`${selector}._domainkey.${domain}`), await txt(`_dmarc.${domain}`)];
+  const spfs = root.filter((r) => r.toLowerCase().startsWith('v=spf1'));
+  const dkim = dkimTxt.join('');
+  const dmarc = dmarcTxt.find((r) => r.toLowerCase().startsWith('v=dmarc1'));
   const host = mailHost().toLowerCase();
   return {
     mx: { ok: mx.some((m) => m.exchange.toLowerCase().replace(/\.$/, '') === host), found: mx.map((m) => `${m.priority} ${m.exchange}`) },
@@ -51,6 +53,7 @@ export async function checkMailDomain(domain: string, selector: string, publicKe
     dkim: { ok: dkim.replace(/\s/g, '').includes(publicKeyB64.slice(0, 60)), found: dkim ? t('present') : null },
     dmarc: { ok: !!dmarc, found: dmarc ?? null },
     spfExisting: spfs[0],
+    wildcard: resolver.resolve4 ? await wildcardCover({ resolve4: (h) => resolver.resolve4!(h), resolveTxt: (h) => resolver.resolveTxt(h) }, domain, [...root, ...dkimTxt, ...dmarcTxt]) : null,
   };
 }
 
