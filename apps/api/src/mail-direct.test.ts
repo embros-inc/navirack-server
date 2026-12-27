@@ -445,6 +445,7 @@ describe('what the owner sees', () => {
     expect(spf).toMatchObject({ host: 'panel', value: `v=spf1 ip4:${IP} include:_spf.google.com -all`, ok: false, replace: true });
     expect(dkim.host).toMatch(/^navirack-[0-9a-f]{8}\._domainkey\.panel$/);
     expect(dmarc.ok).toBe(true); // the policy of the domain covers its subdomains
+    expect((await admin.call('GET', '/api/server/todo')).body.items).toEqual(['mail_dns']);
     dns.txt['panel.agence.ci'] = [spf.value]; dns.txt[dkim.name] = [dkim.value];
     await admin.call('POST', '/api/settings/mail/direct/check');
     expect((await admin.call('GET', '/api/server/todo')).body.items).toEqual([]);
@@ -522,7 +523,7 @@ describe('what the owner sees', () => {
       // The same records added by hand, without the address.
       zone.records.splice(1, 1);
       const lost = await check();
-      expect(lost.check.dns).toMatchObject({ ready: true, wildcard: 'lost' });
+      expect(lost.check.dns).toMatchObject({ ready: false, wildcard: 'lost' });
       expect(lost.can_publish).toBe(true);
       expect((await admin.call('POST', '/api/settings/mail/direct/publish-dns')).body.direct.check.dns.wildcard).toBe(null);
     } finally {

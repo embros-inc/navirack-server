@@ -34,7 +34,7 @@ export function WildcardNotice({ state, domain, host, managed = false }: { state
       <p className="font-medium">{state === 'lost' ? t('{domain} has no address any more: it cannot be opened', { domain }) : t('First, check that {domain} has its own address', { domain })}</p>
       <p className="mt-1">{state === 'lost' ? t('It used the “*” record of your DNS, which stops working for a name as soon as another record is added to it.')
         : t('It seems to use the “*” record of your DNS. That record stops working for a name as soon as another one is added to it: {domain} could no longer be opened.', { domain })}</p>
-      <p className="mt-1">{managed ? t('The button above gives it its own address.')
+      <p className="mt-1">{managed ? `${t('The button above gives it its own address.')} ${t('It can take up to 30 minutes to be seen everywhere.')}`
         : t('In your DNS, add a record of type A named {host}, with the same value as the “*” record (and the same proxy setting at Cloudflare). If it is already there, there is nothing to do.', { host })}</p>
     </div>
   );

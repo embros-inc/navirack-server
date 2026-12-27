@@ -110,8 +110,8 @@ export function MailTab({ envId }: { envId: number }) {
         <h3 className="mb-1 text-sm font-semibold">{t('Domain authentication')}</h3>
         {direct && sending ? (sending.dns ? (
           <>
-            <p className="mb-3 text-sm text-stone-600">{sending.dns.ready ? t('Everything is in place for {domain}.', { domain: sending.domain }) : t('Your site sends from {domain}. Without these records, its messages may be refused or land in spam.', { domain: sending.domain })}</p>
-            {sending.can_publish && can('settings') && <button className="btn-primary mb-4" disabled={publish.isPending} onClick={() => publish.mutate()}>{publish.isPending ? t('Publishing…') : t('Add them for me')}</button>}
+            <p className="mb-3 text-sm text-stone-600">{sending.dns.records.every((r: any) => r.ok) ? sending.dns.ready && t('Everything is in place for {domain}.', { domain: sending.domain }) : t('Your site sends from {domain}. Without these records, its messages may be refused or land in spam.', { domain: sending.domain })}</p>
+            {sending.can_publish && can('settings') && <button className="btn-primary mb-4" disabled={publish.isPending} onClick={() => publish.mutate()}>{publish.isPending ? t('Publishing…') : sending.dns.records.every((r: any) => r.ok) ? t('Give it its own address') : t('Add them for me')}</button>}
             <SendingRecords dns={sending.dns} managed={sending.can_publish && can('settings')} />
           </>
         ) : <p className="text-sm text-stone-600">{t('The DNS of {domain} does not answer for now. Try again in a few minutes.', { domain: sending.domain })}</p>)

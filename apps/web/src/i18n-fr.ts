@@ -3295,4 +3295,6 @@ export const fr: Record<string, string> = {
   "It seems to use the “*” record of your DNS. That record stops working for a name as soon as another one is added to it: {domain} could no longer be opened.": "Il semble passer par la ligne « * » de votre DNS. Cette ligne ne vaut plus pour un nom dès qu'une autre lui est ajoutée : {domain} ne s'ouvrirait plus.",
   "The button above gives it its own address.": "Le bouton ci-dessus lui donne sa propre adresse.",
   "In your DNS, add a record of type A named {host}, with the same value as the “*” record (and the same proxy setting at Cloudflare). If it is already there, there is nothing to do.": "Dans votre DNS, ajoutez une ligne de type A nommée {host}, avec la même valeur que la ligne « * » (et le même réglage de proxy chez Cloudflare). Si elle existe déjà, il n'y a rien à faire.",
+  "Give it its own address": "Lui donner sa propre adresse",
+  "It can take up to 30 minutes to be seen everywhere.": "Il faut parfois jusqu'à 30 minutes pour que ce soit visible partout.",
 };

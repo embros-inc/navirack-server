@@ -26,6 +26,7 @@ import { certInfo, csr, newKey } from '../lib/x509.js';
 import { AcmeClient, LETSENCRYPT } from '../lib/acme.js';
 import type { KeyObject } from 'node:crypto';
 import type { Queryable } from '../db/index.js';
+import { servedNames } from '../services/served-names.js';
 import { t } from '../lib/i18n.js';
 import { PRIMARY_SERVER_JOIN } from '../lib/placement.js';
 
@@ -78,12 +79,13 @@ export async function issueLetsEncrypt(ctx: Ctx, provider: DnsProvider, zone: Dn
   const directory = ctx.acme?.directory ?? process.env.ACME_DIRECTORY ?? LETSENCRYPT;
   const row = (await ctx.db.query(`SELECT * FROM acme_accounts WHERE directory=$1`, [directory])).rows[0];
   const keyPem = row ? decryptSecret(ctx.cfg.appKey, row.key_enc) : AcmeClient.newAccountKey();
+  const served = await servedNames(ctx.db, ctx.cfg.publicUrl);
   const client = new AcmeClient({ directory, email: ctx.acme?.email ?? process.env.ACME_EMAIL ?? null, fetch: ctx.acme?.fetch, waitMs: ctx.acme?.waitMs, pollMs: ctx.acme?.pollMs },
     { keyPem, kid: row?.kid ?? null });
   const account = await client.register();
   if (!row) await ctx.db.query(`INSERT INTO acme_accounts (directory, key_enc, kid) VALUES ($1,$2,$3) ON CONFLICT (directory) DO NOTHING`, [directory, encryptSecret(ctx.cfg.appKey, keyPem), account.kid]);
   return client.issue(names, key, {
-    add: async (d, value) => (await addRecord(provider, zone, { type: 'TXT', name: `_acme-challenge.${d}`, content: value, ttl: 60, priority: null, proxied: null })).id,
+    add: async (d, value) => (await addRecord(provider, zone, { type: 'TXT', name: `_acme-challenge.${d}`, content: value, ttl: 60, priority: null, proxied: null }, { served })).id,
     remove: async (_d, ref) => { await provider.deleteRecord(zone, ref); },
   });
 }
@@ -273,11 +275,13 @@ export function registerCerts(app: FastifyInstance, ctx: Ctx) {
     steps.push({ step: 'install', ok: true, detail: t('Installed on the site\'s server, without a restart') });
 
     // 3. DNS: each name → the server, through Cloudflare's proxy (A/AAAA/CNAME of those names replaced).
+    const served = await servedNames(db, ctx.cfg.publicUrl);
     for (const n of names) {
-      const cur = records.filter((r) => r.name === n && WEB.includes(r.type));
+      // Read again for each name: the validation above, or the name before, may have written its address.
+      const cur = (await wrap(() => provider.listRecords(zone))).filter((r) => r.name === n && WEB.includes(r.type));
       if (cur.length === 1 && cur[0].type === 'A' && cur[0].content === target && !!cur[0].proxied === proxied) continue;
       for (const r of cur) await wrap(() => provider.deleteRecord(zone, r.id));
-      await wrap(() => addRecord(provider, zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }));
+      await wrap(() => addRecord(provider, zone, { type: 'A', name: n, content: target, ttl: proxied ? 1 : 300, priority: null, proxied }, { served }));
     }
     steps.push({ step: 'dns', ok: true, detail: proxied ? t('{value} → {target}, through the Cloudflare proxy', { value: names.join(', '), target }) : t('{value} → {target}, direct (outside the proxy)', { value: names.join(', '), target }) });
 
