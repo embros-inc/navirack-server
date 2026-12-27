@@ -48,18 +48,14 @@ func (a *Agent) openStream(method string, raw json.RawMessage) (io.ReadCloser, i
 		if err != nil {
 			return nil, 0, err
 		}
-		full, err := resolve(v, x.Path)
+		root, rel, err := openSite(v, x.Path)
 		if err != nil {
 			return nil, 0, err
 		}
-		if fi, err := os.Lstat(full); err != nil {
-			return nil, 0, err
-		} else if !fi.Mode().IsRegular() {
-			return nil, 0, errors.New("not a regular file")
-		}
-		f, fi, err := openRegularNoFollow(full)
+		defer root.Close()
+		f, fi, err := openSiteFile(root, rel)
 		if err != nil {
-			return nil, 0, errors.New("not a regular file")
+			return nil, 0, err
 		}
 		if fi.Size() > maxStreamFile {
 			f.Close()

@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { hiddenFromStaff, isStaff } from '../app-context.js';
+import { assertNotPrivateForStaff, hiddenFromStaff, isStaff } from '../app-context.js';
 import { audit, encryptSecret, forbidden, HttpError } from '../lib/core.js';
 import { FORGE_DEFAULT_URL, FORGE_PROVIDERS, forgeAccount, forgeProjectFiles, forgeRepos, isGitRef, isRepoFullName, normalizeForgeUrl, repoOnPublicForge, type ForgeAccess } from '../lib/forges.js';
 import { analyzeProject, MANIFEST_FILES, MAX_LISTED_FILES, MAX_MANIFEST_FILE, MAX_MANIFEST_TOTAL } from '../lib/project-analysis.js';
@@ -83,6 +83,7 @@ export function registerForges(app: FastifyInstance, ctx: Ctx) {
     const q = z.object({ page: z.coerce.number().int().min(1).max(100).default(1), q: z.string().max(100).default(''), client_id: id.optional() }).parse(req.query ?? {});
     const row = (await db.query<ForgeConnectionRow>(`SELECT * FROM forge_connections WHERE id=$1`, [id.parse((req.params as any).id)])).rows[0];
     if (!row) throw new HttpError(404, t('Forge connection not found'));
+    if (isStaff(a)) await assertNotPrivateForStaff(db, a, row.client_id ?? q.client_id);
     const c = await usableForge(db, a, row.id, row.client_id ?? (isStaff(a) ? q.client_id ?? null : a.clientId));
     try { return { repos: await forgeRepos(forgeFetchOf(ctx), accessOf(ctx, c), q.page, q.q.trim()) }; }
     catch (e) { throw new HttpError(422, t('Forge {provider}: {value}', { provider: c.provider, value: (e as Error).message })); }

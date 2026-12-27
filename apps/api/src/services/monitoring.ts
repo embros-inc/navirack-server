@@ -99,7 +99,7 @@ export interface HealthCheck { kind: 'cpu' | 'load' | 'memory' | 'disk' | 'disk-
 /** The server's health now, against the thresholds. */
 export async function healthChecks(ctx: Ctx, now: Date, th?: HealthThresholds): Promise<HealthCheck[]> {
   th ??= await getHealthThresholds(ctx.db);
-  const r = (await ctx.db.query(`SELECT avg(cpu_pct) AS cpu, count(*)::int AS n FROM host_samples WHERE at > $1`, [new Date(now.getTime() - th.cpuMinutes * 60_000).toISOString()])).rows[0];
+  const r = (await ctx.db.query(`SELECT avg(cpu_pct) AS cpu, avg(load1) AS load, count(*)::int AS n FROM host_samples WHERE at > $1`, [new Date(now.getTime() - th.cpuMinutes * 60_000).toISOString()])).rows[0];
   const last = (await ctx.db.query(`SELECT * FROM host_samples WHERE at > $1 ORDER BY at DESC LIMIT 1`, [new Date(now.getTime() - 10 * 60_000).toISOString()])).rows[0];
   const unknown = (kind: HealthCheck['kind'], threshold: number): HealthCheck => ({ kind, status: 'unknown', value: null, threshold, text: t('No recent measurement') });
   if (!last) return [unknown('cpu', th.cpuPct), unknown('load', th.loadPerCpu), unknown('memory', th.memPct), unknown('disk', th.diskPct)];
@@ -110,8 +110,12 @@ export async function healthChecks(ctx: Ctx, now: Date, th?: HealthThresholds): 
     ? { kind: 'cpu', status: cpu >= th.cpuPct ? 'alert' : 'ok', value: cpu, threshold: th.cpuPct, text: t('CPU at {value} % on average for {minutes} minutes.', { value: Math.round(cpu), minutes: th.cpuMinutes }) }
     : unknown('cpu', th.cpuPct));
   const cpus = os.cpus().length || 1;
-  const load = Math.round((Number(last.load1) / cpus) * 100) / 100;
-  checks.push({ kind: 'load', status: load >= th.loadPerCpu ? 'alert' : 'ok', value: load, threshold: th.loadPerCpu, text: t('Load {value} per processor ({load1} for {cpus} processors).', { value: load, load1: last.load1, cpus }) });
+  // The load too: a backup or a build raises it for a few minutes, which is no reason to write to the team.
+  const load1 = Math.round(Number(r.load ?? last.load1) * 100) / 100;
+  const load = Math.round((load1 / cpus) * 100) / 100;
+  checks.push(r.n >= Math.max(2, Math.floor(th.cpuMinutes * 0.8))
+    ? { kind: 'load', status: load >= th.loadPerCpu ? 'alert' : 'ok', value: load, threshold: th.loadPerCpu, text: t('Load {value} per processor ({load1} for {cpus} processors).', { value: load, load1, cpus }) }
+    : unknown('load', th.loadPerCpu));
   const mem = Math.round((1000 * last.mem_used_mb) / Math.max(1, last.mem_total_mb)) / 10;
   checks.push({ kind: 'memory', status: mem >= th.memPct ? 'alert' : 'ok', value: mem, threshold: th.memPct, text: t('Memory used: {mem_used_mb} MB of {mem_total_mb} MB.', { mem_used_mb: last.mem_used_mb, mem_total_mb: last.mem_total_mb }) });
   if (last.disk_total_gb) {
@@ -131,7 +135,8 @@ export async function healthChecks(ctx: Ctx, now: Date, th?: HealthThresholds): 
 
 /**
  * Alerts the team when a check passes its threshold (at most once per kind every 6 hours while it lasts) and,
- * if asked, once when it is back to normal. Open problems are kept in navirack_meta `health-open`.
+ * if asked, once when it is back to normal. A value going back and forth around its threshold counts as the same problem:
+ * nothing more is sent before those 6 hours. Open problems are kept in navirack_meta `health-open`.
  */
 export async function resourceAlerts(ctx: Ctx, now: Date) {
   const th = await getHealthThresholds(ctx.db);
@@ -142,18 +147,17 @@ export async function resourceAlerts(ctx: Ctx, now: Date) {
   const sent: string[] = [];
   for (const c of checks) {
     if (c.status === 'alert') {
-      open[c.kind] ??= now.toISOString();
       const key = `server-alert:${c.kind}`;
       const prev = (await ctx.db.query(`SELECT last_run FROM scheduler_runs WHERE job=$1`, [key])).rows[0];
       if (prev && now.getTime() - new Date(prev.last_run).getTime() < 6 * 3600_000) continue;
       await ctx.db.query(`INSERT INTO scheduler_runs (job, last_run) VALUES ($1,$2) ON CONFLICT (job) DO UPDATE SET last_run=$2`, [key, now.toISOString()]);
+      open[c.kind] ??= now.toISOString();
       for (const to of await staffEmails(ctx)) await queueMail(ctx.db, to, 'server.alert', { kind: c.kind, text: c.text });
       await audit(ctx.db, { action: 'server.health_alert', details: { kind: c.kind, value: c.value, threshold: c.threshold } });
       sent.push(c.kind);
     } else if (c.status === 'ok' && open[c.kind]) {
       const since = open[c.kind];
       delete open[c.kind];
-      await ctx.db.query(`DELETE FROM scheduler_runs WHERE job=$1`, [`server-alert:${c.kind}`]);
       if (th.notifyRecovery) for (const to of await staffEmails(ctx)) await queueMail(ctx.db, to, 'server.recovered', { kind: c.kind, text: c.text, since });
       sent.push(`${c.kind}:recovered`);
     }
@@ -179,6 +183,10 @@ export async function ingestHostAuth(ctx: Ctx, now: Date) {
   const since = cur ? new Date(cur.last_run) : new Date(now.getTime() - 3600_000);
   const events = await ctx.agent.hostAuthEvents(since).catch(() => null);
   if (!events) return 0;
+  const { getBanSettings, recordFailure } = await import('./ip-bans.js');
+  const oldest = now.getTime() - (await getBanSettings(ctx.db))['host-ssh'].windowMin * 60_000;
+  // An unknown user with a password makes two lines, "Invalid user" then "Failed password": one attempt.
+  const refused = new Set(events.filter((e) => e.kind === 'failure').map((e) => `${e.ip} ${e.user}`));
   for (const e of events) {
     const day = e.at.slice(0, 10);
     await ctx.db.query(
@@ -186,9 +194,9 @@ export async function ingestHostAuth(ctx: Ctx, now: Date) {
        ON CONFLICT (day, ip, kind) DO UPDATE SET count = host_access_daily.count + 1, last_at = GREATEST(host_access_daily.last_at, EXCLUDED.last_at),
          users = CASE WHEN $4 = ANY(host_access_daily.users) OR cardinality(host_access_daily.users) >= 5 THEN host_access_daily.users ELSE host_access_daily.users || $4::text END`,
       [day, e.ip, e.kind, e.user.slice(0, 64), e.at]);
-    // Failed SSH logins to the host count towards banning the address (services/ip-bans.ts).
-    if (e.kind === 'failure' || e.kind === 'invalid_user') {
-      const { recordFailure } = await import('./ip-bans.js');
+    // Failed SSH logins to the host count towards banning the address (services/ip-bans.ts), unless they are old: read
+    // after a long stop, they are not failures of this minute.
+    if ((e.kind === 'failure' || (e.kind === 'invalid_user' && !refused.has(`${e.ip} ${e.user}`))) && new Date(e.at).getTime() >= oldest) {
       await recordFailure(ctx.db, 'host-ssh', e.ip, 1, e.user.slice(0, 64));
     }
     if (e.kind === 'success') {

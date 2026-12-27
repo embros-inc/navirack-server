@@ -319,6 +319,18 @@ describe('IP bans (brute force)', () => {
     agent.webFailures = [];
   });
 
+  it('a source turned off records the failures but bans nobody', async () => {
+    const ip = '198.51.100.77', put = async (on: boolean) => {
+      const cur = (await call('GET', '/api/security/ip-bans')).body.settings;
+      expect((await call('PUT', '/api/security/ip-bans/settings', { ...cur, wordpress: { ...cur.wordpress, on } })).status).toBe(200);
+    };
+    await put(false);
+    expect(await recordFailure(ctx.db, 'wordpress', ip, 100)).toBeNull();
+    await put(true);
+    expect(await recordFailure(ctx.db, 'wordpress', ip, 1)).toMatchObject({ ip });
+    await ctx.db.query(`DELETE FROM ip_bans WHERE ip=$1`, [ip]); await loadIpBans(ctx.db);
+  });
+
   it('the thresholds can be changed or banning turned off, and old records are purged', async () => {
     expect((await call('PUT', '/api/security/ip-bans/settings', { panel: { failures: 1, windowMin: 5 } })).status).toBe(422);
     expect((await call('PUT', '/api/security/ip-bans/settings', { enabled: false })).status).toBe(200);

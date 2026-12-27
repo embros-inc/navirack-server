@@ -40,11 +40,12 @@ func (a *Agent) quarantine(slug, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	full, err := resolve(vol, p)
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return "", err
 	}
-	src, fi, err := openRegularNoFollow(full)
+	defer root.Close()
+	src, fi, err := openSiteFile(root, rel)
 	if err != nil {
 		return "", errors.New("not a regular file")
 	}
@@ -69,7 +70,7 @@ func (a *Agent) quarantine(slug, p string) (string, error) {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Remove(full)
+		err = root.Remove(rel)
 	}
 	if err != nil {
 		os.Remove(a.quarantineFile(ref))

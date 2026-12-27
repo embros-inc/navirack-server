@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { isStaff, notPrivateSql } from '../app-context.js';
+import { isStaff, notPrivateSql, reachedServiceSql } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 
@@ -74,10 +74,10 @@ export function registerSearch(app: FastifyInstance, ctx: Ctx) {
                 WHERE ${siteScope} AND $MATCH ORDER BY length(d.name), d.name`, ['d.name'], scopeValue,
       (r) => ({ kind: 'domain', id: r.id, label: r.domain, hint: `${r.site} › ${r.env}`, to: `/environments/${r.id}/domains` }));
 
-    // Services: same rule as the Services page (the customer's own and those opened to its account).
+    // Services: same rule as the Services page (the customer's own and those opened to its account; for a collaborator, those of its sites).
     await run(`SELECT i.id, i.name, i.template_id FROM service_instances i
-                WHERE i.status <> 'removed' AND $MATCH AND ${staff ? notPrivateSql('i.client_id') : `(i.client_id = $SCOPE OR (i.scope = 'server' AND $SCOPE = ANY(i.shared_clients)))`}
-                ORDER BY i.name`, ['i.name'], a.clientId ?? 0,
+                WHERE i.status <> 'removed' AND $MATCH AND ${staff ? notPrivateSql('i.client_id') : !owner ? reachedServiceSql('$SCOPE') : `(i.client_id = $SCOPE OR (i.scope = 'server' AND $SCOPE = ANY(i.shared_clients)))`}
+                ORDER BY i.name`, ['i.name'], staff || owner ? a.clientId ?? 0 : a.id,
       (r) => ({ kind: 'service', id: r.id, label: r.name, hint: r.template_id ?? null, to: `/services/${r.id}` }));
 
     // Mail: the team, the account owner and the members given mail access.

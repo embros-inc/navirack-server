@@ -18,7 +18,7 @@ function client(getApp: () => any) {
   return { call, login: (email: string, password: string) => call('POST', '/api/auth/login', { email, password }) };
 }
 const admin = client(() => app), owner = client(() => app), other = client(() => app);
-let clientId = 0, ownerId = 0, envId = 0, siteId = 0, publicEnvId = 0;
+let ownerPw = '', clientId = 0, ownerId = 0, envId = 0, siteId = 0, publicEnvId = 0;
 
 beforeAll(async () => {
   ({ app, ctx } = await buildApp({ cfg: { databaseUrl: 'pglite:memory', requireStaff2fa: false }, orch: new FakeOrchestrator(), agent: new FakeAgent(), mailer: new LogMailer(), pollMs: 0 }));
@@ -26,7 +26,7 @@ beforeAll(async () => {
   await admin.login('admin@navirack.test', 'admin-password-123');
   const plan = (await admin.call('GET', '/api/plans')).body[1];
   const c = (await admin.call('POST', '/api/clients', { name: 'Discret', plan_id: plan.id, owner: { name: 'Kofi', email: 'kofi@discret.test' } })).body;
-  clientId = c.client.id; ownerId = c.owner.id;
+  clientId = c.client.id; ownerId = c.owner.id; ownerPw = c.initialPassword;
   expect((await owner.login('kofi@discret.test', c.initialPassword)).status).toBe(200);
   const s = (await owner.call('POST', '/api/sites', { client_id: clientId, name: 'Secret', runtime_pack: 'php', mode: 'files' })).body;
   siteId = s.site?.id ?? s.id; envId = s.environment.id;
@@ -63,6 +63,50 @@ describe('private customers', () => {
     const reset = await admin.call('POST', `/api/clients/${clientId}/users/${ownerId}/reset-password`);
     expect(reset.status).toBe(404);
     expect((await admin.call('POST', '/api/sites', { client_id: clientId, name: 'Autre', runtime_pack: 'php', mode: 'files' })).status).toBe(404);
+  });
+
+  it('a webhook of the team hears of the account only, and the software list names nothing of it', async () => {
+    const hook = (await ctx.db.query(`INSERT INTO webhooks (url, secret_enc, events) VALUES ('https://hooks.test/x','x','{*}') RETURNING id`)).rows[0].id;
+    const { audit } = await import('./lib/core.js');
+    const plain = (await ctx.db.query(`SELECT client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$1`, [publicEnvId])).rows[0].client_id;
+    await audit(ctx.db, { clientId, environmentId: envId, action: 'cron.created', details: { name: 'secret' } });
+    await audit(ctx.db, { clientId, action: 'mail.domain_created', details: { domain: 'secret.test' } });
+    await audit(ctx.db, { clientId, action: 'client.suspended' });
+    await audit(ctx.db, { clientId: plain, environmentId: publicEnvId, action: 'cron.created' });
+    await audit(ctx.db, { action: 'server.health_alert' });
+    const got = (await ctx.db.query(`SELECT event, (payload->>'client_id')::int AS c FROM webhook_deliveries WHERE webhook_id=$1 ORDER BY id`, [hook])).rows;
+    expect(got).toEqual([{ event: 'client.suspended', c: clientId }, { event: 'cron.created', c: plain }, { event: 'server.health_alert', c: null }]);
+    await ctx.db.query(`DELETE FROM webhooks WHERE id=$1`, [hook]);
+    const server = (await ctx.db.query(`SELECT id FROM servers LIMIT 1`)).rows[0].id;
+    await ctx.db.query(`INSERT INTO service_instances (slug, server_id, client_id, name, source, template, values_enc, scope, status) VALUES ('svc-priv',$1,$2,'Coffre secret','image','{}','','client','running')`, [server, clientId]);
+    expect(JSON.stringify((await admin.call('GET', '/api/software')).body)).not.toContain('Coffre secret');
+    expect(JSON.stringify((await owner.call('GET', '/api/software')).body)).toContain('Coffre secret');
+  });
+
+  it('a collaborator hears only of the services of their sites', async () => {
+        const user = (await ctx.db.query(`INSERT INTO users (email, name, role, client_id, client_role, password_hash) SELECT 'collab@discret.test','Collab','client',$1,'collaborator', password_hash FROM users WHERE id=$2 RETURNING id`, [clientId, ownerId])).rows[0].id;
+    await ctx.db.query(`INSERT INTO site_permissions (user_id, site_id, permissions) VALUES ($1,$2,'["view"]')`, [user, siteId]);
+    const collab = client(() => app);
+    expect((await collab.login('collab@discret.test', ownerPw)).status).toBe(200);
+    await ctx.db.query(`UPDATE service_instances SET status='failed', last_job='j', updated_at=now() WHERE slug='svc-priv'`);
+    const seen = async () => Promise.all(['/api/search?q=coffre', '/api/activity', '/api/software'].map(async (u) => {
+      const r = await collab.call('GET', u); expect([u, r.status, r.body.error]).toEqual([u, 200, undefined]); return JSON.stringify(r.body).includes('Coffre secret');
+    }));
+    expect(await seen()).toEqual([false, false, false]);
+    const svc = (await ctx.db.query(`SELECT id FROM service_instances WHERE slug='svc-priv'`)).rows[0].id;
+    await ctx.db.query(`INSERT INTO service_connections (instance_id, environment_id, alias) VALUES ($1,$2,'x')`, [svc, envId]);
+    expect(await seen()).toEqual([true, true, true]);
+    await ctx.db.query(`DELETE FROM service_instances WHERE id=$1`, [svc]);
+    await ctx.db.query(`DELETE FROM users WHERE id=$1`, [user]);
+  });
+
+  it('an AI access of the team limited to one customer is a stranger to the others', async () => {
+    const { hiddenFromStaff } = await import('./app-context.js');
+    const plain = (await ctx.db.query(`SELECT client_id FROM environments e JOIN sites s ON s.id=e.site_id WHERE e.id=$1`, [publicEnvId])).rows[0].client_id;
+    const ai = (clientIds: number[]) => ({ id: 1, role: 'superadmin', clientId: null, token: { id: 1, readOnly: true, ai: { clientIds, siteIds: [] } } }) as any;
+    expect(await hiddenFromStaff(ctx.db, ai([plain]), plain)).toBe(false);
+    expect(await hiddenFromStaff(ctx.db, ai([999]), plain)).toBe(true);
+    expect(await hiddenFromStaff(ctx.db, ai([]), plain)).toBe(false);
   });
 
   it('the team can still suspend the account', async () => {

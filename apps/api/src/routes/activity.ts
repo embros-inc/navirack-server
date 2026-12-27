@@ -8,7 +8,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PanelUpdateRun } from '../agent.js';
 import type { Actor, Ctx } from '../app-context.js';
-import { isStaff, notPrivateSql } from '../app-context.js';
+import { isStaff, notPrivateSql, reachedServiceSql } from '../app-context.js';
 import { HttpError } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
 import { DB_TOOLS, type DbToolId } from '../lib/db-tools.js';
@@ -117,6 +117,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const svcParams: unknown[] = [RECENT_MINUTES];
     let svcScope = notPrivateSql('i.client_id');
     if (!staff) { svcParams.push(a.clientId ?? 0); svcScope = `i.client_id = $2`; }
+    if (!staff && a.clientRole !== 'owner') { svcParams.push(a.id); svcScope += ` AND ${reachedServiceSql('$3')}`; }
     const services = (await db.query(
       `SELECT i.id, i.name, i.status, i.last_error, i.created_at, i.updated_at, i.environment_id, i.client_id,
               e.name AS environment_name, s.id AS site_id, s.name AS site_name, c.name AS client_name

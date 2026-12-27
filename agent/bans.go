@@ -82,11 +82,49 @@ func (a *Agent) applyBans(bans []banEntry) (banResult, error) {
 	if _, err := lookPath("nft"); err != nil {
 		return banResult{Reason: "nftables (nft) is not installed"}, nil
 	}
-	script, n := banScript(bans)
+	kept := make([]banEntry, 0, len(bans))
+	trusted := a.trustedNets()
+	for _, b := range bans {
+		if !inNets(trusted, net.ParseIP(strings.TrimSpace(b.IP))) {
+			kept = append(kept, b)
+		}
+	}
+	script, n := banScript(kept)
 	if err := a.nftApply(script, false); err != nil {
 		return banResult{}, fmt.Errorf("applying the bans failed: %v", err)
 	}
 	return banResult{Applied: true, Count: n}, nil
+}
+
+// trustedNets: the load balancer, the CDN or the office named on the Capacity page. Many visitors share such an address:
+// what one of them does never bans it on this server.
+func (a *Agent) trustedNets() []*net.IPNet {
+	var out []*net.IPNet
+	for _, s := range a.loadCapacity().TrustedAddresses {
+		s = strings.TrimSpace(s)
+		if ip := net.ParseIP(s); ip != nil {
+			s = ip.String() + "/128"
+			if ip.To4() != nil {
+				s = ip.To4().String() + "/32"
+			}
+		}
+		if _, n, err := net.ParseCIDR(s); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func inNets(nets []*net.IPNet, ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 type webAuthFailure struct {
@@ -115,12 +153,7 @@ var cloudflareRanges = func() []*net.IPNet {
 }()
 
 func isCloudflareIP(ip net.IP) bool {
-	for _, n := range cloudflareRanges {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+	return inNets(cloudflareRanges, ip)
 }
 
 // accessEntry is one request of the proxy's access log, from either format.
@@ -250,5 +283,11 @@ func (a *Agent) webAuthFailures(since time.Time) ([]webAuthFailure, error) {
 		return []webAuthFailure{}, nil // no proxy on this server (Coolify or Kubernetes mode)
 	}
 	lines.flush()
+	trusted := a.trustedNets()
+	for ip := range found {
+		if inNets(trusted, net.ParseIP(ip)) {
+			delete(found, ip)
+		}
+	}
 	return found.list(), nil
 }

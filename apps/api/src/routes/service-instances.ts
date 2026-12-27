@@ -12,7 +12,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Actor, Ctx } from '../app-context.js';
-import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql } from '../app-context.js';
+import { assertNotPrivateForStaff, envFor, hiddenFromStaff, isStaff, notPrivateSql, reachedServiceSql } from '../app-context.js';
 import type { Queryable } from '../db/index.js';
 import { requireFeature } from './api.js';
 import { envRecipients, queueMail } from '../services/mail.js';
@@ -80,8 +80,7 @@ export function registerServiceInstances(app: FastifyInstance, ctx: Ctx) {
   async function reachOf(a: Actor): Promise<{ sites: Set<number>; services: Set<number> } | null> {
     if (isStaff(a) || a.clientRole === 'owner') return null;
     const sites = (await db.query(`SELECT site_id FROM site_permissions WHERE user_id=$1 AND jsonb_array_length(permissions) > 0`, [a.id])).rows.map((r: any) => r.site_id as number);
-    const services = (await db.query(`SELECT sc.instance_id AS id FROM service_connections sc JOIN environments e ON e.id=sc.environment_id WHERE e.site_id = ANY($1::int[])
-      UNION SELECT i.id FROM service_instances i JOIN environments e ON e.id=i.environment_id WHERE e.site_id = ANY($1::int[])`, [sites])).rows.map((r: any) => r.id as number);
+    const services = (await db.query(`SELECT i.id FROM service_instances i WHERE ${reachedServiceSql('$1')}`, [a.id])).rows.map((r: any) => r.id as number);
     return { sites: new Set(sites), services: new Set(services) };
   }
   const engineError = (e: unknown) => new HttpError(502, /unknown method/.test((e as Error).message) ? t('The agent of this server is too old for the services: update it, then try again.') : (e as Error).message);
