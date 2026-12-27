@@ -64,7 +64,7 @@ func TestDockerCleanupNeverPrunesTaggedImagesOrVolumes(t *testing.T) {
 		case "info":
 			return Result{Stdout: []byte("/var/lib/docker\n")}, true
 		case "image":
-			return Result{Stdout: []byte("Total reclaimed space: 1GB\n")}, true
+			return Result{}, true
 		case "builder":
 			return Result{Stdout: []byte("Total reclaimed space: 500MB\n")}, true
 		case "container":
@@ -76,7 +76,7 @@ func TestDockerCleanupNeverPrunesTaggedImagesOrVolumes(t *testing.T) {
 	if err != nil || r.Skipped || r.DiskPctBefore != 91 || r.DiskPctAfter != 70 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if want := round1(1e9/1048576 + 500e6/1048576); r.ReclaimedMb != want {
+	if want := round1(500e6 / 1048576); r.ReclaimedMb != want {
 		t.Fatalf("reclaimed %v, want %v", r.ReclaimedMb, want)
 	}
 	if !strings.Contains(strings.Join(r.Steps, ";"), "daemon busy") {

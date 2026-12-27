@@ -14,12 +14,13 @@ func diskTest(t *testing.T, answers map[string]string, mounts string) (*Agent, *
 	t.Helper()
 	a, fr, _ := newTestAgent(t)
 	a.cfg.Engine.Builder = "navirack-builder"
-	oldAPI, oldStat, oldMounts, oldSwaps, oldApt := dockerAPI, statDisk, mountInfoFile, swapsFile, aptArchives
+	oldAPI, oldStat, oldMounts, oldSwaps, oldApt, oldCoolify := dockerAPI, statDisk, mountInfoFile, swapsFile, aptArchives, coolifyHome
 	t.Cleanup(func() {
-		dockerAPI, statDisk, mountInfoFile, swapsFile, aptArchives = oldAPI, oldStat, oldMounts, oldSwaps, oldApt
+		dockerAPI, statDisk, mountInfoFile, swapsFile, aptArchives, coolifyHome = oldAPI, oldStat, oldMounts, oldSwaps, oldApt, oldCoolify
 	})
 	dir := t.TempDir()
 	mountInfoFile, swapsFile, aptArchives = filepath.Join(dir, "mounts"), filepath.Join(dir, "swaps"), filepath.Join(dir, "apt")
+	coolifyHome = filepath.Join(dir, "coolify")
 	os.WriteFile(mountInfoFile, []byte(mounts), 0o644)
 	statDisk = func(p string) (diskSpace, error) {
 		return diskSpace{Path: p, Total: 100 << 30, Used: 40 << 30, Free: 60 << 30}, nil
@@ -29,7 +30,7 @@ func diskTest(t *testing.T, answers map[string]string, mounts string) (*Agent, *
 			return json.Unmarshal([]byte(`{"ApiVersion":"1.57","MinAPIVersion":"1.40"}`), out)
 		}
 		for k, v := range answers {
-			if strings.HasPrefix(path, "/v1.51"+k) {
+			if strings.HasPrefix(strings.TrimPrefix(path, "/v1.51"), k) {
 				return json.Unmarshal([]byte(v), out)
 			}
 		}
@@ -97,6 +98,7 @@ func quickAnswers(coolify bool) map[string]string {
 			{"Id":"i2","RepoTags":["postgres:17"],"Labels":null,"Size":2000,"SharedSize":1000},
 			{"Id":"i3","RepoTags":[],"Labels":{"navirack.managed":"true"},"Size":700,"SharedSize":0},
 			{"Id":"i4","RepoTags":["<none>:<none>"],"Labels":null,"Size":900,"SharedSize":0},
+			{"Id":"i6","RepoTags":["gsm-site/old:1"],"Labels":null,"Size":0,"SharedSize":0},
 			{"Id":"i5","RepoTags":["ghcr.io/embros-inc/navirack-server:1.3.0"],"Labels":null,"Size":400,"SharedSize":0}],
 			"BuildCache":[{"Size":100,"InUse":false,"Shared":false},{"Size":50,"InUse":true,"Shared":false},{"Size":9000,"InUse":false,"Shared":true}]}`}
 }
@@ -112,11 +114,8 @@ func TestQuickPartOffersOnlyWhatIsNavirackAndUnused(t *testing.T) {
 		for _, c := range r.Cleanable {
 			clean[c.Key] = c.Bytes
 		}
-		cache := int64(100)
-		if coolify {
-			cache = 0 // Coolify builds with the same cache: shown, not offered
-		}
-		if clean["images"] != 700 || clean["tool-containers"] != 300 || clean["build-cache"] != cache {
+		// Docker's own cache may be anyone's: shown, not offered.
+		if clean["images"] != 700 || clean["tool-containers"] != 300 || clean["build-cache"] != 0 {
 			t.Fatalf("coolify %v: %+v", coolify, clean)
 		}
 		var images int64
@@ -125,6 +124,9 @@ func TestQuickPartOffersOnlyWhatIsNavirackAndUnused(t *testing.T) {
 			if strings.HasPrefix(i.Type, "image") {
 				images += i.Bytes
 				owners[i.Name] = i.Owner
+				if i.Name == "gsm-site/old:1" && i.Env != "old" {
+					t.Fatalf("site unknown: %+v", i)
+				}
 			}
 		}
 		if images != 10000 {
@@ -143,23 +145,20 @@ func TestQuickPartOffersOnlyWhatIsNavirackAndUnused(t *testing.T) {
 func TestDiskCleanNeverTouchesCoolifyNorVolumes(t *testing.T) {
 	for _, coolify := range []bool{false, true} {
 		a, fr := diskTest(t, quickAnswers(coolify), oneDisk)
-		fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("/var/lib/docker\n")}, true }
-		if _, err := a.diskClean([]string{"images", "build-cache", "tool-containers"}); err != nil {
-			t.Fatal(err)
+		fr.docker = imageDocker
+		if r, err := a.diskClean([]string{"images", "build-cache", "tool-containers"}); err != nil || len(r.Failed) != 0 {
+			t.Fatal(r, err)
 		}
 		all := ""
 		for _, c := range fr.calls {
 			all += c.Name + " " + strings.Join(c.Args, " ") + "\n"
 		}
-		for _, want := range []string{"image prune -f --filter label=navirack.managed=true\n", "buildx prune --builder navirack-builder -f\n", "container prune -f --filter label=managed-by=navirack-agent --filter until=1h\n"} {
+		for _, want := range []string{"image ls -q --no-trunc --filter dangling=true --filter label=navirack.managed=true\n", "image rm " + freeImage + "\n", "image rm " + usedImage + "\n", "buildx prune --builder navirack-builder -f\n", "container prune -f --filter label=managed-by=navirack-agent --filter until=1h\n"} {
 			if !strings.Contains(all, want) {
 				t.Fatalf("missing %q in %s", want, all)
 			}
 		}
-		if strings.Contains(all, "docker builder prune") == coolify {
-			t.Fatalf("coolify %v: %s", coolify, all)
-		}
-		for _, never := range []string{"volume", "system prune", " -a", "--all"} {
+		for _, never := range []string{"image rm " + namedImage, "docker builder prune", "image prune", "image rm -f", "volume", "system prune", " -a", "--all"} {
 			if strings.Contains(all, never) {
 				t.Fatalf("%q in %s", never, all)
 			}
@@ -171,6 +170,7 @@ func TestDiskCleanNeverTouchesCoolifyNorVolumes(t *testing.T) {
 	}
 	// Docker does not say whether Coolify is there: its cache is left alone.
 	a, fr := diskTest(t, nil, oneDisk)
+	a.cfg.Engine.Builder = ""
 	fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("/var/lib/docker\n")}, true }
 	r, _ := a.diskClean([]string{"build-cache"})
 	if r.Failed["build-cache"] == "" {
@@ -183,6 +183,24 @@ func TestDiskCleanNeverTouchesCoolifyNorVolumes(t *testing.T) {
 	}
 }
 
+var freeImage, usedImage, namedImage = "sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64), "sha256:" + strings.Repeat("c", 64)
+
+// imageDocker has three untagged images: one free, one a stopped container was made from, one named since the list.
+func imageDocker(c Cmd) (Result, bool) {
+	switch j := strings.Join(c.Args, " "); {
+	case strings.HasPrefix(j, "image ls"):
+		return Result{Stdout: []byte(freeImage + "\n" + usedImage + "\n" + namedImage + "\nnot-an-id\n")}, true
+	case strings.HasPrefix(j, "image inspect"):
+		if strings.HasSuffix(j, namedImage) {
+			return Result{Stdout: []byte("1\n")}, true
+		}
+		return Result{Stdout: []byte("0\n")}, true
+	case j == "image rm "+usedImage:
+		return Result{ExitCode: 1, Stderr: []byte("Error response from daemon: conflict: unable to delete bbbb (must be forced) - image is being used by stopped container 1")}, true
+	}
+	return Result{Stdout: []byte("/var/lib/docker\n")}, true
+}
+
 func TestReclaimedMbOfABuildCache(t *testing.T) {
 	if got := reclaimedMb("ID\tRECLAIMABLE\tSIZE\nabc \ttrue \t40MB\nTotal:\t420.1MB\n"); got != round1(420.1e6/1048576) {
 		t.Fatal(got)
@@ -190,8 +208,12 @@ func TestReclaimedMbOfABuildCache(t *testing.T) {
 }
 
 func TestAutomaticCleanupKnowsBothBuildersAndSparesCoolify(t *testing.T) {
-	for _, coolify := range []bool{false, true} {
-		a, fr := diskTest(t, quickAnswers(coolify), oneDisk)
+	for _, how := range []string{"", "container", "folder"} { // its folder alone: a server that only builds for Coolify
+		coolify := how != ""
+		a, fr := diskTest(t, quickAnswers(how == "container"), oneDisk)
+		if how == "folder" {
+			os.MkdirAll(coolifyHome, 0o755)
+		}
 		withDisk(t, 91, 70)
 		fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("Total:\t100MB\n")}, true }
 		if _, err := a.dockerCleanup(80, 48); err != nil {
@@ -201,8 +223,75 @@ func TestAutomaticCleanupKnowsBothBuildersAndSparesCoolify(t *testing.T) {
 		for _, c := range fr.calls {
 			seen[strings.Join(c.Args, " ")] = true
 		}
-		if !seen["buildx prune --builder navirack-builder -f --filter until=48h"] || !seen["image prune -f --filter label=navirack.managed=true"] || seen["builder prune -f --filter until=48h"] == coolify {
+		if !seen["buildx prune --builder navirack-builder -f --filter until=48h"] || seen["image ls -q --no-trunc --filter dangling=true --filter label=navirack.managed=true"] != coolify || seen["image ls -q --no-trunc --filter dangling=true"] == coolify || seen["builder prune -f --filter until=48h"] == coolify {
 			t.Fatalf("coolify %v: %v", coolify, seen)
 		}
+	}
+}
+
+func TestRealPlaceFollowsLinksAndRepeatedMounts(t *testing.T) {
+	info := oneDisk +
+		"28 25 254:16 / /mnt/data rw - ext4 /dev/vdb rw\n" +
+		"29 25 254:16 /docker /var/lib/docker rw - ext4 /dev/vdb rw\n" +
+		"30 25 254:0 /srv/x /mnt/bind rw - ext4 /dev/vda1 rw\n"
+	disks, points := parseMounts(info), mountPoints(info)
+	for p, want := range map[string]string{"/var/lib/docker": "/mnt/data/docker", "/var/lib/docker/volumes/a": "/mnt/data/docker/volumes/a", "/mnt/bind/y": "/srv/x/y", "/var/lib/dockers": "/var/lib/dockers", "/mnt/data/z": "/mnt/data/z"} {
+		if got := realPlace(p, points, disks); got != want {
+			t.Errorf("%s: %s, want %s", p, got, want)
+		}
+	}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "real"), 0o755)
+	os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link"))
+	if got := realPlace(filepath.Join(dir, "link"), points, disks); got != filepath.Join(dir, "real") {
+		t.Error(got)
+	}
+}
+
+// Backups on a disk of their own, Docker on a data disk, a network share: each thing is counted once, under its name.
+func TestFilesPartWithSeveralDisks(t *testing.T) {
+	a, fr := diskTest(t, nil, "")
+	data := a.cfg.DataDir
+	os.WriteFile(mountInfoFile, []byte(oneDisk+
+		"27 25 254:32 / "+data+"/backups rw - ext4 /dev/vdc rw\n"+
+		"28 25 254:16 / /mnt/data rw - ext4 /dev/vdb rw\n"+
+		"29 25 254:16 /docker /var/lib/docker rw - ext4 /dev/vdb rw\n"+
+		"30 25 0:44 / /mnt/n[as] rw - nfs4 nas:/x rw\n"), 0o644)
+	const gb = "1073741824"
+	fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("/var/lib/docker\n")}, true }
+	fr.du = func(path string) string {
+		switch path {
+		case "/", "/mnt/data", data, data + "/backups":
+			return gb + "\t" + path + "\n"
+		}
+		return ""
+	}
+	r, err := a.diskUsage("files")
+	if err != nil || len(r.Missed) != 0 {
+		t.Fatal(r.Missed, err)
+	}
+	found := false
+	for _, i := range r.Items {
+		if i.Name == data+"/backups" {
+			found = i.Role == "backups" && i.Owner == "navirack" && i.Disk == data+"/backups"
+		}
+	}
+	if !found {
+		t.Fatalf("%+v", r.Items)
+	}
+	walked := map[string]string{}
+	for _, c := range fr.calls {
+		if c.Name == "du" {
+			walked[c.Args[len(c.Args)-1]] = strings.Join(c.Args, " ")
+		}
+	}
+	old := answers
+	answers = func(string, time.Duration) bool { return false }
+	defer func() { answers = old }()
+	if r, _ := a.diskUsage("files"); len(r.Missed) != 1 || r.Missed[0] != "/" { // the share is dead: only the disk it is on is given up
+		t.Fatalf("%v", r.Missed)
+	}
+	if !strings.Contains(walked["/mnt/data"], "--exclude=/mnt/data/docker ") || !strings.Contains(walked["/"], `--exclude=/mnt/n\[as] `) || !strings.Contains(walked["/"], "--exclude=/var/lib/docker ") {
+		t.Fatalf("%v", walked)
 	}
 }
