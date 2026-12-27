@@ -7,7 +7,7 @@ import { LogMailer } from './services/mail.js';
 import { workOnce } from './services/operations.js';
 import WebSocket from 'ws';
 import { createSession } from './services/auth.js';
-import { CHECK, stillAllowedCheck } from './services/agent-terminal.js';
+import { CHECK, recordEnd, stillAllowedCheck } from './services/agent-terminal.js';
 
 let app: any, ctx: any, base = '', envId: number, clientId: number;
 const HOOK = { 'x-navirack-hook-secret': 'dev-hook-secret' };
@@ -257,6 +257,12 @@ describe('terminal without an SSH gateway (every installed server)', () => {
     const check = stillAllowedCheck(async () => { throw new Error('database down'); }, (r) => said.push(r));
     await check(); await check(); expect(said).toEqual([]);
     await check(); expect(said).toHaveLength(1);
+  });
+  it('the end of a terminal is recorded later when the database is down at that moment', async () => {
+    let tries = 0;
+    await recordEnd('x', async () => { if (++tries < 3) throw new Error('database down'); }, [10, 10, 10]);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(tries).toBe(3);
   });
   it('one customer never takes every terminal of the server', async () => {
     await ctx2.db.query(`UPDATE terminal_sessions SET status='closed'`);

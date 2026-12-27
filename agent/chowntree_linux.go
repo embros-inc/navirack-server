@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 	"time"
@@ -45,7 +46,7 @@ func chownDir(fd int, dev uint64, uid, gid, depth int, until time.Time) error {
 	}
 	for {
 		if time.Now().After(until) {
-			return errOwnerTime
+			return errOwnerTime // this folder stays as it was, so that the rest is done next time
 		}
 		names, err := d.Readdirnames(512)
 		for _, name := range names {
@@ -55,12 +56,13 @@ func chownDir(fd int, dev uint64, uid, gid, depth int, until time.Time) error {
 				return err
 			}
 		}
-		if err != nil || len(names) == 0 {
+		if err == io.EOF {
 			break
 		}
-	}
-	if errors.Is(first, errOwnerTime) {
-		return first // the folder stays as it was, so that the rest is done next time
+		if err != nil {
+			keep(err)
+			break
+		}
 	}
 	keep(syscall.Fchown(fd, uid, gid))
 	return first
@@ -81,9 +83,6 @@ func chownEntry(dir int, name string, dev uint64, uid, gid, depth int, until tim
 	if st.Dev != dev {
 		return nil // something mounted there: not the site's files
 	}
-	if int(st.Uid) == uid {
-		return nil // already done: a folder is given last, after what it holds
-	}
 	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
 		sub, err := syscall.Openat(dir, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 		if err != nil {
@@ -94,6 +93,9 @@ func chownEntry(dir int, name string, dev uint64, uid, gid, depth int, until tim
 			return err
 		}
 		return chownDir(sub, dev, uid, gid, depth+1, until)
+	}
+	if int(st.Uid) == uid {
+		return nil
 	}
 	return syscall.Fchownat(dir, name, uid, gid, atSymlinkNoFollow)
 }
