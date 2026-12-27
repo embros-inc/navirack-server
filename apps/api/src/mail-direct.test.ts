@@ -510,7 +510,7 @@ describe('what the owner sees', () => {
     await ctx.db.query(`INSERT INTO dns_zones (provider, name, provider_ref) VALUES ('local','agence.ci','z1')`);
     // DNS answers from the zone, with its wildcard.
     const node = (h: string) => zone.records.some((r) => r.name === h || r.name.endsWith(`.${h}`));
-    const at = (h: string, type: string) => zone.records.filter((r) => r.type === type && r.name === (node(h) ? h : '*.agence.ci')).map((r) => r.content);
+    const at = (h: string, type: string) => !h.endsWith('.agence.ci') ? [] : zone.records.filter((r) => r.type === type && r.name === (node(h) ? h : '*.agence.ci')).map((r) => r.content);
     dns.a = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'A'); return v.length ? v : undefined; } }) as any;
     dns.txt = new Proxy({}, { get: (_o, h) => { const v = at(String(h), 'TXT'); return v.length ? v : undefined; } }) as any;
     dns.soa.clear(); dns.soa.add('agence.ci');
