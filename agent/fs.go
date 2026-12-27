@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -54,12 +56,40 @@ func resolve(root, p string) (string, error) {
 	return full, nil
 }
 
-func (a *Agent) fsPath(slug, p string) (string, error) {
-	root, err := a.volumePath(slug)
-	if err != nil {
-		return "", err
+// openSite opens a site's volume and gives the name of a panel path inside it. The code of the site runs at the same time
+// and can turn any folder into a link between two steps: everything goes through the opened root, out of which no path leads.
+func openSite(vol, p string) (*os.Root, string, error) {
+	if strings.ContainsRune(p, 0) {
+		return nil, "", errors.New("invalid path")
 	}
-	return resolve(root, p)
+	rel := strings.TrimPrefix(path.Clean("/"+p), "/")
+	if rel == "" {
+		rel = "."
+	}
+	root, err := os.OpenRoot(vol)
+	return root, rel, err
+}
+
+// openSiteFile opens a regular file of the volume for reading, never through a link at its own name.
+func openSiteFile(root *os.Root, rel string) (*os.File, os.FileInfo, error) {
+	if fi, err := root.Lstat(rel); err != nil {
+		return nil, nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, nil, errors.New("not a regular file")
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0) // a named pipe put there meanwhile does not hold the agent
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
 }
 
 func entryOf(fi os.FileInfo) fileEntry {
@@ -70,18 +100,24 @@ func entryOf(fi os.FileInfo) fileEntry {
 	return fileEntry{Name: fi.Name(), Type: t, Size: fi.Size(), Mtime: fi.ModTime().UTC().Format(time.RFC3339)}
 }
 
-func fsList(root, p string) ([]fileEntry, error) {
-	full, err := resolve(root, p)
+func fsList(vol, p string) ([]fileEntry, error) {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return nil, err
 	}
-	des, err := os.ReadDir(full)
+	defer root.Close()
+	dir, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return nil, err
 	}
 	out := []fileEntry{}
-	for _, d := range des {
-		fi, err := d.Info()
+	for _, n := range names {
+		fi, err := root.Lstat(path.Join(rel, n))
 		if err != nil || fi.Mode()&os.ModeSymlink != 0 {
 			continue // symbolic links are not shown nor followed
 		}
@@ -96,19 +132,15 @@ func fsList(root, p string) ([]fileEntry, error) {
 	return out, nil
 }
 
-func fsRead(root, p string, max int64) ([]byte, error) {
-	full, err := resolve(root, p)
+func fsRead(vol, p string, max int64) ([]byte, error) {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return nil, err
 	}
-	if fi, err := os.Lstat(full); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	f, fi, err := openRegularNoFollow(full)
+	defer root.Close()
+	f, fi, err := openSiteFile(root, rel)
 	if err != nil {
-		return nil, errors.New("not a regular file")
+		return nil, err
 	}
 	defer f.Close()
 	if fi.Size() > max {
@@ -118,86 +150,101 @@ func fsRead(root, p string, max int64) ([]byte, error) {
 }
 
 // fsWrite writes atomically (temporary file + rename) and gives the file to the site user.
-func fsWrite(root, p string, data []byte, uid int) error {
-	return fsWriteFrom(root, p, bytes.NewReader(data), uid)
+func fsWrite(vol, p string, data []byte, uid int) error {
+	return fsWriteFrom(vol, p, bytes.NewReader(data), uid)
 }
 
-func fsWriteFrom(root, p string, r io.Reader, uid int) error {
-	return fsWriteWith(root, p, uid, func(w io.Writer) error { _, err := io.Copy(w, r); return err })
+func fsWriteFrom(vol, p string, r io.Reader, uid int) error {
+	return fsWriteWith(vol, p, uid, func(w io.Writer) error { _, err := io.Copy(w, r); return err })
 }
 
 // fsWriteWith does the same with content produced as it is written. The file in place is only replaced once fill succeeds.
-func fsWriteWith(root, p string, uid int, fill func(w io.Writer) error) error {
-	full, err := resolve(root, p)
+func fsWriteWith(vol, p string, uid int, fill func(w io.Writer) error) error {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Lstat(full); err == nil && !fi.Mode().IsRegular() {
+	defer root.Close()
+	if fi, err := root.Lstat(rel); err == nil && !fi.Mode().IsRegular() {
 		return errors.New("not a regular file")
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(full), ".navirack-write-*")
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return err
+	}
+	name := path.Join(path.Dir(rel), ".navirack-write-"+hex.EncodeToString(id))
+	tmp, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	err = fill(tmp)
+	if err == nil {
+		_ = tmp.Chmod(0o644)
+		_ = tmp.Chown(uid, uid)
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		_ = os.Chmod(tmp.Name(), 0o644)
-		_ = os.Lchown(tmp.Name(), uid, uid)
-		err = os.Rename(tmp.Name(), full)
+		err = root.Rename(name, rel)
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
+		_ = root.Remove(name)
 	}
 	return err
 }
 
-func fsMkdir(root, p string, uid int) error {
-	full, err := resolve(root, p)
+func fsMkdir(vol, p string, uid int) error {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(full, 0o755); err != nil {
+	defer root.Close()
+	if err := root.MkdirAll(rel, 0o755); err != nil {
 		return err
 	}
-	_ = os.Lchown(full, uid, uid)
+	_ = root.Lchown(rel, uid, uid)
 	return nil
 }
 
-func fsRename(root, from, to string) error {
-	f, err := resolve(root, from)
+func fsRename(vol, from, to string) error {
+	root, f, err := openSite(vol, from)
 	if err != nil {
 		return err
 	}
-	t, err := resolve(root, to)
-	if err != nil {
-		return err
+	defer root.Close()
+	if strings.ContainsRune(to, 0) {
+		return errors.New("invalid path")
 	}
-	if _, err := os.Lstat(t); err == nil {
+	t := strings.TrimPrefix(path.Clean("/"+to), "/")
+	if t == "" {
 		return errors.New("destination already exists")
 	}
-	return os.Rename(f, t)
+	if _, err := root.Lstat(t); err == nil {
+		return errors.New("destination already exists")
+	}
+	return root.Rename(f, t)
 }
 
-func fsDelete(root, p string) error {
-	full, err := resolve(root, p)
+func fsDelete(vol, p string) error {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return err
 	}
-	if rr, _ := filepath.EvalSymlinks(root); full == root || full == rr {
+	defer root.Close()
+	if rel == "." {
 		return errors.New("the site root cannot be deleted")
 	}
-	return os.RemoveAll(full)
+	return root.RemoveAll(rel)
 }
 
-func fsStat(root, p string) (*fileEntry, error) {
-	full, err := resolve(root, p)
+func fsStat(vol, p string) (*fileEntry, error) {
+	root, rel, err := openSite(vol, p)
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Lstat(full)
+	defer root.Close()
+	fi, err := root.Lstat(rel)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

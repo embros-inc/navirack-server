@@ -77,6 +77,18 @@ describe('server monitoring', () => {
     // Summed over the days: just after midnight UTC the 20 minutes of attempts span two days.
     expect(r.perDay.reduce((n: number, d: any) => n + d.failures, 0)).toBe(40);
   });
+  it('SSH: an unknown user with a password is one failure, and an old one no longer counts', async () => {
+    const at = (min: number) => new Date(Date.now() + 10_000 - min * 60_000).toISOString();
+    agent.authEvents = [
+      ...[1, 1, 1].flatMap(() => [{ at: at(1), kind: 'invalid_user' as const, user: 'ana', ip: '203.0.113.90' }, { at: at(1), kind: 'failure' as const, user: 'ana', ip: '203.0.113.90' }]),
+      { at: at(1), kind: 'invalid_user', user: 'key-only', ip: '203.0.113.91' },
+      ...Array.from({ length: 20 }, () => ({ at: at(180), kind: 'failure' as const, user: 'root', ip: '203.0.113.92' })),
+    ];
+    await ctx.db.query(`UPDATE scheduler_runs SET last_run=now() - interval '1 day' WHERE job='cursor:host-auth'`);
+    await ingestHostAuth(ctx, new Date());
+    const n = (await ctx.db.query(`SELECT ip, sum(count)::int AS n FROM ip_failures WHERE ip LIKE '203.0.113.9_' GROUP BY ip ORDER BY ip`)).rows;
+    expect(n).toEqual([{ ip: '203.0.113.90', n: 3 }, { ip: '203.0.113.91', n: 1 }]);
+  });
   it('daily compressed archives, once a day, deleted after the retention period', async () => {
     const now = new Date();
     expect(await archiveYesterday(ctx, now)).toHaveLength(2);

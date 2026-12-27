@@ -238,6 +238,15 @@ describe('health monitor', () => {
     expect(await resourceAlerts(ctx, new Date(now.getTime() + 120_000))).toEqual(['disk:recovered']);
     expect(await mails('server.recovered')).toBe(2); // one per team member
     expect(await resourceAlerts(ctx, new Date(now.getTime() + 180_000))).toEqual([]);
+    // Back and forth around the threshold: nothing more before the 6 hours, then again.
+    for (let i = 4; i < 9; i++) {
+      await call('PUT', '/api/server/health', { diskPct: i % 2 ? 85 : 70 });
+      expect(await resourceAlerts(ctx, new Date(now.getTime() + i * 60_000))).toEqual([]);
+    }
+    await ctx.db.query(`UPDATE scheduler_runs SET last_run=now() - interval '7 hours' WHERE job='server-alert:disk'`);
+    expect(await resourceAlerts(ctx, now)).toEqual(['disk']);
+    await call('PUT', '/api/server/health', { diskPct: 85 });
+    expect(await resourceAlerts(ctx, now)).toEqual(['disk:recovered']);
   });
 
   it('alerts when the disk trend says it will be full soon', async () => {

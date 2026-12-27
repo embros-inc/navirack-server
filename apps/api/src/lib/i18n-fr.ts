@@ -1,5 +1,6 @@
 /** French catalogue of the panel API: English text in the code -> French sent to the user. */
 export const fr: Record<string, string> = {
+  "Mail server not reachable: STALWART_URL needs STALWART_MASTER_USER and STALWART_MASTER_PASSWORD. The mailboxes shown are a simulation.": "Serveur de messagerie non joignable : STALWART_URL demande STALWART_MASTER_USER et STALWART_MASTER_PASSWORD. Les boîtes affichées sont une simulation.",
   "Panel": "Panneau",
   "No recent backup: {count} item(s)": "Aucune sauvegarde récente : {count} élément(s)",
   "These sites or mailboxes have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites ou boîtes mail n'ont aucune sauvegarde réussie depuis deux jours, alors que leurs sauvegardes automatiques sont activées :\n\n{list}\n\nDétail : {link}",

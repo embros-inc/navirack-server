@@ -588,7 +588,7 @@ async function runPlatformBackup(ctx: Ctx, id: number, by: number | null) {
     // All or nothing: a restart in the middle never leaves a set that lacks some sites without saying so.
     const n = await ctx.db.tx(async (q) => {
       await q.query(`UPDATE platform_backups SET status='running' WHERE id=$1`, [id]);
-      const envs = (await q.query(`SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL ORDER BY e.id`)).rows;
+      const envs = (await q.query(`SELECT e.id FROM environments e WHERE e.orchestrator_ref IS NOT NULL AND COALESCE(e.moved->>'state','') NOT IN ('closing','relay') ORDER BY e.id`)).rows;
       for (const e of envs) {
         const b = (await q.query(`INSERT INTO backups (environment_id, kind, note, created_by, target_id, platform_backup_id) VALUES ($1,'platform',$2,$3,$4,$5) RETURNING id`,
           [e.id, `Sauvegarde globale #${id}`, by, p.target_id, id])).rows[0];

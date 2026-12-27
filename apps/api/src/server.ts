@@ -154,6 +154,7 @@ export async function buildApp(opts: BuildOptions = {}) {
   // Allowed network targets (SSRF protection) and IP bans apply from the first request.
   await loadEgressPolicy(db);
   await loadIpBans(db);
+  if (opts.logger && process.env.STALWART_URL && !stalwartOptions()) console.error(t('Mail server not reachable: STALWART_URL needs STALWART_MASTER_USER and STALWART_MASTER_PASSWORD. The mailboxes shown are a simulation.'));
   if (opts.logger && mig.from !== null && mig.from < mig.to) console.log(t('Taking over existing data: schema {from} → {to}', { from: mig.from, to: mig.to }));
   // Domains recorded before the domain checks: say which ones a site or service holds against the rules (also in the security advisor).
   if (opts.logger) {

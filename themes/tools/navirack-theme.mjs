@@ -2,6 +2,7 @@
 
 // apps/api/src/lib/i18n-fr.ts
 var fr = {
+  "Mail server not reachable: STALWART_URL needs STALWART_MASTER_USER and STALWART_MASTER_PASSWORD. The mailboxes shown are a simulation.": "Serveur de messagerie non joignable : STALWART_URL demande STALWART_MASTER_USER et STALWART_MASTER_PASSWORD. Les bo\xEEtes affich\xE9es sont une simulation.",
   "Panel": "Panneau",
   "No recent backup: {count} item(s)": "Aucune sauvegarde r\xE9cente : {count} \xE9l\xE9ment(s)",
   "These sites or mailboxes have had no successful backup for two days, although their automatic backups are on:\n\n{list}\n\nDetails: {link}": "Ces sites ou bo\xEEtes mail n'ont aucune sauvegarde r\xE9ussie depuis deux jours, alors que leurs sauvegardes automatiques sont activ\xE9es :\n\n{list}\n\nD\xE9tail : {link}",

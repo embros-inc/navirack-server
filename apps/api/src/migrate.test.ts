@@ -28,6 +28,25 @@ describe('migrations and recovery', () => {
     await db.close();
   });
 
+  it('an interrupted migration still does its one-time steps the next time', async () => {
+    for (const stop of [30, 300, 100000]) {
+      const db = await openDb('pglite:memory');
+      await migrate(db);
+      await db.query(`INSERT INTO plans (name, disabled_features) VALUES ('Ancien', '{ai_agents}')`);
+      await db.query(`DROP TABLE service_instances, ip_bans, db_tool_grants CASCADE`);
+      await db.query(`UPDATE navirack_meta SET value='43' WHERE key='schema_version'`);
+      let n = 0;
+      const cut = { ...db, query: (sql: string, p?: unknown[]) => { if (++n > stop || (stop === 100000 && sql.startsWith('UPDATE plans'))) throw new Error('cut'); return db.query(sql, p); } } as typeof db;
+      await expect(migrate(cut)).rejects.toThrow('cut');
+      await migrate(db);
+      expect((await db.query(`SELECT disabled_features AS d FROM plans WHERE name='Ancien'`)).rows[0].d).toEqual(['ai_agents', 'services']);
+      const meta = async (k: string) => (await db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [k])).rows[0]?.value;
+      expect(JSON.parse(await meta('ip-bans'))).toEqual({ wordpress: { on: false }, 'host-ssh': { on: false } });
+      expect(await meta('migration_pending')).toBeUndefined();
+      await db.close();
+    }
+  });
+
   it('a service of the whole server stays with the customers whose sites use it, and keeps its address', async () => {
     const db = await openDb('pglite:memory');
     await migrate(db);
