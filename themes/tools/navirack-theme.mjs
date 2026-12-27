@@ -6,7 +6,7 @@ var fr = {
   "\u2026 and {n} more": "\u2026 et {n} de plus",
   "This two-factor authentication was added less than {n} hours ago: confirm another way, or wait": "Cette double authentification a \xE9t\xE9 ajout\xE9e il y a moins de {n} heures : confirmez autrement, ou patientez",
   "Your address, or the way the panel sends its e-mails, changed less than {n} hours ago: confirm with your two-factor authentication, or wait": "Votre adresse, ou l'envoi des e-mails du panneau, a chang\xE9 il y a moins de {n} heures : confirmez avec votre double authentification, ou patientez",
-  "Your address is managed by this panel: a code sent there proves nothing. Confirm with your two-factor authentication": "Votre adresse est g\xE9r\xE9e par ce panneau : un code envoy\xE9 l\xE0 ne prouve rien. Confirmez avec votre double authentification",
+  "The domain of your address is declared in this panel: a code sent there proves nothing. Confirm with your two-factor authentication": "Le domaine de votre adresse est d\xE9clar\xE9 dans ce panneau : un code envoy\xE9 l\xE0 ne prouve rien. Confirmez avec votre double authentification",
   "You have been an administrator for less than {n} hours: wait, or ask another administrator": "Vous \xEAtes administrateur depuis moins de {n} heures : patientez, ou demandez \xE0 un autre administrateur",
   "Too many wrong codes: choose the backups again": "Trop de codes incorrects : choisissez \xE0 nouveau les sauvegardes",
   "New administrator of the platform: {name}": "Nouvel administrateur de la plateforme : {name}",

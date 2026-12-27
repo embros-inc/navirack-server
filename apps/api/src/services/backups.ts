@@ -127,8 +127,10 @@ export const NOT_READ = `id NOT IN (SELECT (o.payload->>'backupId')::int FROM op
 /** Removes the snapshots of the expired site backups (`byHand`: only those deleted by hand) from their destinations. Returns the errors of those that refused. */
 export async function forgetExpired(ctx: Ctx, byHand = false): Promise<string[]> {
   const expired = (await ctx.db.query(
-    `SELECT b.id, b.snapshot_ref, b.target_id, (SELECT s.id FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=b.environment_id) AS server_id
-       FROM backups b WHERE b.status='expired' AND b.snapshot_ref IS NOT NULL ${byHand ? 'AND b.deleted_at IS NOT NULL' : ''} AND ${NOT_READ} ORDER BY b.id LIMIT 500`)).rows;
+    // 500 at a time for each place: those waiting for a server switched off do not hold the others.
+    `SELECT * FROM (SELECT x.*, row_number() OVER (PARTITION BY x.target_id, x.server_id ORDER BY x.id) AS n FROM (
+       SELECT b.id, b.snapshot_ref, b.target_id, (SELECT s.id FROM environments e ${PRIMARY_SERVER_JOIN} WHERE e.id=b.environment_id) AS server_id
+       FROM backups b WHERE b.status='expired' AND b.snapshot_ref IS NOT NULL ${byHand ? 'AND b.deleted_at IS NOT NULL' : ''} AND ${NOT_READ}) x) y WHERE n <= 500 ORDER BY id`)).rows;
   return forgetByTarget(ctx, expired, (b) => [b.snapshot_ref], (ids) => ctx.db.query(`UPDATE backups SET snapshot_ref=NULL WHERE id = ANY($1)`, [ids]));
 }
 

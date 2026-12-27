@@ -107,14 +107,12 @@ export function registerTeam(app: FastifyInstance, ctx: Ctx) {
     if (u.dual && b.disabled !== undefined) throw new HttpError(422, t('This member is also a customer: remove them from the team instead'));
     const losesAdmin = u.team_role === 'superadmin' && !u.disabled && ((b.role && b.role !== 'superadmin') || b.disabled === true);
     if (losesAdmin && (await activeAdmins(u.id)) < 1) throw new HttpError(422, t('The panel needs at least one active administrator'));
+    const becomesOwner = (b.role ?? u.team_role) === 'superadmin' && !(b.disabled ?? u.disabled) && (u.team_role !== 'superadmin' || u.disabled);
     const r = u.dual
-      ? (await db.query(`UPDATE users SET staff_role=COALESCE($2,staff_role), name=COALESCE($3,name) WHERE id=$1 RETURNING id, name, email, staff_role AS role, disabled`, [u.id, b.role ?? null, b.name ?? null])).rows[0]
-      : (await db.query(`UPDATE users SET role=COALESCE($2,role), disabled=COALESCE($3,disabled), name=COALESCE($4,name) WHERE id=$1
-                               RETURNING id, name, email, role, disabled`, [u.id, b.role ?? null, b.disabled ?? null, b.name ?? null])).rows[0];
-    if ((b.role ?? u.team_role) === 'superadmin' && !r.disabled && (u.team_role !== 'superadmin' || u.disabled)) {
-      await db.query(`UPDATE users SET owner_since=now() WHERE id=$1`, [u.id]);
-      await tellOwnerAdded(db, a, r.name, r.email);
-    }
+      ? (await db.query(`UPDATE users SET staff_role=COALESCE($2,staff_role), name=COALESCE($3,name), owner_since=CASE WHEN $4::boolean THEN now() ELSE owner_since END WHERE id=$1 RETURNING id, name, email, staff_role AS role, disabled`, [u.id, b.role ?? null, b.name ?? null, becomesOwner])).rows[0]
+      : (await db.query(`UPDATE users SET role=COALESCE($2,role), disabled=COALESCE($3,disabled), name=COALESCE($4,name), owner_since=CASE WHEN $5::boolean THEN now() ELSE owner_since END WHERE id=$1
+                               RETURNING id, name, email, role, disabled`, [u.id, b.role ?? null, b.disabled ?? null, b.name ?? null, becomesOwner])).rows[0];
+    if (becomesOwner) await tellOwnerAdded(db, a, r.name, r.email);
     // A disabled member or a changed role signs in again: their open sessions and API tokens stop now.
     if (b.disabled === true || (b.role && b.role !== u.team_role)) await endTeamSessions(u);
     if (b.disabled === true) await db.query(`UPDATE api_tokens SET suspended_at=now(), suspended_reason='member disabled' WHERE user_id=$1 AND suspended_at IS NULL`, [u.id]);

@@ -4,7 +4,7 @@ export const fr: Record<string, string> = {
   "… and {n} more": "… et {n} de plus",
   "This two-factor authentication was added less than {n} hours ago: confirm another way, or wait": "Cette double authentification a été ajoutée il y a moins de {n} heures : confirmez autrement, ou patientez",
   "Your address, or the way the panel sends its e-mails, changed less than {n} hours ago: confirm with your two-factor authentication, or wait": "Votre adresse, ou l'envoi des e-mails du panneau, a changé il y a moins de {n} heures : confirmez avec votre double authentification, ou patientez",
-  "Your address is managed by this panel: a code sent there proves nothing. Confirm with your two-factor authentication": "Votre adresse est gérée par ce panneau : un code envoyé là ne prouve rien. Confirmez avec votre double authentification",
+  "The domain of your address is declared in this panel: a code sent there proves nothing. Confirm with your two-factor authentication": "Le domaine de votre adresse est déclaré dans ce panneau : un code envoyé là ne prouve rien. Confirmez avec votre double authentification",
   "You have been an administrator for less than {n} hours: wait, or ask another administrator": "Vous êtes administrateur depuis moins de {n} heures : patientez, ou demandez à un autre administrateur",
   "Too many wrong codes: choose the backups again": "Trop de codes incorrects : choisissez à nouveau les sauvegardes",
   "New administrator of the platform: {name}": "Nouvel administrateur de la plateforme : {name}",
