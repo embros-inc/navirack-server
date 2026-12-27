@@ -24,12 +24,17 @@ type fakeRunner struct {
 	imported map[string]string
 	pgDump   string
 	docker   func(c Cmd) (Result, bool)
+	du       func(path string) string
 }
 
 func (f *fakeRunner) Run(c Cmd) (Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
 	f.mu.Unlock()
+	if c.Name == "du" && f.du != nil {
+		c.Stdout.Write([]byte(f.du(c.Args[len(c.Args)-1])))
+		return Result{}, nil
+	}
 	if c.Name == "docker" {
 		if f.docker != nil {
 			if r, ok := f.docker(c); ok {

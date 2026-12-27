@@ -5,7 +5,7 @@
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { AgentUnreachable } from './agent.js';
-import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, DatabaseCheck, DatabaseLoad, DatabaseLoadReport, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
+import type { Agent, DatabaseAccount, SiteDatabase, HostService, HostServiceAction, ValidationCheck, RestoreOpts, VerifyResult, DiskCleanResult, DiskPart, DiskPartName, DockerCleanup, WebAuthFailure, EnvUsage, ManagedVolume, SecurityTool, SecurityToolAction, SecurityToolId, AppInstallSpec, Detection, ManyScan, EngineInfo, EngineJob, EngineRoutesResult, EngineSpec, SiteCert, SiteCertInput, FileEntry, HostAuthEvent, DatabaseCheck, DatabaseLoad, DatabaseLoadReport, ImportReport, ImportSpec, IntrusionDecision, LogArchive, PanelRunAction, PanelUpdateCheck, PanelUpdateInfo, PanelUpdateRun, PanelUpdateRunDetail, SyncAccess, SystemStatus, SvcConnectionSpec, SvcContainerStatus, SvcSpec, WpComponent, MoveAnswer, MoveDump, MoveFrom, MovePull, MoveStream } from './agent.js';
 import type { TargetSpec } from './lib/backup-targets.js';
 import type { FirewallApplyResult, FirewallConfig, FirewallStatus } from './lib/firewall.js';
 import type { CapacitySettings, CapacityStatus } from './lib/capacity.js';
@@ -187,6 +187,8 @@ export class HostAgent implements Agent {
   wpSearchReplace(envSlug: string, from: string, to: string) { return this.call<number>('wpSearchReplace', { envSlug, from, to }); }
   usage(envSlug: string) { return this.call<EnvUsage>('usage', { envSlug }, 180_000); }
   dockerCleanup(minDiskPct: number, buildCacheHours: number) { return this.call<DockerCleanup>('dockerCleanup', { minDiskPct, buildCacheHours }, 50 * 60_000); }
+  diskUsage(part: DiskPartName) { return this.call<DiskPart>('diskUsage', { kind: part }, part === 'disks' ? 60_000 : 4 * 3600_000); }
+  diskClean(items: string[]) { return this.call<DiskCleanResult>('diskClean', { items }, 90 * 60_000); }
   webAuthFailures(since: Date) { return this.call<WebAuthFailure[]>('webAuthFailures', { since: since.toISOString() }, 120_000); }
   hostServices() { return this.call<HostService[]>('hostServices', {}, 60_000); }
   hostServiceAction(unit: string, action: HostServiceAction) { return this.call<HostService>('hostServiceAction', { unit, action }, 3 * 60_000); }
@@ -195,7 +197,7 @@ export class HostAgent implements Agent {
   dockerVolumes() { return this.call<ManagedVolume[]>('dockerVolumes', {}, 120_000); }
   dockerVolumeRemove(name: string) { return this.call<void>('dockerVolumeRemove', { name }, 6 * 60_000); }
   async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
-  termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
+  termCall(method: 'termAllowed' | 'termOpen' | 'termOpenSite' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   claimDatabase(d: SiteDatabase) { return this.call<number>('claimDatabase', { dbName: d.name, dbUser: d.user, dbPassword: d.password }, 30 * 60_000); }
   importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string) { return this.call<void>('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, envSlug, data: data.toString('base64') }); }

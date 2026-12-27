@@ -1,11 +1,15 @@
 /**
- * Web terminal. No password anywhere: for each session the panel generates a disposable ed25519 key pair,
+ * Web terminal of a site: its sessions. The agent opens the shell (services/agent-terminal.ts) unless an SSH gateway is
+ * configured. Through a gateway, no password anywhere: for each session the panel generates a disposable ed25519 key pair,
  * keeps the private key in memory only (single use, 60 seconds to connect), stores the public key, and opens
  * an SSH connection to the gateway as user "t-<session>". The gateway asks the panel (pubkey webhook) whether
  * that key belongs to a pending session, then launches the environment's tool container.
  */
 import { randomBytes } from 'node:crypto';
-import type { Ctx } from '../app-context.js';
+import type { Actor, Ctx } from '../app-context.js';
+import { actorFromToken } from './auth.js';
+import type { Queryable } from '../db/index.js';
+import { t } from '../lib/i18n.js';
 import { audit } from '../lib/core.js';
 import { fingerprint, generateSshKeyPair, keyBody } from '../lib/sshkeys.js';
 
@@ -13,16 +17,35 @@ const CONNECT_WINDOW_S = 60;
 export const IDLE_LIMIT_MS = 15 * 60_000;
 export const MAX_DURATION_MS = 4 * 3600_000;
 export const MAX_OPEN_PER_USER = 3;
+/** Terminals one customer may keep open, so that a single one never takes all those of a server (AGENT_SITE_TERMINALS). */
+export const maxOpenPerCustomer = () => Math.max(1, Number(process.env.TERMINAL_MAX_PER_CUSTOMER) || 6);
+/** A session t that takes a place: open, or asked for and still in time to connect. */
+export const OPEN_SESSION = `(t.status='open' AND t.created_at > now() - interval '4 hours' OR t.status='pending' AND t.created_at > now() - interval '${CONNECT_WINDOW_S} seconds')`;
+
+/** Who holds the panel session behind a terminal as things are now, or why it no longer holds. */
+export async function terminalActor(q: Queryable, cookie: string | undefined, ip: string, userId: number | undefined): Promise<Actor | string> {
+  const actor = await actorFromToken(q, cookie, ip);
+  if (!actor || actor.id !== userId) return t('Not signed in');
+  if (actor.impersonation?.readOnly) return t('Read-only support session: changes are not allowed');
+  return actor;
+}
 
 const pendingKeys = new Map<string, { privateKey: string; expires: number }>();
 
-export async function createTerminalSession(ctx: Ctx, envId: number, userId: number, ip: string | null) {
+export async function createTerminalSession(q: Queryable, envId: number, userId: number, ip: string | null, gateway: boolean) {
   const id = randomBytes(12).toString('hex');
-  const { publicKey, privateKey } = await generateSshKeyPair(`navirack-terminal-${id}`);
-  await ctx.db.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
-  pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
+  const { publicKey, privateKey } = gateway ? await generateSshKeyPair(`navirack-terminal-${id}`) : { publicKey: '', privateKey: '' };
+  await q.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
+  if (gateway) pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
   for (const [k, v] of pendingKeys) if (v.expires < Date.now()) pendingKeys.delete(k);
   return id;
+}
+
+/** Opens a pending session of the agent's terminal: true once, within the time to connect. */
+export async function openTerminalSession(ctx: Ctx, id: string) {
+  return (await ctx.db.query(
+    `UPDATE terminal_sessions SET status='open', opened_at=now()
+      WHERE id=$1 AND status='pending' AND created_at > now() - interval '${CONNECT_WINDOW_S} seconds' RETURNING id`, [id])).rows.length > 0;
 }
 
 /** Private key of a pending session, removed on read (single use). */
@@ -42,7 +65,7 @@ export async function verifyTerminalKey(ctx: Ctx, username: string, presented: s
   const s = (await ctx.db.query(
     `SELECT t.*, e.slug AS env_slug FROM terminal_sessions t JOIN environments e ON e.id=t.environment_id
       WHERE t.id=$1 AND t.status='pending' AND t.created_at > now() - interval '${CONNECT_WINDOW_S} seconds'`, [m[1]])).rows[0];
-  if (!s || keyBody(s.public_key) !== keyBody(presented)) return null;
+  if (!s?.public_key || keyBody(s.public_key) !== keyBody(presented)) return null;
   if (commit) await ctx.db.query(`UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND status='pending'`, [s.id]);
   return s;
 }

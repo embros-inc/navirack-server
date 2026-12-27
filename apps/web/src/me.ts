@@ -18,6 +18,11 @@ export interface Me {
   edition?: 'self-hosted' | 'cloud';
   /** Account suspended in Navirack Cloud: the panel only shows, changes are refused. */
   cloudReadOnly?: boolean;
+  /** An SSH gateway is configured: SSH accounts can be offered on the sites, beside SFTP. */
+  siteSsh?: boolean;
+  /** Set up on this server (its key is given): the button is only shown then. */
+  aiExplain?: boolean;
+  vulnerabilityFeed?: boolean;
   /** Compliance and abuse reports switched on (staff only). */
   compliance?: boolean;
   /** A customer's user who is also in the team: they switch between the administration and their customer area. */

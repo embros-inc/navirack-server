@@ -25,7 +25,7 @@ import { isImageRef, startsWithFrom } from '../lib/image-ref.js';
 import { registriesFor } from './registry-credentials.js';
 import { magicVariables, withMagic } from './deploy-extras.js';
 
-export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
+export type OpKind = 'deploy' | 'start' | 'stop' | 'restart' | 'backup' | 'restore' | 'scan' | 'security-fix' | 'sync' | 'wp-update' | 'app-install' | 'restore-revert' | 'platform-backup' | 'import' | 'restore-path' | 'scan-server' | 'security-tool' | 'backup-verify' | 'backup-integrity' | 'docker-cleanup' | 'disk-analysis' | 'disk-clean' | 'safety-restore' | 'delete' | 'db-import' | 'move-prepare' | 'move-copy' | 'move-switch';
 
 /** What a person asks for that replaces the content of a site. */
 const REPLACES = new Set<OpKind>(['restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'app-install', 'wp-update']);
@@ -75,7 +75,7 @@ export async function createDeployment(ctx: Ctx, envId: number, opts: {
 // Worker
 // ---------------------------------------------------------------------------
 /** Operations that read or write a lot (disk, CPU): never more than one at a time, so the sites keep the machine. */
-export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'move-copy', 'move-switch']);
+export const HEAVY = new Set(['backup', 'scan', 'scan-server', 'import', 'db-import', 'sync', 'platform-backup', 'wp-update', 'backup-verify', 'backup-integrity', 'docker-cleanup', 'disk-analysis', 'disk-clean', 'move-copy', 'move-switch']);
 
 
 /** The server that builds an environment, with its limits. */
@@ -91,13 +91,40 @@ async function runningBuilds(q: Queryable, serverId: number): Promise<number> {
       WHERE o.status='running' AND o.kind='deploy' AND COALESCE(e.server_id, (SELECT id FROM servers WHERE is_local)) = $1`, [serverId])).rows[0].n;
 }
 
-/** The server is busy serving sites: processor or load high, or memory almost full (last minute's sample). */
-export async function hostBusy(ctx: Ctx, cpuPct = 85, memPct = 92): Promise<boolean> {
-  const s = (await ctx.db.query(`SELECT cpu_pct, load1, mem_used_mb, mem_total_mb FROM host_samples WHERE at > now() - interval '3 minutes' ORDER BY at DESC LIMIT 1`)).rows[0];
-  if (!s) return false;
+/**
+ * Whether automatic heavy work waits: processor or load high, or memory almost full (last minute's sample). Returns the
+ * minutes to wait before looking again, 0 when the server is quiet.
+ * Navirack's own operations raise the same figures. When one ran during what the sample measured, the sample does not say
+ * whether the sites need the machine: with that work over, the server is read again, now; with some still running, the next
+ * look comes sooner. So it does when work asked for by hand is ready to start (askedFor): it does not wait behind the reading.
+ * Operations of a few seconds are left out: they explain nothing. Mailbox exports, imports and backups are not operations:
+ * their load counts as the sites'.
+ */
+export async function busyWait(ctx: Ctx, res: { busyCpuPct: number; busyMemPct: number; hostSampleMin: number }, askedFor = false): Promise<number> {
+  const s = (await ctx.db.query(`SELECT at, cpu_pct, load1, mem_used_mb, mem_total_mb FROM host_samples WHERE at > now() - interval '3 minutes' ORDER BY at DESC LIMIT 1`)).rows[0];
+  if (!s) return 0;
   const cpus = (await import('node:os')).cpus().length || 1;
-  return s.cpu_pct > cpuPct || s.load1 / cpus > 1.5 || s.mem_used_mb / Math.max(1, s.mem_total_mb) > memPct / 100;
+  const over = (cpu: number, load: number, memPct: number) => cpu > res.busyCpuPct || load / cpus > 1.5 || memPct > res.busyMemPct;
+  if (!over(s.cpu_pct, s.load1, 100 * s.mem_used_mb / Math.max(1, s.mem_total_mb))) return 0;
+  // The processor figure covers the minutes since the sample before; the load average remembers about two more.
+  const own = async () => (await ctx.db.query(
+    `SELECT count(*)::int AS n, count(*) FILTER (WHERE status='running')::int AS running FROM operations
+      WHERE status='running' OR (finished_at > $1::timestamptz - make_interval(mins => $2::int + 2) AND finished_at - started_at > interval '5 seconds')`, [s.at, res.hostSampleMin])).rows[0];
+  const before = await own();
+  if (before.running) return 1;
+  if (!before.n) return 5;
+  if (askedFor) return 1;
+  // Cut short when an operation is asked for: it must not wait behind this reading.
+  const cut = reading = new AbortController();
+  try {
+    const now = await (ctx.loadNow ?? (await import('./monitoring.js')).readLoadNow)(cut.signal);
+    if (!now || cut.signal.aborted) return 1;
+    if (!over(now.cpu_pct, now.load, now.mem_pct)) return 0;
+  } finally { if (reading === cut) reading = null; }
+  return (await own()).running ? 1 : 5; // something of ours may have started meanwhile
 }
+/** The reading of the server under way (busyWait), if any. */
+let reading: AbortController | null = null;
 /**
  * Lanes run side by side: the backups and scans (heavy), the builds, and the rest (start, restart, restore…), so that a
  * site is restarted or restored at once whatever the others are doing.
@@ -126,8 +153,8 @@ export const waitsForQuietServer = (o: { kind: string; status: string; requested
  */
 const LETS_PASS = `((x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE))
         OR (x.not_before IS NOT NULL AND x.requested_by IS NULL AND x.kind = ANY($2) AND x.kind NOT LIKE 'move-%' AND NOT (x.kind = 'wp-update' AND o.kind = ANY($4))))`;
-/** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
-export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
+/** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Starts nothing more once stopped. Returns the count run. */
+export async function workOnce(ctx: Ctx, lane?: Lane, stopped = () => false): Promise<number> {
   const { rows } = await ctx.db.query(
     `SELECT o.* FROM operations o
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
@@ -142,17 +169,20 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
      `, [lane ?? null, [...HEAVY], [...BUILD], [...REPLACES]]);
   let ran = 0;
   const res = rows.some((o: any) => HEAVY.has(o.kind)) ? await getResources(ctx.db) : null;
+  let wait: number | null = null; // busyWait, asked once for all the work found waiting, and again after each operation run
   for (const row of rows) {
+    if (stopped()) break;
     let op = row;
     if (HEAVY.has(op.kind) && res) {
       // A limited number of heavy jobs at a time (1 by default, set in Resources), and automatic ones wait
       // (up to BUSY_WAIT_HOURS) while the server is busy.
       const running = (await ctx.db.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
       if (running >= res.heavyConcurrency) continue;
-      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (await hostBusy(ctx, res.busyCpuPct, res.busyMemPct))) {
-        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + interval '5 minutes', created_at + $2::int * interval '1 hour') WHERE id=$1 AND status='queued' AND requested_by IS NULL`, [op.id, BUSY_WAIT_HOURS]);
+      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (wait ??= await busyWait(ctx, res, rows.slice(rows.indexOf(row)).some((o: any) => HEAVY.has(o.kind) && o.requested_by != null))) > 0) {
+        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + $3::int * interval '1 minute', created_at + $2::int * interval '1 hour') WHERE id=$1 AND status='queued' AND requested_by IS NULL`, [op.id, BUSY_WAIT_HOURS, wait]);
         continue;
       }
+      if (stopped()) break; // during the reading
     }
     // Builds: each server runs at most its own number of deployments at the same time (2 by default); the others
     // wait in the queue, in order.
@@ -176,9 +206,10 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       continue; // unique index: another operation of this environment just started
     }
     ran++;
+    wait = null;
     try {
-      await runOperation(ctx, op);
-      await ctx.db.query(`UPDATE operations SET status='succeeded', finished_at=now(), payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id]);
+      const end = (await runOperation(ctx, op)) === 'cancelled' ? 'cancelled' : 'succeeded';
+      await ctx.db.query(`UPDATE operations SET status=$2, finished_at=now(), payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id, end]);
     } catch (e) {
       await ctx.db.query(`UPDATE operations SET status='failed', finished_at=now(), error=$2, payload = payload - 'safetyBackupId' WHERE id=$1`, [op.id, String((e as Error).message).slice(0, 1000)]);
     }
@@ -204,7 +235,8 @@ export async function setEnvStatus(ctx: Ctx, env: any, status: string) {
 /** Refused on a site given to another server: it would run in two places. */
 const WRITES = new Set(['deploy', 'start', 'restart', 'restore', 'restore-revert', 'restore-path', 'sync', 'import', 'db-import', 'wp-update', 'app-install', 'security-fix', 'safety-restore', 'backup']);
 
-async function runOperation(ctx: Ctx, op: any) {
+/** Throws when the work failed: what returns is shown as succeeded, or as cancelled. */
+async function runOperation(ctx: Ctx, op: any): Promise<unknown> {
   if (op.environment_id == null) {
     if (op.kind === 'platform-backup') return runPlatformBackup(ctx, op.payload.platformBackupId, op.requested_by);
     if (op.kind === 'backup-integrity') return (await import('./backup-verify.js')).runBackupIntegrity(ctx, op.payload);
@@ -212,6 +244,8 @@ async function runOperation(ctx: Ctx, op: any) {
     if (op.kind === 'security-tool') return (await import('./security-tools.js')).runSecurityToolOperation(ctx, op);
     if (op.kind === 'move-prepare') return (await import('./server-move.js')).runMovePrepare(ctx, op);
     if (op.kind === 'docker-cleanup') { await (await import('./docker-cleanup.js')).runDockerCleanup(ctx, op); return; }
+    if (op.kind === 'disk-analysis') return (await import('./disk-usage.js')).runDiskAnalysis(ctx, op);
+    if (op.kind === 'disk-clean') return (await import('./disk-usage.js')).runDiskClean(ctx, op);
     if (op.kind === 'scan-server') {
       const sec = await import('./security.js');
       await sec.runServerScan(ctx, op.payload.serverId ?? null, op.requested_by, op.payload.envIds ?? undefined);
@@ -226,7 +260,11 @@ async function runOperation(ctx: Ctx, op: any) {
     throw new Error(awayMessage(env.moved));
   }
   switch (op.kind as OpKind) {
-    case 'deploy': return runDeployment(ctx, env, op.payload.deploymentId);
+    case 'deploy': {
+      const error = await runDeployment(ctx, env, op.payload.deploymentId);
+      if (error) throw new Error(error);
+      return (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [op.payload.deploymentId])).rows[0]?.status; // 'cancelled' by a user while it ran
+    }
     case 'start':
     case 'stop':
     case 'restart': {
@@ -298,11 +336,13 @@ async function setDeployment(ctx: Ctx, env: any, depId: number, fields: Record<s
   ctx.bus.publish({ type: 'deployment.updated', clientId: env.client_id, environmentId: env.id, deploymentId: depId, data: fields });
 }
 
-export async function runDeployment(ctx: Ctx, env: any, depId: number) {
+/** Returns why the deployment failed (it does not throw), null when it did not. */
+export async function runDeployment(ctx: Ctx, env: any, depId: number): Promise<string | null> {
   const dep = (await ctx.db.query(`SELECT * FROM deployments WHERE id=$1`, [depId])).rows[0];
-  if (!dep || dep.status !== 'queued') return;
+  if (!dep || dep.status !== 'queued') return null;
   const secrets = Object.values(env.env_vars ?? {}).map(String);
-  const previousStatus = env.status;
+  // What the site goes back to when nothing new is put online: the previous container keeps serving traffic.
+  const back = env.status === 'deploying' || env.status === 'provisioning' ? 'error' : env.status;
   await setDeployment(ctx, env, depId, { status: 'running', started_at: new Date().toISOString() });
   await setEnvStatus(ctx, env, 'deploying');
   let step = 1;
@@ -312,14 +352,16 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     if (engineJob) await ctx.orch.cancelDeployment(engineJob).catch(() => { /* unreachable, or already over */ });
     await log(ctx, env, depId, step, msg, 'error', secrets);
     await setStep(ctx, env, depId, step, 'failed');
+    // Cancelled by a user just before: it stays so, and nobody is told of a failure.
+    if ((await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0]?.status === 'cancelled') { await setEnvStatus(ctx, env, back); return null; }
     for (let s = step + 1; s <= DEPLOY_STEPS.length; s++) await setStep(ctx, env, depId, s, 'skipped');
     await setDeployment(ctx, env, depId, { status: 'failed', finished_at: new Date().toISOString() });
-    // The previous container keeps serving traffic: restore the previous visible status.
-    await setEnvStatus(ctx, env, previousStatus === 'deploying' || previousStatus === 'provisioning' ? 'error' : previousStatus);
+    await setEnvStatus(ctx, env, back);
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: 'deployment.failed', details: { number: dep.number } });
     for (const to of await operationRecipients(ctx.db, env.client_id, dep.author_id)) {
       await queueMail(ctx.db, to, 'deployment.failed', { number: dep.number, env: env.slug, link: `${ctx.cfg.publicUrl}/environments/${env.id}/deployments/${depId}` });
     }
+    return msg;
   };
   try {
     // 1. Preparation: generate the image definition and runtime configuration from the pack.
@@ -393,7 +435,7 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     let lostSince = 0;
     for (;;) {
       const cur = (await ctx.db.query(`SELECT status FROM deployments WHERE id=$1`, [depId])).rows[0];
-      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, previousStatus); return; }
+      if (cur.status === 'cancelled') { await ctx.orch.cancelDeployment(handle.deploymentRef); await log(ctx, env, depId, 2, t('Deploy cancelled by a user'), 'warn'); await setStep(ctx, env, depId, 2, 'failed'); await setEnvStatus(ctx, env, back); return null; }
       let d: Awaited<ReturnType<typeof ctx.orch.getDeployment>>;
       try { d = await ctx.orch.getDeployment(handle.deploymentRef); lostSince = 0; } catch (e) {
         // The engine goes on without the panel: a moment without an answer (agent restarting) is not a failure.
@@ -427,8 +469,10 @@ export async function runDeployment(ctx: Ctx, env: any, depId: number) {
     await audit(ctx.db, { actorId: dep.author_id, clientId: env.client_id, environmentId: env.id, action: dep.rollback_of ? 'deployment.rollback' : 'deployment.succeeded', details: { number: dep.number, imageTag } });
     await log(ctx, env, depId, 4, t('Deploy #{number} online', { number: dep.number }));
     await setStep(ctx, env, depId, 4, 'succeeded');
+    return null;
   } catch (e) {
-    await fail(`Erreur interne : ${(e as Error).message}`);
+    // The detail stays in the log, which has a permission of its own.
+    return (await fail(`Erreur interne : ${(e as Error).message}`)) && t('Internal error: see the log of the deploy');
   }
 }
 
@@ -628,6 +672,8 @@ async function runPlatformBackup(ctx: Ctx, id: number, by: number | null) {
     await mailTeam(ctx.db, 'backup.failed', { env: t('Panel'), error });
     throw e;
   }
+  // The panel is saved, some sites are not: shown as failed, with how many.
+  if (failedSites) throw new Error(failedSites);
 }
 
 /**
@@ -865,8 +911,9 @@ export async function requestedByStaff(ctx: Ctx, by: number | null): Promise<boo
 
 /** Wakes every idle operation lane. */
 const wakeLanes = new Set<() => void>();
+let nudges = 0; // a lane at work when called looks again before it sleeps
 /** Called after enqueueing: the worker starts the operation at once instead of waiting for its next poll. */
-export function nudgeWorker() { for (const wake of [...wakeLanes]) wake(); }
+export function nudgeWorker() { nudges++; reading?.abort(); for (const wake of [...wakeLanes]) wake(); }
 
 /**
  * Background loops, independent of each other so that a long operation (build, backup, restore) never holds the rest:
@@ -903,7 +950,9 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
         await tune();
         // Mail jobs run on their own (one at a time, not awaited): a long export never delays site operations.
         if (lane === 'light') { (await import('./mailjobs.js')).kickMailJobs(ctx); (await import('./mail-migration.js')).kickMailMigrations(ctx); }
-        if (await workOnce(ctx, lane)) { idle = intervalMs; nudgeWorker(); continue; }
+        const seen = nudges;
+        if (await workOnce(ctx, lane, () => stopped)) { idle = intervalMs; nudgeWorker(); continue; }
+        if (nudges !== seen) { idle = intervalMs; continue; }
         idle = await sleep(idle, true) ? intervalMs : Math.min(idleMaxMs, idle * 2);
       } catch (e) {
         console.error('worker error', e);
@@ -962,5 +1011,5 @@ export function startWorker(ctx: Ctx, defaults: { intervalMs?: number; idleMaxMs
   };
   const done = run();
   // Stops taking new work and resolves once what is in progress (if any) has finished.
-  return () => { stopped = true; for (const wake of [...sleepers]) wake(); return done; };
+  return () => { stopped = true; reading?.abort(); for (const wake of [...sleepers]) wake(); return done; };
 }

@@ -42,18 +42,12 @@ var statfsPct = func(path string) (float64, error) {
 
 // dockerRootPct is the fill rate of the file system holding Docker's data (images, build cache, volumes).
 func (a *Agent) dockerRootPct() (float64, error) {
-	root := "/var/lib/docker"
-	if out, err := a.must(Cmd{Name: "docker", Args: []string{"info", "-f", "{{.DockerRootDir}}"}, Timeout: 30 * time.Second}); err == nil {
-		if p := strings.TrimSpace(string(out)); strings.HasPrefix(p, "/") {
-			root = p
-		}
-	}
-	return statfsPct(root)
+	return statfsPct(a.dockerRoot())
 }
 
-var reclaimedRe = regexp.MustCompile(`(?i)total reclaimed space:\s*([0-9.]+\s*[kMGT]?i?B)`)
+var reclaimedRe = regexp.MustCompile(`(?im)^\s*total(?: reclaimed space)?:\s*([0-9.]+\s*[kMGT]?i?B)`)
 
-// reclaimedMb reads the "Total reclaimed space: 1.2GB" line docker prints after a prune.
+// reclaimedMb reads the "Total reclaimed space: 1.2GB" line docker prints after a prune ("Total: 1.2GB" for a build cache).
 func reclaimedMb(out string) float64 {
 	m := reclaimedRe.FindStringSubmatch(out)
 	if m == nil {
@@ -84,24 +78,23 @@ func (a *Agent) dockerCleanup(minDiskPct, buildCacheHours int) (cleanupResult, e
 		r.DiskPctAfter = before
 		return r, nil
 	}
-	steps := []struct {
-		label string
-		args  []string
-	}{
-		// Untagged layers left by rebuilds: no container can use them.
-		{"dangling images", []string{"image", "prune", "-f"}},
-		// Build cache older than the window.
-		{"build cache", []string{"builder", "prune", "-f", "--filter", "until=" + strconv.Itoa(buildCacheHours) + "h"}},
-		// Short-lived tool containers (WP-CLI, scans…) normally remove themselves; a crash can leave some behind.
-		{"stopped tool containers", []string{"container", "prune", "-f", "--filter", "label=managed-by=navirack-agent"}},
+	steps, unsure := a.cleanSteps([]string{cleanImages, cleanCache, cleanTools}, buildCacheHours)
+	if unsure != nil {
+		r.Steps = append(r.Steps, "build cache: "+firstLine(unsure.Error()))
 	}
 	for _, s := range steps {
-		out, err := a.must(Cmd{Name: "docker", Args: s.args, Timeout: 15 * time.Minute, Background: true})
+		from, statErr := statDisk(a.dockerRoot())
+		out, err := a.clean(s)
 		if err != nil {
 			r.Steps = append(r.Steps, s.label+": "+firstLine(err.Error()))
 			continue
 		}
 		mb := reclaimedMb(string(out))
+		if s.key == cleanImages && statErr == nil { // removed one by one: nothing prints a total
+			if to, err := statDisk(from.Path); err == nil {
+				mb = round1(float64(max(to.Free-from.Free, 0)) / 1048576)
+			}
+		}
 		r.ReclaimedMb = round1(r.ReclaimedMb + mb)
 		r.Steps = append(r.Steps, fmt.Sprintf("%s: %.1f MB", s.label, mb))
 	}

@@ -5,7 +5,7 @@ import { FakeOrchestrator } from './orchestrator.js';
 import { FakeAgent } from './agent.js';
 import { LogMailer } from './services/mail.js';
 
-import { archiveYesterday, cpuPercent, ingestHostAuth, readHost, recordSample, resourceAlerts, rollupHost } from './services/monitoring.js';
+import { archiveYesterday, cpuPercent, ingestHostAuth, readHost, readLoadNow, recordSample, resourceAlerts, rollupHost } from './services/monitoring.js';
 
 const agent = new FakeAgent();
 let app: any, ctx: any, cookie = '';
@@ -36,6 +36,17 @@ describe('server monitoring', () => {
     expect(s.cpu_pct).toBeGreaterThanOrEqual(0);
     expect(s.cpu_pct).toBeLessThanOrEqual(100);
     expect(s.panel_rss_mb).toBeGreaterThan(10);
+  });
+
+  it('reads the load of the next seconds alone', async () => {
+    const r = (await readLoadNow(undefined, 1))!;
+    expect(r.cpu_pct).toBeGreaterThanOrEqual(0); expect(r.cpu_pct).toBeLessThanOrEqual(100);
+    expect(r.load).toBeGreaterThanOrEqual(0);
+    expect(r.mem_pct).toBeGreaterThan(0); expect(r.mem_pct).toBeLessThan(100);
+    const cut = new AbortController(), from = Date.now();
+    setTimeout(() => cut.abort(), 100);
+    expect(await readLoadNow(cut.signal)).toBeNull();
+    expect(Date.now() - from).toBeLessThan(900);
   });
   it('history: per-minute detail, hourly averages and peaks, purge', async () => {
     const now = new Date();
