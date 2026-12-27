@@ -1812,4 +1812,5 @@ export const fr: Record<string, string> = {
   "It is a customer of yours here, not of its reseller “{reseller}”": "C'est un client direct ici, il ne dépend pas de son revendeur « {reseller} »",
   "brand": "marque",
   "{name} gets its address from the record {wildcard}, a CNAME: this record would cut it off. First give {name} its own A record.": "{name} tient son adresse de la ligne {wildcard}, un CNAME : cet enregistrement la lui ferait perdre. Donnez d'abord à {name} sa propre ligne A.",
+  "This record has changed since the page was opened. Reload the page.": "Cet enregistrement a changé depuis l'ouverture de la page. Rechargez la page.",
 };
