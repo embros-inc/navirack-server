@@ -695,6 +695,7 @@ export const fr: Record<string, string> = {
   "Ten keys at most per account": "Dix clés au plus par compte",
   "Terminal sessions": "Sessions de terminal",
   "The terminal of a site is not available on Kubernetes yet": "Le terminal d'un site n'est pas encore disponible sur Kubernetes",
+  "the site is being deployed, restarted or stopped: open the terminal again in a moment": "le site est en cours de déploiement, de redémarrage ou d'arrêt : rouvrez le terminal dans un instant",
   "the site is not running: start it, then open the terminal again": "le site est à l'arrêt : démarrez-le, puis rouvrez le terminal",
   "too many site terminals open on this server": "trop de terminaux de sites ouverts sur ce serveur",
   "This server has no SSH access for sites: use an SFTP account for the files, and the Terminal page for the commands": "Ce serveur n'a pas d'accès SSH pour les sites : utilisez un compte SFTP pour les fichiers, et la page Terminal pour les commandes",

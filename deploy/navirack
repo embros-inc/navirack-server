@@ -1207,6 +1207,8 @@ cmd_rollback() {
   set_env NAVIRACK_PREVIOUS_VERSION ""
   stage agent "Mise à jour de l'agent serveur"
   refresh_agent
+  # Terminals of the sites still open: an older agent does not know their containers, which would keep the sites' volumes.
+  docker ps -aq --filter label=managed-by=navirack-agent --filter label=navirack.role=terminal 2>/dev/null | while read -r c; do docker rm -f "$c" >/dev/null 2>&1 || true; done
   # Until then the agent of the version left could put its rules back.
   if ! gunzip -c "$b" | grep 'CREATE TABLE public.ip_bans' >/dev/null; then forget_network_rules; end_maintenance; tell_firewall; fi
   resume_ops
