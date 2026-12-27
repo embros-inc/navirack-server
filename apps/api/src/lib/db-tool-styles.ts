@@ -144,6 +144,8 @@ h2{font-size:16px;margin:0 0 10px}
 #pma_navigation_tree li:has(> .block > .container){position:relative}
 #pma_navigation_tree .new_table a,#pma_navigation_tree .new_view a,#pma_navigation_tree .new_procedure a{color:var(--nv-info)!important;font-style:normal}
 #pma_navigation_tree .block:has(>.container){position:absolute;inset:18px 8px auto auto;width:auto;height:auto;z-index:2}
+/* Databases that share a prefix (catalogue only): their group is one short line, its button on that line. */
+#pma_navigation_tree li.navGroup:not([class*=Container]) > .block:has(>.container){top:1px}
 #pma_navigation_tree li.fast_filter{position:sticky;top:44px;z-index:3;display:block;height:auto!important;padding:0 10px 8px;background:var(--nv-side)!important}
 #pma_navigation_tree .fast_filter .input-group{display:flex;position:relative;width:auto}
 #pma_navigation_tree .fast_filter input.searchClause{font-size:var(--fs);flex:1;width:100%;border-radius:var(--r)!important;padding:0 28px 0 9px;background:var(--nv-sheet);color:var(--nv-ink);border:1px solid var(--nv-line-strong)}
