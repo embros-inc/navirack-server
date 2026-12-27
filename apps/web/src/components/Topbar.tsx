@@ -84,7 +84,7 @@ export interface ActivityItem {
   key: string; type: 'operation' | 'service' | 'tool' | 'mail' | 'mail-import' | 'move-app' | 'panel'; kind: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null;
   environment_id: number | null; environment_name: string | null; site_id: number | null; site_name: string | null; client_name: string | null;
   deployment_id: number | null; service_id: number | null; service_name: string | null;
-  subject: string | null; target: string | null; progress: WorkProgress | null;
+  subject: string | null; target: string | null; progress: WorkProgress | null; busy_until?: string | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 }
 
@@ -135,6 +135,11 @@ export function activityHref(i: ActivityItem): string {
 export const releaseName = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? `v${v}` : v);
 
 const hhmm = (d: string | null) => (d ? new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
+
+/** Why a queued operation has not started, when it can be told. */
+const waitReason = (i: ActivityItem, held?: boolean) => (i.status !== 'queued' || i.type !== 'operation' ? null
+  : held ? t('Starts as soon as Navirack has restarted')
+    : i.busy_until ? t('Waits for the server to be less busy, until {time} at the latest', { time: hhmm(i.busy_until) }) : null);
 
 export function useActivity() {
   return useQuery<{ active: ActivityItem[]; recent: ActivityItem[]; held?: boolean }>({
@@ -223,7 +228,7 @@ export function SiteWork({ envId }: { envId: number }) {
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
             {i.status === 'running' ? <Loader2 aria-hidden className="h-4 w-4 animate-spin text-brand-700 motion-reduce:animate-none" /> : <Clock aria-hidden className="h-4 w-4 text-stone-500" />}
             <span className="font-semibold">{activityLabel(i)}</span>
-            <span className="text-stone-500">{i.status === 'running' && i.started_at ? t('for {time}', { time: elapsed(i.started_at) }) : activity?.held ? t('Starts as soon as Navirack has restarted') : t('Waiting for its turn')}</span>
+            <span className="text-stone-500">{i.status === 'running' && i.started_at ? t('for {time}', { time: elapsed(i.started_at) }) : waitReason(i, activity?.held) ?? t('Waiting for its turn')}</span>
             {pathname !== activityHref(i) && <Link to={activityHref(i)} className="ml-auto rounded-sm text-brand-700 hover:underline">{t('Follow the progress')}</Link>}
           </div>
           {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-2" />}
@@ -263,7 +268,7 @@ function Row({ i, held, onGo }: { i: ActivityItem; held?: boolean; onGo: () => v
           {where && <span className="block truncate text-xs text-stone-500">{where}</span>}
           <span className="mt-0.5 block text-xs"><span className={`font-semibold ${tone}`}>{label}</span><span className="text-stone-500"> · {when}</span></span>
           {i.status === 'running' && i.progress && <ProgressLine p={i.progress} className="mt-1.5" />}
-          {i.status === 'queued' && held && i.type === 'operation' && <span className="mt-0.5 block text-xs text-stone-600">{t('Starts as soon as Navirack has restarted')}</span>}
+          {waitReason(i, held) && <span className="mt-0.5 block text-xs text-stone-600">{waitReason(i, held)}</span>}
           {i.status === 'failed' && i.error && <span className="mt-0.5 block line-clamp-2 text-xs text-red-700">{i.error}</span>}
         </span>
         <ChevronRight aria-hidden className="mt-1 h-4 w-4 shrink-0 text-stone-300" />

@@ -14,7 +14,7 @@ import { t } from '../lib/i18n.js';
 import { DB_TOOLS, type DbToolId } from '../lib/db-tools.js';
 import { shownPhase, type ShownProgress } from '../services/op-progress.js';
 import { appStep } from '../services/server-move-apps.js';
-import { operationsHeld } from '../services/operations.js';
+import { BUSY_WAIT_HOURS, operationsHeld, waitsForQuietServer } from '../services/operations.js';
 import { latestPanelRun } from '../services/panel-runs.js';
 import { STATE_KEY as DB_TOOLS_STATE } from './db-tools.js';
 
@@ -44,6 +44,8 @@ export interface ActivityItem {
   target: string | null;
   /** Step it is at, when it can be told. */
   progress: ShownProgress | null;
+  /** Automatic work put off while the server is busy: when it starts at the latest. */
+  busy_until: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -55,7 +57,7 @@ function panelItem(run: PanelUpdateRun): ActivityItem {
   const at = (unix: number) => new Date(unix * 1000).toISOString();
   return {
     key: `panel-${run.id}`, type: 'panel', kind: run.action, status: run.state === 'interrupted' ? 'failed' : run.state, error: run.state === 'failed' ? run.message || null : null,
-    environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null,
+    environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null, busy_until: null,
     subject: run.to || null, target: run.id,
     progress: steps.length ? { done: steps.filter((s) => s.state === 'done').length, total: steps.length, step: steps.find((s) => s.state === 'running')?.title ?? '', percent: null } : null,
     created_at: at(run.startedAt), started_at: at(run.startedAt), finished_at: run.finishedAt ? at(run.finishedAt) : null,
@@ -100,7 +102,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
       if (a.clientRole !== 'owner') { params.push(a.id); scope += ` AND EXISTS (SELECT 1 FROM site_permissions sp WHERE sp.site_id = s.id AND sp.user_id = $3 AND jsonb_array_length(sp.permissions) > 0)`; }
     }
     const ops = (await db.query(
-      `SELECT o.id, o.kind, o.status, o.error, o.created_at, o.started_at, o.finished_at, o.environment_id,
+      `SELECT o.id, o.kind, o.status, o.error, o.requested_by, o.not_before, o.created_at, o.started_at, o.finished_at, o.environment_id,
               (o.payload->>'deploymentId')::int AS deployment_id, o.payload->'progress' AS progress,
               ${a.role === 'superadmin' ? `(SELECT i.move_id FROM move_items i WHERE o.kind IN ('move-prepare','move-copy','move-switch') AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_id,
               ${staff ? `(SELECT i.label FROM move_items i WHERE o.kind='move-prepare' AND i.id=(o.payload->>'itemId')::int)` : 'NULL'} AS move_label,
@@ -144,7 +146,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
     const allowed = (clientId: number | null, siteId: number | null) =>
       !ai || ((!ai.clientIds.length || (clientId != null && ai.clientIds.includes(clientId))) && (!ai.siteIds.length || (siteId != null && ai.siteIds.includes(siteId))));
 
-    const none = { environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null, subject: null, target: null, progress: null };
+    const none = { environment_id: null, environment_name: null, site_id: null, site_name: null, client_name: null, deployment_id: null, service_id: null, service_name: null, subject: null, target: null, progress: null, busy_until: null };
 
     // Mailboxes: what a person asked for (the nightly backups would fill the list every night).
     const mail = ai || !(staff || a.clientRole === 'owner' || a.mailAccess) ? [] : (await db.query(
@@ -177,7 +179,7 @@ export function registerActivity(app: FastifyInstance, ctx: Ctx) {
         ...none, key: `op-${o.id}`, type: 'operation', kind: o.kind, status: o.status, error: o.error ?? null,
         environment_id: o.environment_id, environment_name: o.environment_name, site_id: o.site_id, site_name: o.site_name, client_name: o.client_name,
         subject: o.move_label ?? null, target: o.move_id ? String(o.move_id) : null,
-        deployment_id: o.deployment_id ?? null, progress: progressOf(o), service_id: null, service_name: null,
+        deployment_id: o.deployment_id ?? null, progress: progressOf(o), busy_until: waitsForQuietServer(o) ? new Date(new Date(o.created_at).getTime() + BUSY_WAIT_HOURS * 3600_000).toISOString() : null, service_id: null, service_name: null,
         created_at: o.created_at, started_at: o.started_at, finished_at: o.finished_at,
       })),
       ...services.filter((s: any) => allowed(s.client_id, s.site_id)).map((s: any): ActivityItem => ({
