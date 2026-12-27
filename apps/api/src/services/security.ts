@@ -262,7 +262,7 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
         AND ($1::int IS NULL OR e.server_id = $1) AND ($2::int[] IS NULL OR e.id = ANY($2))
       ORDER BY e.id`, [serverId, envIds ?? null]);
   const summary = { environments: envs.length, scanned: 0, infected: 0, skipped: 0, errors: [] as string[] };
-  let switchedOff = 0, whySkipped = '';
+  let switchedOff = 0;
   const byServer = new Map<number | null, typeof envs>();
   for (const e of envs) byServer.set(e.server_id ?? null, [...(byServer.get(e.server_id ?? null) ?? []), e]);
   for (const [server, group] of byServer) {
@@ -285,7 +285,7 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
     }
     for (const e of group) {
       const found = run.results[e.slug];
-      if (!found) { summary.skipped++; whySkipped ||= `${e.slug} : ${run.skipped[e.slug] ?? ''}`; continue; }
+      if (!found) { summary.skipped++; continue; }
       const r = await runMalwareScan(ctx, e, by, found);
       summary.scanned++;
       if (r.detected) summary.infected++;
@@ -296,6 +296,6 @@ export async function runServerScan(ctx: Ctx, serverId: number | null, by: numbe
   // One run failed: the operation fails with the reason (ClamAV missing, memory…), shown in the panel, even if other
   // servers were scanned. A server whose antivirus was switched off on purpose only counts when nothing was scanned.
   if (summary.errors.length > (summary.scanned ? switchedOff : 0)) throw new Error(summary.errors.join(' ; '));
-  if (summary.skipped && !summary.scanned) throw new Error(whySkipped);
+  if (summary.skipped && !summary.scanned) throw new Error(t('No site could be scanned: the files of {n} site(s) could not be read', { n: summary.skipped })); // no name: some customers are private
   return summary;
 }
