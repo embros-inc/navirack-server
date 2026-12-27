@@ -100,6 +100,8 @@ describe('activity of the top bar', () => {
     const good = await deploy();
     await drain();
     expect(await shown(good)).toMatchObject({ status: 'succeeded', error: null });
+    // The list of what just finished is short: the next tests read it too.
+    await ctx.db.query(`DELETE FROM operations WHERE (payload->>'deploymentId')::int >= $1`, [failed]);
   });
 
   it('hides the sites of a private client from the team', async () => {
