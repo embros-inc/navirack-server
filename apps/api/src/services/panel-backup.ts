@@ -70,13 +70,10 @@ export async function schedulePanelBackup(ctx: Ctx, now: Date): Promise<number |
 /** The panel's database and its secrets are two snapshots, recorded together (« db+secrets »). */
 export const panelRefs = (ref: string | null) => String(ref ?? '').split('+').filter(Boolean);
 
-/**
- * Forgets the scheduled panel backups past the retention, and keeps a single one per day after two days. The latest
- * successful one always stays. A row goes only once its snapshots are gone from the destination.
- */
-export async function purgePanelBackups(ctx: Ctx, now: Date) {
-  const s = await getPanelBackupSchedule(ctx.db);
-  const rows = (await ctx.db.query(
+/** The nightly panel backups that the settings of the moment no longer keep at `now`, the oldest first. */
+export async function outlivedPanels(q: Queryable, now: Date): Promise<{ id: number; panel_ref: string | null; target_id: number | null }[]> {
+  const s = await getPanelBackupSchedule(q);
+  return (await q.query(
     `SELECT id, panel_ref, target_id FROM platform_backups p
       WHERE scheduled AND scope='panel' AND status NOT IN ('queued','running')
         AND id <> COALESCE((SELECT max(id) FROM platform_backups WHERE scope='panel' AND status='succeeded' AND deleted_at IS NULL), 0)
@@ -84,7 +81,15 @@ export async function purgePanelBackups(ctx: Ctx, now: Date) {
           OR (created_at < $1::timestamptz - interval '2 days' AND EXISTS (
                 SELECT 1 FROM platform_backups x WHERE x.scheduled AND x.scope='panel' AND x.status='succeeded' AND x.deleted_at IS NULL AND x.id > p.id
                    AND (x.created_at AT TIME ZONE 'UTC')::date = (p.created_at AT TIME ZONE 'UTC')::date)))
-      ORDER BY id LIMIT 200`, [now.toISOString(), s.keepDays])).rows;
+      ORDER BY id`, [now.toISOString(), s.keepDays])).rows;
+}
+
+/**
+ * Forgets the scheduled panel backups past the retention, and keeps a single one per day after two days. The latest
+ * successful one always stays. A row goes only once its snapshots are gone from the destination.
+ */
+export async function purgePanelBackups(ctx: Ctx, now: Date) {
+  const rows = (await outlivedPanels(ctx.db, now)).slice(0, 200);
   await forgetByTarget(ctx, rows, (r) => panelRefs(r.panel_ref), (ids) => ctx.db.query(`DELETE FROM platform_backups WHERE id = ANY($1)`, [ids]));
   await forgetDeletedPanels(ctx); // those deleted by hand while their destination was out of reach
 }

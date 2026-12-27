@@ -7,7 +7,7 @@ import { DbManagerCard } from './DbTools';
 import { CanCtx, useCan } from '../can';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { api, get, post, queryClient, useLive } from '../api';
+import { api, get, post, queryClient, useLive, erases } from '../api';
 import { Gauge, MailTab } from './Mail';
 import { LineChart } from '../components/LineChart';
 import { SiteLogs, UptimeCard } from './Observability';
@@ -845,8 +845,9 @@ function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: numbe
   const targets = useQuery({ queryKey: ['backup-targets'], queryFn: () => get('/backup-targets'), enabled: staff });
   const [v, setV] = useState<any>(current);
   const edit = (patch: any) => setV({ ...v, ...patch });
+  const settings = { mode: v.mode, ...(v.mode === 'custom' ? { hours: v.hours } : {}), keep_last: v.keep_last, ...(staff ? { target_id: v.target_id ?? null } : {}) };
   const save = useMutation({
-    mutationFn: () => api('PUT', `/environments/${envId}/backup-settings`, { mode: v.mode, ...(v.mode === 'custom' ? { hours: v.hours } : {}), keep_last: v.keep_last, ...(staff ? { target_id: v.target_id ?? null } : {}) }),
+    mutationFn: () => api('PUT', `/environments/${envId}/backup-settings`, settings),
     onSuccess: (r: any) => { toast(t('Backup schedule saved')); queryClient.setQueryData(['env', envId, 'backup-settings'], r); queryClient.invalidateQueries({ queryKey: ['env', envId, 'backups'] }); onClose(); },
   });
   const modes: [BackupMode, string, string][] = [
@@ -854,6 +855,7 @@ function BackupScheduleDialog({ envId, current, staff, onClose }: { envId: numbe
     ['custom', t('My own hours'), t('Up to {n} a day', { n: v.max_per_day })],
     ...(v.may_disable || current.mode === 'off' ? [['off', t('No automatic backup'), t('Backups by hand only')] as [BackupMode, string, string]] : []),
   ];
+  if (erases(save.error)) return <DeleteBackupsDialog choice={{ retention: { kind: 'site', environmentId: envId, settings } }} onClose={() => save.reset()} onDeleted={onClose} />;
   return (
     <Modal open onClose={onClose} title={t('Backup schedule')} size="lg">
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
