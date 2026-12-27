@@ -29,7 +29,7 @@ import { messageKey, type FolderInfo, type MailboxSession, type MessageMeta } fr
 import { hoursSchema } from '../lib/scan-schedule.js';
 import { buildSieve } from '../lib/sieve.js';
 import { getBackupPolicy } from './backup-policy.js';
-import { localRotationSchema, rotationKeeps, storedOn } from './backups.js';
+import { forgetByTarget, localRotationSchema, rotationKeeps, storedOn } from './backups.js';
 import { Cancelled, existingKeys, mailWorkDir, mapFolder, sanitizeName, type JobCtx } from './mailjobs.js';
 
 // ---------------------------------------------------------------- policy
@@ -562,6 +562,19 @@ export async function recreateMailbox(ctx: Ctx, archive: any): Promise<{ id: num
 }
 
 // ---------------------------------------------------------------- retention
+/** Removes the snapshots of the expired mail backups from their destinations. Returns the errors of those that refused. */
+export async function forgetExpiredMail(ctx: Ctx): Promise<string[]> {
+  const rows = (await ctx.db.query(`SELECT id, snapshot_ref, target_id FROM mail_backups WHERE status='expired' AND snapshot_ref IS NOT NULL ORDER BY id LIMIT 500`)).rows;
+  return forgetByTarget(ctx, rows, (b) => [b.snapshot_ref], (ids) => ctx.db.query(`UPDATE mail_backups SET snapshot_ref=NULL WHERE id = ANY($1::int[])`, [ids]));
+}
+
+/** Index of the messages that only these backups, now expired, still had. */
+export async function dropIndexOf(db: Queryable, backupIds: number[]) {
+  if (!backupIds.length) return;
+  await db.query(`DELETE FROM mail_backup_items i WHERE archive_id IN (SELECT archive_id FROM mail_backups WHERE id = ANY($1::int[])) AND last_backup IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM mail_backups b WHERE b.archive_id=i.archive_id AND b.status='succeeded' AND b.id BETWEEN i.first_backup AND i.last_backup)`, [backupIds]);
+}
+
 /**
  * Hourly: backups past the rotation are forgotten on their destination, with the index of the messages only they had. The
  * latest successful backup of a mailbox stays. A deleted mailbox goes with all its backups after deletedKeepDays. An
@@ -590,20 +603,8 @@ export async function applyMailRetention(ctx: Ctx, now: Date) {
   }
   if (drop.length) await db.query(`UPDATE mail_backups SET status='expired' WHERE id = ANY($1::int[])`, [drop]);
 
-  const expired = (await db.query(`SELECT id, snapshot_ref, target_id FROM mail_backups WHERE status='expired' AND snapshot_ref IS NOT NULL LIMIT 500`)).rows;
-  const byTarget = new Map<number | null, any[]>();
-  for (const b of expired) byTarget.set(b.target_id, [...(byTarget.get(b.target_id) ?? []), b]);
-  for (const [target, rows] of byTarget) {
-    try {
-      await ctx.agent.forget(rows.map((b) => b.snapshot_ref), await storedOn(ctx, target));
-      await db.query(`UPDATE mail_backups SET snapshot_ref=NULL WHERE id = ANY($1::int[])`, [rows.map((b) => b.id)]);
-    } catch { /* destination unreachable or busy: at the next run */ }
-  }
-  const touched = [...new Set((await db.query(`SELECT archive_id FROM mail_backups WHERE id = ANY($1::int[])`, [drop])).rows.map((r: any) => r.archive_id as number))];
-  if (touched.length) {
-    await db.query(`DELETE FROM mail_backup_items i WHERE archive_id = ANY($1::int[]) AND last_backup IS NOT NULL
-                      AND NOT EXISTS (SELECT 1 FROM mail_backups b WHERE b.archive_id=i.archive_id AND b.status='succeeded' AND b.id BETWEEN i.first_backup AND i.last_backup)`, [touched]);
-  }
+  await forgetExpiredMail(ctx); // a destination unreachable or busy: at the next run
+  await dropIndexOf(db, drop);
   // Old rows that hold nothing any more, and archives with nothing left to bring back.
   await db.query(`DELETE FROM mail_backups b WHERE snapshot_ref IS NULL AND status IN ('failed','expired') AND created_at < $1::timestamptz - interval '30 days'
                     AND EXISTS (SELECT 1 FROM mail_backups x WHERE x.archive_id=b.archive_id AND x.id > b.id AND x.status='succeeded')`, [now.toISOString()]);

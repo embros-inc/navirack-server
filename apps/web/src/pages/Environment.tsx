@@ -1,3 +1,4 @@
+import { Trash2 } from 'lucide-react';
 import { RegistryAccess } from '../components/RegistryAccess';
 import { AuditChanges, otherDetails } from '../components/AuditChanges';
 import { RestoreDialog } from '../components/RestoreDialog';
@@ -36,6 +37,7 @@ const EnvironmentProtection = part(() => import('./Security'), 'EnvironmentProte
 const EnvironmentSecurity = part(() => import('./Security'), 'EnvironmentSecurity');
 const MaintenanceCard = part(() => import('../components/MaintenanceCard'), 'MaintenanceCard');
 const BackupBrowser = part(() => import('../components/BackupBrowser'), 'BackupBrowser');
+const DeleteBackupsDialog = part(() => import('../components/DeleteBackupsDialog'), 'DeleteBackupsDialog');
 const TerminalTab = part(() => import('./Terminal'), 'TerminalTab');
 
 /** Statuses during which the page polls the server (see the environment query). */
@@ -747,6 +749,7 @@ function Backups({ envId }: { envId: number }) {
   const create = useMutation({ mutationFn: () => post(`/environments/${envId}/backups`, {}), onSuccess: () => { toast(t('Backup started')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const [browse, setBrowse] = useState<number | null>(null);
   const [restoring, setRestoring] = useState<any>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const verify = useMutation({ mutationFn: (id: number) => post(`/backups/${id}/verify`), onSuccess: () => { toast(t('Restore test started: the backup is restored aside, the site is not touched')); refresh(); }, onError: (e: any) => toast(e.message, 'error') });
   const detail = useQuery<any>({ queryKey: ['env', envId, 'detail'], queryFn: () => get(`/environments/${envId}`) });
   const hasDatabase = !!detail.data?.database;
@@ -780,18 +783,19 @@ function Backups({ envId }: { envId: number }) {
           <thead className="bg-stone-50"><tr><th className="th">{t('Date')}</th><th className="th">Type</th><th className="th">{t('Status')}</th><th className="th">Taille</th><th className="th" title={t('What this backup really stored: only the changes since the previous ones')}>{t('Added')}</th><th className="th">{t('Restore test')}</th><th className="th">Conservée jusqu'au</th><th className="th">Note</th><th className="th" /></tr></thead>
           <tbody>{q.data.map((b: any) => (
             <tr key={b.id}>
-              <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.status} /></td>
+              <td className="td">{fmtDate(b.created_at)}</td><td className="td">{KIND[b.kind] ?? b.kind}</td><td className="td"><Status task value={b.deleted_at ? 'deleted' : b.status} /></td>
               <td className="td tabular-nums">{fmtBytes(b.size_bytes)}</td>
               <td className="td tabular-nums text-stone-500">{b.added_bytes != null ? `+${fmtBytes(Number(b.added_bytes))}` : '—'}</td>
               <td className="td text-xs">{b.verify_status === 'ok' ? <span className="text-emerald-700" title={b.verify_detail?.detail}>✓ {fmtDate(b.verified_at)}</span>
                 : b.verify_status === 'failed' ? <span className="text-red-700" title={b.verify_detail?.error}>{t('Failed')} · {fmtDate(b.verified_at)}</span>
                 : can('backups.restore') && b.status === 'succeeded' ? <button className="text-brand-700 hover:underline" disabled={verify.isPending} onClick={() => verify.mutate(b.id)}>{t('Test')}</button> : '—'}</td><td className="td text-stone-500">{b.retain_until ? new Date(b.retain_until).toLocaleDateString('fr-FR') : '—'}</td>
               <td className="td text-xs text-stone-600">{b.note}</td>
-              <td className="td whitespace-nowrap text-right">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setRestoring(b)}>Restaurer</button>}</td>
+              <td className="td whitespace-nowrap text-right"><span className="inline-flex items-center gap-1">{b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setBrowse(b.id)}>Parcourir</button>}{can('backups.restore') && b.status === 'succeeded' && <button className="btn-ghost" onClick={() => setRestoring(b)}>Restaurer</button>}{me.role === 'superadmin' && b.status === 'succeeded' && <button className="btn-ghost px-2 text-red-700" title={t('Delete this backup')} aria-label={t('Delete this backup')} onClick={() => setDeleting(b.id)}><Trash2 className="h-4 w-4" /></button>}</span></td>
             </tr>
           ))}</tbody>
         </table></div>
       )}
+      {deleting !== null && <Suspense fallback={null}><DeleteBackupsDialog choice={{ sites: [deleting] }} onClose={() => setDeleting(null)} /></Suspense>}
       {browse !== null && <Suspense fallback={null}><BackupBrowser backupId={browse} canRestore={can('backups.restore')} onClose={() => setBrowse(null)} /></Suspense>}
       <RestoreDialog backup={restoring} hasDatabase={hasDatabase} onClose={() => setRestoring(null)} onStarted={() => { toast(t('Restore started: the current state is backed up first')); refresh(); }} />
     </div>
@@ -914,7 +918,7 @@ const ACTIONS: Record<string, string> = {
   'environment.created': t('Environment created'), 'environment.updated': t('Environment changed'), 'environment.start': t('Started'), 'environment.stop': t('Stopped'), 'environment.restart': t('Restarted'),
   'config.revision': t('Configuration changed'), 'deployment.requested': t('Deploy requested'), 'deployment.succeeded': t('Deploy succeeded'), 'deployment.failed': t('Deploy failed'),
   'deployment.rollback': t('Rollback done'), 'deployment.rollback_requested': t('Rollback requested'), 'deployment.cancelled': t('Deploy cancelled'),
-  'backup.requested': t('Backup requested'), 'backup.schedule_updated': t('Backup schedule changed'), 'backup.restored': t('Backup restored'), 'backup.restore_requested': t('Restore requested'),
+  'backup.requested': t('Backup requested'), 'backup.schedule_updated': t('Backup schedule changed'), 'backup.restored': t('Backup restored'), 'backup.restore_requested': t('Restore requested'), 'backup.deleted': t('Backup deleted'),
   'access.created': t('Access account created'), 'access.updated': t('Access account changed'), 'access.deleted': t('Access account deleted'), 'access.password_reset': t('Access password regenerated'),
   'terminal.opened': 'Terminal ouvert', 'terminal.closed': t('Terminal closed'), 'access.login.ssh': 'Connexion SSH', 'access.login.sftp': 'Connexion SFTP', 'database.password_reset': t('Database password regenerated'),
 };
