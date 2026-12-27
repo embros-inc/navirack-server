@@ -367,6 +367,21 @@ describe('Disk space', () => {
     const text = JSON.stringify(d);
     expect(text).not.toContain('Secret');
     expect(text).not.toContain(other.slug);
+    // Made before the current names: no label says whose it is, only its name.
+    agent.disk.volumes = [{ type: 'volume', owner: 'navirack', name: `gsm-old-${other.slug}`, bytes: 2e9, disk: '/', inUse: true }];
+    await call('POST', `/api/servers/${sv}/disk/analysis`);
+    await drain();
+    expect(JSON.stringify((await call('GET', `/api/servers/${sv}/disk`)).body)).not.toContain(other.slug);
+    // An answer that makes no sense is refused, and the last good one stays on the page.
+    agent.disk.volumes = [{ type: 'volume', name: { x: 1 }, bytes: 'many' } as any];
+    await call('POST', `/api/servers/${sv}/disk/analysis`);
+    await drain();
+    const after = await call('GET', `/api/servers/${sv}/disk`);
+    expect([after.status, after.body.analysis.status, !!after.body.report]).toEqual([200, 'failed', true]);
+    const key = `disk-usage:${sv}`, kept = (await ctx.db.query(`SELECT value FROM navirack_meta WHERE key=$1`, [key])).rows[0].value;
+    await ctx.db.query(`UPDATE navirack_meta SET value='{"at":"x","parts":{}}' WHERE key=$1`, [key]);
+    expect((await call('GET', `/api/servers/${sv}/disk`)).body.report).toBeNull();
+    await ctx.db.query(`UPDATE navirack_meta SET value=$2 WHERE key=$1`, [key, kept]);
     expect(d.cleanable.map((c: any) => c.key)).toEqual(['build-cache', 'packages']);
   });
 

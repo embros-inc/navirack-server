@@ -1840,6 +1840,7 @@ var fr = {
   "container log": "journal du conteneur",
   "files written in the container": "fichiers \xE9crits dans le conteneur",
   "Swap memory": "M\xE9moire d'\xE9change (swap)",
+  "The answer of this server could not be read": "La r\xE9ponse de ce serveur n'a pas pu \xEAtre lue",
   "belongs to no site any more": "n'appartient plus \xE0 aucun site",
   "Already under way on this server": "D\xE9j\xE0 en cours sur ce serveur",
   "Docker images and build cache": "Images Docker et cache de construction",

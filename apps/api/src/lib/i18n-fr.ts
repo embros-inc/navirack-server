@@ -1838,6 +1838,7 @@ export const fr: Record<string, string> = {
   "container log": "journal du conteneur",
   "files written in the container": "fichiers écrits dans le conteneur",
   "Swap memory": "Mémoire d'échange (swap)",
+  "The answer of this server could not be read": "La réponse de ce serveur n'a pas pu être lue",
   "belongs to no site any more": "n'appartient plus à aucun site",
   "Already under way on this server": "Déjà en cours sur ce serveur",
   "Docker images and build cache": "Images Docker et cache de construction",

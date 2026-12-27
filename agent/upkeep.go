@@ -83,12 +83,18 @@ func (a *Agent) dockerCleanup(minDiskPct, buildCacheHours int) (cleanupResult, e
 		r.Steps = append(r.Steps, "build cache: "+firstLine(unsure.Error()))
 	}
 	for _, s := range steps {
-		out, err := a.must(Cmd{Name: s.bin, Args: s.args, Timeout: 15 * time.Minute, Background: true})
+		from, statErr := statDisk(a.dockerRoot())
+		out, err := a.clean(s)
 		if err != nil {
 			r.Steps = append(r.Steps, s.label+": "+firstLine(err.Error()))
 			continue
 		}
 		mb := reclaimedMb(string(out))
+		if s.key == cleanImages && statErr == nil { // removed one by one: nothing prints a total
+			if to, err := statDisk(from.Path); err == nil {
+				mb = round1(float64(max(to.Free-from.Free, 0)) / 1048576)
+			}
+		}
 		r.ReclaimedMb = round1(r.ReclaimedMb + mb)
 		r.Steps = append(r.Steps, fmt.Sprintf("%s: %.1f MB", s.label, mb))
 	}
