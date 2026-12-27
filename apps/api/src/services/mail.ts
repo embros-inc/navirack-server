@@ -48,13 +48,13 @@ export const TEMPLATES: Record<string, TemplateFn> = {
   'account.email_change_code': (v) => ({ subject: t('Confirm your new e-mail address'), text: t('Hello {name},\n\nYou asked to use this address for your account. Enter this code in the panel to confirm it: {code}\n\nIt is valid for 15 minutes. Until then, your account keeps its current address.\nIf you did not ask for this, ignore this message.\n', { name: v.name, code: v.code }), critical: true }),
   'account.backup_delete_code': (v) => ({
     subject: v.retention ? t('Confirm that fewer backups are kept') : t('Confirm the deletion of {count} backup(s)', { count: v.count }),
-    text: v.retention ? t('Hello {name},\n\nYou asked to keep fewer backups. This erases, within the hour or in the next {days} days:\n\n{list}\n\nEnter this code in the panel to confirm: {code}\n\nIt is valid for 15 minutes, for this setting only. Do not share it with anyone.\nIf you did not ask for this, do not enter it anywhere and change your password: somebody is using your account.\n', { name: v.name, list: v.list, code: v.code, days: v.days })
+    text: v.retention ? t('Hello {name},\n\nYou asked to keep fewer backups. What it means, within the hour or in the next {days} days:\n\n{list}\n\nEnter this code in the panel to confirm: {code}\n\nIt is valid for 15 minutes, for this setting only. Do not share it with anyone.\nIf you did not ask for this, do not enter it anywhere and change your password: somebody is using your account.\n', { name: v.name, list: v.list, code: v.code, days: v.days })
       : t('Hello {name},\n\nYou asked to delete {count} backup(s) for good:\n\n{list}\n\nEnter this code in the panel to confirm: {code}\n\nIt is valid for 15 minutes, for this deletion only. Do not share it with anyone.\nIf you did not ask for this, do not enter it anywhere and change your password: somebody is using your account.\n', { name: v.name, count: v.count, list: v.list, code: v.code }),
     critical: true,
   }),
   'security.backups_deleted': (v) => ({
     subject: v.retention ? t('{by} chose to keep fewer backups', { by: v.by }) : t('{count} backup(s) deleted by {by}', { count: v.count, by: v.by }),
-    text: v.retention ? t('Hello,\n\n{by} changed how long backups are kept, from {ip}. This erases, within the hour or in the next {days} days:\n\n{list}\n\nIf this was not expected, contact them right away and check the audit log: {link}\n', { by: v.by, ip: v.ip, list: v.list, link: v.link, days: v.days })
+    text: v.retention ? t('Hello,\n\n{by} changed how long backups are kept, from {ip}. What it means, within the hour or in the next {days} days:\n\n{list}\n\nIf this was not expected, contact them right away and check the audit log: {link}\n', { by: v.by, ip: v.ip, list: v.list, link: v.link, days: v.days })
       : t('Hello,\n\n{by} deleted {count} backup(s) for good, from {ip}:\n\n{list}\n\nIf this was not expected, contact them right away and check the audit log: {link}\n', { by: v.by, count: v.count, ip: v.ip, list: v.list, link: v.link }),
     critical: true,
   }),
