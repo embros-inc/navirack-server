@@ -149,7 +149,7 @@ describe('where a manager is offered', () => {
     for (const i of [`site-${second.site.id}`, `site-${otherEnv.site.id}`, `client-${other.id}`]) expected.set(i, instanceKey(key, i));
     agent.dbTools.set('phpmyadmin', agent.dbTools.get('adminer')!);
   });
-  const page = async (who: any, tool: string, env: number) => { const o = await openTool(who, tool, env); return o.status === 200 ? (await who.raw(o.body.url)).body : o.status; };
+  const page = async (who: any, tool: string, env: number) => { const o = await openTool(who, tool, env); return o.status === 200 ? (await who.raw(`${o.body.url}index.php`)).body : o.status; };
 
   it('one site: neither the other sites nor the other customers see it, and the team keeps it to itself unless it says otherwise', async () => {
     await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId });
@@ -172,7 +172,7 @@ describe('where a manager is offered', () => {
     // Opened to the customer, then closed again: the session under way ends.
     await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId, clientAccess: true });
     const o = await openTool(owner, 'phpmyadmin');
-    expect((await owner.raw(o.body.url)).statusCode).toBe(200);
+    expect((await owner.raw(`${o.body.url}index.php`)).statusCode).toBe(200);
     await add(admin, { tool: 'phpmyadmin', scope: 'site', siteId, clientAccess: false });
     expect((await owner.raw(o.body.url)).statusCode).toBe(410);
     await removeAll();
@@ -335,6 +335,7 @@ describe('database managers', () => {
     expect(css.headers['content-type']).toContain('text/css');
     expect(css.body).toContain('--nv-accent:#F4A300');
     expect(css.body).toContain('#menu{');
+    expect(css.body).toMatch(/@media \(prefers-color-scheme:dark\)\{:root\{color-scheme:dark;[^}]*--nv-icon-filter:invert/);
     const audit = (await ctx.db.query(`SELECT details FROM audit_events WHERE action='database.manager_opened'`)).rows;
     expect(audit.at(-1).details).toEqual({ tool: 'adminer' });
   });
@@ -431,7 +432,11 @@ describe('database managers', () => {
     const o = await collab.call('POST', `/api/environments/${prod.id}/database/manager`, { tool: 'phpmyadmin' });
     expect(o.body.tool).toBe('phpmyadmin');
     agent.dbTools.set('phpmyadmin', agent.dbTools.get('adminer')!);
-    expect((await collab.raw(o.body.url)).statusCode).toBe(200);
+    // Its home page is about the server: it opens on the site's own tables.
+    const home = await collab.raw(o.body.url);
+    expect(home.statusCode).toBe(302);
+    expect(home.headers.location).toBe(`${o.body.url}index.php?route=/database/structure&db=${dbName}`);
+    expect((await collab.raw(home.headers.location)).statusCode).toBe(200);
     await owner.call('PUT', `/api/sites/${siteId}/permissions/${collabId}`, { permissions: ['view'] });
     const gone = await collab.raw(o.body.url);
     expect(gone.statusCode).toBe(410);
@@ -476,6 +481,32 @@ describe('database managers', () => {
     await ctx.dbToolsIdle(new Date());
     expect(agent.dbToolRunning.size).toBe(0);
     expect(agent.dbToolPulled.size).toBe(0);
+  });
+});
+
+describe('the look of the managers', () => {
+  it('uses only colours the installed theme gives, readable in every tone, light and dark', async () => {
+    const { themeVariables, TOOL_CSS } = await import('./lib/db-tools.js');
+    const { NAVIRACK, contrast } = await import('./services/themes.js');
+    for (const mode of ['light', 'dark'] as const) {
+      const css = themeVariables({ mode, light: NAVIRACK.light, dark: NAVIRACK.dark });
+      const v = Object.fromEntries([...css.matchAll(/(--nv-[a-z-]+):([^;}]+)/g)].map((m) => [m[1], m[2]]));
+      for (const used of Object.values(TOOL_CSS).join('').matchAll(/var\((--nv-[a-z-]+)/g)) expect(v, used[1]).toHaveProperty(used[1]);
+      for (const on of ['sheet', 'side', 'hover', 'accent-soft']) expect(contrast(v['--nv-ink'], v[`--nv-${on}`]), `${mode} ink on ${on}`).toBeGreaterThan(7);
+      for (const on of ['sheet', 'side']) for (const text of ['ink-muted', 'info', 'ok', 'accent-text']) expect(contrast(v[`--nv-${text}`], v[`--nv-${on}`]), `${mode} ${text} on ${on}`).toBeGreaterThan(4.5);
+      for (const tone of ['ok', 'err']) expect(contrast(v[`--nv-${tone}`], v[`--nv-${tone}-soft`]), `${mode} ${tone}`).toBeGreaterThan(4.5);
+      expect(contrast(v['--nv-line-strong'], v['--nv-sheet']), `${mode} field borders`).toBeGreaterThan(3);
+    }
+  });
+});
+
+describe('phpMyAdmin from the catalogue', () => {
+  it('gets the same look, ahead of its own theme although it reads ours first', async () => {
+    const css = (await app.inject({ url: '/api/catalog-theme/phpmyadmin.css' })).body;
+    expect(css).toContain(':is(#nv,:root){');
+    expect(css).toContain('\n&,[data-bs-theme]{'); // the root's own rules stay on the root
+    expect(css.match(/\{/g)!.length).toBe(css.match(/\}/g)!.length);
+    expect(css).not.toContain('nv-open'); // needs the script only the panel adds
   });
 });
 
