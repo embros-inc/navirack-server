@@ -575,6 +575,26 @@ export async function dropIndexOf(db: Queryable, backupIds: number[]) {
                     AND NOT EXISTS (SELECT 1 FROM mail_backups b WHERE b.archive_id=i.archive_id AND b.status='succeeded' AND b.id BETWEEN i.first_backup AND i.last_backup)`, [backupIds]);
 }
 
+/** The mail copies that the policy of the moment no longer keeps at `now`, among the archives (`a`) that match `where`. */
+export async function outlivedMail(q: Queryable, now: Date, where = 'true'): Promise<number[]> {
+  const policy = await getMailBackupPolicy(q);
+  const list = (await q.query(
+    `SELECT b.id, b.archive_id, b.kind, b.created_at,
+            a.mailbox_id IS NULL AND COALESCE(a.deleted_at, now()) < $1::timestamptz - make_interval(days => $2::int) AS past
+       FROM mail_backups b JOIN mail_archives a ON a.id=b.archive_id WHERE b.status='succeeded' AND ${where} ORDER BY b.id`, [now.toISOString(), policy.deletedKeepDays])).rows;
+  const byArchive = new Map<number, any[]>();
+  for (const b of list) { const all = byArchive.get(b.archive_id); if (all) all.push(b); else byArchive.set(b.archive_id, [b]); }
+  const manualLimit = now.getTime() - MANUAL_KEEP_DAYS * 86400_000;
+  const drop: number[] = [];
+  for (const all of byArchive.values()) {
+    if (all[0].past) { drop.push(...all.map((b) => b.id as number)); continue; }
+    const kept = rotationKeeps(all.filter((b) => b.kind === 'scheduled'), policy.rotation);
+    kept.add(all[all.length - 1].id);
+    for (const b of all) if (!kept.has(b.id) && (b.kind === 'scheduled' || new Date(b.created_at).getTime() < manualLimit)) drop.push(b.id);
+  }
+  return drop;
+}
+
 /**
  * Hourly: backups past the rotation are forgotten on their destination, with the index of the messages only they had. The
  * latest successful backup of a mailbox stays. A deleted mailbox goes with all its backups after deletedKeepDays. An
@@ -582,25 +602,13 @@ export async function dropIndexOf(db: Queryable, backupIds: number[]) {
  */
 export async function applyMailRetention(ctx: Ctx, now: Date) {
   const { db } = ctx;
-  const policy = await getMailBackupPolicy(db);
   await db.query(`UPDATE mail_archives SET deleted_at=$1 WHERE mailbox_id IS NULL AND deleted_at IS NULL`, [now.toISOString()]);
   // Their job is gone with the mailbox, or was cancelled.
   await db.query(`UPDATE mail_backups b SET status='failed', finished_at=now(), error=COALESCE(error, $1)
                    WHERE status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM mail_jobs j WHERE j.kind='backup' AND j.status IN ('queued','running') AND (j.options->>'backup_id')::int=b.id)`, [t('cancelled')]);
   const busy = `(SELECT (options->>'archive_id')::int FROM mail_jobs WHERE kind='restore' AND status IN ('queued','running'))`;
 
-  const past = (await db.query(`SELECT id FROM mail_archives WHERE deleted_at < $1::timestamptz - make_interval(days => $2::int) AND NOT (id IN ${busy})`, [now.toISOString(), policy.deletedKeepDays])).rows.map((r: any) => r.id as number);
-  const list = (await db.query(`SELECT b.id, b.archive_id, b.kind, b.created_at, a.deleted_at FROM mail_backups b JOIN mail_archives a ON a.id=b.archive_id WHERE b.status='succeeded' AND NOT (a.id IN ${busy}) ORDER BY b.id`)).rows;
-  const byArchive = new Map<number, any[]>();
-  for (const b of list) byArchive.set(b.archive_id, [...(byArchive.get(b.archive_id) ?? []), b]);
-  const drop: number[] = [];
-  for (const [archive, all] of byArchive) {
-    if (past.includes(archive)) { drop.push(...all.map((b) => b.id)); continue; }
-    const kept = rotationKeeps(all.filter((b) => b.kind === 'scheduled'), policy.rotation);
-    kept.add(all[all.length - 1].id);
-    const manualLimit = now.getTime() - MANUAL_KEEP_DAYS * 86400_000;
-    for (const b of all) if (!kept.has(b.id) && (b.kind === 'scheduled' || new Date(b.created_at).getTime() < manualLimit)) drop.push(b.id);
-  }
+  const drop = await outlivedMail(db, now, `NOT (a.id IN ${busy})`);
   if (drop.length) await db.query(`UPDATE mail_backups SET status='expired' WHERE id = ANY($1::int[])`, [drop]);
 
   await forgetExpiredMail(ctx); // a destination unreachable or busy: at the next run

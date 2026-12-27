@@ -73,6 +73,13 @@ export interface DeletionPlan {
 
 const day = (d: string | Date) => new Date(d).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC';
 
+/** One line for each name, with the dates of its copies (given from the oldest to the newest). */
+export function copyLines(copies: { name: string; created_at: string | Date }[]): string[] {
+  const groups = new Map<string, { created_at: string | Date }[]>();
+  for (const b of copies) { const list = groups.get(b.name); if (list) list.push(b); else groups.set(b.name, [b]); }
+  return [...groups].map(([name, list]) => `${name} : ${list.length <= 3 ? list.map((b) => day(b.created_at)).join(', ') : t('{n} backups, from {from} to {to}', { n: list.length, from: day(list[0].created_at), to: day(list[list.length - 1].created_at) })}`);
+}
+
 /** Checks the copies asked for and says what their deletion means. Refused as a whole when one is unknown, gone or in use. */
 export async function planDeletion(q: Queryable, items: DeletionItems): Promise<DeletionPlan> {
   const sites = (await q.query(
@@ -94,9 +101,7 @@ export async function planDeletion(q: Queryable, items: DeletionItems): Promise<
   }
 
   const lines = platform.map((p: any) => (p.scope === 'panel' ? t('Panel') : t('Whole platform ({n} site(s) and the panel)', { n: sites.filter((b: any) => !b.asked).length })) + ` : ${day(p.created_at)}`);
-  const groups = new Map<string, any[]>();
-  for (const b of [...sites.filter((x: any) => x.asked), ...mail]) groups.set(b.name, [...(groups.get(b.name) ?? []), b]);
-  for (const [name, list] of groups) lines.push(`${name} : ${list.length <= 3 ? list.map((b) => day(b.created_at)).join(', ') : t('{n} backups, from {from} to {to}', { n: list.length, from: day(list[0].created_at), to: day(list[list.length - 1].created_at) })}`);
+  lines.push(...copyLines([...sites.filter((x: any) => x.asked), ...mail]));
 
   const ids = sites.map((b: any) => b.id as number), mailIds = mail.map((b: any) => b.id as number), platformIds = platform.map((p: any) => p.id as number);
   // A private customer's site is told without its name: the team does not see what this customer has.

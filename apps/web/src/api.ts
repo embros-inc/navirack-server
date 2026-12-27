@@ -7,6 +7,9 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public details?: any) { super(message); }
 }
 
+/** The copies that a refused setting would erase: the platform owner may confirm it, in DeleteBackupsDialog. */
+export const erases = (e: any): number => (e?.status === 409 && e.details?.erases) || 0;
+
 const RESTARTING = new Set([502, 503, 504]);   // the proxy answers for the panel while it restarts (update)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

@@ -6,7 +6,7 @@ import { useDeferredValue, useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { CalendarClock, ChevronRight, CircleAlert, CircleCheck, Folder, Inbox, MailSearch, Paperclip, RotateCcw, Save, Search, SlidersHorizontal, UserX } from 'lucide-react';
-import { api, get, post, queryClient } from '../api';
+import { api, get, post, queryClient, erases } from '../api';
 import { DeleteBackupsDialog } from '../components/DeleteBackupsDialog';
 import { HourGrid, localHour } from '../components/HourGrid';
 import { SectionTabs } from '../components/SectionTabs';
@@ -415,7 +415,8 @@ export function MailBackupSettingsPage() {
   const owner = me.role === 'superadmin';
   const q = useQuery<any>({ queryKey: ['mail-backup-policy'], queryFn: () => get('/mail/backup-policy') });
   const [f, setF] = useState<any>(null);
-  const save = useMutation({ mutationFn: () => api('PUT', '/mail/backup-policy', f), onSuccess: async () => { toast(t('Settings saved')); await queryClient.invalidateQueries({ queryKey: ['mail-backup-policy'] }); setF(null); refresh(); } });
+  const done = async () => { await queryClient.invalidateQueries({ queryKey: ['mail-backup-policy'] }); setF(null); refresh(); };
+  const save = useMutation({ mutationFn: () => api('PUT', '/mail/backup-policy', f), onSuccess: async () => { toast(t('Settings saved')); await done(); } });
   const v = f ?? q.data?.policy;
   const set = (x: object) => setF({ ...v, ...x });
   const num = (key: 'daily' | 'weekly' | 'monthly', label: string, min: number, max: number) => (
@@ -450,11 +451,12 @@ export function MailBackupSettingsPage() {
             </select>
             <p className="max-w-prose text-xs text-stone-500">{t('A change applies to the next backups; those already made stay where they are. The panel also keeps a compressed copy of each mailbox on the server\'s disk, to save only what is new.')}{' '}<Link className="underline" to="/backups/destinations">{t('Manage the destinations')}</Link></p>
           </section>
-          <ErrorBox error={save.error} />
+          <ErrorBox error={erases(save.error) ? null : save.error} />
           {owner ? (f && <div className="flex gap-2"><button className="btn-primary" disabled={save.isPending}>{t('Save')}</button><button type="button" className="btn-ghost" onClick={() => setF(null)}>{t('Cancel')}</button></div>)
             : <p className="text-xs text-stone-500">{t('Only the platform owner can change these settings.')}</p>}
         </form>
       )}
+      {f && erases(save.error) > 0 && <DeleteBackupsDialog choice={{ retention: { kind: 'mail', settings: f } }} onClose={() => save.reset()} onDeleted={() => void done()} />}
     </>
   );
 }
