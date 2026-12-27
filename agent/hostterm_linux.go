@@ -59,6 +59,7 @@ type termArgs struct {
 	// Terminal of a site (termOpenSite).
 	EnvSlug   string `json:"envSlug"`
 	WordPress bool   `json:"wordpress"`
+	Static    bool   `json:"static"` // files served by nginx, which only reads them
 }
 
 func (a *Agent) rootTerminalAllowed() error {

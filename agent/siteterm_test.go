@@ -108,3 +108,33 @@ func TestWpProgramIsTakenOnce(t *testing.T) {
 		t.Fatal(copies, fi.Mode())
 	}
 }
+
+// Only a folder still owned by root is handed over, by a container that sees the site alone.
+func TestOwnStaticFolder(t *testing.T) {
+	a, f, _ := newTestAgent(t)
+	a.cfg.SiteUID = 33
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	dir := t.TempDir()
+	f.volume = map[string]string{a.volumeName("s"): dir}
+	var runs []string
+	f.docker = func(c Cmd) (Result, bool) {
+		if c.Args[0] == "run" {
+			runs = append(runs, strings.Join(c.Args, " "))
+			return Result{}, true
+		}
+		return Result{}, false
+	}
+	a.ownStaticFolder("s", "c1", "sha256:abc")
+	if len(runs) != 1 || !strings.Contains(runs[0], "--volumes-from c1 --network none") || !strings.Contains(runs[0], "--cap-drop ALL") || !strings.Contains(runs[0], "chown -h 33:33") {
+		t.Fatal(runs)
+	}
+	if err := os.Chown(dir, 33, 33); err != nil {
+		t.Fatal(err)
+	}
+	a.ownStaticFolder("s", "c1", "sha256:abc")
+	if len(runs) != 1 {
+		t.Fatal(runs)
+	}
+}

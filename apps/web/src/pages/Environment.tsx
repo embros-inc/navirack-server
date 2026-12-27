@@ -373,6 +373,7 @@ function Deployments({ envId }: { envId: number }) {
 const TRIGGERS: Record<string, string> = { push: 'Push Git', manual: 'Manuel', api: 'API', schedule: t('Scheduled'), rollback: t('Rollback'), config: 'Configuration', runtime: t('Version change'), security: t('Security fix') };
 
 function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
+  const me = useMe();
   const can = useCan();
   const toast = useToast();
   const dep = useQuery({ queryKey: ['deployment', depId], queryFn: () => get(`/deployments/${depId}`) });
@@ -407,7 +408,7 @@ function DeploymentView({ envId, depId }: { envId: number; depId: number }) {
           <span className="text-sm text-stone-500">{TRIGGERS[d.trigger]} · {d.author ?? t('system')} · {duration(d.started_at, d.finished_at)}</span>
         </div>
         {can('deploy') && ['queued', 'running'].includes(d.status) && <button className="btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}>{t('Cancel')}</button>}
-        {can('logs') && d.status === 'failed' && <button className="btn-ghost" onClick={() => explain.mutate()} disabled={explain.isPending}>{explain.isPending ? 'Analyse…' : t('Explain this error')}</button>}
+        {me.aiExplain && can('logs') && d.status === 'failed' && <button className="btn-ghost" onClick={() => explain.mutate()} disabled={explain.isPending}>{explain.isPending ? 'Analyse…' : t('Explain this error')}</button>}
       </div>
       {explain.data && (
         <div className="card border-sky-200 bg-sky-50/50 p-4 text-sm">
