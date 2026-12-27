@@ -2,9 +2,6 @@
  * Root terminal of a server, from the panel: browser ⇄ WebSocket ⇄ panel ⇄ agent (local socket, or join
  * mode's signed calls). Superadmin only; the server's owner can switch it off on the server itself.
  * What the terminal shows is recorded (gzip, first 4 MB) with who, from where and how long.
- *
- * Two loops per session: one reads (termIO waiting up to 15 s for output, the only one that takes
- * output, so it arrives in order), one writes (input and size changes, in order, one call at a time).
  */
 import { randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -14,7 +11,7 @@ import type { Actor, Ctx } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { HostAgent } from '../agent-host.js';
 import type { Agent } from '../agent.js';
-import { IDLE_LIMIT_MS, MAX_DURATION_MS } from '../services/terminal.js';
+import { relayAgentTerminal } from '../services/agent-terminal.js';
 import { t } from '../lib/i18n.js';
 
 const me = (req: FastifyRequest): Actor => { if (!req.actor) throw new HttpError(401, t('Not signed in')); return req.actor; };
@@ -72,67 +69,18 @@ export function registerServerTerminal(app: FastifyInstance, ctx: Ctx) {
       if (!row || row.user_id !== actor.id || row.status !== 'pending') return fail(t('Unknown or already used terminal session'));
       const agent = agentOf({ id: row.server_id, name: row.server_name, is_local: row.is_local });
       const chunks: Buffer[] = []; let kept = 0, truncated = false;
-      let bytesIn = 0, bytesOut = 0, closed = false, last = Date.now();
-      const started = Date.now();
-      let cols = 100, rows = 30;
-      const inputs: { input?: string; cols?: number; rows?: number }[] = [];
-      let writing = false;
-      const finish = async (reason: string) => {
-        if (closed) return; closed = true;
-        clearInterval(timer);
-        await agent.termCall('termClose', { session: sid }, 30_000).catch(() => {});
-        try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
-        await db.query(`UPDATE host_terminal_sessions SET status='closed', closed_at=now(), bytes_in=$2, bytes_out=$3, close_reason=$4, transcript=$5, transcript_truncated=$6 WHERE id=$1`,
-          [sid, bytesIn, bytesOut, reason, chunks.length ? gzipSync(Buffer.concat(chunks)) : null, truncated]);
-        await audit(db, { actorId: actor.id, ip: actor.ip, action: 'server.terminal_closed', details: { server: row.server_name, session: sid, reason, bytes_in: bytesIn, bytes_out: bytesOut } });
-      };
-      const timer = setInterval(() => {
-        if (Date.now() - last > IDLE_LIMIT_MS) void finish(t('inactivity (15 min)'));
-        else if (Date.now() - started > MAX_DURATION_MS) void finish(t('maximum duration (4 h)'));
-      }, 30_000);
-      socket.on('close', () => void finish(t('closed by the user')));
-      const write = async () => {
-        if (writing) return; writing = true;
-        try {
-          while (inputs.length && !closed) {
-            // Consecutive keystrokes go in one call.
-            let input = ''; let size: { cols?: number; rows?: number } = {};
-            while (inputs.length) { const x = inputs.shift()!; if (x.input) input += x.input; if (x.cols) size = { cols: x.cols, rows: x.rows }; }
-            await agent.termCall('termIO', { session: sid, writeOnly: true, input: input ? Buffer.from(input).toString('base64') : '', ...size }, 30_000);
-          }
-        } catch (e) { fail((e as Error).message); void finish(t('connection error')); } finally { writing = false; }
-      };
-      try {
-        await agent.termCall('termOpen', { session: sid, cols, rows }, 60_000);
-      } catch (e) {
-        fail((e as Error).message);
-        return void finish(t('refused by the server'));
-      }
-      await db.query(`UPDATE host_terminal_sessions SET status='open', opened_at=now() WHERE id=$1`, [sid]);
-      socket.send(JSON.stringify({ t: 'ready' }));
-      socket.on('message', (raw: Buffer, isBinary: boolean) => {
-        last = Date.now();
-        if (isBinary) { bytesIn += raw.length; inputs.push({ input: raw.toString() }); return void write(); }
-        try {
-          const m = JSON.parse(raw.toString());
-          if (m.t === 'd' && typeof m.d === 'string') { bytesIn += m.d.length; inputs.push({ input: m.d }); }
-          else if (m.t === 'r') { cols = Math.min(Math.max(Number(m.c) || 80, 20), 400); rows = Math.min(Math.max(Number(m.r) || 24, 5), 200); inputs.push({ cols, rows }); }
-          void write();
-        } catch { /* ignore malformed */ }
-      });
-      // Reading loop.
-      while (!closed) {
-        let r: { output: string; closed: boolean; code: number };
-        try { r = await agent.termCall('termIO', { session: sid, waitMs: 15_000 }, 45_000); }
-        catch (e) { if (!closed) { fail((e as Error).message); await finish(t('connection error')); } break; }
-        if (r.output) {
-          const b = Buffer.from(r.output, 'base64');
-          bytesOut += b.length; last = Date.now();
+      await relayAgentTerminal(socket, {
+        agent, session: sid, fail, open: { method: 'termOpen' },
+        onOpen: () => db.query(`UPDATE host_terminal_sessions SET status='open', opened_at=now() WHERE id=$1`, [sid]),
+        onOutput: (b) => {
           if (kept < TRANSCRIPT_MAX) { const part = b.subarray(0, TRANSCRIPT_MAX - kept); chunks.push(part); kept += part.length; if (part.length < b.length) truncated = true; } else truncated = true;
-          if (socket.readyState === 1) socket.send(b);
-        }
-        if (r.closed) { await finish(t('session ended')); break; }
-      }
+        },
+        onClose: async (reason, bytesIn, bytesOut) => {
+          await db.query(`UPDATE host_terminal_sessions SET status='closed', closed_at=now(), bytes_in=$2, bytes_out=$3, close_reason=$4, transcript=$5, transcript_truncated=$6 WHERE id=$1`,
+            [sid, bytesIn, bytesOut, reason, chunks.length ? gzipSync(Buffer.concat(chunks)) : null, truncated]);
+          await audit(db, { actorId: actor.id, ip: actor.ip, action: 'server.terminal_closed', details: { server: row.server_name, session: sid, reason, bytes_in: bytesIn, bytes_out: bytesOut } });
+        },
+      });
     })().catch((e) => fail((e as Error).message));
   });
 }

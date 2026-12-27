@@ -1,5 +1,6 @@
 /**
- * Web terminal. No password anywhere: for each session the panel generates a disposable ed25519 key pair,
+ * Web terminal of a site: its sessions. The agent opens the shell (services/agent-terminal.ts) unless an SSH gateway is
+ * configured. Through a gateway, no password anywhere: for each session the panel generates a disposable ed25519 key pair,
  * keeps the private key in memory only (single use, 60 seconds to connect), stores the public key, and opens
  * an SSH connection to the gateway as user "t-<session>". The gateway asks the panel (pubkey webhook) whether
  * that key belongs to a pending session, then launches the environment's tool container.
@@ -16,13 +17,20 @@ export const MAX_OPEN_PER_USER = 3;
 
 const pendingKeys = new Map<string, { privateKey: string; expires: number }>();
 
-export async function createTerminalSession(ctx: Ctx, envId: number, userId: number, ip: string | null) {
+export async function createTerminalSession(ctx: Ctx, envId: number, userId: number, ip: string | null, gateway: boolean) {
   const id = randomBytes(12).toString('hex');
-  const { publicKey, privateKey } = await generateSshKeyPair(`navirack-terminal-${id}`);
+  const { publicKey, privateKey } = gateway ? await generateSshKeyPair(`navirack-terminal-${id}`) : { publicKey: '', privateKey: '' };
   await ctx.db.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
-  pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
+  if (gateway) pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
   for (const [k, v] of pendingKeys) if (v.expires < Date.now()) pendingKeys.delete(k);
   return id;
+}
+
+/** Opens a pending session of the agent's terminal: true once, within the time to connect. */
+export async function openTerminalSession(ctx: Ctx, id: string) {
+  return (await ctx.db.query(
+    `UPDATE terminal_sessions SET status='open', opened_at=now()
+      WHERE id=$1 AND status='pending' AND created_at > now() - interval '${CONNECT_WINDOW_S} seconds' RETURNING id`, [id])).rows.length > 0;
 }
 
 /** Private key of a pending session, removed on read (single use). */
@@ -42,7 +50,7 @@ export async function verifyTerminalKey(ctx: Ctx, username: string, presented: s
   const s = (await ctx.db.query(
     `SELECT t.*, e.slug AS env_slug FROM terminal_sessions t JOIN environments e ON e.id=t.environment_id
       WHERE t.id=$1 AND t.status='pending' AND t.created_at > now() - interval '${CONNECT_WINDOW_S} seconds'`, [m[1]])).rows[0];
-  if (!s || keyBody(s.public_key) !== keyBody(presented)) return null;
+  if (!s?.public_key || keyBody(s.public_key) !== keyBody(presented)) return null;
   if (commit) await ctx.db.query(`UPDATE terminal_sessions SET status='open', opened_at=now() WHERE id=$1 AND status='pending'`, [s.id]);
   return s;
 }

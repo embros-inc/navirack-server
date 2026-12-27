@@ -52,6 +52,7 @@ export function registerAccess(app: FastifyInstance, ctx: Ctx) {
     const a = me(req);
     const env = await envFor(db, a, id.parse((req.params as any).id), 'access.manage');
     const b = accountBody.parse(req.body);
+    if (b.kind === 'ssh' && !ctx.cfg.sshHost) throw new HttpError(409, t('This server has no SSH access for sites: use an SFTP account for the files, and the Terminal page for the commands'));
     if (b.kind === 'ssh') { await envFor(db, a, env.id, 'ssh'); if (a.role === 'client') await requireFeature(db, env.client_id, 'ssh'); }
     let generated: { publicKey: string; privateKey: string } | null = null;
     if (b.generate_key) {
