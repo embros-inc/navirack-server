@@ -113,66 +113,113 @@ export function normalizeRecord(zoneName: string, r: unknown): RecordInput {
 // ------------------------------------------------------------------ names that live on a wildcard
 /**
  * A wildcard (*.example.ci) answers only for names that do not exist, and a name exists as soon as any record is written
- * at it or below it (RFC 4592): _dmarc.shop.example.ci alone takes the address of shop.example.ci away. The records to
- * write before `r`, so that each name it brings into existence keeps the address and the mail servers it had. `repair`:
- * a name in use that must have an address, even when an earlier record already took it off the wildcard.
+ * at it or below it (RFC 4592): _dmarc.shop.example.ci alone takes the address of shop.example.ci away, and that of
+ * www.shop.example.ci with it. `served`: the names the panel answers for, which must never lose their address.
+ * `repair`: one of them that must have an address again, when an earlier record already took it off the wildcard.
  */
-export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Pick<RecordInput, 'type' | 'name'>, repair?: string): RecordInput[] {
-  const clean = (n: string) => n.toLowerCase().replace(/\.$/, '');
-  const zone = clean(zoneName), all = records.map((x) => ({ ...x, name: clean(x.name) })), target = clean(r.name);
-  const above = (n: string) => n.slice(n.indexOf('.') + 1);
+export interface WildcardOptions { served?: string[]; repair?: string; /** Id of the record about to be replaced. */ without?: string }
+type Named = Pick<RecordInput, 'type' | 'name'>;
+const isAddress = (type: RecordType) => type === 'A' || type === 'AAAA' || type === 'CNAME';
+const above = (n: string) => n.slice(n.indexOf('.') + 1);
+const cleanName = (n: string) => n.toLowerCase().replace(/\.$/, '');
+
+/** What DNS answers for a name of the zone: its own records, or those of the wildcard that covers it. */
+function answerFor<T extends Named>(zone: string, records: T[], n: string): { wild: boolean; records: T[] } {
+  const exists = (x: string) => x === zone || records.some((r) => r.name === x || r.name.endsWith(`.${x}`));
+  if (exists(n)) return { wild: false, records: records.filter((r) => r.name === n) };
+  let parent = above(n);
+  while (!exists(parent)) parent = above(parent);
+  return { wild: true, records: records.filter((r) => r.name === `*.${parent}`) };
+}
+
+/** The records to write before `r`, so that no name loses the address or the mail servers it had. */
+export function wildcardCopies(zoneName: string, records: DnsRecord[], r: Named, opts: WildcardOptions = {}): RecordInput[] {
+  const zone = cleanName(zoneName), target = cleanName(r.name);
   const inside = (n: string) => n.endsWith(`.${zone}`);
-  const exists = (n: string) => n === zone || all.some((x) => x.name === n || x.name.endsWith(`.${n}`));
-  const isAddress = (type: RecordType) => type === 'A' || type === 'AAAA' || type === 'CNAME';
-  const names: string[] = [];
-  for (let n = target; inside(n) && !exists(n); n = above(n)) names.push(n);
-  const lost = repair ? clean(repair) : null;
-  if (lost && inside(lost) && !names.includes(lost) && !all.some((x) => x.name === lost && isAddress(x.type))) names.push(lost);
+  const before = records.filter((x) => x.id !== opts.without).map((x) => ({ ...x, name: cleanName(x.name) }));
+  const after: Named[] = [...before, { type: r.type, name: target }];
+  const served = (opts.served ?? []).map(cleanName).filter(inside);
+  const names = [target];
+  for (let n = above(target); inside(n); n = above(n)) names.push(n);
+  const depth = (n: string) => n.split('.').length;
   const out: RecordInput[] = [];
-  for (const n of names.reverse()) {
-    if (/(^|\.)[_*]/.test(n)) continue; // service names and wildcards are not visited
-    if (n === target && (isAddress(r.type) || r.type === 'NS')) continue; // its address is what is being written
-    let parent = above(n);
-    while (!exists(parent)) parent = above(parent);
-    for (const w of all.filter((x) => x.name === `*.${parent}` && (isAddress(x.type) || x.type === 'MX'))) {
-      if (w.type === 'MX' && (all.some((x) => x.name === n) || (n === target && r.type === 'MX'))) continue;
-      if (w.type === 'CNAME' && (n === target || all.some((x) => x.name === n))) {
-        throw new HttpError(409, t('{name} gets its address from the record *.{parent}, a CNAME: this record would cut it off. First give {name} its own A record.', { name: n, parent }));
+  const copy = (n: string, had: (typeof before)[number][], onlyAddress = false) => {
+    const now = answerFor(zone, after, n), has = (...types: RecordType[]) => now.records.some((x) => types.includes(x.type));
+    if (has('CNAME', 'NS')) return;
+    const missing = had.filter((w) => w.type === 'A' ? !has('A') : w.type === 'AAAA' ? !has('A', 'AAAA')
+      : w.type === 'CNAME' ? !has('A', 'AAAA') : w.type === 'MX' ? !onlyAddress && !has('MX') : false);
+    for (const w of missing) {
+      if (w.type === 'CNAME' && !now.wild && now.records.length) {
+        // A CNAME stands alone: it cannot be copied beside another record.
+        if (!served.includes(n)) continue;
+        throw new HttpError(409, t('{name} gets its address from the record {wildcard}, a CNAME: this record would cut it off. First give {name} its own A record.', { name: n, wildcard: w.name }));
       }
       out.push({ type: w.type, name: n, content: w.content, ttl: w.ttl, priority: w.priority ?? null, proxied: w.proxied ?? null });
     }
+    after.push(...missing.map((w) => ({ type: w.type, name: n })));
+  };
+  for (const n of [...new Set([...names, ...served])].sort((a, b) => depth(a) - depth(b))) {
+    if (/(^|\.)_/.test(n)) continue; // service names are not visited
+    const had = answerFor(zone, before, n);
+    if (had.wild) copy(n, had.records);
+  }
+  const lost = opts.repair ? cleanName(opts.repair) : '';
+  if (inside(lost)) {
+    const had = answerFor(zone, before.filter((x) => x.name !== lost && !x.name.endsWith(`.${lost}`)), lost);
+    if (had.wild && !after.some((x) => x.name === lost && isAddress(x.type))) copy(lost, had.records, true);
   }
   return out;
 }
-/** Writes these copies, before the record itself is written or renamed. */
-export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Pick<RecordInput, 'type' | 'name'>, repair?: string): Promise<void> {
-  for (const c of wildcardCopies(zone.name, await provider.listRecords(zone), r, repair)) await provider.createRecord(zone, c);
+/** Writes these copies, all or none, before the record itself is written or renamed. */
+export async function keepWildcard(provider: DnsProvider, zone: DnsZone, r: Named, opts: WildcardOptions = {}): Promise<DnsRecord[]> {
+  const done: DnsRecord[] = [];
+  for (const c of wildcardCopies(zone.name, await provider.listRecords(zone), r, opts)) {
+    try { done.push(await provider.createRecord(zone, c)); } catch (e) {
+      // Written meanwhile by another request: it is there, which is all that matters.
+      if ((await provider.listRecords(zone).catch(() => [])).some((x) => x.type === c.type && cleanName(x.name) === c.name && x.content === c.content)) continue;
+      await dropCopies(provider, zone, done);
+      throw e;
+    }
+  }
+  return done;
+}
+async function dropCopies(provider: DnsProvider, zone: DnsZone, copies: DnsRecord[]) {
+  for (const x of copies) await provider.deleteRecord(zone, x.id).catch((e) => console.error('DNS record not removed', x.name, (e as Error).message));
 }
 /** Creates a record without taking any name off its wildcard. */
-export async function addRecord(provider: DnsProvider, zone: DnsZone, r: RecordInput): Promise<DnsRecord> {
-  await keepWildcard(provider, zone, r);
-  return provider.createRecord(zone, r);
+export async function addRecord(provider: DnsProvider, zone: DnsZone, r: RecordInput, opts: WildcardOptions = {}): Promise<DnsRecord> {
+  const copies = await keepWildcard(provider, zone, r, opts);
+  try { return await provider.createRecord(zone, r); } catch (e) { await dropCopies(provider, zone, copies); throw e; }
 }
 
 /**
  * Seen from outside, where the zone cannot be read: does this name get its address from a wildcard? 'maybe': a name that
- * does not exist beside it gets the same address. 'lost': it gets one and this name has none. `txt`: the TXT records found
- * at the name or below it, which show that it exists.
+ * does not exist beside it gets the same address. 'lost': it gets one and this name, which the panel serves, has none.
+ * `txt`: the TXT records found at the name or below it, which show that it exists. `zone`: null for the name itself.
  */
 export type WildcardCover = 'maybe' | 'lost' | null;
-export async function wildcardCover(net: { resolve4(h: string): Promise<string[]>; resolveTxt(h: string): Promise<string[][]> }, domain: string, txt: string[]): Promise<WildcardCover> {
+export interface CoverNet { resolve4(h: string): Promise<string[]>; resolve6?(h: string): Promise<string[]>; resolveTxt(h: string): Promise<string[][]> }
+export async function wildcardCover(net: CoverNet, domain: string, zone: string, txt: string[], served: boolean): Promise<WildcardCover> {
+  if (!domain.endsWith(`.${zone}`)) return null;
   const absent = (e: unknown) => ['ENOTFOUND', 'ENODATA', 'NXDOMAIN', 'ENONAME'].includes((e as { code?: string })?.code ?? '');
-  const beside = `navirack-${randomBytes(6).toString('hex')}.${domain.slice(domain.indexOf('.') + 1)}`;
-  try {
-    const other = await net.resolve4(beside);
-    if (!other.length) return null;
-    const own = await net.resolve4(domain).catch((e) => { if (absent(e)) return [] as string[]; throw e; });
-    if (!own.length) return 'lost';
-    if (!own.some((ip) => other.includes(ip))) return null;
+  const none = (e: unknown): string[] => { if (absent(e)) return []; throw e; };
+  const addresses = async (h: string) => (await Promise.all([net.resolve4(h).catch(none), net.resolve6 ? net.resolve6(h).catch(none) : []])).flat();
+  const parents: string[] = [];
+  for (let p = above(domain); parents.length < 5; p = above(p)) { parents.push(p); if (p === zone) break; }
+  const label = `navirack-${randomBytes(6).toString('hex')}`;
+  let timer: NodeJS.Timeout | undefined;
+  const look = async (): Promise<WildcardCover> => {
+    const [own, ...beside] = await Promise.all([addresses(domain), ...parents.map((p) => addresses(`${label}.${p}`))]);
+    if (!own.length) return served && beside.some((x) => x.length) ? 'lost' : null;
+    if (!own.some((ip) => beside[0].includes(ip))) return null;
     if (!txt.length) return 'maybe';
-    const everywhere = (await net.resolveTxt(beside).catch(() => [])).map((x) => x.join(''));
+    const everywhere = (await net.resolveTxt(`${label}.${parents[0]}`).catch(none2)).map((x) => x.join(''));
     return txt.every((x) => everywhere.includes(x)) ? 'maybe' : null;
-  } catch { return null; }
+  };
+  const none2 = (e: unknown): string[][] => { if (absent(e)) return []; throw e; };
+  try {
+    return await Promise.race([look(), new Promise<null>((r) => { timer = setTimeout(() => r(null), 6000); })]);
+  } catch { return null; } finally { clearTimeout(timer); }
 }
 
 // ------------------------------------------------------------------ Cloudflare (API v4)
@@ -322,7 +369,12 @@ export class FakeDns implements DnsProvider {
   async deleteZone(ref: string) { this.zones.delete(ref); }
   private z(zone: DnsZone) { const x = this.zones.get(zone.ref); if (!x) throw new Error('zone inconnue'); return x; }
   async listRecords(zone: DnsZone) { return [...this.z(zone).records]; }
-  async createRecord(zone: DnsZone, r: RecordInput) { const rec = { ...r, id: `r${++this.seq}` }; this.z(zone).records.push(rec); return rec; }
+  async createRecord(zone: DnsZone, r: RecordInput) {
+    const same = this.z(zone).records.filter((x) => x.name === r.name);
+    if (same.some((x) => x.type === r.type && x.content === r.content)) throw new Error('Cloudflare : An identical record already exists.');
+    if (same.length && (r.type === 'CNAME' || same.some((x) => x.type === 'CNAME'))) throw new Error('Cloudflare : An A, AAAA, or CNAME record with that host already exists.');
+    const rec = { ...r, id: `r${++this.seq}` }; this.z(zone).records.push(rec); return rec;
+  }
   async updateRecord(zone: DnsZone, id: string, r: RecordInput) { const x = this.z(zone); const i = x.records.findIndex((y) => y.id === id); if (i < 0) throw new Error('enregistrement inconnu'); x.records[i] = { ...r, id }; return x.records[i]; }
   async deleteRecord(zone: DnsZone, id: string) { const x = this.z(zone); x.records = x.records.filter((y) => y.id !== id); }
   async getSettings(zone: DnsZone) { return { ...this.z(zone).settings }; }

@@ -72,9 +72,9 @@ export function DirectSending({ direct, editable, onChanged }: { direct: Direct;
           {!sender ? <p className="max-w-prose text-sm text-stone-600">{t('The panel has no domain name yet. Give it one (Address of the panel), or fill in the sender address under “More settings”.')}</p> : (
             <>
               <p className="mb-3 text-sm text-stone-600">{t('The panel sends from')} <b className="break-all font-medium">{sender.address}</b>.{' '}
-                {check?.dns && !check.dns.ready && t('Without these records, Gmail and others may refuse the messages.')}</p>
+                {check?.dns && check.dns.records.some((r) => !r.ok) && t('Without these records, Gmail and others may refuse the messages.')}</p>
               {direct.can_publish && editable && (
-                <div className="mb-4"><button type="button" className="btn-primary" disabled={publish.isPending} onClick={() => publish.mutate()}>{publish.isPending ? t('Publishing…') : t('Add them for me')}</button>
+                <div className="mb-4"><button type="button" className="btn-primary" disabled={publish.isPending} onClick={() => publish.mutate()}>{publish.isPending ? t('Publishing…') : check?.dns?.records.every((r) => r.ok) ? t('Give it its own address') : t('Add them for me')}</button>
                   <p className="mt-1 text-xs text-stone-500">{t('The DNS of this domain is managed in the panel.')}</p></div>
               )}
               {check?.dns ? <SendingRecords dns={check.dns} managed={editable && direct.can_publish} /> : check && <p className="text-sm text-stone-600">{t('The DNS of {domain} does not answer for now. Try again in a few minutes.', { domain: sender.domain })}</p>}
