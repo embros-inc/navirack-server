@@ -94,6 +94,7 @@ tbody th a,tbody th a:visited{color:var(--nv-ink)}
 tbody td[id^=val]{font-family:var(--nv-mono);font-size:11.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 tbody td[id^=val]:has(textarea,input,select){max-width:none;overflow:visible}
 /* The length of the texts was changed: they are shown as asked. */
+#content:has(input[name=text_length]:not([value="100"])) table{width:max-content}
 #content:has(input[name=text_length]:not([value="100"])) td[id^=val]{max-width:480px;white-space:pre-wrap;overflow-wrap:anywhere}
 td i,th i{color:var(--nv-ink-muted);font-style:normal}
 /* SQL and messages */
@@ -199,6 +200,7 @@ h2{font-size:16px;margin:0 0 10px}
 .table_results tbody td.data{font-family:var(--nv-mono);font-size:11.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis}
 .table_results tbody td.data *{white-space:nowrap;text-overflow:ellipsis}
 /* Full texts were asked for: they wrap. */
+.sqlqueryresults:has(input[name=pftext][value=F]:checked) .table_results{width:max-content!important}
 .sqlqueryresults:has(input[name=pftext][value=F]:checked) .table_results tbody td.data{max-width:480px;white-space:pre-wrap;overflow-wrap:anywhere}
 .sqlqueryresults:has(input[name=pftext][value=F]:checked) .table_results tbody td.data *{white-space:inherit}
 .table_results th.column_action{position:static!important}
