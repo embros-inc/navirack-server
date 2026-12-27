@@ -27,7 +27,7 @@ input[type=checkbox],input[type=radio]{width:14px;height:14px;vertical-align:-2p
 export const ADMINER_CSS = BASE_CSS + `
 html{--bg:var(--nv-sheet);--fg:var(--nv-ink);--dim:var(--nv-side);--lit:var(--nv-accent-soft)}
 body{margin:0}
-.version,#version,#lang,.logout,#logout,#dbs,.doc,#menu h1{display:none}
+.version,#version,.doc,#menu h1{display:none}
 /* Side list */
 #menu{margin:0;padding:0;background:var(--nv-side);border:0;border-inline-end:1px solid var(--nv-rule);box-sizing:border-box;color:var(--nv-ink);scrollbar-width:thin}
 #menu p.links{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;margin:0;padding:10px 12px;border:0;border-bottom:1px solid var(--nv-rule);background:none}
@@ -125,7 +125,7 @@ h1{font-size:18px}
 h2{font-size:16px;margin:0 0 10px}
 .icon,img.icon{filter:var(--nv-icon-filter)}
 #pma_console_container,#logo,#pmalogoright,#navigation_controls_outer,#goto_pagetop,#lock_page_icon,.pma_quick_warp,#selflink,.alert .icon,
-#pma_navigation_tree .block,#pma_navigation_tree li.new_table{display:none!important}
+#pma_navigation_tree .block:not(:has(>.container)),#pma_navigation_tree .block > :not(.container){display:none!important}
 /* Side list */
 #pma_navigation{background:var(--nv-side);color:var(--nv-ink);border-inline-end:1px solid var(--nv-rule)}
 #pma_navigation_header{background:none!important;padding:0;margin:0}
@@ -139,6 +139,10 @@ h2{font-size:16px;margin:0 0 10px}
 #pma_navigation_tree li.nav_node_table.selected,#pma_navigation_tree li.view.selected{background:var(--nv-accent-soft)!important}
 #pma_navigation_tree li.nav_node_table.selected > a,#pma_navigation_tree li.view.selected > a{font-weight:650}
 #pma_navigation_tree li.database > a.hover_show_full{position:sticky!important;top:0;z-index:3;background:var(--nv-side);line-height:44px!important;font-weight:650}
+/* With views or procedures, one group each: its button opens it. */
+#pma_navigation_tree li:has(> .block > .container){position:relative}
+#pma_navigation_tree .new_table a,#pma_navigation_tree .new_view a,#pma_navigation_tree .new_procedure a{color:var(--nv-info)!important;font-style:normal}
+#pma_navigation_tree .block:has(>.container){position:absolute;inset:18px 8px auto auto;width:auto;height:auto;z-index:2}
 #pma_navigation_tree li.fast_filter{position:sticky;top:44px;z-index:3;display:block;height:auto!important;padding:0 10px 8px;background:var(--nv-side)!important}
 #pma_navigation_tree .fast_filter .input-group{display:flex;position:relative;width:auto}
 #pma_navigation_tree .fast_filter input.searchClause{font-size:var(--fs);flex:1;width:100%;border-radius:var(--r)!important;padding:0 28px 0 9px;background:var(--nv-sheet);color:var(--nv-ink);border:1px solid var(--nv-line-strong)}
@@ -193,9 +197,10 @@ h2{font-size:16px;margin:0 0 10px}
 #tablesForm td a:not(:hover){color:inherit}
 #tablesForm .ic_b_help{display:none}
 .table_results tbody td.data{font-family:var(--nv-mono);font-size:11.5px;max-width:300px;overflow:hidden;text-overflow:ellipsis}
-.table_results tbody td.data *{white-space:nowrap}
+.table_results tbody td.data *{white-space:nowrap;text-overflow:ellipsis}
 /* Full texts were asked for: they wrap. */
 .sqlqueryresults:has(input[name=pftext][value=F]:checked) .table_results tbody td.data{max-width:480px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sqlqueryresults:has(input[name=pftext][value=F]:checked) .table_results tbody td.data *{white-space:inherit}
 .table_results th.column_action{position:static!important}
 .table_results .cDrop{opacity:.5}
 .cEdit .edit_box{min-width:240px}
@@ -260,7 +265,7 @@ code{color:var(--nv-ink)}
  * no session links, and the script below for the side list on a phone. Installed from the catalogue on its own domain, the tool keeps them.
  */
 export const SESSION_CSS = {
-  adminer: '',
+  adminer: '#lang,.logout,#logout,#dbs{display:none}',
   phpmyadmin: `
 #pma_navigation_collapser{display:none}
 @media (max-width:767px){
@@ -291,7 +296,7 @@ export const NAMES_SCRIPT = `(function(){var prefix=null,last=null,queued=false;
   + `var main=document.querySelectorAll('#tablesForm tr[id^=row_tbl_]>th>a,#content th>a[id^="Table-"]');`
   + `if(prefix===null&&side.length)prefix=shared([].map.call(side,function(a){return a.textContent.trim()}));`
   + `if(prefix)[side,main].forEach(function(list){[].forEach.call(list,function(a){var n=a.textContent.trim();if(a.querySelector('.nv-prefix')||n.indexOf(prefix)!==0||n===prefix)return;`
-  + `var s=document.createElement('span');s.className='nv-prefix';s.textContent=prefix;if(!a.closest('#tables'))a.title=n;a.textContent=n.slice(prefix.length);a.insertBefore(s,a.firstChild)})});`
+  + `var s=document.createElement('span');s.className='nv-prefix';s.textContent=prefix;if(!a.title)a.title=n;a.textContent=n.slice(prefix.length);a.insertBefore(s,a.firstChild)})});`
   + `var hint=/^fr/.test(document.documentElement.lang)?'Filtrer les tables':'Filter tables';[].forEach.call(document.querySelectorAll('#pma_navigation .searchClause'),function(i){if(i.placeholder!==hint)i.placeholder=hint});`
   + `var on=document.querySelector('#pma_navigation_tree li.nav_node_table.selected,#tables li.nv-current');if(on&&on!==last){last=on;setTimeout(function(){var t=on.getBoundingClientRect();if(t.top<100||t.bottom>innerHeight){var box=on.closest('#pma_navigation_tree_content,#menu');if(box&&box.scrollHeight>box.clientHeight)box.scrollTop+=t.top-innerHeight/2}},700)}}`
   // On a phone, phpMyAdmin's side list fills the screen: its button toggles it, and choosing a table closes it.
