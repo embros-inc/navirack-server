@@ -38,14 +38,19 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
       const s = await serverOf(env.id);
       if (s && !s.is_local && !ctx.hub.online(s.id)) throw new HttpError(409, t("This server's agent is not connected"));
     }
-    const open = (await db.query(`SELECT count(*)::int AS n FROM terminal_sessions t WHERE t.user_id=$1 AND ${OPEN_SESSION}`, [a.id])).rows[0].n;
-    if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, t('{MAX_OPEN_PER_USER} open terminals at most: close one first', { MAX_OPEN_PER_USER }));
-    if (!isStaff(a)) {
-      const max = maxOpenPerCustomer();
-      const used = (await db.query(`SELECT count(*)::int AS n FROM terminal_sessions t JOIN environments e ON e.id=t.environment_id JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND ${OPEN_SESSION}`, [env.client_id])).rows[0].n;
-      if (used >= max) throw new HttpError(429, t('{max} terminals open at most for one customer: close one first', { max }));
-    }
-    const sid = await createTerminalSession(ctx, env.id, a.id, a.ip, !!ctx.terminalTarget);
+    const sid = await db.tx(async (q) => {
+      // Asked several times at once: counted one after the other, so that the limits hold.
+      await q.query(`SELECT 1 FROM clients WHERE id=$1 FOR UPDATE`, [env.client_id]);
+      await q.query(`SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, [a.id]);
+      const open = (await q.query(`SELECT count(*)::int AS n FROM terminal_sessions t WHERE t.user_id=$1 AND ${OPEN_SESSION}`, [a.id])).rows[0].n;
+      if (open >= MAX_OPEN_PER_USER) throw new HttpError(429, t('{MAX_OPEN_PER_USER} open terminals at most: close one first', { MAX_OPEN_PER_USER }));
+      if (!isStaff(a)) {
+        const max = maxOpenPerCustomer();
+        const used = (await q.query(`SELECT count(*)::int AS n FROM terminal_sessions t JOIN environments e ON e.id=t.environment_id JOIN sites s ON s.id=e.site_id WHERE s.client_id=$1 AND ${OPEN_SESSION}`, [env.client_id])).rows[0].n;
+        if (used >= max) throw new HttpError(429, t('{max} terminals open at most for one customer: close one first', { max }));
+      }
+      return createTerminalSession(q, env.id, a.id, a.ip, !!ctx.terminalTarget);
+    });
     await audit(db, { actorId: a.id, impersonatorId: a.impersonatorId, ip: a.ip, clientId: env.client_id, environmentId: env.id, action: 'terminal.opened', details: { session: sid } });
     return { id: sid };
   });
@@ -125,7 +130,7 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
         clearInterval(timer);
         conn.end();
         try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
-        await closeTerminalSession(ctx, sid, reason, bytesIn, bytesOut);
+        await closeTerminalSession(ctx, sid, reason, bytesIn, bytesOut).catch((e) => console.error(`terminal ${sid}: its end was not recorded: ${(e as Error).message}`));
       };
       const check = stillAllowedCheck(() => refusal(s.environment_id, req), (reason) => { if (!closed) { fail(reason); void finish(reason); } });
       const timer = setInterval(() => {

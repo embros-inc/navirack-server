@@ -24,6 +24,8 @@ const siteShell = `if command -v bash >/dev/null 2>&1; then exec bash --norc --n
 
 var errSiteNotRunning = errors.New("the site is not running: start it, then open the terminal again")
 
+const siteTermRetry = 1500 * time.Millisecond
+
 var errSiteChanging = errors.New("the site is being deployed, restarted or stopped: open the terminal again in a moment")
 
 // Both under termsMu: sites whose terminals may not open right now, and how many times those of a site were closed.
@@ -103,8 +105,12 @@ func (a *Agent) openSiteTerm(x termArgs) error {
 		}
 		return nil
 	}, func() {
-		// The end of the docker command does not always stop its container (session closed from the browser).
-		_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"rm", "-f", siteTermName(x.Session)}, Timeout: time.Minute})
+		// The end of the docker command does not always stop its container (session closed from the browser), and one
+		// closed at once may leave a container Docker was still creating: looked for again a moment later.
+		for _, wait := range []time.Duration{0, siteTermRetry} {
+			time.Sleep(wait)
+			_, _ = a.run.Run(Cmd{Name: "docker", Args: []string{"rm", "-f", siteTermName(x.Session)}, Timeout: time.Minute})
+		}
 	})
 }
 
@@ -148,7 +154,7 @@ func (a *Agent) ownStaticFolder(slug string) {
 		return
 	}
 	uid, gid := a.siteOwnerIDs(slug)
-	if err := chownTreeNoFollow(p, uid, gid); err != nil {
+	if err := chownTreeNoFollow(p, uid, gid, time.Now().Add(30*time.Second)); err != nil {
 		log.Printf("terminal of %s: some of the site's files stay read-only there: %v", slug, err)
 	}
 }
