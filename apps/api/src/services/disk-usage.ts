@@ -7,8 +7,9 @@
  * `disk-clean` deletes only what is made again by itself. The agent finds it again at that moment: nothing is ever
  * deleted from the list on the screen. What belongs to other software (Coolify…) is shown, never offered.
  */
+import { z } from 'zod';
 import type { Ctx } from '../app-context.js';
-import type { DiskItem, DiskPart, DiskPartName, DiskSpace } from '../agent.js';
+import type { Agent, DiskItem, DiskPart, DiskPartName, DiskSpace } from '../agent.js';
 import type { Queryable } from '../db/index.js';
 import { audit } from '../lib/core.js';
 import { t } from '../lib/i18n.js';
@@ -22,11 +23,31 @@ const PARTS = ['quick', 'volumes', 'files'] as const satisfies readonly DiskPart
 interface StoredReport { at: string; parts: Record<(typeof PARTS)[number], DiskPart> }
 interface DiskOperation { id: number; requested_by: number | null; payload: { serverId: number; items?: CleanKey[] } }
 
+/** What an agent answers is checked before it is kept: another server's agent must not be able to break the page. */
+const bytes = z.number().finite().min(0).max(1e18);
+const text = z.string().max(1000);
+const partSchema = z.object({
+  disks: z.array(z.object({ path: text, total: bytes, used: bytes, free: bytes })).max(500),
+  items: z.array(z.object({
+    type: z.enum(['image', 'image-shared', 'build-cache', 'container', 'log', 'volume', 'database', 'path', 'swap']), owner: z.enum(['navirack', 'coolify', 'other', 'system']),
+    name: text, bytes, disk: text, env: text.optional(), svc: text.optional(), role: text.optional(), inUse: z.boolean(),
+  })).max(20_000),
+  cleanable: z.array(z.object({ key: text, bytes, count: z.number().int().min(0) })).max(20),
+  missed: z.array(text).max(20_000),
+}) satisfies z.ZodType<DiskPart>;
+const reportSchema = z.object({ at: z.string().max(40), parts: z.object({ quick: partSchema, volumes: partSchema, files: partSchema }) });
+
+async function measure(agent: Agent, part: DiskPartName): Promise<DiskPart> {
+  const r = partSchema.safeParse(await agent.diskUsage(part));
+  if (!r.success) throw new Error(t('The answer of this server could not be read'));
+  return r.data;
+}
+
 export const diskReportKey = (serverId: number) => `disk-usage:${serverId}`;
 
 async function readReport(q: Queryable, serverId: number): Promise<StoredReport | null> {
   const v = (await q.query(`SELECT value FROM navirack_meta WHERE key=$1`, [diskReportKey(serverId)])).rows[0]?.value;
-  try { return v ? JSON.parse(v) : null; } catch { return null; }
+  try { return v ? reportSchema.parse(JSON.parse(v)) : null; } catch { return null; }
 }
 const saveReport = (q: Queryable, serverId: number, r: StoredReport) => q.query(
   `INSERT INTO navirack_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, [diskReportKey(serverId), JSON.stringify(r)]);
@@ -44,7 +65,7 @@ export async function runDiskAnalysis(ctx: Ctx, op: DiskOperation) {
   const parts = {} as StoredReport['parts'];
   for (const part of PARTS) {
     await reportPhase(ctx.db, op.id, part);
-    parts[part] = await agent.diskUsage(part);
+    parts[part] = await measure(agent, part);
   }
   await saveReport(ctx.db, s.id, { at: new Date().toISOString(), parts });
 }
@@ -53,13 +74,15 @@ export async function runDiskClean(ctx: Ctx, op: DiskOperation) {
   const s = await serverFor(ctx, op.payload.serverId);
   const agent = agentOfServer(ctx, s);
   const items = CLEAN_KEYS.filter((k) => op.payload.items?.includes(k));
-  const r = await agent.diskClean(items);
+  const answer = z.object({ freed: bytes, failed: z.partialRecord(z.enum(CLEAN_KEYS), text) }).safeParse(await agent.diskClean(items));
+  if (!answer.success) throw new Error(t('The answer of this server could not be read'));
+  const r = answer.data;
   await ctx.db.query(`UPDATE operations SET payload = payload || $2::jsonb WHERE id=$1`, [op.id, JSON.stringify({ result: r })]);
   await audit(ctx.db, { actorId: op.requested_by, action: 'server.disk_cleaned', details: { server: s.name, items, freedMb: Math.round(r.freed / 1048576), failed: Object.keys(r.failed) } });
   // Only what the cleaning touches is measured again; the files of the sites have not moved.
   const report = await readReport(ctx.db, s.id);
   if (report) {
-    report.parts.quick = await agent.diskUsage('quick');
+    report.parts.quick = await measure(agent, 'quick');
     await saveReport(ctx.db, s.id, report);
   }
   const failed = Object.entries(r.failed);
@@ -108,7 +131,7 @@ async function namesOf(q: Queryable, items: DiskItem[]) {
        FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id LEFT JOIN databases d ON d.environment_id=e.id
       WHERE e.slug = ANY($1) OR d.name = ANY($2)`, [pick((i) => i.env), pick((i) => (i.type === 'database' ? i.name : undefined))])).rows;
   const svcs = (await q.query(
-    `SELECT i.id, i.slug, i.name, c.private FROM service_instances i JOIN clients c ON c.id=i.client_id WHERE i.slug = ANY($1)`, [pick((i) => i.svc)])).rows;
+    `SELECT i.id, i.slug, i.name, c.private FROM service_instances i LEFT JOIN clients c ON c.id=i.client_id WHERE i.slug = ANY($1)`, [pick((i) => i.svc)])).rows;
   const env = new Map<string, Known>(), db = new Map<string, Known>(), svc = new Map<string, Known>();
   for (const e of envs) {
     const k: Known = e.private ? { label: t('Site of a private customer'), href: null } : { label: `${e.site} · ${e.env}`, href: `/environments/${e.id}` };
@@ -116,7 +139,11 @@ async function namesOf(q: Queryable, items: DiskItem[]) {
     if (e.db) db.set(e.db, k);
   }
   for (const s of svcs) svc.set(s.slug, s.private ? { label: t('Application of a private customer'), href: null } : { label: s.name, href: `/services/${s.id}` });
-  return { env, db, svc };
+  // Things made before the current names carry no label: the name of a private customer's site may be part of theirs.
+  const hidden = (await q.query(
+    `SELECT e.slug FROM environments e JOIN sites s ON s.id=e.site_id JOIN clients c ON c.id=s.client_id WHERE c.private
+     UNION SELECT i.slug FROM service_instances i JOIN clients c ON c.id=i.client_id WHERE c.private`)).rows.map((r: any) => String(r.slug));
+  return { env, db, svc, isPrivate: (name: string) => hidden.some((h) => name.includes(h)) };
 }
 
 const FOLDERS: Record<string, string> = {
@@ -134,7 +161,8 @@ export async function diskGroups(q: Queryable, report: StoredReport): Promise<{ 
   const names = await namesOf(q, items);
   const isLeftover = (i: DiskItem) => i.type === 'volume' && !!i.env && !i.inUse && !names.env.has(i.env) && !(i.svc && names.svc.has(i.svc));
   const line = (i: DiskItem): DiskLine => {
-    const known = i.type === 'database' ? names.db.get(i.name) : i.svc ? names.svc.get(i.svc) : i.env ? names.env.get(i.env) : undefined;
+    const known: Known | undefined = (i.type === 'database' ? names.db.get(i.name) : i.svc ? names.svc.get(i.svc) : i.env ? names.env.get(i.env) : undefined)
+      ?? (i.type !== 'path' && names.isPrivate(i.name) ? { label: t('Site of a private customer'), href: null } : undefined);
     const base = { href: known?.href ?? null, bytes: i.bytes };
     // The name of an image, a volume or a container carries the name of the site: hidden with it.
     const technical = known && !known.href ? null : i.name;
@@ -175,7 +203,7 @@ export async function diskPage(ctx: Ctx, s: ServerRef) {
   let disks: DiskSpace[] = [], error: string | null = null;
   if (!online) error = t("This server's agent is not connected");
   else {
-    try { disks = (await agentOfServer(ctx, s).diskUsage('disks')).disks; } catch (e) {
+    try { disks = (await measure(agentOfServer(ctx, s), 'disks')).disks; } catch (e) {
       const msg = (e as Error).message;
       error = /unknown method/.test(msg) ? t("This server's agent is too old for this page: update it first") : msg;
     }
