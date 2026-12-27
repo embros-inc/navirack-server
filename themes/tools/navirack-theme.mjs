@@ -851,6 +851,8 @@ var fr = {
   "{kind} removed": "{kind} retir\xE9",
   "{label} added ({envVar})": "{label} ajout\xE9 ({envVar})",
   "{MAX_JOBS} tasks at most per environment": "{MAX_JOBS} t\xE2ches au maximum par environnement",
+  "{max} terminals open at most for one customer: close one first": "{max} terminaux ouverts au plus pour un m\xEAme client : fermez-en un d'abord",
+  "panel restarted": "panneau red\xE9marr\xE9",
   "{MAX_OPEN_PER_USER} open terminals at most: close one first": "{MAX_OPEN_PER_USER} terminaux ouverts au plus : fermez-en un d'abord",
   "{MAX_PASSKEYS_PER_USER} passkeys at most": "{MAX_PASSKEYS_PER_USER} cl\xE9s d'acc\xE8s au maximum",
   "{mode}: \u201C{fn}\u201D on \u201C{bn}\u201D only reaches {value}:1 (minimum {MIN_TEXT_CONTRAST}:1).": "{mode} : \xAB {fn} \xBB sur \xAB {bn} \xBB n'atteint que {value}:1 (minimum {MIN_TEXT_CONTRAST}:1).",

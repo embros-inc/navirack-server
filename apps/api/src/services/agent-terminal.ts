@@ -10,7 +10,20 @@ import type { Agent } from '../agent.js';
 import { IDLE_LIMIT_MS, MAX_DURATION_MS } from './terminal.js';
 import { t } from '../lib/i18n.js';
 
-const CHECK_MS = 30_000;
+/** How often the rights behind an open terminal are checked again (shortened by the tests). */
+export const CHECK = { ms: 30_000 };
+
+/** Asks whether a terminal may stay open; one that can no longer be checked (3 failures in a row) is closed too. */
+export function stillAllowedCheck(ask: () => Promise<string | null>, refuse: (reason: string) => void) {
+  let failures = 0;
+  return async () => {
+    try {
+      const reason = await ask();
+      failures = 0;
+      if (reason) refuse(reason);
+    } catch { if (++failures >= 3) refuse(t('connection error')); }
+  };
+}
 
 export interface AgentTerminal {
   agent: Agent;
@@ -20,7 +33,7 @@ export interface AgentTerminal {
   fail: (message: string) => void;
   onOpen: () => Promise<unknown>;
   /** Asked every 30 s while the terminal is open: a reason to close it, or null. */
-  stillAllowed?: () => Promise<string | null>;
+  stillAllowed: () => Promise<string | null>;
   onOutput?: (chunk: Buffer) => void;
   onClose: (reason: string, bytesIn: number, bytesOut: number) => Promise<unknown>;
 }
@@ -39,11 +52,12 @@ export async function relayAgentTerminal(socket: WebSocket, s: AgentTerminal): P
     try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
     await s.onClose(reason, bytesIn, bytesOut);
   };
+  const check = stillAllowedCheck(s.stillAllowed, (reason) => { if (!closed) { fail(reason); void finish(reason); } });
   const timer = setInterval(() => {
     if (Date.now() - last > IDLE_LIMIT_MS) void finish(t('inactivity (15 min)'));
     else if (Date.now() - started > MAX_DURATION_MS) void finish(t('maximum duration (4 h)'));
-    else void s.stillAllowed?.().then((reason) => { if (reason && !closed) { fail(reason); void finish(reason); } });
-  }, CHECK_MS);
+    else void check();
+  }, CHECK.ms);
   socket.on('close', () => void finish(t('closed by the user')));
   const write = async () => {
     if (writing) return; writing = true;

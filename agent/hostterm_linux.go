@@ -39,7 +39,9 @@ type hostTerm struct {
 	closed bool
 	code   int
 	seen   time.Time
-	site   string // environment of a site terminal (siteterm.go); empty for a root terminal
+	site   string        // environment of a site terminal (siteterm.go); empty for a root terminal
+	clean  func()        // removes what the command leaves (the container of a site terminal), or nil
+	done   chan struct{} // closed once the command has ended and what it left is cleaned
 }
 
 var (
@@ -127,11 +129,12 @@ func openHostTerm(x termArgs) error {
 	}
 	cmd.Env = []string{"TERM=xterm-256color", "HOME=" + home, "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell, "LANG=C.UTF-8",
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
-	return startTerm(x, cmd, "", nil)
+	return startTerm(x, cmd, "", nil, nil)
 }
 
-// startTerm runs a command on a terminal of its own, as session x. ended is called once the command has ended.
-func startTerm(x termArgs, cmd *exec.Cmd, site string, ended func()) error {
+// startTerm runs a command on a terminal of its own, as session x. ready, asked with termsMu held just before the start,
+// may still refuse it; ended is called once the command has ended.
+func startTerm(x termArgs, cmd *exec.Cmd, site string, ready func() error, ended func()) error {
 	termsMu.Lock()
 	defer termsMu.Unlock()
 	reapTermsLocked()
@@ -150,6 +153,11 @@ func startTerm(x termArgs, cmd *exec.Cmd, site string, ended func()) error {
 	if site != "" && open >= siteTermMax() {
 		return errors.New("too many site terminals open on this server")
 	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
+	}
 	master, slave, err := openPTY()
 	if err != nil {
 		return err
@@ -163,7 +171,7 @@ func startTerm(x termArgs, cmd *exec.Cmd, site string, ended func()) error {
 		return err
 	}
 	slave.Close()
-	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now(), site: site}
+	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now(), site: site, clean: ended, done: make(chan struct{})}
 	t.cond = sync.NewCond(&t.mu)
 	terms[x.Session] = t
 	go func() {
@@ -195,6 +203,7 @@ func startTerm(x termArgs, cmd *exec.Cmd, site string, ended func()) error {
 		if ended != nil {
 			ended()
 		}
+		close(t.done)
 		t.mu.Lock()
 		t.code, t.closed = code, true
 		t.cond.Broadcast()
@@ -257,12 +266,20 @@ func closeHostTerm(id string) {
 	t := terms[id]
 	delete(terms, id)
 	termsMu.Unlock()
-	if t == nil {
-		return
+	if t != nil {
+		t.end()
 	}
+}
+
+// end stops the command of a session already taken out of terms.
+func (t *hostTerm) end() {
 	if t.cmd.Process != nil {
 		// The whole session (the shell and what it started) gets SIGHUP, like a closed SSH connection.
 		syscall.Kill(-t.cmd.Process.Pid, syscall.SIGHUP)
+	}
+	if t.clean != nil {
+		// Not left to the hang-up alone: the shell of a container may ignore it.
+		go t.clean()
 	}
 	t.pty.Close()
 }
@@ -274,7 +291,7 @@ func reapTermsLocked() {
 		idle := time.Since(t.seen) > termIdle
 		t.mu.Unlock()
 		if idle {
-			go closeHostTerm(id)
+			go t.end()
 			delete(terms, id)
 		}
 	}

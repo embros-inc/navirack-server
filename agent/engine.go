@@ -1428,7 +1428,7 @@ func (a *Agent) addressOn(name, network string) (string, error) {
 func (a *Agent) takePlace(slug string) error {
 	name := containerName(slug)
 	if st, _ := a.inspectContainer(name); st.Exists {
-		a.closeSiteTerms(slug) // they share the network of the container that goes away
+		defer a.closeSiteTerms(slug)() // they share the network of the container that goes away
 		_, _ = a.must(Cmd{Name: "docker", Args: []string{"stop", "-t", "20", name}, Timeout: time.Minute})
 		if _, err := a.must(Cmd{Name: "docker", Args: []string{"rm", "-f", name}, Timeout: time.Minute}); err != nil {
 			return err
@@ -1634,7 +1634,7 @@ func (a *Agent) engineAction(slug, action string) error {
 	}
 	dbs := a.dbContainers(slug)
 	if action != "start" {
-		a.closeSiteTerms(slug) // they use the site's network and volume
+		defer a.closeSiteTerms(slug)() // they use the site's network and volume
 	}
 	switch action {
 	case "start":

@@ -11,6 +11,8 @@ import type { Actor, Ctx } from '../app-context.js';
 import { audit, HttpError, notFound } from '../lib/core.js';
 import { HostAgent } from '../agent-host.js';
 import type { Agent } from '../agent.js';
+import { sessionCookie } from '../services/auth.js';
+import { terminalActor } from '../services/terminal.js';
 import { relayAgentTerminal } from '../services/agent-terminal.js';
 import { t } from '../lib/i18n.js';
 
@@ -28,6 +30,7 @@ export function registerServerTerminal(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/servers/:id/terminal', async (req) => {
     const a = me(req); requireSuperadmin(a);
+    if (a.token) throw new HttpError(403, t('Action reserved for a session opened in the panel'));
     const s = (await db.query(`SELECT id, name, is_local, status FROM servers WHERE id=$1`, [id.parse((req.params as any).id)])).rows[0];
     if (!s) throw notFound(t('Server'));
     if (!s.is_local && !ctx.hub.online(s.id)) throw new HttpError(409, t("This server's agent is not connected"));
@@ -43,7 +46,7 @@ export function registerServerTerminal(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/servers/:id/terminal/sessions', async (req) => {
     const a = me(req); requireSuperadmin(a);
-    return (await db.query(`SELECT h.id, h.status, h.ip, h.created_at, h.opened_at, h.closed_at, h.bytes_in, h.bytes_out, h.close_reason, h.transcript_truncated,
+    return (await db.query(`SELECT CASE WHEN h.status='pending' THEN NULL ELSE h.id END AS id, h.status, h.ip, h.created_at, h.opened_at, h.closed_at, h.bytes_in, h.bytes_out, h.close_reason, h.transcript_truncated,
                                    h.transcript IS NOT NULL AS has_transcript, u.name AS user_name
                               FROM host_terminal_sessions h LEFT JOIN users u ON u.id=h.user_id WHERE h.server_id=$1 ORDER BY h.created_at DESC LIMIT 50`,
       [id.parse((req.params as any).id)])).rows;
@@ -63,6 +66,7 @@ export function registerServerTerminal(app: FastifyInstance, ctx: Ctx) {
     const origin = req.headers.origin;
     if (origin && new URL(origin).host !== req.headers.host) return fail(t('Origin refused'));
     if (!req.actor || req.actor.role !== 'superadmin') return fail(t('Reserved for the platform owner'));
+    if (req.actor.token) return fail(t('Action reserved for a session opened in the panel'));
     const actor = req.actor;
     void (async () => {
       const row = (await db.query(`SELECT h.*, s.name AS server_name, s.is_local FROM host_terminal_sessions h JOIN servers s ON s.id=h.server_id WHERE h.id=$1`, [sid])).rows[0];
@@ -71,6 +75,10 @@ export function registerServerTerminal(app: FastifyInstance, ctx: Ctx) {
       const chunks: Buffer[] = []; let kept = 0, truncated = false;
       await relayAgentTerminal(socket, {
         agent, session: sid, fail, open: { method: 'termOpen' },
+        stillAllowed: async () => {
+          const now = await terminalActor(db, sessionCookie(req.cookies), req.ip, actor.id);
+          return typeof now === 'string' ? now : now.role === 'superadmin' ? null : t('Reserved for the platform owner');
+        },
         onOpen: () => db.query(`UPDATE host_terminal_sessions SET status='open', opened_at=now() WHERE id=$1`, [sid]),
         onOutput: (b) => {
           if (kept < TRANSCRIPT_MAX) { const part = b.subarray(0, TRANSCRIPT_MAX - kept); chunks.push(part); kept += part.length; if (part.length < b.length) truncated = true; } else truncated = true;

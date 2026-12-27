@@ -6,7 +6,10 @@
  * that key belongs to a pending session, then launches the environment's tool container.
  */
 import { randomBytes } from 'node:crypto';
-import type { Ctx } from '../app-context.js';
+import type { Actor, Ctx } from '../app-context.js';
+import { actorFromToken } from './auth.js';
+import type { Queryable } from '../db/index.js';
+import { t } from '../lib/i18n.js';
 import { audit } from '../lib/core.js';
 import { fingerprint, generateSshKeyPair, keyBody } from '../lib/sshkeys.js';
 
@@ -14,6 +17,18 @@ const CONNECT_WINDOW_S = 60;
 export const IDLE_LIMIT_MS = 15 * 60_000;
 export const MAX_DURATION_MS = 4 * 3600_000;
 export const MAX_OPEN_PER_USER = 3;
+/** Terminals one customer may keep open, so that a single one never takes all those of a server (AGENT_SITE_TERMINALS). */
+export const maxOpenPerCustomer = () => Math.max(1, Number(process.env.TERMINAL_MAX_PER_CUSTOMER) || 6);
+/** A session t that takes a place: open, or asked for and still in time to connect. */
+export const OPEN_SESSION = `(t.status='open' AND t.created_at > now() - interval '4 hours' OR t.status='pending' AND t.created_at > now() - interval '${CONNECT_WINDOW_S} seconds')`;
+
+/** Who holds the panel session behind a terminal as things are now, or why it no longer holds. */
+export async function terminalActor(q: Queryable, cookie: string | undefined, ip: string, userId: number | undefined): Promise<Actor | string> {
+  const actor = await actorFromToken(q, cookie, ip);
+  if (!actor || actor.id !== userId) return t('Not signed in');
+  if (actor.impersonation?.readOnly) return t('Read-only support session: changes are not allowed');
+  return actor;
+}
 
 const pendingKeys = new Map<string, { privateKey: string; expires: number }>();
 
