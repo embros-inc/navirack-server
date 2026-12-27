@@ -20,6 +20,7 @@ had to work on the server. Yet backups are what is left after an attack: a stole
   promoted or enabled again deletes nothing; a passkey or an authenticator just added does not confirm; nor does the
   e-mail when the person's address or the panel's way of sending just changed. The team hears about every new administrator.
 - **Address held by this panel** (mailbox or DNS zone): no code by e-mail, since the session is enough to open that mailbox.
+  The same for 24 hours after the domain left the panel (`released_domains`), as its mail may have been sent elsewhere first.
 - **Last copy**: when a site, a mailbox or the panel is left with nothing, it is named and has to be accepted apart. A copy that failed its
   restore test, or that was taken before a fix (files only), does not count as something left.
 - **Refused as a whole** when a copy is gone, being read or written, or is the way back of a restore still to confirm. This is

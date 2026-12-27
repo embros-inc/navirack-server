@@ -53,17 +53,18 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
     : some(`SELECT 1 FROM audit_events WHERE actor_id=$1 AND action='auth.totp_enabled' AND at > ${since}`, [a.id]);
   /**
    * Why a code sent by e-mail would prove nothing: the address or the way out changed today, or this panel itself holds the
-   * mailbox or the DNS of its domain (the session is then enough to open it).
+   * mailbox or the DNS of its domain, or did until today (the session is then enough to have its mail).
    */
   const mailDoubt = async (a: Actor): Promise<'changed' | 'hosted' | null> => {
     const labels = a.email.toLowerCase().split('@').pop()!.split('.');
     const names = labels.map((_, i) => labels.slice(i).join('.'));
     if (await some(`SELECT 1 FROM mail_domains WHERE lower(domain)=$1 UNION ALL SELECT 1 FROM dns_zones WHERE lower(name) = ANY($2::text[])`, [names[0], names])) return 'hosted';
+    if (await some(`SELECT 1 FROM released_domains WHERE name = ANY($1::text[]) AND released_at > ${since}`, [names])) return 'changed';
     return await some(`SELECT 1 FROM audit_events WHERE at > ${since} AND (action IN ('settings.mail_updated','settings.mail_direct','settings.mail_removed') OR (action='user.email_changed' AND actor_id=$1))`, [a.id]) ? 'changed' : null;
   };
   const sureMail = async (a: Actor) => {
     const why = await mailDoubt(a);
-    if (why === 'hosted') throw new HttpError(409, t('Your address is managed by this panel: a code sent there proves nothing. Confirm with your two-factor authentication'));
+    if (why === 'hosted') throw new HttpError(409, t('The domain of your address is declared in this panel: a code sent there proves nothing. Confirm with your two-factor authentication'));
     if (why) throw new HttpError(409, t('Your address, or the way the panel sends its e-mails, changed less than {n} hours ago: confirm with your two-factor authentication, or wait', { n: DELETION.settleHours }));
   };
   const settledOwner = async (a: Actor) => {

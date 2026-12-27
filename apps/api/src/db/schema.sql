@@ -1887,3 +1887,12 @@ ALTER TABLE mail_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE platform_backups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 -- When an administrator was added, promoted or enabled again (NULL: before this column). For a day, they delete no backup.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS owner_since TIMESTAMPTZ;
+-- Domains whose mail or DNS this panel held until then, whatever removed them (cascades included): who could still change
+-- where their mail goes just before is not trusted at once (routes/backup-deletions.ts).
+CREATE TABLE IF NOT EXISTS released_domains (
+  name        TEXT PRIMARY KEY,
+  released_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION navirack_release_domain() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO released_domains (name) VALUES (lower(CASE TG_TABLE_NAME WHEN 'dns_zones' THEN to_jsonb(OLD)->>'name' ELSE to_jsonb(OLD)->>'domain' END)) ON CONFLICT (name) DO UPDATE SET released_at=now(); RETURN NULL; END $$;
+CREATE OR REPLACE TRIGGER release_dns_zone AFTER DELETE ON dns_zones FOR EACH ROW EXECUTE FUNCTION navirack_release_domain();
+CREATE OR REPLACE TRIGGER release_mail_domain AFTER DELETE ON mail_domains FOR EACH ROW EXECUTE FUNCTION navirack_release_domain();
