@@ -156,7 +156,7 @@ export function environmentArea(me: Me, e: any, simple = false): Area {
       ]],
       [t('Files'), FolderOpen, [
         can('files') && { to: `${base}/files`, label: t('File manager'), icon: FolderOpen, keywords: 'upload editor' },
-        can('files') && !simple && { to: `${base}/access`, label: t('SFTP / SSH accounts'), icon: Files, keywords: 'sftp ssh keys connection' },
+        can('files') && !simple && { to: `${base}/access`, label: me.siteSsh ? t('SFTP / SSH accounts') : t('SFTP accounts'), icon: Files, keywords: 'sftp ssh keys connection' },
         can('files') && can('ssh') && hasFeature(me, 'ssh') && !simple && { to: `${base}/terminal`, label: 'Terminal', icon: SquareTerminal, keywords: 'shell' },
         canImport(e) && { to: `${base}/import`, label: t('Import a site'), icon: FolderInput, keywords: 'migrate archive zip sql wordpress cpanel upload' },
       ]],

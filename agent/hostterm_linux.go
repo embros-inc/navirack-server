@@ -39,6 +39,7 @@ type hostTerm struct {
 	closed bool
 	code   int
 	seen   time.Time
+	site   string // environment of a site terminal (siteterm.go); empty for a root terminal
 }
 
 var (
@@ -55,6 +56,9 @@ type termArgs struct {
 	// WriteOnly sends input (and a size) without taking any output: only the panel's reading loop
 	// drains the output, so it reaches the browser in order.
 	WriteOnly bool `json:"writeOnly"`
+	// Terminal of a site (termOpenSite).
+	EnvSlug   string `json:"envSlug"`
+	WordPress bool   `json:"wordpress"`
 }
 
 func (a *Agent) rootTerminalAllowed() error {
@@ -86,6 +90,8 @@ func (a *Agent) hostTerm(method string, raw json.RawMessage) (interface{}, error
 			return nil, err
 		}
 		return nil, openHostTerm(x)
+	case "termOpenSite":
+		return nil, a.openSiteTerm(x)
 	case "termIO":
 		return ioHostTerm(x)
 	case "termClose":
@@ -96,20 +102,6 @@ func (a *Agent) hostTerm(method string, raw json.RawMessage) (interface{}, error
 }
 
 func openHostTerm(x termArgs) error {
-	termsMu.Lock()
-	defer termsMu.Unlock()
-	reapTermsLocked()
-	if _, ok := terms[x.Session]; ok {
-		return errors.New("terminal session already open")
-	}
-	if len(terms) >= termMaxSessions {
-		return fmt.Errorf("%d root terminals already open on this server", termMaxSessions)
-	}
-	master, slave, err := openPTY()
-	if err != nil {
-		return err
-	}
-	setWinsize(master, x.Cols, x.Rows)
 	shell := "/bin/bash"
 	if _, err := os.Stat(shell); err != nil {
 		shell = "/bin/sh"
@@ -134,6 +126,34 @@ func openHostTerm(x termArgs) error {
 	}
 	cmd.Env = []string{"TERM=xterm-256color", "HOME=" + home, "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell, "LANG=C.UTF-8",
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	return startTerm(x, cmd, "", nil)
+}
+
+// startTerm runs a command on a terminal of its own, as session x. ended is called once the command has ended.
+func startTerm(x termArgs, cmd *exec.Cmd, site string, ended func()) error {
+	termsMu.Lock()
+	defer termsMu.Unlock()
+	reapTermsLocked()
+	if _, ok := terms[x.Session]; ok {
+		return errors.New("terminal session already open")
+	}
+	open := 0
+	for _, t := range terms {
+		if (t.site == "") == (site == "") {
+			open++
+		}
+	}
+	if site == "" && open >= termMaxSessions {
+		return fmt.Errorf("%d root terminals already open on this server", termMaxSessions)
+	}
+	if site != "" && open >= siteTermMax() {
+		return errors.New("too many site terminals open on this server")
+	}
+	master, slave, err := openPTY()
+	if err != nil {
+		return err
+	}
+	setWinsize(master, x.Cols, x.Rows)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
@@ -142,7 +162,7 @@ func openHostTerm(x termArgs) error {
 		return err
 	}
 	slave.Close()
-	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now()}
+	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now(), site: site}
 	t.cond = sync.NewCond(&t.mu)
 	terms[x.Session] = t
 	go func() {
@@ -170,6 +190,9 @@ func openHostTerm(x termArgs) error {
 			if ee, ok := err.(*exec.ExitError); ok {
 				code = ee.ExitCode()
 			}
+		}
+		if ended != nil {
+			ended()
 		}
 		t.mu.Lock()
 		t.code, t.closed = code, true

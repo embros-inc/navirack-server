@@ -17,6 +17,7 @@ export interface Config {
   publicUrl: string;
   mailFrom: string;
   smtpUrl?: string;          // e.g. smtp://user:pass@relay:587 ; absent => log transport
+  /** Host of the SSH gateway of the sites (ContainerSSH), empty without one: no SSH account is offered then. */
   sshHost: string;
   sftpHost: string;          // empty: the server's public address (see sftpEndpoint in app-context.ts)
   sftpPort: number;          // port of the SFTP gateway (SFTPGo of deploy/stack.yml), 2022 by default (22 is the server's own SSH)
@@ -80,7 +81,7 @@ export function loadConfig(env = process.env): Config {
     publicUrl: env.PUBLIC_URL ?? 'http://localhost:5173',
     mailFrom: env.MAIL_FROM || '',
     smtpUrl: env.SMTP_URL || undefined,
-    sshHost: env.SSH_HOST ?? 'ssh.localhost',
+    sshHost: env.SSH_HOST?.trim() || (env.NODE_ENV === 'production' ? '' : 'ssh.localhost'),
     sftpHost: env.SFTP_HOST?.trim() ?? '',
     sftpPort: Number(env.SFTP_PORT || env.NAVIRACK_SFTP_PORT) || 2022,
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),

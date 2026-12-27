@@ -114,7 +114,7 @@ export function EnvironmentPage() {
         {page === 'files' && <FileManager envId={id} />}
         {page === 'database' && (sub[1] === 'import' && can('database') ? <DatabaseImport env={e} /> : <DatabasePage env={e} />)}
         {page === 'access' && <Access envId={id} />}
-        {page === 'terminal' && <TerminalTab envId={id} />}
+        {page === 'terminal' && <TerminalTab envId={id} git={e.mode === 'git'} />}
         {page === 'import' && <ImportTab env={e} view={sub[1]} />}
         {page === 'backups' && <Backups envId={id} />}
         {page === 'monitoring' && <div className="space-y-6"><UptimeCard env={e} /><MonitoringTab envId={id} /></div>}
@@ -634,7 +634,7 @@ function Access({ envId }: { envId: number }) {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-stone-600">Chaque compte donne accès à cet environnement uniquement. FTP non chiffré interdit. Le SSH ouvre un conteneur d'outils avec la même version que le site.</p>
+        <p className="text-sm text-stone-600">{t('Each account only reaches this environment. Unencrypted FTP is refused.')}{' '}{q.data.hosts.ssh ? t('SSH opens a tool container with the same version as the site.') : can('ssh') && hasFeature(me, 'ssh') ? <>{t('To type commands, open the')}{' '}<Link className="underline" to={`/environments/${envId}/terminal`}>{t('terminal of this site')}</Link>.</> : null}</p>
         {(can('access.manage') || can('ssh')) && <button className="btn-primary shrink-0" onClick={() => setOpen(true)}>Nouveau compte</button>}
       </div>
       <SftpConnection sftp={q.data.sftp} accounts={q.data.accounts.filter((a: any) => a.status === 'active')} />
@@ -683,7 +683,7 @@ function Access({ envId }: { envId: number }) {
       <Modal open={open} onClose={() => setOpen(false)} title={t('New access account')}>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
           <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Type</label><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="sftp">SFTP (fichiers)</option>{hasFeature(me, 'ssh') && <option value="ssh">SSH (terminal + fichiers)</option>}</select></div>
+            <div><label className="label">Type</label><select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="sftp">SFTP (fichiers)</option>{q.data.hosts.ssh && hasFeature(me, 'ssh') && <option value="ssh">SSH (terminal + fichiers)</option>}</select></div>
             <div><label className="label">{t('Label')}</label><input className="input" placeholder="ex. Agence web" value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} /></div>
             <div><label className="label">Dossier racine</label><input className="input font-mono" value={f.root_path} onChange={(e) => setF({ ...f, root_path: e.target.value })} /></div>
             <div><label className="label">Droits</label><select className="input" value={f.permission} onChange={(e) => setF({ ...f, permission: e.target.value })}><option value="rw">{t('Read and write')}</option><option value="rw-nodelete">{t('No deletion')}</option><option value="ro">Lecture seule</option></select></div>
