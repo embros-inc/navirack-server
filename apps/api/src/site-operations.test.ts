@@ -200,6 +200,40 @@ describe('Docker cleanup', () => {
     await ctx.db.query(`DELETE FROM host_samples`);
   });
 
+  it('work put off once holds nothing after its pause either, except a WordPress update before what replaces the site', async () => {
+    const site = (await call('POST', '/api/sites', { client_id: clientId, name: 'Put off', runtime_pack: 'php', mode: 'files' })).body.environment.id;
+    await drain();
+    const add = async (env: number | null, kind: string, more = 'NULL') => (await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, not_before) VALUES ($1,$2,'{}',${more}) RETURNING id`, [env, kind])).rows[0].id;
+    const status = async (id: number) => (await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [id])).rows[0].status;
+    // The only heavy place is taken, and the pause of the backup is over.
+    const scan = await add(null, 'scan-server'); await ctx.db.query(`UPDATE operations SET status='running' WHERE id=$1`, [scan]);
+    const backup = await add(site, 'backup', `now() - interval '1 minute'`);
+    const restart = await add(site, 'restart');
+    await workOnce(ctx);
+    expect([await status(backup), await status(restart)]).toEqual(['queued', expect.not.stringMatching('queued')]);
+    await ctx.db.query(`DELETE FROM operations WHERE id=$1`, [backup]);
+    const update = await add(site, 'wp-update', `now() + interval '5 minutes'`);
+    const restore = await add(site, 'restore');
+    const again = await add(site, 'restart');
+    await workOnce(ctx);
+    expect([await status(update), await status(restore), await status(again)]).toEqual(['queued', 'queued', 'queued']);
+    await ctx.db.query(`DELETE FROM operations WHERE id = ANY($1)`, [[restore]]);
+    await workOnce(ctx);
+    expect([await status(update), await status(again)]).toEqual(['queued', expect.not.stringMatching('queued')]);
+    await ctx.db.query(`DELETE FROM operations WHERE id = ANY($1)`, [[scan, update]]);
+  });
+
+  it('“Clean now” is honoured when the worker had already read the automatic cleanup', async () => {
+    const sv = await localServer();
+    await scheduleDockerCleanups(ctx);
+    const tx = ctx.db.tx;
+    ctx.db.tx = async (fn: any) => { ctx.db.tx = tx; expect((await call('POST', `/api/servers/${sv}/docker-cleanup`, {})).status).toBe(200); return tx.call(ctx.db, fn); };
+    agent.dockerDiskPct = 20;
+    await workOnce(ctx);
+    ctx.db.tx = tx;
+    expect((await call('GET', `/api/servers/${sv}/upkeep`)).body.last_cleanup).toMatchObject({ skipped: false, manual: true });
+  });
+
   it('a server that turned cleanup off is left alone', async () => {
     const sv = await localServer();
     await call('PUT', `/api/servers/${sv}/upkeep`, { cleanup_enabled: false });
