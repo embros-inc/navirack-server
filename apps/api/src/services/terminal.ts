@@ -32,10 +32,10 @@ export async function terminalActor(q: Queryable, cookie: string | undefined, ip
 
 const pendingKeys = new Map<string, { privateKey: string; expires: number }>();
 
-export async function createTerminalSession(ctx: Ctx, envId: number, userId: number, ip: string | null, gateway: boolean) {
+export async function createTerminalSession(q: Queryable, envId: number, userId: number, ip: string | null, gateway: boolean) {
   const id = randomBytes(12).toString('hex');
   const { publicKey, privateKey } = gateway ? await generateSshKeyPair(`navirack-terminal-${id}`) : { publicKey: '', privateKey: '' };
-  await ctx.db.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
+  await q.query(`INSERT INTO terminal_sessions (id, environment_id, user_id, public_key, ip) VALUES ($1,$2,$3,$4,$5)`, [id, envId, userId, publicKey, ip]);
   if (gateway) pendingKeys.set(id, { privateKey, expires: Date.now() + CONNECT_WINDOW_S * 1000 });
   for (const [k, v] of pendingKeys) if (v.expires < Date.now()) pendingKeys.delete(k);
   return id;

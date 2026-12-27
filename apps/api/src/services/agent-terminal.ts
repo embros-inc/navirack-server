@@ -50,7 +50,8 @@ export async function relayAgentTerminal(socket: WebSocket, s: AgentTerminal): P
     clearInterval(timer);
     await agent.termCall('termClose', { session }, 30_000).catch(() => {});
     try { socket.close(1000, reason.slice(0, 100)); } catch { /* closed */ }
-    await s.onClose(reason, bytesIn, bytesOut);
+    // The database may be what is down: the terminal is closed all the same, and the panel goes on.
+    await s.onClose(reason, bytesIn, bytesOut).catch((e) => console.error(`terminal ${session}: its end was not recorded: ${(e as Error).message}`));
   };
   const check = stillAllowedCheck(s.stillAllowed, (reason) => { if (!closed) { fail(reason); void finish(reason); } });
   const timer = setInterval(() => {
