@@ -173,6 +173,33 @@ describe('Docker cleanup', () => {
     expect((await call('GET', `/api/servers/${sv}/upkeep`)).body.last_cleanup).toMatchObject({ skipped: false, manual: true });
   });
 
+  it('put off while the server is busy, it says so, holds nothing else, and starts when asked for', async () => {
+    const sv = await localServer();
+    const busy = { cpu_pct: 20, load1: 0.1, mem_used_mb: 7800, mem_total_mb: 8000, disk_used_gb: 10, disk_total_gb: 100, panel_rss_mb: 80 };
+    await ctx.db.query(`DELETE FROM host_samples`);
+    await recordSample(ctx, new Date(), busy);
+    await scheduleDockerCleanups(ctx);
+    await drain();
+    const mine = async () => (await call('GET', '/api/activity')).body.active.find((i: any) => i.kind === 'docker-cleanup');
+    const w = await mine();
+    expect(w.status).toBe('queued');
+    expect(new Date(w.busy_until).getTime() - new Date(w.created_at).getTime()).toBe(2 * 3600_000);
+    // Asked by a person after it: does not wait behind it.
+    const other = (await ctx.db.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'scan-server','{}',(SELECT min(id) FROM users)) RETURNING id`)).rows[0].id;
+    await drain();
+    expect((await ctx.db.query(`SELECT status FROM operations WHERE id=$1`, [other])).rows[0].status).not.toBe('queued');
+    expect((await mine()).status).toBe('queued');
+    // Two hours after it was queued, never later, whatever the load.
+    await ctx.db.query(`UPDATE operations SET created_at = now() - interval '119 minutes', not_before = NULL WHERE kind='docker-cleanup' AND status='queued'`);
+    await drain();
+    expect((await ctx.db.query(`SELECT not_before <= created_at + interval '2 hours' AS ok FROM operations WHERE kind='docker-cleanup' AND status='queued'`)).rows[0].ok).toBe(true);
+    expect((await call('POST', `/api/servers/${sv}/docker-cleanup`, {})).status).toBe(200);
+    await drain();
+    expect(await mine()).toBeUndefined();
+    expect((await call('GET', `/api/servers/${sv}/upkeep`)).body.last_cleanup).toMatchObject({ skipped: false, manual: true });
+    await ctx.db.query(`DELETE FROM host_samples`);
+  });
+
   it('a server that turned cleanup off is left alone', async () => {
     const sv = await localServer();
     await call('PUT', `/api/servers/${sv}/upkeep`, { cleanup_enabled: false });

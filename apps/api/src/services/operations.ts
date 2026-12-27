@@ -115,6 +115,11 @@ const SOURCE_FREE = `NOT EXISTS (SELECT 1 FROM operations r WHERE r.status='runn
 const NOT_PAUSED = `NOT EXISTS (SELECT 1 FROM navirack_meta WHERE key='operations-paused' AND updated_at > now() - interval '1 hour')`;
 /** Queued operations are held by an update of the panel (see NOT_PAUSED). */
 export const operationsHeld = async (ctx: Ctx): Promise<boolean> => (await ctx.db.query(`SELECT NOT (${NOT_PAUSED}) AS held`)).rows[0].held;
+/** An automatic heavy operation waits at most this long for the server to be less busy. */
+export const BUSY_WAIT_HOURS = 2;
+/** The queued operations put off because the server is busy (moves and safety restores wait for something else). */
+export const waitsForQuietServer = (o: { kind: string; status: string; requested_by: number | null; not_before: string | Date | null }) =>
+  o.status === 'queued' && o.requested_by == null && HEAVY.has(o.kind) && !o.kind.startsWith('move-') && o.not_before != null && new Date(o.not_before).getTime() > Date.now();
 /** Claims and runs at most one queued operation per environment that has nothing running (of one lane when given). Returns the count run. */
 export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   const { rows } = await ctx.db.query(
@@ -122,7 +127,7 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
       WHERE o.status='queued' AND (o.not_before IS NULL OR o.not_before <= now())
         AND NOT EXISTS (SELECT 1 FROM operations r WHERE (r.environment_id = o.environment_id OR (r.environment_id IS NULL AND o.environment_id IS NULL AND (r.kind = 'security-tool') = (o.kind = 'security-tool'))) AND r.status='running')
         AND o.id = (SELECT x.id FROM operations x WHERE (x.environment_id = o.environment_id OR (x.environment_id IS NULL AND o.environment_id IS NULL AND (x.kind = 'security-tool') = (o.kind = 'security-tool'))) AND x.status='queued'
-                       AND NOT (x.kind IN ('move-prepare','move-copy','move-switch') AND COALESCE(x.not_before > now(), FALSE)) -- waiting for the other server: nothing else waits with it
+                       AND NOT (x.kind <> 'safety-restore' AND COALESCE(x.not_before > now(), FALSE)) -- put off (server busy, other server awaited): nothing else waits with it, except behind a site to put back
                      ORDER BY x.kind='safety-restore' DESC, x.id LIMIT 1)
         AND ($1::text IS NULL OR $1 = CASE WHEN o.kind = ANY($2) THEN 'heavy' WHEN o.kind = ANY($3) THEN 'build' ELSE 'light' END)
         AND ${SOURCE_FREE} AND ${NOT_PAUSED}
@@ -134,11 +139,11 @@ export async function workOnce(ctx: Ctx, lane?: Lane): Promise<number> {
   for (const op of rows) {
     if (HEAVY.has(op.kind) && res) {
       // A limited number of heavy jobs at a time (1 by default, set in Resources), and automatic ones wait
-      // (up to 2 h) while the server is busy.
+      // (up to BUSY_WAIT_HOURS) while the server is busy.
       const running = (await ctx.db.query(`SELECT count(*)::int AS n FROM operations WHERE status='running' AND kind = ANY($1)`, [[...HEAVY]])).rows[0].n;
       if (running >= res.heavyConcurrency) continue;
-      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < 2 * 3600_000 && (await hostBusy(ctx, res.busyCpuPct, res.busyMemPct))) {
-        await ctx.db.query(`UPDATE operations SET not_before = now() + interval '5 minutes' WHERE id=$1`, [op.id]);
+      if (res.deferWhenBusy && op.requested_by == null && Date.now() - new Date(op.created_at).getTime() < BUSY_WAIT_HOURS * 3600_000 && (await hostBusy(ctx, res.busyCpuPct, res.busyMemPct))) {
+        await ctx.db.query(`UPDATE operations SET not_before = LEAST(now() + interval '5 minutes', created_at + $2::int * interval '1 hour') WHERE id=$1`, [op.id, BUSY_WAIT_HOURS]);
         continue;
       }
     }
