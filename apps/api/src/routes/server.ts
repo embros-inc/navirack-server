@@ -11,6 +11,7 @@ import { getResources, RESOURCE_DEFAULTS, saveResources } from '../lib/resources
 import { dnsSummary, HostAgent } from '../agent-host.js';
 import { t } from '../lib/i18n.js';
 import { cloudLinkState } from '../services/cloud-link.js';
+import { servedNames } from '../services/served-names.js';
 import { clearMailQueue, directReady, directSender, directSettings, lastDirectCheck, publishSendingDns, queueSummary, runDirectCheck, saveDirect, unchooseDirect } from '../services/mail-direct.js';
 import { clearRelay, forgetRelayCache, RELAY_PRESETS, relayView, resolveRelay, savedRelay, saveRelay, sendTestMail, serverOverride } from '../services/mail-relay.js';
 import { z } from 'zod';
@@ -107,7 +108,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const { reason } = await directReady(db, ctx.cfg);
     if (reason) return { items: [reason === 'port' ? 'mail_port' : 'mail_sender'] };
     const check = await lastDirectCheck(db);
-    return { items: check?.dns && (!check.dns.ready || check.dns.wildcard === 'lost') ? ['mail_dns'] : [] };
+    return { items: check?.dns && !check.dns.ready ? ['mail_dns'] : [] };
   });
 
   /** The server sending by itself: its state in one line. */
@@ -121,7 +122,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
   const directView = async (a: Actor) => {
     const settings = await directSettings(db), check = await lastDirectCheck(db);
     return { settings, sender: directSender(ctx.cfg, settings), check, queue: await queueSummary(db),
-      can_publish: !!check?.dns && (!check.dns.ready || check.dns.wildcard === 'lost') && a.role === 'superadmin' && !!(await dnsZoneOf(ctx, a, check.dns.domain)) };
+      can_publish: !!check?.dns && !check.dns.ready && a.role === 'superadmin' && !!(await dnsZoneOf(ctx, a, check.dns.domain)) };
   };
   const globalView = async (a: Actor) => ({ relay: relayView(await resolveRelay(db, ctx.cfg)), saved: await savedRelay(db, ctx.cfg), direct: await directView(a), presets: RELAY_PRESETS });
   const testBody = z.object({ to: z.string().trim().email().max(320) });
@@ -163,7 +164,7 @@ export function registerServer(app: FastifyInstance, ctx: Ctx) {
     const { dns, ip } = await runDirectCheck(db, ctx.cfg, ctx.dns.target);
     const zone = dns && ip ? await dnsZoneOf(ctx, a, dns.domain) : null;
     if (!dns || !ip || !zone) throw new HttpError(409, t('This domain is not managed in the panel: publish the records at its DNS provider'));
-    const published = await publishSendingDns(zone.provider, zone.zone, dns, ip).catch((e) => { throw new HttpError(502, (e as Error).message); });
+    const published = await publishSendingDns(zone.provider, zone.zone, dns, ip, await servedNames(db, ctx.cfg.publicUrl)).catch((e) => { throw e instanceof HttpError ? e : new HttpError(502, (e as Error).message); });
     await runDirectCheck(db, ctx.cfg, ctx.dns.target);
     await audit(db, { actorId: a.id, ip: a.ip, action: 'settings.mail_dns_published', details: { domain: dns.domain, records: published } });
     return globalView(a);

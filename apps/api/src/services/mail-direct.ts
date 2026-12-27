@@ -23,6 +23,7 @@ import { decryptSecret, encryptSecret, HttpError } from '../lib/core.js';
 import { addRecord, keepWildcard, wildcardCover, type DnsProvider, type DnsZone, type WildcardCover } from '../lib/dns.js';
 import { isPrivateAddress } from '../lib/egress.js';
 import { t } from '../lib/i18n.js';
+import { servedNames } from './served-names.js';
 import { dkimHeader, MessageRefused, prepareMessage } from '../lib/mail-message.js';
 
 export const DIRECT_KEY = 'mail_direct';
@@ -34,6 +35,7 @@ export type DirectCfg = { appKey: Buffer; mailFrom: string; publicUrl: string };
 export interface DirectNet {
   resolveMx(h: string): Promise<{ exchange: string; priority: number }[]>;
   resolve4(h: string): Promise<string[]>;
+  resolve6?(h: string): Promise<string[]>;
   resolveTxt(h: string): Promise<string[][]>;
   resolveSoa(h: string): Promise<unknown>;
   reverse(ip: string): Promise<string[]>;
@@ -50,7 +52,7 @@ function defaultNet(): DirectNet {
   pub.setServers(['1.1.1.1', '8.8.8.8', '9.9.9.9']);
   const ask = <T>(q: (r: typeof dnsp) => Promise<T>) => q(pub as unknown as typeof dnsp).catch((e) => { if (noRecord(e)) throw e; return q(dnsp); });
   return {
-    resolveMx: (h) => ask((r) => r.resolveMx(h)), resolve4: (h) => ask((r) => r.resolve4(h)), resolveTxt: (h) => ask((r) => r.resolveTxt(h)),
+    resolveMx: (h) => ask((r) => r.resolveMx(h)), resolve4: (h) => ask((r) => r.resolve4(h)), resolve6: (h) => ask((r) => r.resolve6(h)), resolveTxt: (h) => ask((r) => r.resolveTxt(h)),
     resolveSoa: (h) => ask((r) => r.resolveSoa(h)), reverse: (ip) => ask((r) => r.reverse(ip)),
     async publicIp() {
       try {
@@ -186,7 +188,7 @@ const othersSend = (r: string, ip: string) => spfTerms(r).slice(1).some((x) => !
  * SPF, DKIM and DMARC of a sending domain: what to publish, and what is already there. Throws when DNS does not answer
  * for the domain: an SPF record that was missed would be replaced by one that forgets the other senders.
  */
-export async function sendingDns(q: Queryable, appKey: Buffer, domain: string, ip: string, clientId: number | null): Promise<SendingDns> {
+export async function sendingDns(q: Queryable, appKey: Buffer, domain: string, ip: string, clientId: number | null, served: string[] = []): Promise<SendingDns> {
   const key = await signingKey(q, appKey, domain, clientId);
   const dkimName = `${key.selector}._domainkey.${domain}`, dmarcName = `_dmarc.${domain}`;
   const quiet = (h: string) => txt(h).catch(() => [] as string[]);
@@ -209,8 +211,8 @@ export async function sendingDns(q: Queryable, appKey: Buffer, domain: string, i
     rec('dkim', dkimName, `v=DKIM1; k=rsa; p=${key.publicKey}`, !!published && published.replace(/\s/g, '').includes(`p=${key.publicKey}`), published, !!published),
     rec('dmarc', dmarcName, policy ?? (elsewhere ? 'v=DMARC1; p=none' : 'v=DMARC1; p=quarantine'), !!policy, policy, false),
   ];
-  const wildcard = zone && zone !== domain ? await wildcardCover(network(), domain, [...root, ...dkim, ...dmarc]) : null;
-  return { domain, zone, records, ready: records.every((r) => r.ok), wildcard };
+  const wildcard = zone && zone !== domain ? await wildcardCover(network(), domain, zone, [...root, ...dkim, ...dmarc], served.includes(domain)) : null;
+  return { domain, zone, records, ready: wildcard !== 'lost' && records.every((r) => r.ok), wildcard };
 }
 
 /**
@@ -223,9 +225,9 @@ export async function sendingAllowed(q: Queryable, appKey: Buffer, domain: strin
 }
 
 /** Publishes the missing records in a zone the panel manages, replacing an SPF record or a former key. */
-export async function publishSendingDns(provider: DnsProvider, zone: DnsZone, dns: SendingDns, ip: string): Promise<number> {
+export async function publishSendingDns(provider: DnsProvider, zone: DnsZone, dns: SendingDns, ip: string, served: string[] = []): Promise<number> {
   // First of all the address of the domain itself, when it only has the one of a wildcard record.
-  await keepWildcard(provider, zone, { type: 'TXT', name: dns.domain }, dns.domain);
+  await keepWildcard(provider, zone, { type: 'TXT', name: dns.domain }, { served, ...(served.includes(dns.domain) ? { repair: dns.domain } : {}) });
   const existing = (await provider.listRecords(zone)).filter((r) => r.type === 'TXT');
   const bare = (s: string) => s.replace(/^"|"$/g, '').replace(/"\s+"/g, '');
   const same = { spf: /^v=spf1(\s|$)/i, dkim: /p=/, dmarc: /^v=dmarc1/i };
@@ -234,7 +236,7 @@ export async function publishSendingDns(provider: DnsProvider, zone: DnsZone, dn
     const old = existing.filter((x) => x.name.toLowerCase().replace(/\.$/, '') === r.name && same[r.id].test(bare(x.content)));
     const input = { type: 'TXT' as const, name: r.name, content: r.id === 'spf' ? spfWith(old.map((x) => bare(x.content)), ip) : r.value, ttl: 3600, priority: null, proxied: null };
     if (old.length) { await provider.updateRecord(zone, old[0].id, input); for (const x of old.slice(1)) await provider.deleteRecord(zone, x.id); }
-    else await addRecord(provider, zone, input);
+    else await addRecord(provider, zone, input, { served });
     n++;
   }
   return n;
@@ -289,7 +291,7 @@ export async function runDirectCheck(q: Queryable, cfg: DirectCfg, fallbackIp: s
   const from = directSender(cfg, s);
   const check: DirectCheck = {
     checked_at: new Date().toISOString(), ip, port25, misses, ptr, helo: s.helo || (ptr.ok ? ptr.name : null) || panelHost(cfg),
-    dns: from && ip ? await sendingDns(q, cfg.appKey, from.domain, ip, null).catch(() => null) : null,
+    dns: from && ip ? await sendingDns(q, cfg.appKey, from.domain, ip, null, await servedNames(q, cfg.publicUrl)).catch(() => null) : null,
   };
   await writeMeta(q, CHECK_KEY, check);
   return check;

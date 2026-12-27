@@ -146,6 +146,10 @@ describe('Cloudflare Full (strict)', () => {
 
 describe('Let\'s Encrypt par DNS-01', () => {
   it('certificat reconnu partout, validé par TXT (retiré ensuite), nom laissé hors proxy, zone en strict', async () => {
+    // The name only has the address of a wildcard, which leads to another server: the validation keeps it, then it leads here only.
+    const lined = cf.zones.get('z-autre.ci')!;
+    lined.records = lined.records.filter((x) => x.name !== 'shop.autre.ci');
+    await cf.createRecord(lined.zone, { type: 'A', name: '*.autre.ci', content: '198.51.100.9', ttl: 300, proxied: false, priority: null });
     const r = await owner.call('POST', `/api/environments/${envId}/cloudflare/strict`, { zone_id: otherZoneId, kind: 'letsencrypt', proxied: false });
     expect(r.body.status).toBe('ok');
     expect(r.body.steps[0].detail).toContain('Let\'s Encrypt');
