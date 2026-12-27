@@ -167,8 +167,8 @@ export interface Agent {
   validateHost(): Promise<ValidationCheck[]>;
   /** `mysqldump --single-transaction | gzip` of the environment database. */
   dumpDatabase(dbName: string): Promise<Buffer>;
-  /** Root terminal of the host (termAllowed, termOpen, termIO, termClose): see agent/hostterm_linux.go. */
-  termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
+  /** Terminals: root shell of the host (termOpen, agent/hostterm_linux.go) or shell of a site (termOpenSite, agent/siteterm.go). */
+  termCall(method: 'termAllowed' | 'termOpen' | 'termOpenSite' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number): Promise<any>;
   /** Same gzip dump as dumpDatabase, streamed. */
   dumpDatabaseStream(dbName: string): Promise<Readable>;
   /** Gives the site's account the views, triggers, routines and events of its database that belong to another one. Returns how many. */
@@ -810,11 +810,16 @@ export class FakeAgent implements Agent {
   /** A pretend shell: echoes what is typed, answers "ok" to each line, ends on "exit". */
   terms = new Map<string, { out: string; closed: boolean }>();
   termAllowed = true;
+  siteTerms: { envSlug: string; wordpress: boolean; static: boolean }[] = [];
   async termCall(method: string, a: any) {
     if (method === 'termAllowed') return { allowed: this.termAllowed };
     if (method === 'termOpen') {
       if (!this.termAllowed) throw new Error('root terminal switched off on this server');
       this.terms.set(a.session, { out: 'root@fake:~# ', closed: false }); return null;
+    }
+    if (method === 'termOpenSite') {
+      this.siteTerms.push({ envSlug: a.envSlug, wordpress: a.wordpress, static: a.static });
+      this.terms.set(a.session, { out: `${a.envSlug}:/var/www/html$ `, closed: false }); return null;
     }
     const s = this.terms.get(a.session);
     if (method === 'termClose') { this.terms.delete(a.session); return null; }

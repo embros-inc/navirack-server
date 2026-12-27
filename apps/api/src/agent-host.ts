@@ -197,7 +197,7 @@ export class HostAgent implements Agent {
   dockerVolumes() { return this.call<ManagedVolume[]>('dockerVolumes', {}, 120_000); }
   dockerVolumeRemove(name: string) { return this.call<void>('dockerVolumeRemove', { name }, 6 * 60_000); }
   async dumpDatabase(dbName: string) { return Buffer.from(await this.call<string>('dumpDatabase', { dbName }), 'base64'); }
-  termCall(method: 'termAllowed' | 'termOpen' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
+  termCall(method: 'termAllowed' | 'termOpen' | 'termOpenSite' | 'termIO' | 'termClose', args: Record<string, unknown>, timeoutMs: number) { return this.call<any>(method, args, timeoutMs); }
   async dumpDatabaseStream(dbName: string) { return (await this.stream('dumpDatabase', { dbName })) ?? Readable.from([await this.dumpDatabase(dbName)]); }
   claimDatabase(d: SiteDatabase) { return this.call<number>('claimDatabase', { dbName: d.name, dbUser: d.user, dbPassword: d.password }, 30 * 60_000); }
   importDatabase(dbName: string, data: Buffer, account: DatabaseAccount, envSlug?: string) { return this.call<void>('importDatabase', { dbName, dbUser: account.user, dbPassword: account.password, envSlug, data: data.toString('base64') }); }

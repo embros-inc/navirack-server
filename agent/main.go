@@ -227,6 +227,7 @@ func main() {
 	}
 	a.recoverStart()
 	a.startRename()
+	go a.sweepSiteTerms()
 	go a.startFirewall()
 	go a.sweepUploadsLoop()
 	go a.startMetadataGuard()

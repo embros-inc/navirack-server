@@ -39,6 +39,9 @@ type hostTerm struct {
 	closed bool
 	code   int
 	seen   time.Time
+	site   string        // environment of a site terminal (siteterm.go); empty for a root terminal
+	clean  func()        // removes what the command leaves (the container of a site terminal), or nil
+	done   chan struct{} // closed once the command has ended and what it left is cleaned
 }
 
 var (
@@ -55,6 +58,10 @@ type termArgs struct {
 	// WriteOnly sends input (and a size) without taking any output: only the panel's reading loop
 	// drains the output, so it reaches the browser in order.
 	WriteOnly bool `json:"writeOnly"`
+	// Terminal of a site (termOpenSite).
+	EnvSlug   string `json:"envSlug"`
+	WordPress bool   `json:"wordpress"`
+	Static    bool   `json:"static"` // files served by nginx, which only reads them
 }
 
 func (a *Agent) rootTerminalAllowed() error {
@@ -86,6 +93,8 @@ func (a *Agent) hostTerm(method string, raw json.RawMessage) (interface{}, error
 			return nil, err
 		}
 		return nil, openHostTerm(x)
+	case "termOpenSite":
+		return nil, a.openSiteTerm(x)
 	case "termIO":
 		return ioHostTerm(x)
 	case "termClose":
@@ -96,20 +105,6 @@ func (a *Agent) hostTerm(method string, raw json.RawMessage) (interface{}, error
 }
 
 func openHostTerm(x termArgs) error {
-	termsMu.Lock()
-	defer termsMu.Unlock()
-	reapTermsLocked()
-	if _, ok := terms[x.Session]; ok {
-		return errors.New("terminal session already open")
-	}
-	if len(terms) >= termMaxSessions {
-		return fmt.Errorf("%d root terminals already open on this server", termMaxSessions)
-	}
-	master, slave, err := openPTY()
-	if err != nil {
-		return err
-	}
-	setWinsize(master, x.Cols, x.Rows)
 	shell := "/bin/bash"
 	if _, err := os.Stat(shell); err != nil {
 		shell = "/bin/sh"
@@ -134,6 +129,40 @@ func openHostTerm(x termArgs) error {
 	}
 	cmd.Env = []string{"TERM=xterm-256color", "HOME=" + home, "USER=" + user, "LOGNAME=" + user, "SHELL=" + shell, "LANG=C.UTF-8",
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	return startTerm(x, cmd, "", nil, nil)
+}
+
+// startTerm runs a command on a terminal of its own, as session x. ready, asked with termsMu held just before the start,
+// may still refuse it; ended is called once the command has ended.
+func startTerm(x termArgs, cmd *exec.Cmd, site string, ready func() error, ended func()) error {
+	termsMu.Lock()
+	defer termsMu.Unlock()
+	reapTermsLocked()
+	if _, ok := terms[x.Session]; ok {
+		return errors.New("terminal session already open")
+	}
+	open := 0
+	for _, t := range terms {
+		if (t.site == "") == (site == "") {
+			open++
+		}
+	}
+	if site == "" && open >= termMaxSessions {
+		return fmt.Errorf("%d root terminals already open on this server", termMaxSessions)
+	}
+	if site != "" && open >= siteTermMax() {
+		return errors.New("too many site terminals open on this server")
+	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
+	}
+	master, slave, err := openPTY()
+	if err != nil {
+		return err
+	}
+	setWinsize(master, x.Cols, x.Rows)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
@@ -142,7 +171,7 @@ func openHostTerm(x termArgs) error {
 		return err
 	}
 	slave.Close()
-	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now()}
+	t := &hostTerm{pty: master, cmd: cmd, seen: time.Now(), site: site, clean: ended, done: make(chan struct{})}
 	t.cond = sync.NewCond(&t.mu)
 	terms[x.Session] = t
 	go func() {
@@ -171,6 +200,10 @@ func openHostTerm(x termArgs) error {
 				code = ee.ExitCode()
 			}
 		}
+		if ended != nil {
+			ended()
+		}
+		close(t.done)
 		t.mu.Lock()
 		t.code, t.closed = code, true
 		t.cond.Broadcast()
@@ -233,12 +266,20 @@ func closeHostTerm(id string) {
 	t := terms[id]
 	delete(terms, id)
 	termsMu.Unlock()
-	if t == nil {
-		return
+	if t != nil {
+		t.end()
 	}
+}
+
+// end stops the command of a session already taken out of terms.
+func (t *hostTerm) end() {
 	if t.cmd.Process != nil {
 		// The whole session (the shell and what it started) gets SIGHUP, like a closed SSH connection.
 		syscall.Kill(-t.cmd.Process.Pid, syscall.SIGHUP)
+	}
+	if t.clean != nil {
+		// Not left to the hang-up alone: the shell of a container may ignore it.
+		go t.clean()
 	}
 	t.pty.Close()
 }
@@ -250,7 +291,7 @@ func reapTermsLocked() {
 		idle := time.Since(t.seen) > termIdle
 		t.mu.Unlock()
 		if idle {
-			go closeHostTerm(id)
+			go t.end()
 			delete(terms, id)
 		}
 	}

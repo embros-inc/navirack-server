@@ -131,7 +131,7 @@ func (a *Agent) dispatchWith(method string, raw json.RawMessage, body io.Reader)
 
 func (a *Agent) dispatchCall(method string, raw json.RawMessage, body io.Reader) (interface{}, error) {
 	switch method {
-	case "termAllowed", "termOpen", "termIO", "termClose":
+	case "termAllowed", "termOpen", "termOpenSite", "termIO", "termClose":
 		return a.hostTerm(method, raw)
 	case "panelUpdateInfo", "panelUpdateCheck", "panelUpdateStart", "panelUpdateRun":
 		return a.panelUpdate(method, raw)

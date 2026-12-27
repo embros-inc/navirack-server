@@ -13,7 +13,7 @@ host.
 | --- | --- | --- |
 | `apps/api` | Panel: REST API, event streams, worker, scheduler, gateway hooks, MCP server (Fastify, TypeScript) | `node`, in a container |
 | `apps/web` | Interface (React), served by the API | browser |
-| `agent` | Host agent (Go, standard library only): builds and runs sites, files, databases, backups, firewall, root terminal | **root, on the host** |
+| `agent` | Host agent (Go, standard library only): builds and runs sites, files, databases, backups, firewall, root terminal, terminals of sites (in an unprivileged container of the site's image) | **root, on the host** |
 | `apps/api/src/mail-gateway.ts` | SMTP relay of the sites, asks the panel for every decision | container on the sites' network |
 | `packs`, `services` | Site runtimes and application catalogue: data that becomes Dockerfiles and containers | read by the panel |
 | `deploy` | Install, update and uninstall scripts, `navirack` command | root, by the operator |
