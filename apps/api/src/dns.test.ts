@@ -212,6 +212,26 @@ describe('names that live on a wildcard record', () => {
     expect(await after(alias, rec('TXT', 'shop.x.ci', 'x'))).toEqual(['A shop.x.ci 203.0.113.7', 'TXT shop.x.ci x']);
     expect(await after(rec('A', 'shop.x.ci', '9.9.9.9'), rec('AAAA', 'shop.x.ci', '2001:db8::1'))).toEqual(['AAAA shop.x.ci 2001:db8::1']);
   });
+  it('editing the wildcard itself writes nothing on the names it covers', () => {
+    const mx = rec('MX', '*.x.ci', 'mx.x.ci', { priority: 10 }), six = rec('AAAA', '*.x.ci', '2001:db8::1'), served = ['shop.x.ci', 'www.shop.x.ci', 'blog.x.ci'];
+    expect(copies([star, mx], 'MX', 'x.ci', { served, replaced: mx })).toEqual([]);
+    expect(copies([star, mx], 'TXT', '*.x.ci', { served, replaced: mx })).toEqual([]);
+    expect(copies([star, mx, six], 'A', 'other.x.ci', { served, replaced: star })).toEqual(['MX other.x.ci mx.x.ci']);
+    // Unless the record takes the place of one of them.
+    expect(copies([star, mx], 'TXT', 'shop.x.ci', { served, replaced: mx })).toEqual(expect.arrayContaining(['A shop.x.ci 203.0.113.7', 'A www.shop.x.ci 203.0.113.7']));
+    // A nested wildcard without an address: it gets the address of the one above.
+    expect(copies([star, mx], 'MX', '*.shop.x.ci', { served: ['a.shop.x.ci'] })).toEqual(['A shop.x.ci 203.0.113.7', 'MX shop.x.ci mx.x.ci', 'A *.shop.x.ci 203.0.113.7']);
+  });
+  it('replacing: the names it cuts off are written first; a record that is gone is refused', async () => {
+    const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
+    await p.createRecord(zone, star);
+    const { id } = await p.createRecord(zone, rec('TXT', 'note.x.ci', 'x'));
+    const update = p.updateRecord.bind(p);
+    p.updateRecord = async (z, i, r) => { await update(z, i, r); throw new Error('timeout'); };
+    await expect(replaceRecord(p, zone, id, rec('TXT', 'shop.x.ci', 'x'))).rejects.toThrow('timeout');
+    expect((await p.listRecords(zone)).map((r) => `${r.type} ${r.name}`).sort()).toEqual(['A *.x.ci', 'A shop.x.ci', 'TXT shop.x.ci']);
+    await expect(replaceRecord(p, zone, 'gone', rec('TXT', 'shop.x.ci', 'x'))).rejects.toMatchObject({ status: 409 });
+  });
   it('the answer of the provider is lost after the record was written: the address stays', async () => {
     const p = new FakeDns('cloudflare', ['x.ci']), [zone] = await p.listZones();
     await p.createRecord(zone, star);
