@@ -21,8 +21,8 @@ containers:
   command:
   - sh
   - -c
-  - 'cp -r themes/pmahomme themes/navirack && sed -i ''s/"name": *"[^"]*"/"name": "Navirack"/'' themes/navirack/theme.json && { printf ''@import url("%s/api/catalog-theme/phpmyadmin.css");\n'' "{{panel}}";
-    cat themes/pmahomme/css/theme.css; } > themes/navirack/css/theme.css; exec /docker-entrypoint.sh apache2-foreground'
+  - 'cp -r themes/bootstrap themes/navirack && sed -i ''s/"name": *"[^"]*"/"name": "Navirack"/'' themes/navirack/theme.json && { printf ''@import url("%s/api/catalog-theme/phpmyadmin.css");\n'' "{{panel}}";
+    cat themes/bootstrap/css/theme.css; } > themes/navirack/css/theme.css; exec /docker-entrypoint.sh apache2-foreground'
   volumes:
   - name: sessions
     path: /sessions
