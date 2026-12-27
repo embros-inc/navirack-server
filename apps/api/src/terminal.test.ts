@@ -161,7 +161,7 @@ describe('terminal without an SSH gateway (every installed server)', () => {
     expect(r.error).toBeUndefined();
     expect(r.out).toContain('php -v');
     const slug = (await ctx2.db.query('SELECT slug FROM environments WHERE id=$1', [env2])).rows[0].slug;
-    expect(agent.siteTerms).toEqual([{ envSlug: slug, wordpress: false }]);
+    expect(agent.siteTerms).toEqual([{ envSlug: slug, wordpress: false, static: false }]);
     const row = (await ctx2.db.query('SELECT status, bytes_out FROM terminal_sessions WHERE id=$1', [s.body.id])).rows[0];
     expect(row.status).toBe('closed');
     expect(Number(row.bytes_out)).toBeGreaterThan(0);
@@ -191,7 +191,7 @@ describe('terminal without an SSH gateway (every installed server)', () => {
     agent.termCall = real;
   });
   it('no SSH account is offered or created, SFTP ones are', async () => {
-    expect((await call('GET', '/api/auth/me')).body.siteSsh ?? false).toBe(false);
+    expect((await call('GET', '/api/me')).body).toMatchObject({ siteSsh: false, aiExplain: false });
     expect((await call('GET', `/api/environments/${env2}/access`)).body.hosts.ssh).toBe('');
     const r = await call('POST', `/api/environments/${env2}/access`, { kind: 'ssh', generate_key: true });
     expect(r.status).toBe(409);

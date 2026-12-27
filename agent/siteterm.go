@@ -8,6 +8,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,9 @@ func (a *Agent) openSiteTerm(x termArgs) error {
 	if s.workdir == "" || s.workdir == "/" {
 		s.workdir = a.siteFolder(x.EnvSlug)
 	}
+	if x.Static {
+		a.ownStaticFolder(x.EnvSlug, cid, image)
+	}
 	if f := filepath.Join(a.engineDir(x.EnvSlug), "env"); isFile(f) {
 		s.envFile = f
 	}
@@ -106,6 +110,27 @@ func (a *Agent) siteOwner(slug string) string {
 		}
 	}
 	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid)
+}
+
+// ownStaticFolder gives the files of a static site to the site's user. The nginx image leaves the folder to root: the file
+// manager and SFTP write there all the same, the terminal could not. Done once, from a container that sees nothing but
+// the site, so that a link among its files leads nowhere else.
+func (a *Agent) ownStaticFolder(slug, cid, image string) {
+	p, err := a.volumePath(slug)
+	if err != nil {
+		return
+	}
+	if fi, err := os.Stat(p); err != nil {
+		return
+	} else if u, _ := ownerOf(fi); u != 0 {
+		return
+	}
+	if _, err := a.must(Cmd{Name: "docker", Args: []string{"run", "--rm", "--name", toolName(), "--pull", "never", "--volumes-from", cid, "--network", "none", "--user", "0:0",
+		"--memory", "256m", "--cpus", "1", "--pids-limit", "64", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
+		"--label", "managed-by=navirack-agent", "--label", labelRole + "=tool", "--entrypoint", "find", image,
+		a.siteFolder(slug), "-xdev", "-user", "0", "-exec", "chown", "-h", a.siteOwner(slug), "{}", "+"}, Timeout: 50 * time.Second}); err != nil {
+		log.Printf("terminal of %s: the site's files stay read-only there: %v", slug, err)
+	}
 }
 
 // siteFolder is where the site's volume is mounted, for the images that name no folder of their own.

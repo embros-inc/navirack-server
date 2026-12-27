@@ -56,7 +56,7 @@ export function registerTerminal(app: FastifyInstance, ctx: Ctx) {
       const wordpress = env.runtime_pack === 'php' && (await db.query(`SELECT 1 FROM wp_components WHERE environment_id=$1 AND type='core' LIMIT 1`, [env.id])).rows.length > 0;
       await relayAgentTerminal(socket, {
         agent: server ? agentOfServer(ctx, server) : ctx.agent, session: s.id, fail,
-        open: { method: 'termOpenSite', args: { envSlug: env.slug, wordpress } },
+        open: { method: 'termOpenSite', args: { envSlug: env.slug, wordpress, static: env.runtime_pack === 'static' } },
         onOpen: async () => {},
         stillAllowed: () => refusal(s.environment_id, actor),
         onClose: (reason, bytesIn, bytesOut) => closeTerminalSession(ctx, s.id, reason, bytesIn, bytesOut),

@@ -797,7 +797,7 @@ export class FakeAgent implements Agent {
   /** A pretend shell: echoes what is typed, answers "ok" to each line, ends on "exit". */
   terms = new Map<string, { out: string; closed: boolean }>();
   termAllowed = true;
-  siteTerms: { envSlug: string; wordpress: boolean }[] = [];
+  siteTerms: { envSlug: string; wordpress: boolean; static: boolean }[] = [];
   async termCall(method: string, a: any) {
     if (method === 'termAllowed') return { allowed: this.termAllowed };
     if (method === 'termOpen') {
@@ -805,7 +805,7 @@ export class FakeAgent implements Agent {
       this.terms.set(a.session, { out: 'root@fake:~# ', closed: false }); return null;
     }
     if (method === 'termOpenSite') {
-      this.siteTerms.push({ envSlug: a.envSlug, wordpress: a.wordpress });
+      this.siteTerms.push({ envSlug: a.envSlug, wordpress: a.wordpress, static: a.static });
       this.terms.set(a.session, { out: `${a.envSlug}:/var/www/html$ `, closed: false }); return null;
     }
     const s = this.terms.get(a.session);
