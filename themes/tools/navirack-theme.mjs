@@ -697,6 +697,7 @@ var fr = {
   "Ten keys at most per account": "Dix cl\xE9s au plus par compte",
   "Terminal sessions": "Sessions de terminal",
   "The terminal of a site is not available on Kubernetes yet": "Le terminal d'un site n'est pas encore disponible sur Kubernetes",
+  "the site is being deployed, restarted or stopped: open the terminal again in a moment": "le site est en cours de d\xE9ploiement, de red\xE9marrage ou d'arr\xEAt : rouvrez le terminal dans un instant",
   "the site is not running: start it, then open the terminal again": "le site est \xE0 l'arr\xEAt : d\xE9marrez-le, puis rouvrez le terminal",
   "too many site terminals open on this server": "trop de terminaux de sites ouverts sur ce serveur",
   "This server has no SSH access for sites: use an SFTP account for the files, and the Terminal page for the commands": "Ce serveur n'a pas d'acc\xE8s SSH pour les sites : utilisez un compte SFTP pour les fichiers, et la page Terminal pour les commandes",
