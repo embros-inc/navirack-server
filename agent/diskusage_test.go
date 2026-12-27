@@ -295,3 +295,61 @@ func TestFilesPartWithSeveralDisks(t *testing.T) {
 		t.Fatalf("%v", walked)
 	}
 }
+
+// Volumes and backups moved to another disk, then mounted or linked back.
+func TestFoldersOfOursMovedElsewhereKeepTheirName(t *testing.T) {
+	a, fr := diskTest(t, nil, "")
+	data, moved := a.cfg.DataDir, t.TempDir()
+	os.MkdirAll(filepath.Join(moved, "archives"), 0o755)
+	os.MkdirAll(data, 0o755)
+	if err := os.Symlink(filepath.Join(moved, "archives"), filepath.Join(data, "archives")); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(mountInfoFile, []byte(oneDisk+
+		"28 25 254:16 / /mnt/data rw - ext4 /dev/vdb rw\n"+
+		"29 25 254:16 /dvol /var/lib/docker/volumes rw - ext4 /dev/vdb rw\n"+
+		"30 25 254:16 /nav "+data+"/backups rw - ext4 /dev/vdb rw\n"+
+		"31 25 254:0 /srv/self /srv/self rw - ext4 /dev/vda1 rw\n"), 0o644)
+	fr.docker = func(c Cmd) (Result, bool) { return Result{Stdout: []byte("/var/lib/docker\n")}, true }
+	fr.du = func(path string) string { return "1073741824\t" + path + "\n" }
+	r, err := a.diskUsage("files")
+	if err != nil || len(r.Missed) != 0 {
+		t.Fatal(r.Missed, err)
+	}
+	roles := map[string]string{}
+	for _, i := range r.Items {
+		if i.Owner == "navirack" {
+			roles[i.Name] = i.Role
+		}
+	}
+	if roles["/mnt/data/nav"] != "backups" || roles[filepath.Join(moved, "archives")] != "archives" {
+		t.Fatalf("%v", roles)
+	}
+	walked := map[string]string{}
+	for _, c := range fr.calls {
+		if c.Name == "du" {
+			walked[c.Args[len(c.Args)-1]] = strings.Join(c.Args, " ")
+		}
+	}
+	for _, want := range []string{"--exclude=/mnt/data/dvol ", "--exclude=/mnt/data/nav "} {
+		if !strings.Contains(walked["/mnt/data"], want) {
+			t.Errorf("counted twice: %s", walked["/mnt/data"])
+		}
+	}
+	if strings.Contains(walked["/"], "/srv/self") {
+		t.Errorf("counted nowhere: %s", walked["/"])
+	}
+}
+
+func TestImageRemovalTellsWhenDockerStopsAnswering(t *testing.T) {
+	a, fr := diskTest(t, quickAnswers(false), oneDisk)
+	fr.docker = func(c Cmd) (Result, bool) {
+		if len(c.Args) > 1 && c.Args[1] == "inspect" {
+			return Result{ExitCode: 1, Stderr: []byte("Cannot connect to the Docker daemon")}, true
+		}
+		return imageDocker(c)
+	}
+	if r, _ := a.diskClean([]string{"images"}); r.Failed["images"] == "" {
+		t.Fatal("reported as done")
+	}
+}

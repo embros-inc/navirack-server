@@ -142,6 +142,15 @@ func under(path, folder string) bool {
 	return folder == "/" || path == folder || strings.HasPrefix(path, folder+"/")
 }
 
+func mountedOnItself(m mountPoint, disks []mountedDisk) bool {
+	for _, d := range disks {
+		if d.src == m.src && d.path != m.path && under(m.root, d.root) && filepath.Join(d.path, strings.TrimPrefix(m.root, d.root)) == m.path {
+			return true
+		}
+	}
+	return false
+}
+
 // realPlace is where a folder really is: links followed, and a folder of a disk mounted a second time elsewhere
 // (/mnt/data/docker on /var/lib/docker) given by its place on that disk. The walk of the disk meets it there.
 func realPlace(path string, all []mountPoint, disks []mountedDisk) string {
@@ -196,6 +205,50 @@ type diskPlaces struct {
 	mounts                         []mountedDisk
 	points                         []mountPoint
 	docker, containerd, data, debs string
+	dockerSeen                     string // as Docker says it, before links and mounts are resolved
+}
+
+type elsewhere struct{ path, role string } // role: folder of Navirack's data it stands for, "" for Docker
+
+// kept lists the folders of Docker and of Navirack's data that are really somewhere else (volumes or backups moved to
+// another disk, then linked or mounted back): on that disk, nothing else says whose they are.
+func (p diskPlaces) kept(dataSeen string) []elsewhere {
+	var paths []string
+	for _, m := range p.points {
+		paths = append(paths, m.path)
+	}
+	for _, dir := range []string{p.docker, p.data} {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if e.Type()&os.ModeSymlink != 0 {
+				paths = append(paths, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	var out []elsewhere
+	seen := map[string]bool{}
+	for _, path := range paths {
+		role, ours := "", false
+		for _, root := range []string{p.data, dataSeen} {
+			if path != root && under(path, root) {
+				role, _, _ = strings.Cut(strings.TrimPrefix(path, root+"/"), "/")
+				ours = true
+			}
+		}
+		for _, root := range []string{p.docker, p.dockerSeen, p.containerd, containerdDir} {
+			ours = ours || path != root && under(path, root)
+		}
+		if !ours {
+			continue
+		}
+		real := p.of(path)
+		if seen[real] || under(real, p.docker) || under(real, p.containerd) || under(real, p.data) || under(p.data, real) || under(p.docker, real) {
+			continue
+		}
+		seen[real] = true
+		out = append(out, elsewhere{real, role})
+	}
+	return out
 }
 
 func (p diskPlaces) of(path string) string { return realPlace(path, p.points, p.mounts) }
@@ -208,7 +261,8 @@ func (a *Agent) diskSpaces() (diskPlaces, []diskSpace, error) {
 	}
 	all := parseMounts(string(raw))
 	at := diskPlaces{mounts: all, points: mountPoints(string(raw))}
-	at.docker, at.containerd, at.data, at.debs = at.of(a.dockerRoot()), at.of(containerdDir), at.of(a.cfg.DataDir), at.of(aptArchives)
+	at.dockerSeen = a.dockerRoot()
+	at.docker, at.containerd, at.data, at.debs = at.of(at.dockerSeen), at.of(containerdDir), at.of(a.cfg.DataDir), at.of(aptArchives)
 	needed := map[string]bool{"/": true, diskOf(all, at.data): true, diskOf(all, at.docker): true}
 	var mounts []mountedDisk
 	spaces := []diskSpace{}
@@ -400,7 +454,11 @@ func (a *Agent) du(path string, depth int, timeout time.Duration, exclude ...str
 	}
 	seen := map[string]bool{}
 	if raw, err := os.ReadFile(mountInfoFile); err == nil {
+		disks := parseMounts(string(raw))
 		for _, m := range mountPoints(string(raw)) {
+			if mountedOnItself(m, disks) {
+				continue // it has no other place: left out, it would be counted nowhere
+			}
 			if m.path != path && under(m.path, path) && !seen[m.path] && !slices.ContainsFunc(exclude, func(e string) bool { return under(m.path, e) }) {
 				if remoteKind.MatchString(m.kind) && !answers(m.path, 5*time.Second) {
 					return nil, fmt.Errorf("%s does not answer", m.path)
@@ -488,6 +546,7 @@ func (a *Agent) measureDocker(r *diskPart, at diskPlaces) {
 	usedBy := map[string]string{} // image -> who runs it, Navirack first
 	tools := cleanable{Key: cleanTools}
 	for _, c := range containers {
+		c.SizeRw = max(c.SizeRw, 0) // -1: Docker could not tell
 		owner := c.owner()
 		if usedBy[c.ImageID] != "navirack" {
 			usedBy[c.ImageID] = owner
@@ -517,7 +576,7 @@ func (a *Agent) measureDocker(r *diskPart, at diskPlaces) {
 	} else {
 		shared, images := df.LayersSize, cleanable{Key: cleanImages}
 		for _, i := range df.Images {
-			own := i.Size - max(i.SharedSize, 0)
+			own := max(i.Size-max(i.SharedSize, 0), 0)
 			shared -= own
 			name := i.ID
 			if !i.untagged() {
@@ -741,6 +800,17 @@ func (a *Agent) measureFiles(r *diskPart, at diskPlaces) {
 		}
 		r.Items = append(r.Items, diskItem{Type: "path", Owner: "navirack", Name: data, Bytes: left, Disk: diskOf(mounts, data), InUse: true})
 	}
+	for _, k := range at.kept(filepath.Clean(a.cfg.DataDir)) {
+		if k.role != "" {
+			rows, err := a.du(k.path, 0, max(time.Until(deadline), time.Second))
+			if err != nil {
+				r.Missed = append(r.Missed, k.path) // walked with the rest of its disk, then
+				continue
+			}
+			r.Items = append(r.Items, diskItem{Type: "path", Owner: "navirack", Name: k.path, Role: k.role, Bytes: rows[k.path], Disk: diskOf(mounts, k.path), InUse: true})
+		}
+		skip = append(skip, k.path)
+	}
 	var swap []diskItem
 	if raw, err := os.ReadFile(swapsFile); err == nil {
 		for _, l := range strings.Split(string(raw), "\n") {
@@ -847,17 +917,24 @@ func (a *Agent) clean(s cleanStep) ([]byte, error) {
 			continue
 		}
 		// Built again meanwhile and named: a site runs it now.
-		if tags, e := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{len .RepoTags}}", id}, Timeout: 30 * time.Second}); e != nil || strings.TrimSpace(string(tags)) != "0" {
+		if tags, e := a.must(Cmd{Name: "docker", Args: []string{"image", "inspect", "-f", "{{len .RepoTags}}", id}, Timeout: 30 * time.Second}); e != nil {
+			if !gone(e) {
+				err = e
+			}
+			continue
+		} else if strings.TrimSpace(string(tags)) != "0" {
 			continue
 		}
 		// Without -f, Docker refuses an image that a container, even a stopped one, was made from: it stays.
 		if _, e := a.must(Cmd{Name: "docker", Args: []string{"image", "rm", id}, Timeout: 2 * time.Minute, Background: true}); e != nil &&
-			!strings.Contains(e.Error(), "conflict") && !strings.Contains(strings.ToLower(e.Error()), "no such image") {
+			!strings.Contains(e.Error(), "conflict") && !gone(e) {
 			err = e
 		}
 	}
 	return nil, err
 }
+
+func gone(err error) bool { return strings.Contains(strings.ToLower(err.Error()), "no such image") }
 
 var imageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
