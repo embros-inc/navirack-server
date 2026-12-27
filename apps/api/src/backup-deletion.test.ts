@@ -221,7 +221,15 @@ describe('what a stolen session could prepare', () => {
     expect(r).toMatchObject({ mail_doubt: 'hosted', can_mail: false });
     expect((await admin.call('POST', `/api/backup-deletions/${r.id}/code`)).status).toBe(409);
     expect((await confirm(r.id, { email_code: '123456' })).status).toBe(409);
+    // Taken out of the panel, its mail may already go elsewhere: not trusted before a day, whatever removed it.
     await q(`DELETE FROM dns_zones WHERE id=$1`, [z.id]);
+    expect(await doubt(b.id)).toBe('changed');
+    await q(`DELETE FROM released_domains`);
+    await q(`INSERT INTO mail_domains (client_id, domain, dkim_public, dkim_private_enc) VALUES ($1,'navirack.test','p','k')`, [clientId]);
+    expect(await doubt(b.id)).toBe('hosted');
+    await q(`DELETE FROM mail_domains WHERE domain='navirack.test'`);
+    expect(await doubt(b.id)).toBe('changed');
+    await q(`UPDATE released_domains SET released_at=now() - interval '25 hours'`);
     expect(await doubt(b.id)).toBe(null);
   });
 });
@@ -266,6 +274,30 @@ describe('what cannot go, or not without a word', () => {
     expect((await ask({ sites: [999999] })).status).toBe(409);
     expect((await ask({})).status).toBe(422);
     await drain();
+  });
+
+  it('the safety copy of a site rebuilt over its own files is held while it is written, then by the choice left to the person', async () => {
+    const b = await backup();
+    const restore = agent.restore.bind(agent);
+    let during = 0;
+    (agent as any).restore = async (...args: Parameters<typeof restore>) => {
+      const safety = (await q(`SELECT max(id) AS id FROM backups WHERE environment_id=$1 AND kind='pre-change'`, [envId]))[0].id;
+      during = (await ask({ sites: [safety] })).status;
+      return restore(...args);
+    };
+    try {
+      await q(`INSERT INTO operations (environment_id, kind, payload) VALUES ($1,'restore',$2)`, [envId, JSON.stringify({ backupId: b.id, rebuild: true })]);
+      await drain();
+    } finally { agent.restore = restore; }
+    expect(during).toBe(409);
+    const op = (await q(`SELECT status, payload FROM operations WHERE kind='restore' ORDER BY id DESC LIMIT 1`))[0];
+    expect(op.status).toBe('succeeded');
+    // A panel stopped after that point no longer undoes what was restored.
+    expect(op.payload.safetyBackupId).toBeUndefined();
+    const r = (await q(`SELECT id, status, safety_backup_id FROM restores ORDER BY id DESC LIMIT 1`))[0];
+    expect(r.status).toBe('to_decide');
+    expect((await ask({ sites: [r.safety_backup_id] })).status).toBe(409);
+    await q(`UPDATE restores SET status='kept' WHERE id=$1`, [r.id]);
   });
 
   it('those of a private customer stay out of sight and out of reach', async () => {

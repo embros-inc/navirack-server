@@ -102,6 +102,8 @@ export async function rebuildSite(ctx: Ctx, env: any, backup: any, platformResto
   const r = (await ctx.db.query(`INSERT INTO restores (environment_id, backup_id, safety_backup_id, platform_restore_id, decide_before, status, decided_at)
                                   VALUES ($1,$2,$3,$4, now() + interval '${DECIDE_DAYS} days', CASE WHEN $3::int IS NULL THEN 'kept' ELSE 'to_decide' END, CASE WHEN $3::int IS NULL THEN now() END) RETURNING id`,
     [env.id, backup.id, safety, platformRestoreId])).rows[0];
+  // The data is back and the choice is open: a panel stopped from here on must not undo it (the row above keeps the safety copy).
+  await ctx.db.query(`UPDATE operations SET payload = payload - 'safetyBackupId' WHERE id=$1`, [opId]);
   await audit(ctx.db, { actorId: by, clientId: env.client_id, environmentId: env.id, action: 'backup.restored', details: { backupId: backup.id, safetyBackupId: safety, restoreId: r.id, rebuilt: !safety } });
   if (env.orchestrator_ref && (await ctx.orch.status(env.orchestrator_ref)) === 'unknown') {
     const last = await versionOnline(ctx, env.id);
