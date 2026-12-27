@@ -115,6 +115,20 @@ describe('number of backups kept by a site', () => {
     expect((await site(envId, null)).body.details).toEqual({ erases: 3 });
   });
 
+  it('back to the days of the plan keeps more: saved at once, whatever expires soon', async () => {
+    const target = (await q(`INSERT INTO backup_targets (name, provider, bucket, repo_password_enc) VALUES ('S3','other','b','x') RETURNING id`))[0].id;
+    await copies(envId, 3, String(target));
+    await q(`UPDATE backups SET retain_until=now() + interval '2 days'`);
+    await site(envId, 3, client);
+    expect((await site(envId, null, client)).status).toBe(200);
+    // Its panel backup keeps a destination too.
+    await q(`DELETE FROM backups`);
+    await q(`INSERT INTO platform_backups (scope, status, panel_ref, target_id) VALUES ('panel','succeeded','x+y',$1)`, [target]);
+    expect((await admin.call('DELETE', `/api/backup-targets/${target}`)).status).toBe(409);
+    await q(`DELETE FROM platform_backups`);
+    expect((await admin.call('DELETE', `/api/backup-targets/${target}`)).status).toBe(200);
+  });
+
   it('a copy that is being read does not hide its loss', async () => {
     const [first] = await copies(envId, 3);
     await q(`INSERT INTO operations (environment_id, kind, status, payload) VALUES ($1,'backup-verify','running',$2)`, [envId, JSON.stringify({ backupId: first })]);
@@ -177,6 +191,21 @@ describe('mail and panel', () => {
     expect((await confirm(p.id, { accept_last: true })).body).toEqual({ deleted: 2 });
     await applyMailRetention(ctx, new Date());
     expect(await q(`SELECT 1 FROM mail_backups WHERE status='succeeded'`)).toEqual([]);
+  });
+
+  it('keeping deleted mailboxes only a few days is confirmed first: deleting them next would take their copies', async () => {
+    const a = await archive(null, 3);
+    const domain = (await q(`INSERT INTO mail_domains (client_id, domain, dkim_public, dkim_private_enc) VALUES ($1,'kone.ci','x','x') RETURNING id`, [clientId]))[0].id;
+    const box = (await q(`INSERT INTO mailboxes (domain_id, address, password_hash, quota_mb) VALUES ($1,'awa@kone.ci','x',100) RETURNING id`, [domain]))[0].id;
+    await q(`UPDATE mail_archives SET mailbox_id=$2 WHERE id=$1`, [a, box]);
+    expect((await mail({ deletedKeepDays: 14 })).status).toBe(200);
+    expect((await mail({ deletedKeepDays: 1 })).body.details).toEqual({ erases: 0 });
+    const p = (await ask({ kind: 'mail', settings: { deletedKeepDays: 1 } })).body;
+    expect(p).toMatchObject({ count: 0, last: [] });
+    expect(p.lines).toHaveLength(1);
+    expect((await confirm(p.id)).body).toEqual({ deleted: 0 });
+    expect((await mail({ hours: [5] })).status).toBe(200); // already so: other settings stay simple
+    await q(`DELETE FROM mail_domains`);
   });
 
   it('the rotation of the mailboxes', async () => {

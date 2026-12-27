@@ -94,7 +94,6 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
       if (now[k].some((x) => !known.has(x))) throw new HttpError(409, t('The backups to erase have changed since this list was shown: start again'));
     }
   };
-  const mailList = (x: Asked, lines: string[]) => (x.retention ? `${t('Shorter retention: these backups go within the hour, or in the next {n} days.', { n: AHEAD_DAYS })}\n${listed(lines)}` : listed(lines));
   const listed = (lines: string[]) => (lines.length > 30 ? [...lines.slice(0, 30), t('… and {n} more', { n: lines.length - 30 })] : lines).map((l) => `- ${l}`).join('\n');
 
   app.get('/api/stored-backups', async (req) => {
@@ -139,7 +138,7 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
     await db.tx(async (q) => {
       // Asking for another code does not give more guesses.
       await q.query(`UPDATE backup_deletions SET code_hash=$2, code_sent_at=now() WHERE id=$1`, [r.id, codeHash(r.id, a.id, code).toString('hex')]);
-      await queueMail(q, a.email, 'account.backup_delete_code', { name: a.name, code, count: plan.count, list: mailList(r.items, plan.lines) });
+      await queueMail(q, a.email, 'account.backup_delete_code', { name: a.name, code, count: plan.count, list: listed(plan.lines), retention: !!r.items.retention, days: AHEAD_DAYS });
       await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_code_sent', details: { request: r.id, count: plan.count } });
     });
     nudgeWorker(); // someone is waiting for this e-mail
@@ -193,16 +192,17 @@ export function registerBackupDeletions(app: FastifyInstance, ctx: Ctx) {
       let done: DeletionPlan;
       if (change) {
         // Saved here; the hourly retention then erases the copies.
-        const { erased } = await changeRetention(q, a, change);
+        const { erased, notes } = await changeRetention(q, a, change);
         sameCopies(r.items, erased);
-        done = { ...erased, ...(await describe(q, erased)) };
+        const { lines, last } = await describe(q, erased);
+        done = { ...erased, lines: [...notes, ...lines], last };
       } else done = await markDeleted(q, r.items);
       needLast(done.last);
       if (!change) await q.query(`INSERT INTO operations (environment_id, kind, payload, requested_by) VALUES (NULL,'backup-delete',$1,$2)`, [JSON.stringify({ deletionId: r.id }), a.id]);
       await audit(q, { actorId: a.id, ip: a.ip, action: 'backup.deletion_confirmed', details: { request: r.id, proof, ...(change && { retention: change.kind }), sites: done.sites, mail: done.mail, platform: done.platform, without_backup: done.last.length } });
       // In the journal of each site too.
-      if (!change) for (const e of envs(await q.query(ENVS, [done.sites]))) await audit(q, { actorId: a.id, ip: a.ip, clientId: e.client_id, environmentId: e.environment_id, action: 'backup.deleted', details: { request: r.id, backups: e.ids } });
-      const news = { by: a.name, count: total(done), ip: a.ip ?? '?', list: mailList(r.items, done.lines), link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` };
+      for (const e of envs(await q.query(ENVS, [done.sites]))) await audit(q, { actorId: a.id, ip: a.ip, clientId: e.client_id, environmentId: e.environment_id, action: 'backup.deleted', details: { request: r.id, backups: e.ids, ...(change && { retention: change.kind }) } });
+      const news = { by: a.name, count: total(done), ip: a.ip ?? '?', list: listed(done.lines), retention: !!change, days: AHEAD_DAYS, link: `${ctx.cfg.publicUrl.replace(/\/$/, '')}/audit` };
       // Also whoever was put out of the team today: removing them first would otherwise keep it quiet.
       const out = (await q.query(`SELECT DISTINCT details->>'email' AS email FROM audit_events WHERE action IN ('team.member_updated','team.member_removed') AND at > ${since} AND details->>'email' IS NOT NULL`)).rows.map((x: any) => x.email as string);
       for (const to of new Set([...await teamRecipients(q), ...out])) await queueMail(q, to, 'security.backups_deleted', news);
